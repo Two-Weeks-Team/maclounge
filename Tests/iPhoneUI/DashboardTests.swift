@@ -51,6 +51,11 @@ final class DashboardTests: XCTestCase {
             XCTAssertGreaterThan(run.frame.width, 68)
         }
 
+        let staleNotice = app.staticTexts["Showing the last received readings."]
+        XCTAssertNil(try poll(update, key: key).action)
+        XCTAssertTrue(link.label.contains("Connected via USB"))
+        XCTAssertFalse(staleNotice.exists)
+
         let center = run.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let dx = run.frame.width * 0.5
         let dy = run.frame.height * 0.9
@@ -68,7 +73,6 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(deniedReply.action)
         XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
 
-        let staleNotice = app.staticTexts["Showing the last received readings."]
         XCTAssertTrue(staleNotice.waitForExistence(timeout: 12),
                       "The dashboard should mark the last readings as stale after polling stops.")
         XCTAssertTrue(link.label.contains("Updates Paused"))
