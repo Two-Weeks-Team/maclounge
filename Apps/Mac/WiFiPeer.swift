@@ -23,10 +23,13 @@ final class WiFiPeer {
         browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
             Task { @MainActor in
                 guard let self, let browser, self.browser === browser else { return }
-                let endpoint = results.map(\.endpoint).first {
-                    guard case let .service(serviceName, _, _, _) = $0 else { return false }
-                    return serviceName == name
-                }
+                let endpoint = results.lazy.compactMap { result -> NWEndpoint? in
+                    guard case let .service(serviceName, type, domain, _) = result.endpoint,
+                          serviceName == name,
+                          let interface = result.interfaces.first(where: { $0.type == .wifi }) else { return nil }
+                    // Resolve over the interface that actually discovered this Wi-Fi service.
+                    return .service(name: serviceName, type: type, domain: domain, interface: interface)
+                }.first
                 if endpoint != nil, self.endpoint == nil { self.logger.notice("Registered Wi-Fi service discovered.") }
                 self.endpoint = endpoint
             }
