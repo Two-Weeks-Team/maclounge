@@ -60,7 +60,8 @@ final class DashboardTests: XCTestCase {
         let action = try XCTUnwrap(poll(update, key: key).action)
         XCTAssertEqual(action.action, .captureScreen)
         let denied = MacPoll(metrics: metrics, receipt: ActionReceipt(id: action.id, outcome: .screenRecordingDenied))
-        XCTAssertNil(try poll(denied, key: key).action)
+        let deniedReply = try poll(denied, key: key)
+        XCTAssertNil(deniedReply.action)
         XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
 
         let staleNotice = app.staticTexts["Showing the last received readings."]
@@ -119,12 +120,13 @@ final class DashboardTests: XCTestCase {
 
         let run = app.buttons["runAction"]
         reveal(run, in: app)
-        XCTAssertNil(try poll(sample, key: key).action)
-        XCTAssertTrue(run.isHittable && run.isEnabled)
+        XCTAssertTrue(run.isHittable)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Accessible controls at largest text size"
         screenshot.lifetime = .keepAlways
         add(screenshot)
+        XCTAssertNil(try poll(sample, key: key).action)
+        XCTAssertTrue(run.isEnabled)
         run.tap()
         XCTAssertEqual(try poll(sample, key: key).action?.action, .captureScreen)
     }
@@ -173,7 +175,7 @@ final class DashboardTests: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.2)
             }
         } while Date.now < deadline
-        throw TransportError.timedOut
+        throw TransportError.activationTimedOut
     }
 
     private func poll(_ poll: MacPoll, key: Data) throws -> PhoneStatus {
@@ -191,7 +193,7 @@ final class DashboardTests: XCTestCase {
         connection.start(queue: DispatchQueue(label: "org.maclounge.uitest"))
         defer { connection.cancel() }
 
-        let nonce = try receive(SessionCipher.challengeLength, on: connection)
+        let nonce = try receive(SessionCipher.challengeLength, stage: "USB challenge", on: connection)
         let sent = expectation(description: "request sent")
         let frame = try Wire.encode(makeRequest(nonce))
         connection.send(content: frame, completion: .contentProcessed { error in
@@ -200,14 +202,20 @@ final class DashboardTests: XCTestCase {
         })
         wait(for: [sent], timeout: 3)
 
-        let size = try Wire.bodyLength(receive(Wire.headerLength, on: connection))
-        return (try Wire.decode(PhoneReply.self, body: receive(size, on: connection)), nonce)
+        let header = try receive(Wire.headerLength, stage: "response header", on: connection)
+        let size = try Wire.bodyLength(header)
+        let body = try receive(size, stage: "response body", on: connection)
+        return (try Wire.decode(PhoneReply.self, body: body), nonce)
     }
 
-    private enum TransportError: Error { case invalidResponse, timedOut }
+    private enum TransportError: Error {
+        case invalidResponse
+        case activationTimedOut
+        case readTimedOut(String)
+    }
 
-    private func receive(_ count: Int, on connection: NWConnection) throws -> Data {
-        let ready = expectation(description: "read \(count) bytes")
+    private func receive(_ count: Int, stage: String, on connection: NWConnection) throws -> Data {
+        let ready = expectation(description: "read \(stage)")
         var output: Result<Data, Error> = .failure(TransportError.invalidResponse)
         connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
             if let error {
@@ -218,7 +226,7 @@ final class DashboardTests: XCTestCase {
             ready.fulfill()
         }
         guard XCTWaiter.wait(for: [ready], timeout: 3) == .completed else {
-            throw TransportError.timedOut
+            throw TransportError.readTimedOut(stage)
         }
         return try output.get()
     }
