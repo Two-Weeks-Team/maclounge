@@ -1,0 +1,41 @@
+name: Build and test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Swift tests and app builds
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Check source revision
+        env:
+          MACLOUNGE_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$MACLOUNGE_EXPECTED_SHA"
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Swift package tests
+        run: swift test
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: macOS
+        run: xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungeMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+      - name: iOS simulator
+        run: xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungePhone -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: iOS device
+        run: xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungePhone -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
