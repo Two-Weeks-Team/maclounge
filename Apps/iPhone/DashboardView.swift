@@ -126,12 +126,17 @@ struct DashboardView: View {
                     .foregroundStyle(DeviceFinish.screenInk)
             }
 
-            MemoryHistoryView(history: link.memoryHistory, range: $historyRange)
+            CPUHistoryView(history: link.metricsHistory, range: $historyRange)
 
             VStack(spacing: 5) {
                 metric("CPU", value: cpu)
-                metric("Memory", value: memory, accessibilityTitle: "Memory Used / Total")
-                metric("Disk Free", value: capacity(link.metrics?.diskFree))
+                metric("Memory Used", value: memory, accessibilityTitle: "Memory Used / Total")
+                if let free = link.metrics?.diskFree {
+                    metric("Disk Free", value: capacity(free))
+                }
+                if let total = link.metrics?.diskTotal {
+                    metric("Disk Total", value: capacity(total))
+                }
             }
             .padding(.top, 2)
             if let feedback = link.actionQueue.feedback {

@@ -141,9 +141,7 @@ final class MacLink: ObservableObject {
         let metrics = sampler.snapshot(pressure: pressure.current())
         self.metrics = metrics
         let receipt = actionSession.pendingReceipt
-        let outboundMetrics = Metrics(cpuPercent: metrics.cpuPercent, memoryUsed: metrics.memoryUsed,
-                                      memoryTotal: metrics.memoryTotal, diskFree: sharesDiskSpace ? metrics.diskFree : nil,
-                                      memoryPressure: metrics.memoryPressure)
+        let outboundMetrics = sharesDiskSpace ? metrics : metrics.withoutDiskSpace()
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt)
         let result = try? await perform {
             let devices = try USBMux.devices()

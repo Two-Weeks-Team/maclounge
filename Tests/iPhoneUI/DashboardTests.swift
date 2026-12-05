@@ -11,20 +11,24 @@ final class DashboardTests: XCTestCase {
         let key = try registerTestMac(in: app)
 
         let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
-                              memoryTotal: 20_000_000_000, diskFree: 30_000_000_000, memoryPressure: .warning)
+                              memoryTotal: 20_000_000_000, diskFree: 30_000_000_000,
+                              memoryPressure: .warning, diskTotal: 100_000_000_000)
         let update = MacPoll(metrics: metrics, receipt: nil)
         XCTAssertNil(try poll(update, key: key).action)
         let link = app.descendants(matching: .any)["linkStatus"]
         XCTAssertTrue(link.label.contains("Connected via USB"))
         XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Warning"))
-        let history = app.descendants(matching: .any)["memoryHistory"]
+        let history = app.descendants(matching: .any)["cpuHistory"]
+        XCTAssertEqual(history.label, "CPU Usage History")
+        XCTAssertTrue((history.value as? String)?.contains("0 to 100 percent") == true)
         XCTAssertTrue((history.value as? String)?.contains("10 min") == true)
         app.buttons["30 min"].tap()
         XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
         app.buttons["1 hr"].tap()
         XCTAssertTrue((history.value as? String)?.contains("1 hr") == true)
         app.buttons["10 min"].tap()
-        for metric in ["CPU", "Memory Used / Total", "Disk Free"] {
+        XCTAssertTrue(app.staticTexts["Memory Pressure"].exists)
+        for metric in ["CPU", "Memory Used / Total", "Disk Free", "Disk Total"] {
             let value = app.descendants(matching: .any)["metric-\(metric)"].value as? String
             XCTAssertNotNil(value)
             XCTAssertNotEqual(value, "—")
@@ -72,8 +76,17 @@ final class DashboardTests: XCTestCase {
 
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        let hiddenStorage = MacPoll(metrics: metrics.withoutDiskSpace(), receipt: nil)
+        XCTAssertNil(try pollAfterActivation(hiddenStorage, key: key).action)
         XCTAssertTrue(link.label.contains("Connected via USB"))
+        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Free"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Total"].exists)
+
+        let oldMetrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
+                                 memoryTotal: 20_000_000_000, diskFree: 30_000_000_000)
+        XCTAssertNil(try poll(MacPoll(metrics: oldMetrics, receipt: nil), key: key).action)
+        XCTAssertTrue(app.descendants(matching: .any)["metric-Disk Free"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Total"].exists)
 
         app.buttons["Registration Settings"].tap()
         app.buttons["Remove Registered Mac"].tap()
@@ -100,13 +113,14 @@ final class DashboardTests: XCTestCase {
 
         let sample = MacPoll(
             metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
-                             memoryTotal: 20_000_000_000, diskFree: 30_000_000_000, memoryPressure: .warning),
+                             memoryTotal: 20_000_000_000, diskFree: 30_000_000_000,
+                             memoryPressure: .warning, diskTotal: 100_000_000_000),
             receipt: nil
         )
         XCTAssertNil(try pollAfterActivation(sample, key: key).action)
-        let memoryHistory = app.descendants(matching: .any)["memoryHistory"]
-        reveal(memoryHistory, in: app)
-        XCTAssertTrue(memoryHistory.isHittable)
+        let cpuHistory = app.descendants(matching: .any)["cpuHistory"]
+        reveal(cpuHistory, in: app)
+        XCTAssertTrue(cpuHistory.isHittable)
 
         for action in MacAction.allCases {
             let button = app.buttons[action.rawValue]

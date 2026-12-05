@@ -6,7 +6,7 @@ import OSLog
 @MainActor
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
-    @Published private(set) var memoryHistory = MemoryHistory()
+    @Published private(set) var metricsHistory = MetricsHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
     @Published private(set) var actionQueue = ActionQueue()
@@ -48,7 +48,7 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
-            memoryHistory.endSegment()
+            metricsHistory.endSegment()
             status = metrics == nil ? .waiting : .stale
             activeRoute = nil
             lastReceivedAt = nil
@@ -70,7 +70,7 @@ final class PhoneLink: ObservableObject {
             if next == .stale {
                 activeRoute = nil
                 actionQueue.disconnected()
-                memoryHistory.endSegment()
+                metricsHistory.endSegment()
             }
         }
         if actionQueue.isPending { actionQueue.expire(now: time) }
@@ -101,7 +101,7 @@ final class PhoneLink: ObservableObject {
 
     private func resetReadings() {
         metrics = nil
-        memoryHistory = MemoryHistory()
+        metricsHistory = MetricsHistory()
         lastReceivedAt = nil
         status = .waiting
         activeRoute = nil
@@ -300,7 +300,7 @@ final class PhoneLink: ObservableObject {
                 actionQueue.disconnected()
             }
             self.metrics = poll.metrics
-            memoryHistory.record(poll.metrics, at: time)
+            metricsHistory.record(poll.metrics, at: time)
             lastReceivedAt = time
             if activeRoute != route {
                 logger.notice("Received authenticated \(route.displayName, privacy: .public) updates.")

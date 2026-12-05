@@ -7,13 +7,14 @@ struct MetricsSampler {
 
     mutating func snapshot(pressure: MemoryPressure? = nil) -> Metrics {
         let total = ProcessInfo.processInfo.physicalMemory
-        let disk = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())[.systemFreeSize] as? NSNumber
+        let volume = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
         return Metrics(
             cpuPercent: cpuPercent(),
             memoryUsed: usedMemory().map { min($0, total) },
             memoryTotal: total,
-            diskFree: disk?.uint64Value,
-            memoryPressure: pressure
+            diskFree: (volume?[.systemFreeSize] as? NSNumber)?.uint64Value,
+            memoryPressure: pressure,
+            diskTotal: (volume?[.systemSize] as? NSNumber)?.uint64Value
         )
     }
 
