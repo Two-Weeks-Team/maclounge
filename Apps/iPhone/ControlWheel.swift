@@ -10,7 +10,7 @@ struct ControlWheel: View {
     let run: () -> Void
     @State private var dragAngle: Double?
     @State private var distance: Double = 0
-    private let size: CGFloat = 174
+    private let size: CGFloat = 192
 
     var body: some View {
         ZStack {
@@ -18,10 +18,10 @@ struct ControlWheel: View {
             ring
             HStack {
                 step("chevron.left", title: "Prev", label: "Previous Favorite", offset: -1)
-                Spacer(minLength: 58)
+                Spacer(minLength: 64)
                 step("chevron.right", title: "Next", label: "Next Favorite", offset: 1)
             }
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 12)
 
             Button(action: run) {
                 VStack(spacing: 3) {
@@ -31,7 +31,7 @@ struct ControlWheel: View {
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .tracking(1.1)
                 }
-                .frame(width: 59, height: 59)
+                .frame(width: 65, height: 65)
             }
             .buttonStyle(DialCenterStyle(ready: canRun, running: running))
             .disabled(!canRun)
@@ -44,20 +44,21 @@ struct ControlWheel: View {
 
     private var outerRim: some View {
         Circle()
-            .fill(LinearGradient(colors: [Color(white: 0.13), Color(white: 0.28)],
+            .fill(LinearGradient(colors: [Color(white: 0.46), Color(white: 0.78), Color(white: 0.69)],
                                  startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 Circle().strokeBorder(DeviceFinish.edgeLight, lineWidth: 0.8)
             }
-            .shadow(color: .black.opacity(0.22), radius: 1, y: 1)
+            .shadow(color: .black.opacity(0.16), radius: 1, y: 1)
             .accessibilityHidden(true)
     }
 
     private var ring: some View {
         Circle()
             .fill(LinearGradient(colors: [
-                Color(red: 0.31, green: 0.32, blue: 0.30),
-                Color(red: 0.20, green: 0.21, blue: 0.19),
+                Color(red: 0.96, green: 0.95, blue: 0.91),
+                Color(red: 0.91, green: 0.90, blue: 0.87),
+                Color(red: 0.82, green: 0.82, blue: 0.79),
             ], startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 Circle().strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
@@ -132,8 +133,8 @@ private struct DialIndex: Shape {
 private struct DialStepStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(configuration.isPressed ? .white : DeviceFinish.caseInk)
-            .background(.black.opacity(configuration.isPressed ? 0.25 : 0), in: Capsule())
+            .foregroundStyle(DeviceFinish.caseInk)
+            .background(.black.opacity(configuration.isPressed ? 0.12 : 0), in: Capsule())
     }
 }
 
@@ -144,24 +145,21 @@ private struct DialCenterStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         return configuration.label
-            .foregroundStyle(ready ? DeviceFinish.caseInk : (running ? DeviceFinish.warning : Color(white: 0.55)))
+            .foregroundStyle(ready ? Color(white: 0.96) : (running ? DeviceFinish.warning : Color(white: 0.66)))
             .background {
                 Circle()
                     .fill(LinearGradient(colors: ready
-                        ? [Color(red: pressed ? 0.35 : 0.55, green: pressed ? 0.34 : 0.51, blue: pressed ? 0.29 : 0.43),
-                           Color(red: 0.30, green: 0.28, blue: 0.23)]
-                        : [Color(white: 0.24), Color(white: 0.14)],
-                        startPoint: pressed ? .bottomTrailing : .topLeading,
-                        endPoint: pressed ? .topLeading : .bottomTrailing))
+                        ? [Color(white: pressed ? 0.20 : 0.37), Color(white: pressed ? 0.30 : 0.23)]
+                        : [Color(white: 0.32), Color(white: 0.26)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
                     .overlay {
-                        Circle().strokeBorder(pressed ? .black.opacity(0.70) : .white.opacity(0.24), lineWidth: pressed ? 2 : 1)
+                        Circle().strokeBorder(pressed ? .black.opacity(0.55) : .white.opacity(0.22), lineWidth: pressed ? 2 : 1)
                     }
-                    .shadow(color: .black.opacity(pressed ? 0.10 : 0.28), radius: pressed ? 0 : 1, y: pressed ? 0 : 1)
             }
             .padding(3)
-            .background(.black.opacity(0.47), in: Circle())
+            .background(Color(white: pressed ? 0.33 : 0.45), in: Circle())
             .overlay {
-                Circle().strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
+                Circle().strokeBorder(.black.opacity(0.35), lineWidth: 0.7)
             }
             .contentShape(Circle())
     }

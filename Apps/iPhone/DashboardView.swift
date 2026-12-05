@@ -10,12 +10,12 @@ struct DashboardView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 13) {
+            VStack(spacing: 15) {
                 header
                 if let error = link.errorMessage {
                     Text(error)
                         .font(.footnote)
-                        .foregroundStyle(DeviceFinish.warning)
+                        .foregroundStyle(DeviceFinish.caseWarning)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if link.isPaired {
@@ -25,23 +25,14 @@ struct DashboardView: View {
                     pairing
                 }
             }
-            .padding(14)
-            .background {
-                RoundedRectangle(cornerRadius: 32)
-                    .fill(DeviceFinish.caseSurface)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 32)
-                            .strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
-                    }
-                    .shadow(color: .black.opacity(0.50), radius: 18, y: 10)
-            }
             .frame(maxWidth: 460)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 16)
+            .padding(.top, 3)
+            .padding(.bottom, 18)
             .frame(maxWidth: .infinity)
         }
         .clipped()
-        .background(DeviceFinish.backdrop.ignoresSafeArea())
+        .background(SatinMetal().ignoresSafeArea())
         .confirmationDialog("Remove this Mac?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Remove Mac", role: .destructive) { link.forgetMac() }
         }
