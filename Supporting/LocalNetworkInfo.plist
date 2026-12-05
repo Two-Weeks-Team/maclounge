@@ -4,7 +4,7 @@
 <dict>
 	<key>NSBonjourServices</key>
 	<array>
-		<string>_maclounge._tcp</string>
+		<string>_maclounge-wifi._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>MacLounge uses local Wi-Fi to reconnect your registered Mac and iPhone when USB is disconnected.</string>

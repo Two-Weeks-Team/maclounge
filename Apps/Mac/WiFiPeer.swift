@@ -1,9 +1,11 @@
 import Foundation
 import MacLoungeKit
 import Network
+import OSLog
 
 @MainActor
 final class WiFiPeer {
+    private let logger = Logger(subsystem: "org.maclounge.mac", category: "Connection")
     private var registeredKey: Data?
     private var browser: NWBrowser?
     private var endpoint: NWEndpoint?
@@ -21,10 +23,12 @@ final class WiFiPeer {
         browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
             Task { @MainActor in
                 guard let self, let browser, self.browser === browser else { return }
-                self.endpoint = results.map(\.endpoint).first {
+                let endpoint = results.map(\.endpoint).first {
                     guard case let .service(serviceName, _, _, _) = $0 else { return false }
                     return serviceName == name
                 }
+                if endpoint != nil, self.endpoint == nil { self.logger.notice("Registered Wi-Fi service discovered.") }
+                self.endpoint = endpoint
             }
         }
         browser.stateUpdateHandler = { [weak self, weak browser] state in
@@ -71,8 +75,10 @@ private final class WiFiPoll {
     private let poll: MacPoll
     private let key: Data
     private let macChallenge = SessionCipher.makeChallenge()
+    private let logger = Logger(subsystem: "org.maclounge.mac", category: "Connection")
     private var waiter: CheckedContinuation<Reply, Error>?
     private var deadline: Task<Void, Never>?
+    private var stage = "connecting"
 
     init(connection: NWConnection, poll: MacPoll, key: Data) {
         self.connection = connection
@@ -89,6 +95,18 @@ private final class WiFiPoll {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     self?.finish(.failure(Failure.timedOut))
                 }
+                connection.stateUpdateHandler = { [weak self] state in
+                    Task { @MainActor in
+                        guard let self, self.waiter != nil else { return }
+                        switch state {
+                        case .ready:
+                            if self.stage == "connecting" { self.stage = "waiting for the iPhone challenge" }
+                        case let .failed(error):
+                            self.finish(.failure(error))
+                        default: break
+                        }
+                    }
+                }
                 connection.start(queue: .main)
                 read(SessionCipher.challengeLength) { [weak self] challenge in
                     self?.sendPoll(challenge: challenge)
@@ -100,6 +118,7 @@ private final class WiFiPoll {
     }
 
     private func sendPoll(challenge: Data) {
+        stage = "waiting for the authenticated reply"
         do {
             let context = SessionCipher.Context.wifi(mac: macChallenge, phone: challenge)
             let encrypted = try SessionCipher.seal(poll, key: key, context: context, direction: .toPhone)
@@ -148,6 +167,9 @@ private final class WiFiPoll {
     private func finish(_ result: Result<Reply, Error>) {
         guard let waiter else { return }
         self.waiter = nil
+        if case let .failure(error) = result {
+            logger.debug("Wi-Fi exchange ended while \(self.stage, privacy: .public): \(error.localizedDescription, privacy: .private)")
+        }
         deadline?.cancel()
         deadline = nil
         connection.cancel()

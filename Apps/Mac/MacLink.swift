@@ -172,6 +172,7 @@ final class MacLink: ObservableObject {
         let authenticated = try? actionSession.receive(response.reply, key: current.key,
                                                         context: response.context, acknowledging: receipt)
         guard authenticated == true else {
+            if response.route == .wifi { logger.debug("Discarded a Wi-Fi reply that did not authenticate.") }
             if response.route == .usb, response.reply == .rejected {
                 updateRun = nil
                 activeRoute = nil

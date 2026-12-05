@@ -133,7 +133,9 @@ final class PhoneLink: ObservableObject {
             serviceName = name
         }
         do {
-            let opened = try NWListener(using: parameters)
+            // Keep the Wi-Fi port stable even while a previous Bonjour record is cached.
+            let port: NWEndpoint.Port = route == .wifi ? NWEndpoint.Port(rawValue: Wire.wifiPort)! : .any
+            let opened = try NWListener(using: parameters, on: port)
             listeners[route] = opened
             if let serviceName {
                 opened.service = NWListener.Service(name: serviceName, type: Wire.wifiServiceType)
@@ -143,8 +145,10 @@ final class PhoneLink: ObservableObject {
                         switch update {
                         case .add:
                             self.wifiServiceRegistered = true
+                            self.logger.notice("Wi-Fi Bonjour service registered.")
                         case .remove:
                             self.wifiServiceRegistered = false
+                            self.logger.notice("Wi-Fi Bonjour service removed.")
                             self.closeConnections(on: .wifi)
                         @unknown default: break
                         }
@@ -159,6 +163,7 @@ final class PhoneLink: ObservableObject {
                         self.stopListener(on: route)
                         if route == .usb { self.errorMessage = "USB reception could not start. Trying again…" }
                     case .ready:
+                        if route == .wifi { self.logger.notice("Wi-Fi listener ready on port \(Wire.wifiPort, privacy: .public).") }
                         if route == .usb, self.errorMessage == "USB reception could not start. Trying again…" {
                             self.errorMessage = nil
                         }
