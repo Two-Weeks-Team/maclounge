@@ -2,7 +2,7 @@
 
 MacLounge turns a spare iPhone into a USB dashboard and controller for your Mac. The iPhone shows the Mac’s memory pressure, recent memory use, CPU, and free disk space. Use the dial to open your favorite folder, show all Mac windows, or capture the Mac screen.
 
-<img src="docs/images/iphone-dashboard.png" alt="MacLounge on iPhone 13 showing live USB readings, the memory pressure chart, and favorite actions" width="270">
+<img src="docs/images/iphone-dashboard.png" alt="The satin-silver MacLounge dashboard on iPhone 13 with live USB readings, memory pressure history, and the action dial" width="270">
 <img src="docs/images/mac-settings.png" alt="MacLounge on macOS showing its USB connection, favorite folder, and screen capture settings" width="380">
 
 The iPhone and Mac apps are shown with an active USB connection. Both devices use a Korean system locale and display MacLounge in English.
