@@ -3,6 +3,7 @@ import MacLoungeKit
 import SwiftUI
 
 struct ControlWheel: View {
+    let size: CGFloat
     let selectedAction: MacAction
     let canRun: Bool
     let running: Bool
@@ -10,7 +11,6 @@ struct ControlWheel: View {
     let run: () -> Void
     @State private var dragAngle: Double?
     @State private var distance: Double = 0
-    private let size: CGFloat = 192
 
     var body: some View {
         ZStack {
@@ -31,7 +31,7 @@ struct ControlWheel: View {
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .tracking(1.1)
                 }
-                .frame(width: 65, height: 65)
+                .frame(width: centerSize, height: centerSize)
             }
             .buttonStyle(DialCenterStyle(ready: canRun, running: running))
             .disabled(!canRun)
@@ -41,6 +41,8 @@ struct ControlWheel: View {
         }
         .frame(width: size, height: size)
     }
+
+    private var centerSize: CGFloat { max(63, size * 0.33) }
 
     private var outerRim: some View {
         Circle()
@@ -97,7 +99,7 @@ struct ControlWheel: View {
     private func rotate(at point: CGPoint) {
         let x = point.x - size / 2
         let y = point.y - size / 2
-        guard hypot(x, y) > 34 else {
+        guard hypot(x, y) > centerSize / 2 else {
             dragAngle = nil
             return
         }

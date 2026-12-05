@@ -8,23 +8,7 @@ final class DashboardTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
         app.launch()
-        let pairingButton = app.buttons["pairingButton"]
-        if !pairingButton.waitForExistence(timeout: 2) {
-            app.buttons["Registration Settings"].tap()
-            app.buttons["Remove Registered Mac"].tap()
-            app.buttons["Remove Mac"].tap()
-        }
-        XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Register Your Mac"].exists)
-        XCTAssertEqual(pairingButton.label, "Show Registration Code")
-        pairingButton.tap()
-        let code = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
-        XCTAssertEqual(code.count, 6)
-
-        let key = SessionCipher.makeKey()
-        let badCode = code == "000000" ? "000001" : "000000"
-        XCTAssertEqual(try exchange { _ in .pair(code: badCode, key: key) }.0, .rejected)
-        XCTAssertEqual(try exchange { _ in .pair(code: code, key: key) }.0, .paired)
+        let key = try registerTestMac(in: app)
 
         let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
                               memoryTotal: 20_000_000_000, diskFree: 30_000_000_000, memoryPressure: .warning)
@@ -50,6 +34,26 @@ final class DashboardTests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
 
+        let run = app.buttons["runAction"]
+        if !run.isHittable { app.swipeUp() }
+        for action in MacAction.allCases {
+            let favorite = app.buttons[action.rawValue]
+            XCTAssertTrue(favorite.isHittable)
+            XCTAssertGreaterThanOrEqual(favorite.frame.width, 43.99)
+            XCTAssertGreaterThanOrEqual(favorite.frame.height, 43.99)
+            XCTAssertLessThanOrEqual(favorite.frame.width, 52)
+        }
+        if app.frame.width >= 375 {
+            XCTAssertGreaterThan(run.frame.width, 68)
+        }
+
+        let center = run.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let dx = run.frame.width * 0.5
+        let dy = run.frame.height * 0.9
+        center.withOffset(CGVector(dx: -dx, dy: -dy)).press(forDuration: 0.05, thenDragTo:
+            center.withOffset(CGVector(dx: dx, dy: -dy)))
+        XCTAssertEqual(app.staticTexts["selectedAction"].label, "Show All Windows")
+
         app.buttons[MacAction.captureScreen.rawValue].tap()
         XCTAssertNil(try poll(update, key: key).action)
         app.buttons["runAction"].tap()
@@ -73,6 +77,7 @@ final class DashboardTests: XCTestCase {
         app.buttons["Registration Settings"].tap()
         app.buttons["Remove Registered Mac"].tap()
         app.buttons["Remove Mac"].tap()
+        let pairingButton = app.buttons["pairingButton"]
         XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
         pairingButton.tap()
         let replacementCode = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
@@ -82,6 +87,73 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(try exchange { nonce in
             .poll(try SessionCipher.seal(update, key: key, challenge: nonce, direction: .toPhone))
         }.0, .rejected)
+    }
+
+    func testAccessibilityTextKeepsFavoriteKeysAndRunReachable() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let sample = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
+                             memoryTotal: 20_000_000_000, diskFree: 30_000_000_000, memoryPressure: .warning),
+            receipt: nil
+        )
+        XCTAssertNil(try pollAfterActivation(sample, key: key).action)
+        let memoryHistory = app.descendants(matching: .any)["memoryHistory"]
+        reveal(memoryHistory, in: app)
+        XCTAssertTrue(memoryHistory.isHittable)
+
+        for action in MacAction.allCases {
+            let button = app.buttons[action.rawValue]
+            reveal(button, in: app)
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 43.99)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
+            button.tap()
+            XCTAssertTrue(button.isSelected)
+        }
+
+        let run = app.buttons["runAction"]
+        reveal(run, in: app)
+        XCTAssertNil(try poll(sample, key: key).action)
+        XCTAssertTrue(run.isHittable && run.isEnabled)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Accessible controls at largest text size"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        run.tap()
+        XCTAssertEqual(try poll(sample, key: key).action?.action, .captureScreen)
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<6 where !element.isHittable {
+            if element.exists, element.frame.minY < app.frame.minY {
+                app.swipeDown()
+            } else {
+                app.swipeUp()
+            }
+        }
+    }
+
+    private func registerTestMac(in app: XCUIApplication) throws -> Data {
+        let pairingButton = app.buttons["pairingButton"]
+        if !pairingButton.waitForExistence(timeout: 2) {
+            app.buttons["Registration Settings"].tap()
+            app.buttons["Remove Registered Mac"].tap()
+            app.buttons["Remove Mac"].tap()
+        }
+        XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Register Your Mac"].exists)
+        XCTAssertEqual(pairingButton.label, "Show Registration Code")
+        pairingButton.tap()
+        let code = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
+        XCTAssertEqual(code.count, 6)
+        let key = SessionCipher.makeKey()
+        let badCode = code == "000000" ? "000001" : "000000"
+        XCTAssertEqual(try exchange { _ in .pair(code: badCode, key: key) }.0, .rejected)
+        XCTAssertEqual(try exchange { _ in .pair(code: code, key: key) }.0, .paired)
+        return key
     }
 
     private func pollAfterActivation(_ update: MacPoll, key: Data) throws -> PhoneStatus {
