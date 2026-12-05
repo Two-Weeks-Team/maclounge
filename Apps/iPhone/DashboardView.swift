@@ -126,7 +126,7 @@ struct DashboardView: View {
                     .foregroundStyle(DeviceFinish.screenInk)
             }
 
-            CPUHistoryView(history: link.metricsHistory, range: $historyRange)
+            MetricsHistoryView(history: link.metricsHistory, range: $historyRange)
 
             VStack(spacing: 5) {
                 metric("CPU", value: cpu)

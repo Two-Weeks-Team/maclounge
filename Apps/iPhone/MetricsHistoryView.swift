@@ -1,9 +1,29 @@
 import MacLoungeKit
 import SwiftUI
 
-struct CPUHistoryView: View {
+struct MetricsHistoryView: View {
     let history: MetricsHistory
     @Binding var range: HistoryRange
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var activeMetric = Metric.cpu
+
+    private enum Metric {
+        case cpu, memory
+
+        var title: String {
+            switch self {
+            case .cpu: "CPU Usage"
+            case .memory: "Memory Usage"
+            }
+        }
+
+        func fraction(in sample: MetricsHistory.Sample) -> Double? {
+            switch self {
+            case .cpu: sample.cpuPercent.map { $0 / 100 }
+            case .memory: sample.usage
+            }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -26,7 +46,7 @@ struct CPUHistoryView: View {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let now = ProcessInfo.processInfo.systemUptime
                 let samples = history.samples(in: range, at: now)
-                let count = samples.filter { $0.cpuPercent != nil }.count
+                let count = samples.filter { activeMetric.fraction(in: $0) != nil }.count
                 HStack(spacing: 5) {
                     VStack(alignment: .trailing) {
                         Text("100%")
@@ -35,7 +55,7 @@ struct CPUHistoryView: View {
                     }
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(DeviceFinish.screenInk)
-                    graph(samples, start: now - range.seconds)
+                    graph(samples, start: now - range.seconds, metric: activeMetric)
                         .overlay(alignment: .topLeading) {
                             if count < 2 {
                                 Text(count == 0 ? "Waiting for readings" : "Collecting readings")
@@ -47,9 +67,9 @@ struct CPUHistoryView: View {
                 }
                 .frame(height: 74)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("CPU Usage History")
+                .accessibilityLabel("\(activeMetric.title) History")
                 .accessibilityValue("\(range.displayName), \(count) readings, 0 to 100 percent")
-                .accessibilityIdentifier("cpuHistory")
+                .accessibilityIdentifier("metricsHistory")
             }
 
             HStack {
@@ -60,14 +80,30 @@ struct CPUHistoryView: View {
             .font(.caption2.monospacedDigit())
             .foregroundStyle(DeviceFinish.screenInk)
             .accessibilityHidden(true)
-
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            activeMetric = .cpu
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                activeMetric = activeMetric == .cpu ? .memory : .cpu
+            }
         }
     }
 
     private var chartTitle: some View {
-        Text("CPU Usage")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(DeviceFinish.screenInk)
+        ZStack(alignment: .leading) {
+            Text(Metric.memory.title).hidden()
+            Text(activeMetric.title)
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(DeviceFinish.screenInk)
+        .accessibilityHidden(true)
     }
 
     private var rangeControls: some View {
@@ -119,10 +155,10 @@ struct CPUHistoryView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("History Range")
         .accessibilityValue(range.displayName)
-        .accessibilityIdentifier("cpuHistoryRangeMenu")
+        .accessibilityIdentifier("metricsHistoryRangeMenu")
     }
 
-    private func graph(_ samples: [MetricsHistory.Sample], start: TimeInterval) -> some View {
+    private func graph(_ samples: [MetricsHistory.Sample], start: TimeInterval, metric: Metric) -> some View {
         Canvas(rendersAsynchronously: true) { context, size in
             let plotHeight = max(0, size.height - 4)
             var grid = Path()
@@ -140,19 +176,21 @@ struct CPUHistoryView: View {
 
             var curve = Path()
             var starts = Path()
-            var previous: MetricsHistory.Sample?
+            var previousHadValue = false
             for sample in samples {
-                if let cpu = sample.cpuPercent {
-                    let x = (sample.receivedAt - start) / range.seconds * size.width
-                    let point = CGPoint(x: x, y: 2 + (1 - cpu / 100) * plotHeight)
-                    if !sample.breakBefore, previous?.cpuPercent != nil {
-                        curve.addLine(to: point)
-                    } else {
-                        curve.move(to: point)
-                        starts.addEllipse(in: CGRect(x: point.x - 0.75, y: point.y - 0.75, width: 1.5, height: 1.5))
-                    }
+                guard let fraction = metric.fraction(in: sample) else {
+                    previousHadValue = false
+                    continue
                 }
-                previous = sample
+                let x = (sample.receivedAt - start) / range.seconds * size.width
+                let point = CGPoint(x: x, y: 2 + (1 - fraction) * plotHeight)
+                if previousHadValue, !sample.breakBefore {
+                    curve.addLine(to: point)
+                } else {
+                    curve.move(to: point)
+                    starts.addEllipse(in: CGRect(x: point.x - 0.75, y: point.y - 0.75, width: 1.5, height: 1.5))
+                }
+                previousHadValue = true
             }
             context.stroke(curve, with: .color(DeviceFinish.signal), lineWidth: 1)
             context.fill(starts, with: .color(DeviceFinish.signal))

@@ -5,6 +5,43 @@ import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testHistoryAlternatesBetweenCPUAndMemoryAtTheSelectedRange() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                              diskFree: nil, memoryPressure: .normal)
+        XCTAssertNil(try poll(MacPoll(metrics: metrics, receipt: nil), key: key).action)
+
+        let cpuHistory = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "CPU Usage History")
+        ).firstMatch
+        let memoryHistory = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Memory Usage History")
+        ).firstMatch
+        XCTAssertTrue(cpuHistory.waitForExistence(timeout: 12))
+        app.buttons["30 min"].tap()
+        guard memoryHistory.waitForExistence(timeout: 12) else {
+            return XCTFail("The CPU history never switched to memory usage.")
+        }
+        XCTAssertTrue((memoryHistory.value as? String)?.contains("30 min") == true)
+        XCTAssertTrue((memoryHistory.value as? String)?.contains("0 to 100 percent") == true)
+
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertNil(try pollAfterActivation(MacPoll(metrics: metrics, receipt: nil), key: key).action)
+        XCTAssertTrue(cpuHistory.waitForExistence(timeout: 4))
+        XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
+
+        guard memoryHistory.waitForExistence(timeout: 12) else {
+            return XCTFail("Memory usage history did not resume after returning to the dashboard.")
+        }
+        guard cpuHistory.waitForExistence(timeout: 12) else {
+            return XCTFail("The memory usage history never switched back to CPU.")
+        }
+        XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
+    }
+
     func testPairRefreshActionReceiptStaleAndForegroundRecovery() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
@@ -19,8 +56,8 @@ final class DashboardTests: XCTestCase {
         let link = app.descendants(matching: .any)["linkStatus"]
         XCTAssertTrue(link.label.contains("Connected via USB"))
         XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Warning"))
-        let history = app.descendants(matching: .any)["cpuHistory"]
-        XCTAssertEqual(history.label, "CPU Usage History")
+        let history = app.descendants(matching: .any)["metricsHistory"]
+        XCTAssertTrue(["CPU Usage History", "Memory Usage History"].contains(history.label))
         XCTAssertTrue((history.value as? String)?.contains("0 to 100 percent") == true)
         XCTAssertTrue((history.value as? String)?.contains("10 min") == true)
         app.buttons["30 min"].tap()
@@ -124,11 +161,11 @@ final class DashboardTests: XCTestCase {
             receipt: nil
         )
         XCTAssertNil(try pollAfterActivation(sample, key: key).action)
-        let cpuHistory = app.descendants(matching: .any)["cpuHistory"]
-        reveal(cpuHistory, in: app)
-        XCTAssertTrue(cpuHistory.isHittable)
+        let history = app.descendants(matching: .any)["metricsHistory"]
+        reveal(history, in: app)
+        XCTAssertTrue(history.isHittable)
 
-        let rangeMenu = app.buttons["cpuHistoryRangeMenu"]
+        let rangeMenu = app.buttons["metricsHistoryRangeMenu"]
         let thirtyMinutes = app.buttons["30 min"]
         if rangeMenu.exists {
             reveal(rangeMenu, in: app)
@@ -142,7 +179,7 @@ final class DashboardTests: XCTestCase {
             reveal(thirtyMinutes, in: app)
             thirtyMinutes.tap()
         }
-        XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
+        XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
 
         for action in MacAction.allCases {
             let button = app.buttons[action.rawValue]
