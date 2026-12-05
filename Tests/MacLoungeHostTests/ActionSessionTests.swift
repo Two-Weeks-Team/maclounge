@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class ActionSessionTests: XCTestCase {
-    func testAuthenticatedFolderRequestDoesNotBlockUpdatesOrRunTwice() async throws {
+    func testActionAndReceiptSurviveRouteChangesWithoutExecutingTwice() async throws {
         let started = expectation(description: "folder action started")
         started.assertForOverFulfill = true
         let ended = expectation(description: "folder action ended")
@@ -27,8 +27,8 @@ final class ActionSessionTests: XCTestCase {
         await fulfillment(of: [started], timeout: 2)
 
         XCTAssertNil(session.pendingReceipt)
-        XCTAssertTrue(try channel.receive(nil, in: session))
-        XCTAssertTrue(try channel.receive(request, in: session))
+        XCTAssertTrue(try channel.receive(nil, in: session, route: .wifi))
+        XCTAssertTrue(try channel.receive(request, in: session, route: .wifi))
         application.continuation.yield(())
         application.continuation.finish()
         await fulfillment(of: [ended], timeout: 2)
@@ -143,11 +143,11 @@ final class ActionSessionTests: XCTestCase {
 
         @MainActor
         func receive(_ action: ActionRequest?, in session: ActionSession, acknowledging receipt: ActionReceipt? = nil,
-                     signingKey: Data? = nil) throws -> Bool {
+                     signingKey: Data? = nil, route: ConnectionRoute = .usb) throws -> Bool {
             let nonce = SessionCipher.makeChallenge()
             let status = PhoneStatus(action: action)
-            let sealed = try SessionCipher.seal(status, key: signingKey ?? key, challenge: nonce, direction: .toMac)
-            return try session.receive(.status(sealed), key: key, nonce: nonce, acknowledging: receipt)
+            let sealed = try SessionCipher.seal(status, key: signingKey ?? key, challenge: nonce, direction: .toMac, route: route)
+            return try session.receive(.status(sealed), key: key, nonce: nonce, route: route, acknowledging: receipt)
         }
     }
 }

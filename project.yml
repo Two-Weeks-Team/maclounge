@@ -26,6 +26,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.mac
         INFOPLIST_KEY_CFBundleDisplayName: MacLounge
+        INFOPLIST_FILE: Supporting/LocalNetworkInfo.plist
         CODE_SIGN_STYLE: Automatic
   MacLoungePhone:
     type: application
@@ -37,6 +38,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.phone
         INFOPLIST_KEY_CFBundleDisplayName: MacLounge
+        INFOPLIST_FILE: Supporting/LocalNetworkInfo.plist
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic

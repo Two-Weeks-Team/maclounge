@@ -77,6 +77,7 @@ public enum PhoneReply: Codable, Equatable, Sendable {
 
 public enum Wire {
     public static let usbPort: UInt16 = 48716
+    public static let wifiServiceType = "_maclounge._tcp"
     public static let headerLength = 4
     public static let maximumBodyLength = 16_384
     private static let version = 1

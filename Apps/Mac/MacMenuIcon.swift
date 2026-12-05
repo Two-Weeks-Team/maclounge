@@ -4,6 +4,7 @@ import AppKit
 enum MacMenuIcon {
     static let waiting = make(connected: false, label: "MacLounge, Waiting for USB")
     static let connected = make(connected: true, label: "MacLounge, Connected via USB")
+    static let wifi = NSImage(systemSymbolName: "wifi", accessibilityDescription: "MacLounge, Connected via Wi-Fi") ?? connected
 
     private static func make(connected: Bool, label: String) -> NSImage {
         let image = NSImage(size: NSSize(width: 20, height: 18), flipped: false) { _ in

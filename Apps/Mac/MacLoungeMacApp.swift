@@ -58,7 +58,7 @@ private struct MacMenu: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        Text(link.status.menuTitle)
+        Text(link.menuTitle)
         Button("Open MacLounge") {
             openWindow(id: "dashboard")
             NSApp.activate()
@@ -74,18 +74,26 @@ private struct MacMenuLabel: View {
     @ObservedObject var link: MacLink
 
     var body: some View {
-        Image(nsImage: link.status == .live ? MacMenuIcon.connected : MacMenuIcon.waiting)
-            .accessibilityLabel("MacLounge, \(link.status.menuTitle)")
+        Image(nsImage: icon)
+            .accessibilityLabel("MacLounge, \(link.menuTitle)")
+    }
+
+    private var icon: NSImage {
+        switch link.activeRoute {
+        case .usb: MacMenuIcon.connected
+        case .wifi: MacMenuIcon.wifi
+        case nil: MacMenuIcon.waiting
+        }
     }
 }
 
-private extension MacLink.Status {
+private extension MacLink {
     var menuTitle: String {
-        switch self {
+        switch status {
         case .waiting: "Waiting for an iPhone"
         case .paired: "Registered · Waiting for Readings"
-        case .live: "Connected via USB"
-        case .disconnected: "Waiting for USB"
+        case .live: activeRoute.map { "Connected via \($0.displayName)" } ?? "Connected"
+        case .disconnected: "Waiting for USB or Wi-Fi"
         case .rejected: "The iPhone did not recognize this Mac"
         }
     }
@@ -101,7 +109,7 @@ private struct MacView: View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("MacLounge").font(.largeTitle.weight(.semibold))
-                Label(statusTitle, systemImage: link.status == .live ? "cable.connector" : "iphone")
+                Label(statusTitle, systemImage: statusIcon)
                     .foregroundStyle(.secondary)
                 if let message = link.message {
                     Text(message).font(.callout).foregroundStyle(.orange)
@@ -185,11 +193,16 @@ private struct MacView: View {
 
     private var statusTitle: String {
         switch link.status {
-        case .waiting: "Waiting for an iPhone"
-        case .paired: "Registered · Waiting for Readings"
-        case .live: "Connected via USB"
-        case .disconnected: "Waiting for USB · Check the cable and keep MacLounge open on the iPhone"
-        case .rejected: "The iPhone did not recognize this Mac"
+        case .disconnected: "Waiting for USB or Wi-Fi · Keep MacLounge open on the iPhone"
+        default: link.menuTitle
+        }
+    }
+
+    private var statusIcon: String {
+        switch link.activeRoute {
+        case .usb: "cable.connector"
+        case .wifi: "wifi"
+        case nil: "iphone"
         }
     }
 }

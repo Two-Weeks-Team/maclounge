@@ -26,11 +26,19 @@ public enum SessionCipher {
         SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
     }
 
+    public static func wifiServiceName(key: Data) throws -> String {
+        guard isValidKey(key) else { throw Failure.invalidKey }
+        let tag = HMAC<SHA256>.authenticationCode(
+            for: Data("MacLounge Wi-Fi discovery 1".utf8), using: SymmetricKey(data: key)
+        )
+        return tag.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
     public static func seal<Message: Encodable>(
-        _ message: Message, key: Data, challenge: Data, direction: Direction
+        _ message: Message, key: Data, challenge: Data, direction: Direction, route: ConnectionRoute = .usb
     ) throws -> Data {
         guard isValidKey(key) else { throw Failure.invalidKey }
-        let context = try authenticationContext(challenge, direction: direction)
+        let context = try authenticationContext(challenge, direction: direction, route: route)
         let plain = try JSONEncoder().encode(message)
         let box = try AES.GCM.seal(plain, using: SymmetricKey(data: key), authenticating: context)
         guard let combined = box.combined else { throw Failure.invalidBox }
@@ -38,18 +46,22 @@ public enum SessionCipher {
     }
 
     public static func open<Message: Decodable>(
-        _ type: Message.Type, sealed: Data, key: Data, challenge: Data, direction: Direction
+        _ type: Message.Type, sealed: Data, key: Data, challenge: Data, direction: Direction, route: ConnectionRoute = .usb
     ) throws -> Message {
         guard isValidKey(key) else { throw Failure.invalidKey }
-        let context = try authenticationContext(challenge, direction: direction)
+        let context = try authenticationContext(challenge, direction: direction, route: route)
         let box = try AES.GCM.SealedBox(combined: sealed)
         let plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: context)
         return try JSONDecoder().decode(type, from: plain)
     }
 
-    private static func authenticationContext(_ challenge: Data, direction: Direction) throws -> Data {
+    private static func authenticationContext(_ challenge: Data, direction: Direction, route: ConnectionRoute) throws -> Data {
         guard challenge.count == challengeLength else { throw Failure.invalidChallenge }
-        var context = Data("MacLounge USB 1".utf8)
+        let label = switch route {
+        case .usb: "MacLounge USB 1"
+        case .wifi: "MacLounge Wi-Fi 1"
+        }
+        var context = Data(label.utf8)
         context.append(direction.rawValue)
         context.append(challenge)
         return context

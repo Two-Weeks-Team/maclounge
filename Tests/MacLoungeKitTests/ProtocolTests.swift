@@ -32,6 +32,57 @@ final class ProtocolTests: XCTestCase {
                                                     challenge: challenge, direction: .toPhone))
     }
 
+    func testSessionTrafficAuthenticatesOnlyOnItsOwnRoute() throws {
+        let key = SessionCipher.makeKey()
+        let challenge = SessionCipher.makeChallenge()
+        let poll = MacPoll(metrics: Metrics(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil), receipt: nil)
+        let usb = try SessionCipher.seal(poll, key: key, challenge: challenge, direction: .toPhone)
+        let wifi = try SessionCipher.seal(poll, key: key, challenge: challenge, direction: .toPhone, route: .wifi)
+
+        XCTAssertEqual(try SessionCipher.open(MacPoll.self, sealed: usb, key: key,
+                                              challenge: challenge, direction: .toPhone, route: .usb), poll)
+        XCTAssertEqual(try SessionCipher.open(MacPoll.self, sealed: wifi, key: key,
+                                              challenge: challenge, direction: .toPhone, route: .wifi), poll)
+        XCTAssertThrowsError(try SessionCipher.open(MacPoll.self, sealed: usb, key: key,
+                                                    challenge: challenge, direction: .toPhone, route: .wifi))
+        XCTAssertThrowsError(try SessionCipher.open(MacPoll.self, sealed: wifi, key: key,
+                                                    challenge: challenge, direction: .toPhone, route: .usb))
+    }
+
+    func testWiFiDiscoveryNameIsDerivedFromTheRegistrationKey() throws {
+        let firstKey = Data(repeating: 0x41, count: 32)
+        let secondKey = Data(repeating: 0x42, count: 32)
+
+        XCTAssertEqual(try SessionCipher.wifiServiceName(key: firstKey), "46c3a90f08fe75921177ab1eef2e928b")
+        XCTAssertNotEqual(try SessionCipher.wifiServiceName(key: firstKey),
+                          try SessionCipher.wifiServiceName(key: secondKey))
+        XCTAssertThrowsError(try SessionCipher.wifiServiceName(key: Data()))
+    }
+
+    func testUSBResponseNeverStartsACompetingWiFiExchange() async {
+        let challenge = SessionCipher.makeChallenge()
+        let selected = await PollResponse.preferred(usb: (.rejected, challenge)) {
+            XCTFail("Wi-Fi must not replace a USB response")
+            return nil
+        }
+
+        XCTAssertEqual(selected?.route, .usb)
+        XCTAssertEqual(selected?.reply, .rejected)
+        XCTAssertEqual(selected?.challenge, challenge)
+    }
+
+    func testWiFiIsTriedOnlyWhenTheUSBExchangeIsUnavailable() async {
+        let challenge = SessionCipher.makeChallenge()
+        let reply = PhoneReply.status(Data([7]))
+        let fallback = await PollResponse.preferred(usb: nil) { (reply, challenge) }
+        let unavailable = await PollResponse.preferred(usb: nil) { nil }
+
+        XCTAssertEqual(fallback?.route, .wifi)
+        XCTAssertEqual(fallback?.reply, reply)
+        XCTAssertEqual(fallback?.challenge, challenge)
+        XCTAssertNil(unavailable)
+    }
+
     func testFrameSizeIsBoundedBeforeReadingBody() {
         XCTAssertThrowsError(try Wire.bodyLength(Data([0, 0, 0, 0])))
         XCTAssertThrowsError(try Wire.bodyLength(Data([0xff, 0xff, 0xff, 0xff])))

@@ -9,6 +9,7 @@ final class MacLink: ObservableObject {
 
     @Published private(set) var devices: [USBDevice] = []
     @Published private(set) var status: Status = .waiting
+    @Published private(set) var activeRoute: ConnectionRoute?
     @Published private(set) var metrics: Metrics?
     @Published private(set) var pollCount = 0
     @Published private(set) var message: String?
@@ -19,8 +20,9 @@ final class MacLink: ObservableObject {
     }
     private let actions: MacActions
     private let store = RegistrationStore<Registration>(service: "org.maclounge.mac.usb")
-    private let logger = Logger(subsystem: "org.maclounge.mac", category: "USB")
+    private let logger = Logger(subsystem: "org.maclounge.mac", category: "Connection")
     private let queue = DispatchQueue(label: "org.maclounge.mac.usb")
+    private let wifiPeer = WiFiPeer()
     private var registration: Registration?
     private var draft: Registration?
     private var sampler = MetricsSampler()
@@ -111,6 +113,8 @@ final class MacLink: ObservableObject {
             pollCount = 0
             actionSession = ActionSession(execute: actions.execute)
             status = .waiting
+            activeRoute = nil
+            wifiPeer.discover(key: nil)
             message = nil
             storageAvailable = true
             sharesDiskSpace = false
@@ -133,6 +137,7 @@ final class MacLink: ObservableObject {
         defer { loadingDevices = false }
 
         let current = registration
+        wifiPeer.discover(key: current?.key)
         let metrics = sampler.snapshot(pressure: pressure.current())
         self.metrics = metrics
         let receipt = actionSession.pendingReceipt
@@ -155,16 +160,26 @@ final class MacLink: ObservableObject {
         if devices != detected { devices = detected }
         guard let current, current == registration else { return }
 
-        guard let (reply, challenge) = result?.1,
-              let authenticated = try? actionSession.receive(reply, key: current.key, nonce: challenge,
+        let response = await PollResponse.preferred(usb: result?.1) {
+            try? await wifiPeer.exchange(request, key: current.key)
+        }
+        guard !Task.isCancelled, current == registration else { return }
+
+        guard let response,
+              let authenticated = try? actionSession.receive(response.reply, key: current.key,
+                                                             nonce: response.challenge, route: response.route,
                                                              acknowledging: receipt) else {
             updateRun = nil
-            if status == .live { logger.notice("Authenticated USB updates interrupted.") }
+            if let activeRoute {
+                logger.notice("Authenticated \(activeRoute.displayName, privacy: .public) updates interrupted.")
+            }
+            activeRoute = nil
             status = .disconnected
             return
         }
         guard authenticated else {
             updateRun = nil
+            activeRoute = nil
             status = .rejected
             return
         }
@@ -173,13 +188,15 @@ final class MacLink: ObservableObject {
         let gap = lastSeen.map { time - $0 } ?? 0
         lastSeen = time
         pollCount += 1
-        if status != .live {
-            logger.notice("USB updates active. Gap in seconds: \(gap, privacy: .public)")
+        let route = response.route
+        if activeRoute != route {
+            logger.notice("\(route.displayName, privacy: .public) updates active. Gap in seconds: \(gap, privacy: .public)")
+            activeRoute = route
         }
         recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {
-            logger.debug("USB sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
+            logger.debug("\(route.displayName, privacy: .public) sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
         }
         status = .live
     }
@@ -196,7 +213,7 @@ final class MacLink: ObservableObject {
         updateRun = run
         let duration = time - run.startedAt
         if run.count.isMultiple(of: 60) || (duration >= 3600 && duration - gap < 3600) {
-            logger.notice("Complete USB samples: \(run.count, privacy: .public), seconds: \(duration, privacy: .public), longest gap: \(run.longestGap, privacy: .public)")
+            logger.notice("Complete samples: \(run.count, privacy: .public), seconds: \(duration, privacy: .public), longest gap: \(run.longestGap, privacy: .public)")
         }
     }
 

@@ -192,8 +192,8 @@ struct DashboardView: View {
 
     private var statusTitle: String {
         switch link.status {
-        case .waiting: "Waiting for USB"
-        case .live: "Connected via USB"
+        case .waiting: link.isPaired ? "Waiting for USB or Wi-Fi" : "Waiting for USB"
+        case .live: link.activeRoute.map { "Connected via \($0.displayName)" } ?? "Connected"
         case .stale: "Updates Paused"
         }
     }

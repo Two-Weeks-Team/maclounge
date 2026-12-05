@@ -1,5 +1,32 @@
 import Foundation
 
+public enum ConnectionRoute: String, Hashable, Sendable {
+    case usb, wifi
+
+    public var displayName: String {
+        switch self {
+        case .usb: "USB"
+        case .wifi: "Wi-Fi"
+        }
+    }
+}
+
+public struct PollResponse: Sendable {
+    public let route: ConnectionRoute
+    public let reply: PhoneReply
+    public let challenge: Data
+
+    @MainActor
+    public static func preferred(usb: (PhoneReply, Data)?,
+                                 wifi: () async -> (PhoneReply, Data)?) async -> Self? {
+        if let (reply, challenge) = usb {
+            return Self(route: .usb, reply: reply, challenge: challenge)
+        }
+        guard let (reply, challenge) = await wifi() else { return nil }
+        return Self(route: .wifi, reply: reply, challenge: challenge)
+    }
+}
+
 public enum ConnectionStatus: Equatable {
     case waiting, live, stale
 
