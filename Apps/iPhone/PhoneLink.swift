@@ -5,6 +5,7 @@ import Network
 @MainActor
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
+    @Published private(set) var memoryHistory = MemoryHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var actionQueue = ActionQueue()
     @Published private(set) var pairingCode: String?
@@ -26,13 +27,15 @@ final class PhoneLink: ObservableObject {
         foreground = active
         if active {
             do {
-                key = try store.load()
+                let storedKey = try store.load()
+                if storedKey != key { resetReadings() }
+                key = storedKey
                 isPaired = key != nil
                 storageAvailable = true
                 errorMessage = nil
             } catch {
                 storageAvailable = false
-                errorMessage = "등록 정보를 읽을 수 없습니다."
+                errorMessage = "MacLounge could not read the saved registration."
             }
             startListener()
         } else {
@@ -42,6 +45,7 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
+            memoryHistory.endSegment()
             status = metrics == nil ? .waiting : .stale
             lastReceivedAt = nil
         }
@@ -59,7 +63,10 @@ final class PhoneLink: ObservableObject {
             ? .stale : ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time)
         if next != status {
             status = next
-            if next == .stale { actionQueue.disconnected() }
+            if next == .stale {
+                actionQueue.disconnected()
+                memoryHistory.endSegment()
+            }
         }
         if actionQueue.isPending { actionQueue.expire(now: time) }
     }
@@ -79,14 +86,19 @@ final class PhoneLink: ObservableObject {
             isPaired = false
             challenge = nil
             pairingCode = nil
-            metrics = nil
-            lastReceivedAt = nil
-            status = .waiting
-            actionQueue = ActionQueue()
+            resetReadings()
             errorMessage = nil
         } catch {
-            errorMessage = "등록 정보를 지우지 못했습니다."
+            errorMessage = "MacLounge could not remove the saved registration."
         }
+    }
+
+    private func resetReadings() {
+        metrics = nil
+        memoryHistory = MemoryHistory()
+        lastReceivedAt = nil
+        status = .waiting
+        actionQueue = ActionQueue()
     }
 
     func request(_ action: MacAction) {
@@ -109,9 +121,9 @@ final class PhoneLink: ObservableObject {
                     case .failed, .cancelled:
                         opened.cancel()
                         self.listener = nil
-                        self.errorMessage = "USB 수신을 시작하지 못했습니다. 다시 시도 중입니다."
+                        self.errorMessage = "USB reception could not start. Trying again…"
                     case .ready:
-                        if self.errorMessage == "USB 수신을 시작하지 못했습니다. 다시 시도 중입니다." {
+                        if self.errorMessage == "USB reception could not start. Trying again…" {
                             self.errorMessage = nil
                         }
                     default: break
@@ -129,7 +141,7 @@ final class PhoneLink: ObservableObject {
             }
             opened.start(queue: .main)
         } catch {
-            errorMessage = "USB 수신을 시작하지 못했습니다. 다시 시도 중입니다."
+            errorMessage = "USB reception could not start. Trying again…"
         }
     }
 
@@ -207,7 +219,7 @@ final class PhoneLink: ObservableObject {
             do {
                 try store.save(offeredKey)
             } catch {
-                errorMessage = "등록 정보를 저장하지 못했습니다."
+                errorMessage = "MacLounge could not save the registration."
                 return .rejected
             }
             key = offeredKey
@@ -226,6 +238,7 @@ final class PhoneLink: ObservableObject {
                 actionQueue.disconnected()
             }
             self.metrics = poll.metrics
+            memoryHistory.record(poll.metrics, at: time)
             lastReceivedAt = time
             status = .live
             let status = PhoneStatus(action: actionQueue.takeForDelivery())

@@ -5,12 +5,15 @@ public struct Metrics: Codable, Equatable, Sendable {
     public let memoryUsed: UInt64?
     public let memoryTotal: UInt64
     public let diskFree: UInt64?
+    public let memoryPressure: MemoryPressure?
 
-    public init(cpuPercent: Double?, memoryUsed: UInt64?, memoryTotal: UInt64, diskFree: UInt64?) {
+    public init(cpuPercent: Double?, memoryUsed: UInt64?, memoryTotal: UInt64, diskFree: UInt64?,
+                memoryPressure: MemoryPressure? = nil) {
         self.cpuPercent = cpuPercent
         self.memoryUsed = memoryUsed
         self.memoryTotal = memoryTotal
         self.diskFree = diskFree
+        self.memoryPressure = memoryPressure
     }
 }
 

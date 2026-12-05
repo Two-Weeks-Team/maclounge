@@ -6,7 +6,7 @@ struct USBDevice: Equatable, Identifiable, Sendable {
     let id: String
     fileprivate let handle: UInt32
 
-    var label: String { "USB 기기 · " + id.suffix(6) }
+    var label: String { "USB Device · " + id.suffix(6) }
 }
 
 enum USBMux {

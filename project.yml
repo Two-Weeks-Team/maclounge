@@ -1,5 +1,6 @@
 name: MacLounge
 options:
+  developmentLanguage: en
   deploymentTarget:
     macOS: "14.0"
     iOS: "17.0"

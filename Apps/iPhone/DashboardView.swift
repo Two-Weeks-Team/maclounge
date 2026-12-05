@@ -5,149 +5,191 @@ struct DashboardView: View {
     @ObservedObject var link: PhoneLink
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected = MacAction.openFolder
+    @State private var historyRange = HistoryRange.defaultRange
     @State private var confirmReset = false
-
-    private let accent = Color(red: 0.72, green: 0.89, blue: 0.74)
-    private let surface = Color(red: 0.12, green: 0.15, blue: 0.15)
-    private let background = Color(red: 0.07, green: 0.09, blue: 0.09)
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 19) {
+            VStack(spacing: 13) {
                 header
                 if let error = link.errorMessage {
-                    Text(error).font(.footnote).foregroundStyle(.orange)
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(DeviceFinish.warning)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if link.isPaired {
                     display
-                    favorites
+                    controls
                 } else {
                     pairing
                 }
             }
+            .padding(14)
+            .background {
+                RoundedRectangle(cornerRadius: 32)
+                    .fill(DeviceFinish.caseSurface)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 32)
+                            .strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
+                    }
+                    .shadow(color: .black.opacity(0.50), radius: 18, y: 10)
+            }
             .frame(maxWidth: 460)
-            .padding(20)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity)
         }
-        .background(background.ignoresSafeArea())
-        .confirmationDialog("Mac 등록을 해제할까요?", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("등록 해제", role: .destructive) { link.forgetMac() }
+        .background(DeviceFinish.backdrop.ignoresSafeArea())
+        .confirmationDialog("Remove this Mac?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Remove Mac", role: .destructive) { link.forgetMac() }
         }
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(spacing: 8) {
+            Image(systemName: "cable.connector")
+                .font(.caption.weight(.semibold))
+                .accessibilityHidden(true)
             Text("MacLounge")
-                .font(.title2.weight(.semibold))
+                .font(.system(.headline, design: .rounded).weight(.bold))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if link.isPaired {
                 Menu {
-                    Button("Mac 등록 해제", role: .destructive) { confirmReset = true }
+                    Button("Remove Registered Mac", role: .destructive) { confirmReset = true }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .padding(.horizontal, 9)
                         .frame(minWidth: 44, minHeight: 44)
                 }
-                .accessibilityLabel("등록 설정")
+                .accessibilityLabel("Registration Settings")
             }
         }
-        .foregroundStyle(accent)
+        .frame(minHeight: 32)
+        .padding(.leading, 5)
+        .foregroundStyle(DeviceFinish.caseInk)
     }
 
     private var pairing: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 13) {
             PixelApple(cpu: nil, staticColors: true)
-                .frame(width: 57, height: 57)
+                .frame(width: 54, height: 54)
                 .accessibilityHidden(true)
-            Text("Mac 등록").font(.title.bold())
-            Text("USB 케이블을 연결하고 Mac에서 MacLounge를 여세요.")
-                .foregroundStyle(.secondary)
+            Text("Register Your Mac")
+                .font(.title.bold())
+            Text("Connect your iPhone with a USB cable and open MacLounge on your Mac.")
+                .foregroundStyle(DeviceFinish.screenInk)
+                .fixedSize(horizontal: false, vertical: true)
             if let code = link.pairingCode {
                 Text(code)
                     .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
-                    .foregroundStyle(accent)
+                    .foregroundStyle(DeviceFinish.signal)
                     .accessibilityLabel(code.map(String.init).joined(separator: " "))
                     .accessibilityIdentifier("pairingCode")
-                Text("Mac의 등록 화면에 이 코드를 입력하세요. 코드는 2분 동안 유효합니다.")
-                    .foregroundStyle(.secondary)
+                Text("Enter this code on your Mac within two minutes.")
+                    .foregroundStyle(DeviceFinish.screenInk)
             }
-            Button(link.pairingCode == nil ? "등록 코드 표시" : "새 등록 코드") { link.beginPairing() }
-                .buttonStyle(.borderedProminent)
-                .tint(accent)
-                .foregroundStyle(.black)
-                .accessibilityIdentifier("pairingButton")
+            Button(link.pairingCode == nil ? "Show Registration Code" : "Generate New Code") {
+                link.beginPairing()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(DeviceFinish.signal)
+            .foregroundStyle(.black)
+            .accessibilityIdentifier("pairingButton")
         }
-        .padding(23)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(surface, in: RoundedRectangle(cornerRadius: 22))
+        .lcdPanel()
     }
 
     private var display: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Memory Pressure")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(DeviceFinish.screenInk)
+                    HStack(spacing: 6) {
+                        Image(systemName: pressureSymbol).accessibilityHidden(true)
+                        Text(link.metrics?.memoryPressure?.displayName ?? "Unavailable")
+                    }
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(pressureColor)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(link.metrics?.memoryPressure?.displayName ?? "Unavailable")
+                    .accessibilityIdentifier("pressureStatus")
+                }
+                .accessibilityElement(children: .contain)
+                Spacer(minLength: 4)
                 PixelApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
-                    .frame(width: 48, height: 48)
+                    .frame(width: 42, height: 42)
                     .accessibilityHidden(true)
-                Spacer()
-                Label(statusTitle, systemImage: link.status == .live ? "cable.connector" : "clock")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(link.status == .live ? accent : Color.orange)
-                    .accessibilityIdentifier("linkStatus")
             }
+            Label(statusTitle, systemImage: link.status == .live ? "cable.connector" : "clock")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(link.status == .live ? DeviceFinish.signal : DeviceFinish.warning)
+                .accessibilityIdentifier("linkStatus")
             if link.status == .stale {
-                Text("마지막으로 받은 지표를 표시 중입니다.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text("Showing the last received readings.")
+                    .font(.caption)
+                    .foregroundStyle(DeviceFinish.screenInk)
             }
-            Divider()
-            metric("CPU", value: cpu)
-            metric("메모리", value: memory)
-            metric("디스크 여유", value: capacity(link.metrics?.diskFree))
+
+            MemoryHistoryView(history: link.memoryHistory, range: $historyRange)
+
+            VStack(spacing: 5) {
+                metric("CPU", value: cpu)
+                metric("Memory Used / Total", value: memory)
+                metric("Disk Free", value: capacity(link.metrics?.diskFree))
+            }
+            .padding(.top, 2)
+            if let feedback = link.actionQueue.feedback {
+                Divider()
+                Text(feedback.title)
+                    .font(.caption)
+                    .foregroundStyle(DeviceFinish.screenInk)
+                    .accessibilityIdentifier("actionFeedback")
+            }
         }
-        .padding(20)
-        .background(surface, in: RoundedRectangle(cornerRadius: 22))
+        .lcdPanel()
     }
 
-    private var favorites: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("즐겨찾기")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 10) {
+    private var controls: some View {
+        VStack(spacing: 9) {
+            HStack {
+                Text("Favorites")
+                    .font(.caption.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text(selected.title)
+                    .font(.callout.weight(.semibold))
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityIdentifier("selectedAction")
+            }
+            .foregroundStyle(DeviceFinish.caseInk)
+
+            HStack(spacing: 8) {
                 ForEach(MacAction.allCases) { action in
                     Button { selected = action } label: {
                         Image(systemName: action.icon)
-                            .font(.body.weight(.medium))
+                            .font(.body.weight(.semibold))
                             .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(selected == action ? accent.opacity(0.18) : surface,
-                                        in: RoundedRectangle(cornerRadius: 12))
-                            .foregroundStyle(selected == action ? accent : .secondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(FavoriteKeyStyle(selected: selected == action))
                     .accessibilityLabel(action.title)
                     .accessibilityAddTraits(selected == action ? .isSelected : [])
                     .accessibilityIdentifier(action.rawValue)
                 }
             }
-            Text(selected.title)
-                .font(.callout.weight(.semibold))
-                .frame(maxWidth: .infinity)
             ControlWheel(
-                tint: accent,
+                selectedTitle: selected.title,
                 canRun: link.status == .live && !link.actionQueue.isPending,
+                running: link.actionQueue.isPending,
                 select: move,
                 run: { link.request(selected) }
             )
-            .frame(maxWidth: .infinity)
-            if let feedback = link.actionQueue.feedback {
-                Text(feedback.title)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("actionFeedback")
-            }
         }
+        .padding(.horizontal, 2)
+        .padding(.bottom, 3)
     }
 
     private func move(_ offset: Int) {
@@ -158,9 +200,22 @@ struct DashboardView: View {
 
     private var statusTitle: String {
         switch link.status {
-        case .waiting: "USB 대기"
-        case .live: "USB 연결"
-        case .stale: "갱신 중단"
+        case .waiting: "Waiting for USB"
+        case .live: "Connected via USB"
+        case .stale: "Updates Paused"
+        }
+    }
+
+    private var pressureColor: Color {
+        link.metrics?.memoryPressure?.displayColor ?? DeviceFinish.screenInk
+    }
+
+    private var pressureSymbol: String {
+        switch link.metrics?.memoryPressure {
+        case .normal: "circle.fill"
+        case .warning: "exclamationmark.circle.fill"
+        case .critical: "exclamationmark.triangle.fill"
+        case nil: "circle.dashed"
         }
     }
 
@@ -181,29 +236,36 @@ struct DashboardView: View {
 
     private func metric(_ title: String, value: String) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack {
-                Text(title).foregroundStyle(.secondary)
-                Spacer()
-                Text(value).font(.system(.body, design: .monospaced).weight(.semibold))
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).foregroundStyle(DeviceFinish.screenInk).fixedSize()
+                Spacer(minLength: 8)
+                number(value).fixedSize()
             }
-            VStack(alignment: .leading) {
-                Text(title).foregroundStyle(.secondary)
-                Text(value).font(.system(.body, design: .monospaced).weight(.semibold))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).foregroundStyle(DeviceFinish.screenInk)
+                number(value).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .font(.callout)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(value)
         .accessibilityIdentifier("metric-\(title)")
     }
+
+    private func number(_ value: String) -> some View {
+        Text(value)
+            .font(.system(.callout, design: .monospaced).weight(.semibold))
+            .monospacedDigit()
+    }
 }
 
-private extension MacAction {
+extension MacAction {
     var title: String {
         switch self {
-        case .openFolder: "폴더 열기"
-        case .showWindows: "모든 창 보기"
-        case .captureScreen: "화면 캡처"
+        case .openFolder: "Open Folder"
+        case .showWindows: "Show All Windows"
+        case .captureScreen: "Capture Screen"
         }
     }
 
@@ -219,11 +281,11 @@ private extension MacAction {
 private extension ActionQueue.Feedback {
     var title: String {
         switch self {
-        case .sending: "Mac에 요청 중"
-        case .result(.completed): "실행 완료"
-        case .result(.screenRecordingDenied): "Mac에서 화면 기록 권한을 허용하세요."
-        case .result(.failed): "실행하지 못했습니다. Mac에서 설정을 확인하세요."
-        case .unconfirmed: "실행 결과를 확인하지 못했습니다."
+        case .sending: "Waiting for the Mac…"
+        case .result(.completed): "Action completed."
+        case .result(.screenRecordingDenied): "Allow screen recording on your Mac to take a screenshot."
+        case .result(.failed): "The action failed. Check MacLounge on your Mac."
+        case .unconfirmed: "MacLounge could not confirm the result."
         }
     }
 }

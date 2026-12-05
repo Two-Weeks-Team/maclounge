@@ -6,14 +6,17 @@ import XCTest
 final class DashboardTests: XCTestCase {
     func testPairRefreshActionReceiptStaleAndForegroundRecovery() throws {
         let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
         app.launch()
         let pairingButton = app.buttons["pairingButton"]
         if !pairingButton.waitForExistence(timeout: 2) {
-            app.buttons["등록 설정"].tap()
-            app.buttons["Mac 등록 해제"].tap()
-            app.buttons["등록 해제"].tap()
+            app.buttons["Registration Settings"].tap()
+            app.buttons["Remove Registered Mac"].tap()
+            app.buttons["Remove Mac"].tap()
         }
         XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Register Your Mac"].exists)
+        XCTAssertEqual(pairingButton.label, "Show Registration Code")
         pairingButton.tap()
         let code = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
         XCTAssertEqual(code.count, 6)
@@ -24,12 +27,20 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(try exchange { _ in .pair(code: code, key: key) }.0, .paired)
 
         let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
-                              memoryTotal: 20_000_000_000, diskFree: 30_000_000_000)
+                              memoryTotal: 20_000_000_000, diskFree: 30_000_000_000, memoryPressure: .warning)
         let update = MacPoll(metrics: metrics, receipt: nil)
         XCTAssertNil(try poll(update, key: key).action)
         let link = app.descendants(matching: .any)["linkStatus"]
-        XCTAssertTrue(link.label.contains("USB 연결"))
-        for metric in ["CPU", "메모리", "디스크 여유"] {
+        XCTAssertTrue(link.label.contains("Connected via USB"))
+        XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Warning"))
+        let history = app.descendants(matching: .any)["memoryHistory"]
+        XCTAssertTrue((history.value as? String)?.contains("10 min") == true)
+        app.buttons["30 min"].tap()
+        XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
+        app.buttons["1 hr"].tap()
+        XCTAssertTrue((history.value as? String)?.contains("1 hr") == true)
+        app.buttons["10 min"].tap()
+        for metric in ["CPU", "Memory Used / Total", "Disk Free"] {
             let value = app.descendants(matching: .any)["metric-\(metric)"].value as? String
             XCTAssertNotNil(value)
             XCTAssertNotEqual(value, "—")
@@ -46,16 +57,16 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(action.action, .captureScreen)
         let denied = MacPoll(metrics: metrics, receipt: ActionReceipt(id: action.id, outcome: .screenRecordingDenied))
         XCTAssertNil(try poll(denied, key: key).action)
-        XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("화면 기록 권한"))
+        XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
 
-        let stale = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "갱신 중단"), object: link)
+        let stale = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Updates Paused"), object: link)
         wait(for: [stale], timeout: 8)
         XCTAssertFalse(app.buttons["runAction"].isEnabled)
 
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
-        XCTAssertTrue(link.label.contains("USB 연결"))
+        XCTAssertTrue(link.label.contains("Connected via USB"))
     }
 
     private func pollAfterActivation(_ update: MacPoll, key: Data) throws -> PhoneStatus {

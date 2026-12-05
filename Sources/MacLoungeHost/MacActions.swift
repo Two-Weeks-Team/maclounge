@@ -34,6 +34,8 @@ public struct MacActions {
 
     public func chooseFolder() -> URL? {
         let panel = NSOpenPanel()
+        panel.title = "Choose a Favorite Folder"
+        panel.prompt = "Choose"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.directoryURL = folder

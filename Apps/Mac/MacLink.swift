@@ -24,6 +24,7 @@ final class MacLink: ObservableObject {
     private var registration: Registration?
     private var draft: Registration?
     private var sampler = MetricsSampler()
+    private let pressure = MemoryPressureMonitor()
     private var lastSeen: TimeInterval?
     private var updateRun: UpdateRun?
     private var actionSession: ActionSession
@@ -51,7 +52,7 @@ final class MacLink: ObservableObject {
             if registration != nil { status = .paired }
         } catch {
             storageAvailable = false
-            message = "키체인에서 등록 정보를 읽을 수 없습니다."
+            message = "MacLounge could not read the registration from Keychain."
         }
     }
 
@@ -84,7 +85,7 @@ final class MacLink: ObservableObject {
                 return reply
             }
             guard reply == .paired else {
-                message = "등록 코드 또는 iPhone의 기존 등록을 확인하세요."
+                message = "Check the code and make sure the iPhone is not already registered to another Mac."
                 return
             }
             try store.save(candidate)
@@ -93,9 +94,9 @@ final class MacLink: ObservableObject {
             status = .paired
         } catch let error as RegistrationStore<Registration>.Failure {
             logger.error("Could not write pairing to Keychain (\(error.status, privacy: .public)).")
-            message = "키체인에 등록 정보를 저장하지 못했습니다."
+            message = "MacLounge could not save the registration to Keychain."
         } catch {
-            message = "USB에 연결하고 iPhone에서 MacLounge를 열어 두세요."
+            message = "Connect the iPhone by USB and leave MacLounge open on it."
         }
     }
 
@@ -114,7 +115,7 @@ final class MacLink: ObservableObject {
             storageAvailable = true
             sharesDiskSpace = false
         } catch {
-            message = "키체인에서 등록 정보를 지우지 못했습니다."
+            message = "MacLounge could not remove the registration from Keychain."
         }
     }
 
@@ -132,11 +133,12 @@ final class MacLink: ObservableObject {
         defer { loadingDevices = false }
 
         let current = registration
-        let metrics = sampler.snapshot()
+        let metrics = sampler.snapshot(pressure: pressure.current())
         self.metrics = metrics
         let receipt = actionSession.pendingReceipt
         let outboundMetrics = Metrics(cpuPercent: metrics.cpuPercent, memoryUsed: metrics.memoryUsed,
-                                      memoryTotal: metrics.memoryTotal, diskFree: sharesDiskSpace ? metrics.diskFree : nil)
+                                      memoryTotal: metrics.memoryTotal, diskFree: sharesDiskSpace ? metrics.diskFree : nil,
+                                      memoryPressure: metrics.memoryPressure)
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt)
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -177,7 +179,7 @@ final class MacLink: ObservableObject {
         recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {
-            logger.debug("USB sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes")
+            logger.debug("USB sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
         }
         status = .live
     }

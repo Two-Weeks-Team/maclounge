@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import MacLoungeKit
 import SwiftUI
@@ -14,6 +15,16 @@ struct MacLoungeMacApp: App {
                 .task { await link.run() }
         }
         .defaultSize(width: 510, height: 500)
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About MacLounge") {
+                    NSApplication.shared.orderFrontStandardAboutPanel(options: [
+                        .applicationName: "MacLounge",
+                        .credits: NSAttributedString(string: "Turn your iPhone into a USB dashboard for your Mac.")
+                    ])
+                }
+            }
+        }
     }
 }
 
@@ -36,37 +47,38 @@ private struct MacView: View {
             if link.needsPairing {
                 pairing
             } else {
-                Text("USB 갱신 \(link.pollCount)회").monospacedDigit()
-                Button("iPhone 등록 해제", role: .destructive) { confirmReset = true }
+                Text("USB readings received: \(link.pollCount)").monospacedDigit()
+                Button("Remove Registered iPhone", role: .destructive) { confirmReset = true }
             }
-            Toggle("iPhone에 디스크 여유 공간 표시", isOn: $link.sharesDiskSpace)
+            Toggle("Show Disk Space on iPhone", isOn: $link.sharesDiskSpace)
             if let free = link.metrics?.diskFree {
-                Text("Mac 디스크 여유 \(ByteCountFormatter.string(fromByteCount: Int64(clamping: free), countStyle: .decimal))")
+                Text("Mac disk free: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: free), countStyle: .decimal))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             Divider()
             VStack(alignment: .leading, spacing: 10) {
-                Text("즐겨찾기 폴더").font(.headline)
-                Text(link.folder.path(percentEncoded: false)).textSelection(.enabled)
+                Text("Favorite Folder").font(.headline)
+                Text(link.folder.lastPathComponent)
+                    .help(link.folder.path(percentEncoded: false))
                 HStack {
-                    Button("폴더 선택…") { link.pickFolder() }
-                    Button("다운로드로 복원") { link.useDownloads() }
+                    Button("Choose Folder…") { link.pickFolder() }
+                    Button("Reset to Downloads") { link.useDownloads() }
                 }
             }
             Divider()
             VStack(alignment: .leading, spacing: 9) {
-                Text("화면 캡처").font(.headline)
-                Text("캡처한 PNG는 이 Mac의 그림/MacLounge 폴더에 저장됩니다.")
+                Text("Screen Capture").font(.headline)
+                Text("Screenshots are saved in Pictures/MacLounge on this Mac.")
                     .foregroundStyle(.secondary)
-                Button("화면 기록 권한 요청") { _ = CGRequestScreenCaptureAccess() }
+                Button("Request Screen Recording Access") { _ = CGRequestScreenCaptureAccess() }
             }
             Spacer(minLength: 0)
         }
-        .confirmationDialog("iPhone 등록을 해제할까요?", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("등록 해제", role: .destructive) { link.forgetDevice() }
+        .confirmationDialog("Remove this iPhone?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Remove iPhone", role: .destructive) { link.forgetDevice() }
         } message: {
-            Text("다시 등록하려면 iPhone에서도 기존 등록을 해제하세요.")
+            Text("Before registering again, remove this Mac from MacLounge on the iPhone.")
         }
         .onChange(of: link.devices, initial: true) { _, devices in
             if !devices.contains(where: { $0.id == selectedDevice }) {
@@ -77,18 +89,18 @@ private struct MacView: View {
 
     private var pairing: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("iPhone에 Mac 상태를 표시하고 Mac 동작을 실행합니다. iPhone에 표시된 등록 코드를 입력하세요.")
+            Text("Open MacLounge on the iPhone and enter the code it shows. This lets the iPhone display Mac readings and run the actions below.")
                 .foregroundStyle(.secondary)
             if !link.devices.isEmpty {
-                Picker("USB 기기", selection: $selectedDevice) {
+                Picker("USB Device", selection: $selectedDevice) {
                     ForEach(link.devices) { device in Text(device.label).tag(device.id) }
                 }
                 HStack {
-                    TextField("6자리 등록 코드", text: $code)
+                    TextField("6-digit registration code", text: $code)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("pairingCodeField")
                         .onSubmit(register)
-                    Button("등록", action: register)
+                    Button("Register", action: register)
                         .buttonStyle(.borderedProminent)
                         .disabled(!canRegister)
                 }
@@ -110,11 +122,11 @@ private struct MacView: View {
 
     private var statusTitle: String {
         switch link.status {
-        case .waiting: "USB 기기 등록 대기"
-        case .paired: "등록 완료 · 첫 갱신 대기"
-        case .live: "USB 연결"
-        case .disconnected: "연결 대기 · iPhone에서 앱을 열고 케이블을 확인하세요"
-        case .rejected: "iPhone이 등록을 확인하지 못했습니다"
+        case .waiting: "Waiting for an iPhone"
+        case .paired: "Registered · Waiting for Readings"
+        case .live: "Connected via USB"
+        case .disconnected: "Waiting for USB · Check the cable and keep MacLounge open on the iPhone"
+        case .rejected: "The iPhone did not recognize this Mac"
         }
     }
 }

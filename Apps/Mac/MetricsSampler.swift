@@ -5,14 +5,15 @@ import MacLoungeKit
 struct MetricsSampler {
     private var cpuTicks: (busy: UInt32, idle: UInt32)?
 
-    mutating func snapshot() -> Metrics {
+    mutating func snapshot(pressure: MemoryPressure? = nil) -> Metrics {
         let total = ProcessInfo.processInfo.physicalMemory
         let disk = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())[.systemFreeSize] as? NSNumber
         return Metrics(
             cpuPercent: cpuPercent(),
             memoryUsed: usedMemory().map { min($0, total) },
             memoryTotal: total,
-            diskFree: disk?.uint64Value
+            diskFree: disk?.uint64Value,
+            memoryPressure: pressure
         )
     }
 

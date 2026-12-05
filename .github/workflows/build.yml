@@ -37,5 +37,14 @@ jobs:
         run: xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungeMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
       - name: iOS simulator
         run: xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungePhone -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+      - name: iPhone UI tests
+        run: |
+          maclounge_destinations=$(xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -showdestinations)
+          maclounge_simulator=$(printf '%s\n' "$maclounge_destinations" | awk '
+            /platform:iOS Simulator/ && /name:iPhone / && !seen {
+              sub(/^.*id:/, ""); sub(/,.*/, ""); print; seen=1
+            }')
+          test -n "$maclounge_simulator"
+          xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungePhone -destination "id=$maclounge_simulator" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- test
       - name: iOS device
         run: xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungePhone -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
