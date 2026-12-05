@@ -7,28 +7,38 @@ MacLounge turns a spare iPhone into a USB dashboard and controller for your Mac.
 
 The iPhone screenshot captures the CPU phase in an iPhone 16 simulator with sample readings and a simulated USB connection. The Mac screenshot shows the English app connected over USB on a Mac with a Korean system locale.
 
-## Run the USB Dashboard
+## Install the beta
 
-You need macOS 14 or later, iOS 17 or later, Xcode, and XcodeGen. From the repository checkout, generate and open the Xcode project.
+You need macOS 14 or later, iOS 17 or later, a data-capable USB cable, and a Wi-Fi network shared by both devices.
+
+1. Download the Mac archive supplied for the beta. Unzip it, move the MacLounge app to **Applications**, and open it.
+2. Open the beta invitation on the iPhone and install MacLounge through TestFlight. Open MacLounge on both devices.
+
+## Register and use the dashboard
+
+1. Connect the iPhone with a data-capable USB cable. Keep it unlocked and trust the Mac if the iPhone asks.
+2. On the iPhone, tap **Show Registration Code**. On the Mac, select the USB device, enter the six-digit code, and click **Register**. The iPhone should show **Connected via USB**.
+3. Allow local network access if prompted. With both apps open on the same Wi-Fi network, unplug the cable and wait for **Connected via Wi-Fi**. Choose **Open Folder** on the iPhone and press **Run**. The Mac opens **Downloads** by default.
+4. To change the folder, click **Choose Folder…** in the Mac app. Use **Show Disk Space on iPhone** to share both free space and total capacity for the Mac’s home volume. Before taking a screenshot, choose **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Turn on MacLounge in System Settings and reopen it if macOS asks. Screenshots stay on the Mac in **Pictures/MacLounge**.
+
+The graph alternates between CPU and memory usage every five seconds and shows each as a percentage from 0% to 100%. The same range applies to both. It starts at 10 minutes, with options for 30 minutes or one hour. Periods without readings appear as gaps. Current memory pressure and memory used and total are shown separately. **Updates Paused** marks the last known readings when the connection stops.
+
+The dashboard shows the active connection and returns to USB when you plug the cable back in. You can still use USB if local network access is off.
+
+## Development
+
+To build from source, install Xcode and XcodeGen, then generate the project from the checkout.
 
 ```sh
 xcodegen generate
 open MacLounge.xcodeproj
 ```
 
-1. Run the **MacLoungeMac** scheme on your Mac and leave its window open.
-2. In the **MacLoungePhone** target, choose a development team in Xcode’s **Signing & Capabilities** settings. Connect the iPhone with a data-capable USB cable, trust the Mac, and enable Developer Mode. Select the iPhone in Xcode and run the **MacLoungePhone** scheme.
-3. On the iPhone, tap **Show Registration Code**. On the Mac, select the USB device, enter the six-digit code, and click **Register**. Turn on **Show Disk Space on iPhone** to share both free space and total capacity for the Mac’s home volume.
-4. Choose a favorite on the iPhone with the dial or the three favorite buttons, then press **Run**. To change where **Open Folder** goes, click **Choose Folder…** in the Mac app. Before taking a screenshot, choose **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Turn on MacLounge in System Settings and reopen it if macOS asks. Screenshots stay on the Mac in **Pictures/MacLounge**.
-
-The graph alternates between CPU and memory usage every five seconds and shows each as a percentage from 0% to 100%. The same range applies to both. It starts at 10 minutes, with options for 30 minutes or one hour. Periods without readings appear as gaps. Current memory pressure and memory used and total are shown separately. **Updates Paused** marks the last known readings when the connection stops.
-
-After USB registration, allow local network access and keep both devices on the same Wi-Fi network. With MacLounge open, the dashboard reconnects over Wi-Fi when you unplug the cable and returns to USB when you plug it back in. The dashboard shows the active connection. You can still use USB if local network access is off.
-
-## Development
+Run **MacLoungeMac** on the Mac. To run **MacLoungePhone** on an iPhone from Xcode, select your development team in **Signing & Capabilities**, enable Developer Mode on the iPhone, and select it as the run destination.
 
 Run `swift test` for protocol compatibility, Mac action dispatch, metrics history, and disk-space sharing. Run the **MacLoungePhone** scheme on an iPhone simulator to test USB registration with a test peer, chart rotation, English labels under a Korean system locale, interrupted updates, foreground recovery, and the controls at larger text sizes.
 
+- [Build and verify a release](docs/RELEASE.md)
 - [Roadmap and milestone acceptance](docs/ROADMAP.md)
 - [Development goal and completion criteria](docs/GOAL.md)
 - [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones)
