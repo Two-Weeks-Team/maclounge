@@ -67,6 +67,56 @@ final class ActionSessionTests: XCTestCase {
         XCTAssertEqual(session.pendingReceipt, ActionReceipt(id: captureRequest.id, outcome: .screenRecordingDenied))
     }
 
+    func testUnresponsiveActionReleasesSessionWithoutReplacingLaterResult() async throws {
+        let folderStarted = expectation(description: "folder request started")
+        folderStarted.assertForOverFulfill = true
+        let folderFinished = expectation(description: "late folder returned")
+        let windowsFinished = expectation(description: "windows request returned")
+        windowsFinished.assertForOverFulfill = true
+        let suspended = AsyncStream<Void>.makeStream()
+        let session = ActionSession(timeout: .milliseconds(50)) { action in
+            if action == .openFolder {
+                folderStarted.fulfill()
+                for await _ in suspended.stream { break }
+                folderFinished.fulfill()
+            } else {
+                XCTAssertEqual(action, .showWindows)
+                windowsFinished.fulfill()
+            }
+            return .completed
+        }
+        let channel = TestChannel()
+        let folder = ActionRequest(action: .openFolder)
+        let windows = ActionRequest(action: .showWindows)
+        XCTAssertTrue(try channel.receive(folder, in: session))
+        await fulfillment(of: [folderStarted], timeout: 2)
+
+        let expiry = expectation(description: "unconfirmed request releases the session")
+        Task {
+            for _ in 0..<100 {
+                if session.activeRequest == nil {
+                    expiry.fulfill()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        await fulfillment(of: [expiry], timeout: 2)
+        XCTAssertNil(session.pendingReceipt)
+
+        XCTAssertTrue(try channel.receive(windows, in: session))
+        await fulfillment(of: [windowsFinished], timeout: 2)
+        let windowsReceipt = ActionReceipt(id: windows.id, outcome: .completed)
+        XCTAssertEqual(session.pendingReceipt, windowsReceipt)
+
+        suspended.continuation.yield(())
+        suspended.continuation.finish()
+        await fulfillment(of: [folderFinished], timeout: 2)
+        XCTAssertEqual(session.pendingReceipt, windowsReceipt)
+        XCTAssertTrue(try channel.receive(folder, in: session, acknowledging: windowsReceipt))
+        XCTAssertNil(session.pendingReceipt)
+    }
+
     func testUnauthenticatedReplyDoesNotStartAnAction() throws {
         let session = ActionSession { _ in
             XCTFail("An unauthenticated request started a Mac action")
