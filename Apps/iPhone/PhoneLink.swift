@@ -1,25 +1,29 @@
 import Foundation
 import MacLoungeKit
 import Network
+import OSLog
 
 @MainActor
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
     @Published private(set) var memoryHistory = MemoryHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
+    @Published private(set) var activeRoute: ConnectionRoute?
     @Published private(set) var actionQueue = ActionQueue()
     @Published private(set) var pairingCode: String?
     @Published private(set) var isPaired = false
     @Published private(set) var errorMessage: String?
     private var foreground = false
-    private var listener: NWListener?
-    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var listeners: [ConnectionRoute: NWListener] = [:]
+    private var wifiServiceRegistered = false
+    private var connections: [ObjectIdentifier: (connection: NWConnection, route: ConnectionRoute)] = [:]
     private var deadlines: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var lastReceivedAt: TimeInterval?
     private var challenge: PairingChallenge?
     private var key: Data?
     private var storageAvailable = false
     private let store = RegistrationStore<Data>(service: "org.maclounge.phone.usb")
+    private let logger = Logger(subsystem: "org.maclounge.phone", category: "Connection")
     private let now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     func setForeground(_ active: Bool) {
@@ -37,23 +41,23 @@ final class PhoneLink: ObservableObject {
                 storageAvailable = false
                 errorMessage = "MacLounge could not read the saved registration."
             }
-            startListener()
+            startListeners()
         } else {
-            listener?.cancel()
-            listener = nil
-            for connection in Array(connections.values) { finish(connection) }
+            stopListener(on: .usb)
+            stopListener(on: .wifi)
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
             memoryHistory.endSegment()
             status = metrics == nil ? .waiting : .stale
+            activeRoute = nil
             lastReceivedAt = nil
         }
     }
 
     func tick() {
         guard foreground else { return }
-        startListener()
+        startListeners()
         let time = now()
         if let challenge, !challenge.isAvailable(now: time) {
             self.challenge = nil
@@ -64,6 +68,7 @@ final class PhoneLink: ObservableObject {
         if next != status {
             status = next
             if next == .stale {
+                activeRoute = nil
                 actionQueue.disconnected()
                 memoryHistory.endSegment()
             }
@@ -82,6 +87,7 @@ final class PhoneLink: ObservableObject {
         do {
             try store.remove()
             key = nil
+            stopListener(on: .wifi)
             storageAvailable = true
             isPaired = false
             challenge = nil
@@ -98,6 +104,7 @@ final class PhoneLink: ObservableObject {
         memoryHistory = MemoryHistory()
         lastReceivedAt = nil
         status = .waiting
+        activeRoute = nil
         actionQueue = ActionQueue()
     }
 
@@ -106,24 +113,58 @@ final class PhoneLink: ObservableObject {
         actionQueue.submit(action, now: now())
     }
 
-    private func startListener() {
-        guard listener == nil, foreground else { return }
+    private func startListeners() {
+        startListener(on: .usb)
+        startListener(on: .wifi)
+    }
+
+    private func startListener(on route: ConnectionRoute) {
+        guard listeners[route] == nil, foreground else { return }
         let parameters = NWParameters.tcp
-        // usbmuxd forwards into the iPhone's loopback listener. M1 exposes no LAN listener.
-        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Wire.usbPort)!)
+        let serviceName: String?
+        switch route {
+        case .usb:
+            // usbmuxd forwards into the separate iPhone loopback listener.
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Wire.usbPort)!)
+            serviceName = nil
+        case .wifi:
+            guard storageAvailable, let key, let name = try? SessionCipher.wifiServiceName(key: key) else { return }
+            parameters.requiredInterfaceType = .wifi
+            serviceName = name
+        }
         do {
-            let opened = try NWListener(using: parameters)
-            listener = opened
+            // Keep the Wi-Fi port stable even while a previous Bonjour record is cached.
+            let port: NWEndpoint.Port = route == .wifi ? NWEndpoint.Port(rawValue: Wire.wifiPort)! : .any
+            let opened = try NWListener(using: parameters, on: port)
+            listeners[route] = opened
+            if let serviceName {
+                opened.service = NWListener.Service(name: serviceName, type: Wire.wifiServiceType)
+                opened.serviceRegistrationUpdateHandler = { [weak self, weak opened] update in
+                    Task { @MainActor in
+                        guard let self, let opened, self.listeners[.wifi] === opened else { return }
+                        switch update {
+                        case .add:
+                            self.wifiServiceRegistered = true
+                            self.logger.notice("Wi-Fi Bonjour service registered.")
+                        case .remove:
+                            self.wifiServiceRegistered = false
+                            self.logger.notice("Wi-Fi Bonjour service removed.")
+                            self.closeConnections(on: .wifi)
+                        @unknown default: break
+                        }
+                    }
+                }
+            }
             opened.stateUpdateHandler = { [weak self, weak opened] state in
                 Task { @MainActor in
-                    guard let self, let opened, self.listener === opened else { return }
+                    guard let self, let opened, self.listeners[route] === opened else { return }
                     switch state {
                     case .failed, .cancelled:
-                        opened.cancel()
-                        self.listener = nil
-                        self.errorMessage = "USB reception could not start. Trying again…"
+                        self.stopListener(on: route)
+                        if route == .usb { self.errorMessage = "USB reception could not start. Trying again…" }
                     case .ready:
-                        if self.errorMessage == "USB reception could not start. Trying again…" {
+                        if route == .wifi { self.logger.notice("Wi-Fi listener ready on port \(Wire.wifiPort, privacy: .public).") }
+                        if route == .usb, self.errorMessage == "USB reception could not start. Trying again…" {
                             self.errorMessage = nil
                         }
                     default: break
@@ -132,26 +173,38 @@ final class PhoneLink: ObservableObject {
             }
             opened.newConnectionHandler = { [weak self, weak opened] connection in
                 Task { @MainActor in
-                    guard let self, let opened, self.listener === opened else {
+                    guard let self, let opened, self.listeners[route] === opened else {
                         connection.cancel()
                         return
                     }
-                    self.accept(connection)
+                    self.accept(connection, route: route)
                 }
             }
             opened.start(queue: .main)
         } catch {
-            errorMessage = "USB reception could not start. Trying again…"
+            if route == .usb { errorMessage = "USB reception could not start. Trying again…" }
         }
     }
 
-    private func accept(_ connection: NWConnection) {
-        guard foreground, connections.count < 4 else {
+    private func stopListener(on route: ConnectionRoute) {
+        listeners.removeValue(forKey: route)?.cancel()
+        if route == .wifi { wifiServiceRegistered = false }
+        closeConnections(on: route)
+    }
+
+    private func closeConnections(on route: ConnectionRoute) {
+        let matching = connections.values.filter { $0.route == route }
+        for entry in matching { finish(entry.connection) }
+    }
+
+    private func accept(_ connection: NWConnection, route: ConnectionRoute) {
+        guard foreground, route == .usb || wifiServiceRegistered,
+              connections.values.filter({ $0.route == route }).count < 4 else {
             connection.cancel()
             return
         }
         let id = ObjectIdentifier(connection)
-        connections[id] = connection
+        connections[id] = (connection, route)
         deadlines[id] = Task { [weak self, weak connection] in
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled, let connection else { return }
@@ -163,12 +216,19 @@ final class PhoneLink: ObservableObject {
             Task { @MainActor in
                 guard let self, let connection, self.connections[id] != nil else { return }
                 guard error == nil else { self.finish(connection); return }
-                self.receiveRequest(connection, nonce: nonce)
+                if route == .usb {
+                    self.receiveRequest(connection, context: .usb(nonce))
+                } else {
+                    self.read(connection, count: SessionCipher.challengeLength) { [weak self, weak connection] macChallenge in
+                        guard let connection else { return }
+                        self?.receiveRequest(connection, context: .wifi(mac: macChallenge, phone: nonce))
+                    }
+                }
             }
         })
     }
 
-    private func receiveRequest(_ connection: NWConnection, nonce: Data) {
+    private func receiveRequest(_ connection: NWConnection, context: SessionCipher.Context) {
         read(connection, count: Wire.headerLength) { [weak self, weak connection] header in
             guard let self, let connection else { return }
             guard let size = try? Wire.bodyLength(header) else {
@@ -178,7 +238,7 @@ final class PhoneLink: ObservableObject {
             self.read(connection, count: size) { [weak self, weak connection] body in
                 guard let self, let connection else { return }
                 guard let request = try? Wire.decode(MacRequest.self, body: body),
-                      let reply = try? Wire.encode(self.reply(to: request, nonce: nonce)) else {
+                      let reply = try? Wire.encode(self.reply(to: request, context: context)) else {
                     self.finish(connection)
                     return
                 }
@@ -210,10 +270,11 @@ final class PhoneLink: ObservableObject {
         connection.cancel()
     }
 
-    private func reply(to request: MacRequest, nonce: Data) -> PhoneReply {
+    private func reply(to request: MacRequest, context: SessionCipher.Context) -> PhoneReply {
+        let route = context.route
         switch request {
         case let .pair(code, offeredKey):
-            guard storageAvailable, SessionCipher.isValidKey(offeredKey) else { return .rejected }
+            guard route == .usb, storageAvailable, SessionCipher.isValidKey(offeredKey) else { return .rejected }
             if key == offeredKey { return .paired }
             guard key == nil, challenge?.accept(code, now: now()) == true else { return .rejected }
             do {
@@ -226,11 +287,12 @@ final class PhoneLink: ObservableObject {
             isPaired = true
             pairingCode = nil
             challenge = nil
+            startListener(on: .wifi)
             return .paired
         case let .poll(sealed):
-            guard storageAvailable, let key,
+            guard storageAvailable, route == .usb || wifiServiceRegistered, let key,
                   let poll = try? SessionCipher.open(MacPoll.self, sealed: sealed, key: key,
-                                                     challenge: nonce, direction: .toPhone) else { return .rejected }
+                                                     context: context, direction: .toPhone) else { return .rejected }
             let time = now()
             actionQueue.expire(now: time)
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
@@ -240,10 +302,18 @@ final class PhoneLink: ObservableObject {
             self.metrics = poll.metrics
             memoryHistory.record(poll.metrics, at: time)
             lastReceivedAt = time
+            if activeRoute != route {
+                logger.notice("Received authenticated \(route.displayName, privacy: .public) updates.")
+                activeRoute = route
+            }
             status = .live
-            let status = PhoneStatus(action: actionQueue.takeForDelivery())
-            guard let encrypted = try? SessionCipher.seal(status, key: key, challenge: nonce,
+            let action = actionQueue.takeForDelivery()
+            let status = PhoneStatus(action: action)
+            guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
+            if let action {
+                logger.notice("Action in reply: \(action.id.uuidString, privacy: .public) via \(route.displayName, privacy: .public)")
+            }
             return .status(encrypted)
         }
     }

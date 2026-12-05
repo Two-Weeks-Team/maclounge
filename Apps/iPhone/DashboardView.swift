@@ -64,7 +64,7 @@ struct DashboardView: View {
 
     private var pairing: some View {
         VStack(alignment: .leading, spacing: 13) {
-            PixelApple(cpu: nil, staticColors: true)
+            StatusApple(cpu: nil, staticColors: true)
                 .frame(width: 54, height: 54)
                 .accessibilityHidden(true)
             Text("Register Your Mac")
@@ -112,8 +112,8 @@ struct DashboardView: View {
                 }
                 .accessibilityElement(children: .contain)
                 Spacer(minLength: 4)
-                PixelApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
-                    .frame(width: 42, height: 42)
+                StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
+                    .frame(width: 52, height: 50)
                     .accessibilityHidden(true)
             }
             Label(statusTitle, systemImage: link.status == .live ? "cable.connector" : "clock")
@@ -147,41 +147,84 @@ struct DashboardView: View {
 
     private var controls: some View {
         VStack(spacing: 9) {
-            HStack {
-                Text("Favorites")
-                    .font(.caption.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Text(selected.title)
-                    .font(.callout.weight(.semibold))
-                    .multilineTextAlignment(.trailing)
-                    .accessibilityIdentifier("selectedAction")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    favoritesHeading
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    selectedAction
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    favoritesHeading
+                    selectedAction
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .foregroundStyle(DeviceFinish.caseInk)
 
-            HStack(spacing: 8) {
-                ForEach(MacAction.allCases) { action in
-                    Button { selected = action } label: {
-                        Image(systemName: action.icon)
-                            .font(.body.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(FavoriteKeyStyle(selected: selected == action))
-                    .accessibilityLabel(action.title)
-                    .accessibilityAddTraits(selected == action ? .isSelected : [])
-                    .accessibilityIdentifier(action.rawValue)
-                }
+            ViewThatFits(in: .horizontal) {
+                wheelDeck(size: 244)
+                wheelDeck(size: 222)
+                wheelDeck(size: 200)
+                wheelDeck(size: 176)
             }
+        }
+        .padding(.horizontal, 2)
+        .padding(.bottom, 3)
+    }
+
+    private var favoritesHeading: some View {
+        Text("Favorites")
+            .font(.caption.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var selectedAction: some View {
+        Text(selected.title)
+            .font(.callout.weight(.semibold))
+            .accessibilityIdentifier("selectedAction")
+    }
+
+    private func wheelDeck(size: CGFloat) -> some View {
+        HStack(spacing: 6) {
+            VStack {
+                favoriteKey(.openFolder)
+                Spacer()
+                favoriteKey(.showWindows)
+            }
+            .padding(.vertical, 12)
+
             ControlWheel(
+                size: size,
                 selectedAction: selected,
                 canRun: link.status == .live && !link.actionQueue.isPending,
                 running: link.actionQueue.isPending,
                 select: move,
                 run: { link.request(selected) }
             )
+
+            VStack {
+                favoriteKey(.captureScreen)
+                Spacer()
+            }
+            .padding(.vertical, 12)
         }
-        .padding(.horizontal, 2)
-        .padding(.bottom, 3)
+        .frame(height: size)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func favoriteKey(_ action: MacAction) -> some View {
+        Button { selected = action } label: {
+            Image(systemName: action.icon)
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 34, height: 27)
+        }
+        .buttonStyle(FavoriteKeyStyle(selected: selected == action))
+        .accessibilityLabel(action.title)
+        .accessibilityAddTraits(selected == action ? .isSelected : [])
+        .accessibilityIdentifier(action.rawValue)
     }
 
     private func move(_ offset: Int) {
@@ -192,8 +235,8 @@ struct DashboardView: View {
 
     private var statusTitle: String {
         switch link.status {
-        case .waiting: "Waiting for USB"
-        case .live: "Connected via USB"
+        case .waiting: link.isPaired ? "Waiting for USB or Wi-Fi" : "Waiting for USB"
+        case .live: link.activeRoute.map { "Connected via \($0.displayName)" } ?? "Connected"
         case .stale: "Updates Paused"
         }
     }

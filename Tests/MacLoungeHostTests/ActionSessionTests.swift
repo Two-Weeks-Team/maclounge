@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class ActionSessionTests: XCTestCase {
-    func testAuthenticatedFolderRequestDoesNotBlockUpdatesOrRunTwice() async throws {
+    func testActionAndReceiptSurviveRouteChangesWithoutExecutingTwice() async throws {
         let started = expectation(description: "folder action started")
         started.assertForOverFulfill = true
         let ended = expectation(description: "folder action ended")
@@ -27,8 +27,8 @@ final class ActionSessionTests: XCTestCase {
         await fulfillment(of: [started], timeout: 2)
 
         XCTAssertNil(session.pendingReceipt)
-        XCTAssertTrue(try channel.receive(nil, in: session))
-        XCTAssertTrue(try channel.receive(request, in: session))
+        XCTAssertTrue(try channel.receive(nil, in: session, route: .wifi))
+        XCTAssertTrue(try channel.receive(request, in: session, route: .wifi))
         application.continuation.yield(())
         application.continuation.finish()
         await fulfillment(of: [ended], timeout: 2)
@@ -130,6 +130,31 @@ final class ActionSessionTests: XCTestCase {
         XCTAssertNil(session.pendingReceipt)
     }
 
+    func testReplyFromAnotherWiFiExchangeDoesNotAcknowledgeOrExecute() async throws {
+        let completed = expectation(description: "original request completed")
+        let session = ActionSession { action in
+            XCTAssertEqual(action, .openFolder)
+            completed.fulfill()
+            return .completed
+        }
+        let channel = TestChannel()
+        let original = ActionRequest(action: .openFolder)
+        XCTAssertTrue(try channel.receive(original, in: session))
+        await fulfillment(of: [completed], timeout: 2)
+
+        let receipt = ActionReceipt(id: original.id, outcome: .completed)
+        let phone = SessionCipher.makeChallenge()
+        let other = SessionCipher.Context.wifi(mac: SessionCipher.makeChallenge(), phone: phone)
+        let expected = SessionCipher.Context.wifi(mac: SessionCipher.makeChallenge(), phone: phone)
+        let reply = PhoneStatus(action: ActionRequest(action: .showWindows))
+        let sealed = try SessionCipher.seal(reply, key: channel.key, context: other, direction: .toMac)
+
+        XCTAssertThrowsError(try session.receive(.status(sealed), key: channel.key,
+                                                  context: expected, acknowledging: receipt))
+        XCTAssertEqual(session.pendingReceipt, receipt)
+        XCTAssertNil(session.activeRequest)
+    }
+
     private func makeActions(folder: URL, open: @escaping @Sendable (URL) async throws -> Void) -> MacActions {
         let suite = "org.maclounge.test.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -143,11 +168,13 @@ final class ActionSessionTests: XCTestCase {
 
         @MainActor
         func receive(_ action: ActionRequest?, in session: ActionSession, acknowledging receipt: ActionReceipt? = nil,
-                     signingKey: Data? = nil) throws -> Bool {
-            let nonce = SessionCipher.makeChallenge()
+                     signingKey: Data? = nil, route: ConnectionRoute = .usb) throws -> Bool {
+            let phone = SessionCipher.makeChallenge()
+            let context: SessionCipher.Context = route == .usb
+                ? .usb(phone) : .wifi(mac: SessionCipher.makeChallenge(), phone: phone)
             let status = PhoneStatus(action: action)
-            let sealed = try SessionCipher.seal(status, key: signingKey ?? key, challenge: nonce, direction: .toMac)
-            return try session.receive(.status(sealed), key: key, nonce: nonce, acknowledging: receipt)
+            let sealed = try SessionCipher.seal(status, key: signingKey ?? key, context: context, direction: .toMac)
+            return try session.receive(.status(sealed), key: key, context: context, acknowledging: receipt)
         }
     }
 }

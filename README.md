@@ -23,6 +23,8 @@ open MacLounge.xcodeproj
 
 The memory waveform and pressure history show the latest 10 minutes by default. You can switch to 30 minutes or one hour. The iPhone keeps readings in memory while the app runs. Gaps show periods without readings, and **Updates Paused** marks the last known readings when the connection stops.
 
+After USB registration, allow local network access and keep both devices on the same Wi-Fi network. With MacLounge open, the dashboard reconnects over Wi-Fi when you unplug the cable and returns to USB when you plug it back in. The dashboard shows the active connection. You can still use USB if local network access is off.
+
 ## Development
 
 Run `swift test` for the protocol, Mac action dispatch, and memory history tests. Run the **MacLoungePhone** Xcode scheme on an iPhone simulator to test signing into the USB dashboard with a test peer, English labels under a Korean device locale, history, loss of updates, and foreground recovery.

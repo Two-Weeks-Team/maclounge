@@ -104,6 +104,7 @@ struct FavoriteKeyStyle: ButtonStyle {
                     }
                     .shadow(color: .black.opacity(configuration.isPressed ? 0 : 0.15), radius: 0.7, y: 1)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 9))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 }
