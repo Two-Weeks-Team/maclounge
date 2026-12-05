@@ -7,30 +7,49 @@ struct MemoryHistoryView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Picker("History Range", selection: $range) {
-                ForEach(HistoryRange.allCases) { item in
-                    Text(item.displayName).tag(item)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    chartTitle.fixedSize()
+                    Spacer(minLength: 0)
+                    rangeControls.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    chartTitle
+                    rangeControls
                 }
             }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("historyRange")
 
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let now = ProcessInfo.processInfo.systemUptime
                 let samples = history.samples(in: range, at: now)
+                let count = samples.filter { $0.usage != nil || $0.pressure != nil }.count
                 graph(samples, start: now - range.seconds)
-                    .frame(height: 59)
+                    .frame(height: 74)
+                    .overlay(alignment: .topLeading) {
+                        if count < 2 {
+                            Text(count == 0 ? "Waiting for readings" : "Collecting readings")
+                                .font(.caption2)
+                                .foregroundStyle(DeviceFinish.screenInk)
+                                .padding(7)
+                        }
+                    }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Memory History")
-                    .accessibilityValue("\(range.displayName), \(samples.count) readings")
+                    .accessibilityValue("\(range.displayName), \(count) readings")
                     .accessibilityIdentifier("memoryHistory")
             }
 
+            HStack {
+                Text("−\(range.displayName)")
+                Spacer()
+                Text("Now")
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(DeviceFinish.screenInk)
+            .accessibilityHidden(true)
+
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 9) {
-                    legend
-                    Spacer(minLength: 0)
-                }
+                HStack(spacing: 8) { legend }
                 VStack(alignment: .leading, spacing: 3) { legend }
             }
             .font(.caption2)
@@ -38,7 +57,37 @@ struct MemoryHistoryView: View {
         }
     }
 
+    private var chartTitle: some View {
+        Text("Memory Used")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(DeviceFinish.screenInk)
+    }
+
+    private var rangeControls: some View {
+        HStack(spacing: 2) {
+            ForEach(HistoryRange.allCases) { item in
+                Button { range = item } label: {
+                    Text(item.displayName)
+                        .font(.caption2.monospacedDigit().weight(range == item ? .semibold : .regular))
+                        .foregroundStyle(range == item ? DeviceFinish.signal : DeviceFinish.screenInk)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 3)
+                        .background(range == item ? DeviceFinish.signal.opacity(0.12) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 4))
+                        .frame(minHeight: 33)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(range == item ? .isSelected : [])
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("History Range")
+    }
+
+    @ViewBuilder
     private var legend: some View {
+        Text("Pressure").foregroundStyle(DeviceFinish.screenInk)
         ForEach(MemoryPressure.allCases, id: \.self) { pressure in
             Label {
                 Text(pressure.displayName)

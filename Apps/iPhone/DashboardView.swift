@@ -138,7 +138,7 @@ struct DashboardView: View {
 
             VStack(spacing: 5) {
                 metric("CPU", value: cpu)
-                metric("Memory Used / Total", value: memory)
+                metric("Memory", value: memory, accessibilityTitle: "Memory Used / Total")
                 metric("Disk Free", value: capacity(link.metrics?.diskFree))
             }
             .padding(.top, 2)
@@ -181,7 +181,7 @@ struct DashboardView: View {
                 }
             }
             ControlWheel(
-                selectedTitle: selected.title,
+                selectedAction: selected,
                 canRun: link.status == .live && !link.actionQueue.isPending,
                 running: link.actionQueue.isPending,
                 select: move,
@@ -234,11 +234,11 @@ struct DashboardView: View {
         return ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .decimal)
     }
 
-    private func metric(_ title: String, value: String) -> some View {
+    private func metric(_ title: String, value: String, accessibilityTitle: String? = nil) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).foregroundStyle(DeviceFinish.screenInk).fixedSize()
-                Spacer(minLength: 8)
+                Spacer(minLength: 14)
                 number(value).fixedSize()
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -248,9 +248,9 @@ struct DashboardView: View {
         }
         .font(.callout)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
+        .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(value)
-        .accessibilityIdentifier("metric-\(title)")
+        .accessibilityIdentifier("metric-\(accessibilityTitle ?? title)")
     }
 
     private func number(_ value: String) -> some View {

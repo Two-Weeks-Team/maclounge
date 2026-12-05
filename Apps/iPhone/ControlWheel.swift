@@ -1,7 +1,8 @@
+import MacLoungeKit
 import SwiftUI
 
 struct ControlWheel: View {
-    let selectedTitle: String
+    let selectedAction: MacAction
     let canRun: Bool
     let running: Bool
     let select: (Int) -> Void
@@ -33,7 +34,7 @@ struct ControlWheel: View {
             }
             .buttonStyle(DialCenterStyle(ready: canRun, running: running))
             .disabled(!canRun)
-            .accessibilityLabel("Run \(selectedTitle)")
+            .accessibilityLabel("Run \(selectedAction.title)")
             .accessibilityValue(running ? "Busy" : (canRun ? "Ready" : "Unavailable"))
             .accessibilityIdentifier("runAction")
         }
@@ -42,12 +43,12 @@ struct ControlWheel: View {
 
     private var outerRim: some View {
         Circle()
-            .fill(LinearGradient(colors: [.black.opacity(0.82), Color(white: 0.19)],
+            .fill(LinearGradient(colors: [Color(white: 0.13), Color(white: 0.28)],
                                  startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
-                Circle().strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
+                Circle().strokeBorder(DeviceFinish.edgeLight, lineWidth: 0.8)
             }
-            .shadow(color: .black.opacity(0.52), radius: 3, y: 3)
+            .shadow(color: .black.opacity(0.22), radius: 1, y: 1)
             .accessibilityHidden(true)
     }
 
@@ -61,11 +62,12 @@ struct ControlWheel: View {
                 Circle().strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
             }
             .overlay {
-                DialMarkings().stroke(.white.opacity(0.30), lineWidth: 1)
+                DialIndex(position: MacAction.allCases.firstIndex(of: selectedAction) ?? 0)
+                    .stroke(DeviceFinish.caseInk.opacity(0.86), style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .padding(13)
                     .allowsHitTesting(false)
             }
-            .padding(5)
+            .padding(3)
             .gesture(DragGesture(minimumDistance: 6)
                 .onChanged { drag in rotate(at: drag.location) }
                 .onEnded { _ in
@@ -108,21 +110,19 @@ struct ControlWheel: View {
     }
 }
 
-private struct DialMarkings: Shape {
+private struct DialIndex: Shape {
+    let position: Int
+
     func path(in rect: CGRect) -> Path {
         let center = CGPoint(x: rect.midX, y: rect.midY)
         let radius = min(rect.width, rect.height) / 2
-        var marks = Path()
-        for angle in [-112.0, -101.0, -90.0, -79.0, -68.0, 68.0, 79.0, 90.0, 101.0, 112.0] {
-            let radians = angle * .pi / 180
-            let depth = abs(angle) == 90 ? 5.0 : 2.5
-            let outer = CGPoint(x: center.x + radius * cos(radians), y: center.y + radius * sin(radians))
-            let inner = CGPoint(x: center.x + (radius - depth) * cos(radians),
-                                y: center.y + (radius - depth) * sin(radians))
-            marks.move(to: inner)
-            marks.addLine(to: outer)
-        }
-        return marks
+        let angle = Double(-116 + position * 26) * .pi / 180
+        var mark = Path()
+        mark.move(to: CGPoint(x: center.x + (radius - 5) * cos(angle),
+                              y: center.y + (radius - 5) * sin(angle)))
+        mark.addLine(to: CGPoint(x: center.x + radius * cos(angle),
+                                 y: center.y + radius * sin(angle)))
+        return mark
     }
 }
 
@@ -141,21 +141,22 @@ private struct DialCenterStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         return configuration.label
-            .foregroundStyle(ready ? Color(white: 0.11) : (running ? DeviceFinish.warning : Color(white: 0.53)))
+            .foregroundStyle(ready ? DeviceFinish.caseInk : (running ? DeviceFinish.warning : Color(white: 0.55)))
             .background {
                 Circle()
                     .fill(LinearGradient(colors: ready
-                        ? [Color(white: pressed ? 0.55 : 0.83), Color(white: pressed ? 0.39 : 0.62)]
+                        ? [Color(red: pressed ? 0.35 : 0.55, green: pressed ? 0.34 : 0.51, blue: pressed ? 0.29 : 0.43),
+                           Color(red: 0.30, green: 0.28, blue: 0.23)]
                         : [Color(white: 0.24), Color(white: 0.14)],
                         startPoint: pressed ? .bottomTrailing : .topLeading,
                         endPoint: pressed ? .topLeading : .bottomTrailing))
                     .overlay {
                         Circle().strokeBorder(pressed ? .black.opacity(0.70) : .white.opacity(0.24), lineWidth: pressed ? 2 : 1)
                     }
-                    .shadow(color: .black.opacity(pressed ? 0.22 : 0.55), radius: pressed ? 0 : 2, y: pressed ? 0 : 2)
+                    .shadow(color: .black.opacity(pressed ? 0.10 : 0.28), radius: pressed ? 0 : 1, y: pressed ? 0 : 1)
             }
-            .padding(4)
-            .background(.black.opacity(0.62), in: Circle())
+            .padding(3)
+            .background(.black.opacity(0.47), in: Circle())
             .overlay {
                 Circle().strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
             }

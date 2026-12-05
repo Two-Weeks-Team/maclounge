@@ -50,14 +50,14 @@ extension View {
                         RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.14), lineWidth: 1)
                     }
             }
-            .padding(6)
+            .padding(4)
             .background {
-                RoundedRectangle(cornerRadius: 21)
-                    .fill(LinearGradient(colors: [.black.opacity(0.88), .black.opacity(0.47)],
+                RoundedRectangle(cornerRadius: 19)
+                    .fill(LinearGradient(colors: [Color(white: 0.11), Color(white: 0.24)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 21)
-                            .strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 19)
+                            .strokeBorder(DeviceFinish.edgeLight, lineWidth: 0.8)
                     }
             }
             .foregroundStyle(.white)
