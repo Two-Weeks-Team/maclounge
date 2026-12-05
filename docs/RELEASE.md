@@ -37,4 +37,29 @@ Add the processed build and authorized testers to the appropriate TestFlight gro
 
 Have a tester with an unused Mac environment and an iPhone without a saved MacLounge registration follow the [installation steps](../README.md#install-the-beta). Capture the USB registration, Wi-Fi reconnection after cable removal, and the Downloads folder opening from the iPhone. Record both devices' OS versions and the release identifiers. Keep a short recording that omits device identifiers, registration codes, and personal data.
 
+During the same session, switch the CPU history through **10 min**, **30 min**, and **1 hr**. Confirm that the current Memory Pressure label stays available and that the CPU graph leaves gaps for periods without samples. With sharing on, compare **Disk Free** and **Disk Total** against the Mac's home volume. Turn off **Show Disk Space on iPhone** on the Mac and verify that both rows disappear after the next update. Return sharing to its initial setting.
+
+On the Mac, capture the time, an interval CPU reading in percent, and the current memory pressure flags alongside the iPhone observations. The second `top` CPU report covers one sampling interval. Compare `100 − idle` with the iPhone's whole-percent reading from the corresponding interval. The macOS pressure flags use 1 for normal, 2 for warning, and 4 for critical.
+
+```sh
+date -u
+top -l 2 -s 1 -n 0 | awk '/^CPU usage:/ { reading = $0 } END { print reading }'
+sysctl -n kern.memorystatus_vm_pressure_level
+```
+
+Read both capacities from the same filesystem and use the app's decimal byte formatter to match the visible units and rounding.
+
+```sh
+swift - <<'SWIFT'
+import Foundation
+
+let volume = try FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+for (label, key) in [("Disk Free", FileAttributeKey.systemFreeSize), ("Disk Total", .systemSize)] {
+    if let bytes = (volume[key] as? NSNumber)?.int64Value {
+        print("\(label) \(bytes) bytes (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)))")
+    }
+}
+SWIFT
+```
+
 Record the exact step, result, and message for any failure. Once the prerequisite is available, resume at that step and record the new result.
