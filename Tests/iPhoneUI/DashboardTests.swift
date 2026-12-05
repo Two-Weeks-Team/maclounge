@@ -67,6 +67,19 @@ final class DashboardTests: XCTestCase {
         app.activate()
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         XCTAssertTrue(link.label.contains("Connected via USB"))
+
+        app.buttons["Registration Settings"].tap()
+        app.buttons["Remove Registered Mac"].tap()
+        app.buttons["Remove Mac"].tap()
+        XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
+        pairingButton.tap()
+        let replacementCode = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
+        XCTAssertEqual(try exchange { _ in .pair(code: replacementCode, key: SessionCipher.makeKey()) }.0, .paired)
+        XCTAssertTrue((history.value as? String)?.contains("0 readings") == true)
+        XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Unavailable"))
+        XCTAssertEqual(try exchange { nonce in
+            .poll(try SessionCipher.seal(update, key: key, challenge: nonce, direction: .toPhone))
+        }.0, .rejected)
     }
 
     private func pollAfterActivation(_ update: MacPoll, key: Data) throws -> PhoneStatus {
