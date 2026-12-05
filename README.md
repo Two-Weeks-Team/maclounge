@@ -19,7 +19,7 @@ open MacLounge.xcodeproj
 1. Run the **MacLoungeMac** scheme on your Mac and leave its window open.
 2. In the **MacLoungePhone** target, choose a development team in Xcode’s **Signing & Capabilities** settings. Connect the iPhone with a data-capable USB cable, trust the Mac, and enable Developer Mode. Select the iPhone in Xcode and run the **MacLoungePhone** scheme.
 3. On the iPhone, tap **Show Registration Code**. On the Mac, select the USB device, enter the six-digit code, and click **Register**. Turn on **Show Disk Space on iPhone** if you want the iPhone to show the Mac’s free disk space.
-4. Choose a favorite on the iPhone with the dial or the three favorite buttons, then press **Run**. To change where **Open Folder** goes, click **Choose Folder…** in the Mac app. Use **Request Screen Recording Access** on the Mac before taking a screenshot. Screenshots stay on the Mac in **Pictures/MacLounge**.
+4. Choose a favorite on the iPhone with the dial or the three favorite buttons, then press **Run**. To change where **Open Folder** goes, click **Choose Folder…** in the Mac app. Before taking a screenshot, choose **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Turn on MacLounge in System Settings and reopen it if macOS asks. Screenshots stay on the Mac in **Pictures/MacLounge**.
 
 The memory waveform and pressure history show the latest 10 minutes by default. You can switch to 30 minutes or one hour. The iPhone keeps readings in memory while the app runs. Gaps show periods without readings, and **Updates Paused** marks the last known readings when the connection stops.
 
