@@ -45,6 +45,17 @@ jobs:
               sub(/^.*id:/, ""); sub(/,.*/, ""); print; seen=1
             }')
           test -n "$maclounge_simulator"
-          xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungePhone -destination "id=$maclounge_simulator" -parallel-testing-enabled NO CODE_SIGN_IDENTITY=- test
+          maclounge_results="$RUNNER_TEMP/MacLoungePhone.xcresult"
+          if xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone \
+              -destination "id=$maclounge_simulator" -parallel-testing-enabled NO \
+              -resultBundlePath "$maclounge_results" CODE_SIGN_IDENTITY=- test; then
+            exit 0
+          else
+            maclounge_test_status=$?
+            if [ -d "$maclounge_results" ]; then
+              xcrun xcresulttool get test-results summary --path "$maclounge_results" || true
+            fi
+            exit "$maclounge_test_status"
+          fi
       - name: iOS device
         run: xcodebuild -quiet -project MacLounge.xcodeproj -scheme MacLoungePhone -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
