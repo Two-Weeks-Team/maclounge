@@ -1,6 +1,7 @@
 import Foundation
 import MacLoungeKit
 import Network
+import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
@@ -11,20 +12,24 @@ final class DashboardTests: XCTestCase {
         let key = try registerTestMac(in: app)
 
         let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
-                              memoryTotal: 20_000_000_000, diskFree: 30_000_000_000, memoryPressure: .warning)
+                              memoryTotal: 20_000_000_000, diskFree: 30_000_000_000,
+                              memoryPressure: .warning, diskTotal: 100_000_000_000)
         let update = MacPoll(metrics: metrics, receipt: nil)
         XCTAssertNil(try poll(update, key: key).action)
         let link = app.descendants(matching: .any)["linkStatus"]
         XCTAssertTrue(link.label.contains("Connected via USB"))
         XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Warning"))
-        let history = app.descendants(matching: .any)["memoryHistory"]
+        let history = app.descendants(matching: .any)["cpuHistory"]
+        XCTAssertEqual(history.label, "CPU Usage History")
+        XCTAssertTrue((history.value as? String)?.contains("0 to 100 percent") == true)
         XCTAssertTrue((history.value as? String)?.contains("10 min") == true)
         app.buttons["30 min"].tap()
         XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
         app.buttons["1 hr"].tap()
         XCTAssertTrue((history.value as? String)?.contains("1 hr") == true)
         app.buttons["10 min"].tap()
-        for metric in ["CPU", "Memory Used / Total", "Disk Free"] {
+        XCTAssertTrue(app.staticTexts["Memory Pressure"].exists)
+        for metric in ["CPU", "Memory Used / Total", "Disk Free", "Disk Total"] {
             let value = app.descendants(matching: .any)["metric-\(metric)"].value as? String
             XCTAssertNotNil(value)
             XCTAssertNotEqual(value, "—")
@@ -47,12 +52,18 @@ final class DashboardTests: XCTestCase {
             XCTAssertGreaterThan(run.frame.width, 68)
         }
 
-        let center = run.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let dx = run.frame.width * 0.5
-        let dy = run.frame.height * 0.9
-        center.withOffset(CGVector(dx: -dx, dy: -dy)).press(forDuration: 0.05, thenDragTo:
-            center.withOffset(CGVector(dx: dx, dy: -dy)))
-        XCTAssertEqual(app.staticTexts["selectedAction"].label, "Show All Windows")
+        let staleNotice = app.staticTexts["Showing the last received readings."]
+        try withDashboardUpdates(update, key: key) {
+            XCTAssertTrue(link.label.contains("Connected via USB"))
+            XCTAssertFalse(staleNotice.exists)
+
+            let center = run.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let dx = run.frame.width * 0.5
+            let dy = run.frame.height * 0.9
+            center.withOffset(CGVector(dx: -dx, dy: -dy)).press(forDuration: 0.05, thenDragTo:
+                center.withOffset(CGVector(dx: dx, dy: -dy)))
+            XCTAssertEqual(app.staticTexts["selectedAction"].label, "Show All Windows")
+        }
 
         app.buttons[MacAction.captureScreen.rawValue].tap()
         XCTAssertNil(try poll(update, key: key).action)
@@ -64,7 +75,6 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(deniedReply.action)
         XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
 
-        let staleNotice = app.staticTexts["Showing the last received readings."]
         XCTAssertTrue(staleNotice.waitForExistence(timeout: 12),
                       "The dashboard should mark the last readings as stale after polling stops.")
         XCTAssertTrue(link.label.contains("Updates Paused"))
@@ -72,8 +82,17 @@ final class DashboardTests: XCTestCase {
 
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        let hiddenStorage = MacPoll(metrics: metrics.withoutDiskSpace(), receipt: nil)
+        XCTAssertNil(try pollAfterActivation(hiddenStorage, key: key).action)
         XCTAssertTrue(link.label.contains("Connected via USB"))
+        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Free"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Total"].exists)
+
+        let oldMetrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
+                                 memoryTotal: 20_000_000_000, diskFree: 30_000_000_000)
+        XCTAssertNil(try poll(MacPoll(metrics: oldMetrics, receipt: nil), key: key).action)
+        XCTAssertTrue(app.descendants(matching: .any)["metric-Disk Free"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Total"].exists)
 
         app.buttons["Registration Settings"].tap()
         app.buttons["Remove Registered Mac"].tap()
@@ -100,13 +119,30 @@ final class DashboardTests: XCTestCase {
 
         let sample = MacPoll(
             metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
-                             memoryTotal: 20_000_000_000, diskFree: 30_000_000_000, memoryPressure: .warning),
+                             memoryTotal: 20_000_000_000, diskFree: 30_000_000_000,
+                             memoryPressure: .warning, diskTotal: 100_000_000_000),
             receipt: nil
         )
         XCTAssertNil(try pollAfterActivation(sample, key: key).action)
-        let memoryHistory = app.descendants(matching: .any)["memoryHistory"]
-        reveal(memoryHistory, in: app)
-        XCTAssertTrue(memoryHistory.isHittable)
+        let cpuHistory = app.descendants(matching: .any)["cpuHistory"]
+        reveal(cpuHistory, in: app)
+        XCTAssertTrue(cpuHistory.isHittable)
+
+        let rangeMenu = app.buttons["cpuHistoryRangeMenu"]
+        let thirtyMinutes = app.buttons["30 min"]
+        if rangeMenu.exists {
+            reveal(rangeMenu, in: app)
+            XCTAssertEqual(rangeMenu.value as? String, "10 min")
+            rangeMenu.tap()
+            XCTAssertTrue(thirtyMinutes.waitForExistence(timeout: 5))
+            thirtyMinutes.tap()
+            XCTAssertEqual(rangeMenu.value as? String, "30 min")
+        } else {
+            XCTAssertGreaterThan(app.frame.width, 375, "Compact screens need an unwrapped History Range menu.")
+            reveal(thirtyMinutes, in: app)
+            thirtyMinutes.tap()
+        }
+        XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
 
         for action in MacAction.allCases {
             let button = app.buttons[action.rawValue]
@@ -178,6 +214,32 @@ final class DashboardTests: XCTestCase {
         throw TransportError.activationTimedOut
     }
 
+    private func withDashboardUpdates(_ update: MacPoll, key: Data, during gesture: () -> Void) throws {
+        XCTAssertNil(try poll(update, key: key).action)
+        let queue = DispatchQueue(label: "org.maclounge.uitest.dashboard-updates")
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let stopped = DispatchSemaphore(value: 0)
+        let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
+        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+        timer.setEventHandler {
+            guard failure.withLock({ $0 == nil }) else { return }
+            do {
+                if try self.poll(update, key: key).action != nil {
+                    throw TransportError.unexpectedAction
+                }
+            } catch {
+                failure.withLock { $0 = error }
+            }
+        }
+        timer.setCancelHandler { stopped.signal() }
+        timer.resume()
+        gesture()
+        // Keep the later action receipt and stale checks free of in-flight updates.
+        timer.cancel()
+        stopped.wait()
+        if let error = failure.withLock({ $0 }) { throw error }
+    }
+
     private func poll(_ poll: MacPoll, key: Data) throws -> PhoneStatus {
         let (reply, nonce) = try exchange { nonce in
             .poll(try SessionCipher.seal(poll, key: key, challenge: nonce, direction: .toPhone))
@@ -194,13 +256,15 @@ final class DashboardTests: XCTestCase {
         defer { connection.cancel() }
 
         let nonce = try receive(SessionCipher.challengeLength, stage: "USB challenge", on: connection)
-        let sent = expectation(description: "request sent")
+        let sent = XCTestExpectation(description: "request sent")
+        let sendError = OSAllocatedUnfairLock<NWError?>(initialState: nil)
         let frame = try Wire.encode(makeRequest(nonce))
         connection.send(content: frame, completion: .contentProcessed { error in
-            XCTAssertNil(error)
+            sendError.withLock { $0 = error }
             sent.fulfill()
         })
-        wait(for: [sent], timeout: 3)
+        guard XCTWaiter.wait(for: [sent], timeout: 3) == .completed else { throw TransportError.sendTimedOut }
+        if let error = sendError.withLock({ $0 }) { throw error }
 
         let header = try receive(Wire.headerLength, stage: "response header", on: connection)
         let size = try Wire.bodyLength(header)
@@ -211,23 +275,27 @@ final class DashboardTests: XCTestCase {
     private enum TransportError: Error {
         case invalidResponse
         case activationTimedOut
+        case unexpectedAction
+        case sendTimedOut
         case readTimedOut(String)
     }
 
     private func receive(_ count: Int, stage: String, on connection: NWConnection) throws -> Data {
-        let ready = expectation(description: "read \(stage)")
-        var output: Result<Data, Error> = .failure(TransportError.invalidResponse)
+        let ready = XCTestExpectation(description: "read \(stage)")
+        let output = OSAllocatedUnfairLock<Result<Data, Error>>(initialState: .failure(TransportError.invalidResponse))
         connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
-            if let error {
-                output = .failure(error)
-            } else if let data, data.count == count {
-                output = .success(data)
+            output.withLock {
+                if let error {
+                    $0 = .failure(error)
+                } else if let data, data.count == count {
+                    $0 = .success(data)
+                }
             }
             ready.fulfill()
         }
         guard XCTWaiter.wait(for: [ready], timeout: 3) == .completed else {
             throw TransportError.readTimedOut(stage)
         }
-        return try output.get()
+        return try output.withLock { try $0.get() }
     }
 }

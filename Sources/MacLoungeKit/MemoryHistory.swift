@@ -44,9 +44,10 @@ public enum HistoryRange: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
-public struct MemoryHistory {
+public struct MetricsHistory {
     public struct Sample {
         public let receivedAt: TimeInterval
+        public let cpuPercent: Double?
         public let usage: Double?
         public let pressure: MemoryPressure?
         public let breakBefore: Bool
@@ -62,6 +63,7 @@ public struct MemoryHistory {
         guard time.isFinite, time >= 0 else { return }
         let previous = readings.last
         if let previous, time < previous.receivedAt { return }
+        let cpu = metrics.cpuPercent.flatMap { (0...100).contains($0) ? $0 : nil }
         let usage = metrics.memoryUsed.flatMap { used in
             metrics.memoryTotal > 0 && used <= metrics.memoryTotal ? Double(used) / Double(metrics.memoryTotal) : nil
         }
@@ -70,7 +72,8 @@ public struct MemoryHistory {
             ? previous?.breakBefore ?? true
             : needsSegment || previous.map { ConnectionStatus.resolve(lastReceivedAt: $0.receivedAt, now: time) == .stale } == true
         if coalesces { readings.removeLast() }
-        readings.append(Sample(receivedAt: time, usage: usage, pressure: metrics.memoryPressure, breakBefore: breakBefore))
+        readings.append(Sample(receivedAt: time, cpuPercent: cpu, usage: usage,
+                               pressure: metrics.memoryPressure, breakBefore: breakBefore))
         needsSegment = false
 
         let oldest = time - HistoryRange.oneHour.seconds
@@ -88,3 +91,5 @@ public struct MemoryHistory {
         return readings.filter { $0.receivedAt >= start && $0.receivedAt <= now }
     }
 }
+
+public typealias MemoryHistory = MetricsHistory
