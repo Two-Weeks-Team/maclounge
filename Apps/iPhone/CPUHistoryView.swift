@@ -15,7 +15,11 @@ struct CPUHistoryView: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     chartTitle
-                    rangeControls
+                    rangeControls.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    chartTitle
+                    rangeMenu
                 }
             }
 
@@ -73,6 +77,7 @@ struct CPUHistoryView: View {
                     Text(item.displayName)
                         .font(.caption2.monospacedDigit().weight(range == item ? .semibold : .regular))
                         .foregroundStyle(range == item ? DeviceFinish.signal : DeviceFinish.screenInk)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
                         .background(range == item ? DeviceFinish.signal.opacity(0.12) : .clear,
@@ -86,6 +91,35 @@ struct CPUHistoryView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("History Range")
+    }
+
+    private var rangeMenu: some View {
+        Menu {
+            Picker("History Range", selection: $range) {
+                ForEach(HistoryRange.allCases) { item in
+                    Text(item.displayName).tag(item)
+                }
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Text(range.displayName)
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .fixedSize(horizontal: true, vertical: false)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(minHeight: 44)
+            .foregroundStyle(DeviceFinish.signal)
+            .background(DeviceFinish.signal.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("History Range")
+        .accessibilityValue(range.displayName)
+        .accessibilityIdentifier("cpuHistoryRangeMenu")
     }
 
     private func graph(_ samples: [MetricsHistory.Sample], start: TimeInterval) -> some View {

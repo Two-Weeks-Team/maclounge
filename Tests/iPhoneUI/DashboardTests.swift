@@ -122,6 +122,22 @@ final class DashboardTests: XCTestCase {
         reveal(cpuHistory, in: app)
         XCTAssertTrue(cpuHistory.isHittable)
 
+        let rangeMenu = app.buttons["cpuHistoryRangeMenu"]
+        let thirtyMinutes = app.buttons["30 min"]
+        if rangeMenu.exists {
+            reveal(rangeMenu, in: app)
+            XCTAssertEqual(rangeMenu.value as? String, "10 min")
+            rangeMenu.tap()
+            XCTAssertTrue(thirtyMinutes.waitForExistence(timeout: 5))
+            thirtyMinutes.tap()
+            XCTAssertEqual(rangeMenu.value as? String, "30 min")
+        } else {
+            XCTAssertGreaterThan(app.frame.width, 375, "Compact screens need an unwrapped History Range menu.")
+            reveal(thirtyMinutes, in: app)
+            thirtyMinutes.tap()
+        }
+        XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
+
         for action in MacAction.allCases {
             let button = app.buttons[action.rawValue]
             reveal(button, in: app)
