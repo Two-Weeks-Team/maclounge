@@ -5,14 +5,13 @@ import SwiftUI
 
 @main
 struct MacLoungeMacApp: App {
-    @StateObject private var link = MacLink()
+    @NSApplicationDelegateAdaptor private var appDelegate: MacLoungeAppDelegate
 
     var body: some Scene {
         Window("MacLounge", id: "dashboard") {
-            MacView(link: link)
+            MacView(link: appDelegate.link)
                 .frame(minWidth: 450)
                 .padding(24)
-                .task { await link.run() }
         }
         .defaultSize(width: 510, height: 500)
         .commands {
@@ -24,6 +23,62 @@ struct MacLoungeMacApp: App {
                     ])
                 }
             }
+        }
+
+        MenuBarExtra {
+            MacMenu(link: appDelegate.link)
+        } label: {
+            MacMenuLabel(link: appDelegate.link)
+        }
+    }
+}
+
+@MainActor
+final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
+    let link = MacLink()
+    private var polling: Task<Void, Never>?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        polling = Task { [link] in await link.run() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        polling?.cancel()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+private struct MacMenu: View {
+    @ObservedObject var link: MacLink
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(link.status.menuTitle)
+        Button("Open MacLounge") {
+            openWindow(id: "dashboard")
+            NSApp.activate()
+        }
+    }
+}
+
+private struct MacMenuLabel: View {
+    @ObservedObject var link: MacLink
+
+    var body: some View {
+        Image(nsImage: link.status == .live ? MacMenuIcon.connected : MacMenuIcon.waiting)
+            .accessibilityLabel("MacLounge, \(link.status.menuTitle)")
+    }
+}
+
+private extension MacLink.Status {
+    var menuTitle: String {
+        switch self {
+        case .waiting: "Waiting for an iPhone"
+        case .paired: "Registered · Waiting for Readings"
+        case .live: "Connected via USB"
+        case .disconnected: "Waiting for USB"
+        case .rejected: "The iPhone did not recognize this Mac"
         }
     }
 }
