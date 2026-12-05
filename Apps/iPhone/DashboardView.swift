@@ -40,6 +40,7 @@ struct DashboardView: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity)
         }
+        .clipped()
         .background(DeviceFinish.backdrop.ignoresSafeArea())
         .confirmationDialog("Remove this Mac?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Remove Mac", role: .destructive) { link.forgetMac() }

@@ -59,8 +59,10 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(denied, key: key).action)
         XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
 
-        let stale = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Updates Paused"), object: link)
-        wait(for: [stale], timeout: 8)
+        let staleNotice = app.staticTexts["Showing the last received readings."]
+        XCTAssertTrue(staleNotice.waitForExistence(timeout: 12),
+                      "The dashboard should mark the last readings as stale after polling stops.")
+        XCTAssertTrue(link.label.contains("Updates Paused"))
         XCTAssertFalse(app.buttons["runAction"].isEnabled)
 
         XCUIDevice.shared.press(.home)
