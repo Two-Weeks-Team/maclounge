@@ -91,9 +91,12 @@ final class DashboardTests: XCTestCase {
 
     func testAccessibilityTextKeepsFavoriteKeysAndRunReachable() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
         let key = try registerTestMac(in: app)
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+
         let sample = MacPoll(
             metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
                              memoryTotal: 20_000_000_000, diskFree: 30_000_000_000, memoryPressure: .warning),
@@ -127,12 +130,17 @@ final class DashboardTests: XCTestCase {
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
-        for _ in 0..<6 where !element.isHittable {
-            if element.exists, element.frame.minY < app.frame.minY {
-                app.swipeDown()
-            } else {
-                app.swipeUp()
+        let viewport = app.frame.insetBy(dx: 0, dy: 16)
+        for _ in 0..<6 {
+            if element.exists {
+                let frame = element.frame
+                if !frame.isEmpty && viewport.contains(frame) { return }
+                if !frame.isEmpty && frame.minY < viewport.minY {
+                    app.swipeDown(velocity: .slow)
+                    continue
+                }
             }
+            app.swipeUp(velocity: .slow)
         }
     }
 
