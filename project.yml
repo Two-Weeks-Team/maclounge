@@ -1,0 +1,64 @@
+name: MacLounge
+options:
+  developmentLanguage: en
+  deploymentTarget:
+    macOS: "14.0"
+    iOS: "17.0"
+packages:
+  MacLoungeKit:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  MacLoungeMac:
+    type: application
+    platform: macOS
+    sources: [Apps/Mac]
+    dependencies:
+      - package: MacLoungeKit
+      - package: MacLoungeKit
+        product: MacLoungeHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.mac
+        INFOPLIST_KEY_CFBundleDisplayName: MacLounge
+        CODE_SIGN_STYLE: Automatic
+  MacLoungePhone:
+    type: application
+    platform: iOS
+    sources: [Apps/iPhone]
+    dependencies:
+      - package: MacLoungeKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.phone
+        INFOPLIST_KEY_CFBundleDisplayName: MacLounge
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+  MacLoungePhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/iPhoneUI]
+    dependencies:
+      - target: MacLoungePhone
+      - package: MacLoungeKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.phone.uitests
+schemes:
+  MacLoungeMac:
+    build:
+      targets:
+        MacLoungeMac: all
+  MacLoungePhone:
+    build:
+      targets:
+        MacLoungePhone: all
+    test:
+      targets:
+        - MacLoungePhoneUITests

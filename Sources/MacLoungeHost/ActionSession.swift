@@ -1,0 +1,65 @@
+import Foundation
+import MacLoungeKit
+import OSLog
+
+@MainActor
+public final class ActionSession {
+    private let execute: @MainActor (MacAction) async -> ActionOutcome
+    private let timeout: Duration
+    private let logger = Logger(subsystem: "org.maclounge.mac", category: "USB")
+    private var receipts: [ActionReceipt] = []
+    private var recentRequests: [UUID] = []
+    private var unresolvedActions: Set<MacAction> = []
+    private var expiration: Task<Void, Never>?
+    private(set) var activeRequest: ActionRequest?
+
+    public init(timeout: Duration = .seconds(8), execute: @escaping @MainActor (MacAction) async -> ActionOutcome) {
+        self.timeout = timeout
+        self.execute = execute
+    }
+
+    public var pendingReceipt: ActionReceipt? { receipts.first }
+
+    public func receive(_ reply: PhoneReply, key: Data, nonce: Data, acknowledging receipt: ActionReceipt?) throws -> Bool {
+        guard case let .status(sealed) = reply else { return false }
+        let status = try SessionCipher.open(PhoneStatus.self, sealed: sealed, key: key,
+                                            challenge: nonce, direction: .toMac)
+        if let receipt, receipts.first == receipt { receipts.removeFirst() }
+        if let action = status.action { submit(action) }
+        return true
+    }
+
+    private func submit(_ request: ActionRequest) {
+        guard !recentRequests.contains(request.id) else { return }
+        recentRequests.append(request.id)
+        if recentRequests.count > 64 { recentRequests.removeFirst() }
+        guard activeRequest == nil, unresolvedActions.insert(request.action).inserted else {
+            if receipts.count < 8 { receipts.append(ActionReceipt(id: request.id, outcome: .failed)) }
+            return
+        }
+        activeRequest = request
+        logger.notice("Action started: \(request.action.rawValue, privacy: .public)")
+        expiration = Task { [weak self, timeout] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            guard let self, finish(request) else { return }
+            // The phone already marks a sent request with no receipt as unconfirmed.
+            logger.notice("Action \(request.action.rawValue, privacy: .public): unconfirmed")
+        }
+        Task { [weak self, execute] in
+            let outcome = await execute(request.action)
+            guard let self else { return }
+            unresolvedActions.remove(request.action)
+            guard finish(request) else { return }
+            receipts.append(ActionReceipt(id: request.id, outcome: outcome))
+            logger.notice("Action \(request.action.rawValue, privacy: .public): \(outcome.rawValue, privacy: .public)")
+        }
+    }
+
+    private func finish(_ request: ActionRequest) -> Bool {
+        guard activeRequest?.id == request.id else { return false }
+        activeRequest = nil
+        expiration?.cancel()
+        expiration = nil
+        return true
+    }
+}

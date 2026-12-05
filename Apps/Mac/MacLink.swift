@@ -1,0 +1,208 @@
+import Foundation
+import MacLoungeHost
+import MacLoungeKit
+import OSLog
+
+@MainActor
+final class MacLink: ObservableObject {
+    enum Status: Equatable { case waiting, paired, live, disconnected, rejected }
+
+    @Published private(set) var devices: [USBDevice] = []
+    @Published private(set) var status: Status = .waiting
+    @Published private(set) var metrics: Metrics?
+    @Published private(set) var pollCount = 0
+    @Published private(set) var message: String?
+    @Published private(set) var pairing = false
+    @Published private(set) var folder: URL
+    @Published var sharesDiskSpace = UserDefaults.standard.bool(forKey: "sharesDiskSpace") {
+        didSet { UserDefaults.standard.set(sharesDiskSpace, forKey: "sharesDiskSpace") }
+    }
+    private let actions: MacActions
+    private let store = RegistrationStore<Registration>(service: "org.maclounge.mac.usb")
+    private let logger = Logger(subsystem: "org.maclounge.mac", category: "USB")
+    private let queue = DispatchQueue(label: "org.maclounge.mac.usb")
+    private var registration: Registration?
+    private var draft: Registration?
+    private var sampler = MetricsSampler()
+    private let pressure = MemoryPressureMonitor()
+    private var lastSeen: TimeInterval?
+    private var updateRun: UpdateRun?
+    private var actionSession: ActionSession
+    private var storageAvailable = true
+    private var loadingDevices = false
+
+    private struct UpdateRun {
+        let startedAt: TimeInterval
+        var count = 0
+        var longestGap: TimeInterval = 0
+    }
+
+    private struct Registration: Codable, Equatable, Sendable {
+        let deviceID: String
+        let key: Data
+    }
+
+    init() {
+        let actions = MacActions()
+        self.actions = actions
+        actionSession = ActionSession(execute: actions.execute)
+        folder = actions.folder
+        do {
+            registration = try store.load()
+            if registration != nil { status = .paired }
+        } catch {
+            storageAvailable = false
+            message = "MacLounge could not read the registration from Keychain."
+        }
+    }
+
+    var needsPairing: Bool { registration == nil }
+    var canPair: Bool { storageAvailable && !pairing && registration == nil }
+
+    func run() async {
+        while !Task.isCancelled {
+            if !pairing { await poll() }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    func pair(deviceID: String, code: String) async {
+        guard canPair, code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) else { return }
+        pairing = true
+        message = nil
+        defer { pairing = false }
+        let existing = draft.flatMap { $0.deviceID == deviceID ? $0 : nil }
+        let candidate = existing ?? Registration(deviceID: deviceID, key: SessionCipher.makeKey())
+        draft = candidate
+        do {
+            let reply = try await perform {
+                guard let device = try USBMux.devices().first(where: { $0.id == deviceID }) else {
+                    throw USBMux.Failure.deviceUnavailable
+                }
+                let (reply, _) = try USBMux.exchange(device: device) { _ in
+                    .pair(code: code, key: candidate.key)
+                }
+                return reply
+            }
+            guard reply == .paired else {
+                message = "Check the code and make sure the iPhone is not already registered to another Mac."
+                return
+            }
+            try store.save(candidate)
+            registration = candidate
+            draft = nil
+            status = .paired
+        } catch let error as RegistrationStore<Registration>.Failure {
+            logger.error("Could not write pairing to Keychain (\(error.status, privacy: .public)).")
+            message = "MacLounge could not save the registration to Keychain."
+        } catch {
+            message = "Connect the iPhone by USB and leave MacLounge open on it."
+        }
+    }
+
+    func forgetDevice() {
+        guard !pairing else { return }
+        do {
+            try store.remove()
+            registration = nil
+            draft = nil
+            lastSeen = nil
+            updateRun = nil
+            pollCount = 0
+            actionSession = ActionSession(execute: actions.execute)
+            status = .waiting
+            message = nil
+            storageAvailable = true
+            sharesDiskSpace = false
+        } catch {
+            message = "MacLounge could not remove the registration from Keychain."
+        }
+    }
+
+    func pickFolder() {
+        if let chosen = actions.chooseFolder() { folder = chosen }
+    }
+
+    func useDownloads() {
+        folder = actions.useDownloads()
+    }
+
+    private func poll() async {
+        guard !loadingDevices else { return }
+        loadingDevices = true
+        defer { loadingDevices = false }
+
+        let current = registration
+        let metrics = sampler.snapshot(pressure: pressure.current())
+        self.metrics = metrics
+        let receipt = actionSession.pendingReceipt
+        let outboundMetrics = Metrics(cpuPercent: metrics.cpuPercent, memoryUsed: metrics.memoryUsed,
+                                      memoryTotal: metrics.memoryTotal, diskFree: sharesDiskSpace ? metrics.diskFree : nil,
+                                      memoryPressure: metrics.memoryPressure)
+        let request = MacPoll(metrics: outboundMetrics, receipt: receipt)
+        let result = try? await perform {
+            let devices = try USBMux.devices()
+            guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
+                return (devices, nil as (PhoneReply, Data)?)
+            }
+            let exchange = try? USBMux.exchange(device: device) { challenge in
+                .poll(try SessionCipher.seal(request, key: current.key, challenge: challenge, direction: .toPhone))
+            }
+            return (devices, exchange)
+        }
+        guard !Task.isCancelled else { return }
+        let detected = result?.0 ?? []
+        if devices != detected { devices = detected }
+        guard let current, current == registration else { return }
+
+        guard let (reply, challenge) = result?.1,
+              let authenticated = try? actionSession.receive(reply, key: current.key, nonce: challenge,
+                                                             acknowledging: receipt) else {
+            updateRun = nil
+            if status == .live { logger.notice("Authenticated USB updates interrupted.") }
+            status = .disconnected
+            return
+        }
+        guard authenticated else {
+            updateRun = nil
+            status = .rejected
+            return
+        }
+
+        let time = ProcessInfo.processInfo.systemUptime
+        let gap = lastSeen.map { time - $0 } ?? 0
+        lastSeen = time
+        pollCount += 1
+        if status != .live {
+            logger.notice("USB updates active. Gap in seconds: \(gap, privacy: .public)")
+        }
+        recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
+        if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
+           let disk = outboundMetrics.diskFree {
+            logger.debug("USB sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
+        }
+        status = .live
+    }
+
+    private func recordUpdate(metrics: Metrics, at time: TimeInterval, gap: TimeInterval) {
+        guard metrics.cpuPercent != nil, metrics.memoryUsed != nil, metrics.diskFree != nil else {
+            updateRun = nil
+            return
+        }
+        if gap >= 5 { updateRun = nil }
+        var run = updateRun ?? UpdateRun(startedAt: time)
+        if run.count > 0 { run.longestGap = max(run.longestGap, gap) }
+        run.count += 1
+        updateRun = run
+        let duration = time - run.startedAt
+        if run.count.isMultiple(of: 60) || (duration >= 3600 && duration - gap < 3600) {
+            logger.notice("Complete USB samples: \(run.count, privacy: .public), seconds: \(duration, privacy: .public), longest gap: \(run.longestGap, privacy: .public)")
+        }
+    }
+
+    private func perform<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result(catching: work)) }
+        }
+    }
+}

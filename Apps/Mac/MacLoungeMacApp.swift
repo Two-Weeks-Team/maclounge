@@ -1,0 +1,195 @@
+import AppKit
+import MacLoungeKit
+import SwiftUI
+
+@main
+struct MacLoungeMacApp: App {
+    @NSApplicationDelegateAdaptor private var appDelegate: MacLoungeAppDelegate
+
+    var body: some Scene {
+        Window("MacLounge", id: "dashboard") {
+            MacView(link: appDelegate.link)
+                .frame(minWidth: 450)
+                .padding(24)
+        }
+        .defaultSize(width: 510, height: 500)
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About MacLounge") {
+                    NSApplication.shared.orderFrontStandardAboutPanel(options: [
+                        .applicationName: "MacLounge",
+                        .credits: NSAttributedString(string: "Turn your iPhone into a USB dashboard for your Mac.")
+                    ])
+                }
+            }
+        }
+
+        MenuBarExtra {
+            MacMenu(link: appDelegate.link)
+        } label: {
+            MacMenuLabel(link: appDelegate.link)
+        }
+
+        Settings {
+            ScreenRecordingSettings()
+        }
+    }
+}
+
+@MainActor
+final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
+    let link = MacLink()
+    private var polling: Task<Void, Never>?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        polling = Task { [link] in await link.run() }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        polling?.cancel()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+private struct MacMenu: View {
+    @ObservedObject var link: MacLink
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Text(link.status.menuTitle)
+        Button("Open MacLounge") {
+            openWindow(id: "dashboard")
+            NSApp.activate()
+        }
+        Button("Settings…") {
+            NSApp.activate()
+            openSettings()
+        }
+    }
+}
+
+private struct MacMenuLabel: View {
+    @ObservedObject var link: MacLink
+
+    var body: some View {
+        Image(nsImage: link.status == .live ? MacMenuIcon.connected : MacMenuIcon.waiting)
+            .accessibilityLabel("MacLounge, \(link.status.menuTitle)")
+    }
+}
+
+private extension MacLink.Status {
+    var menuTitle: String {
+        switch self {
+        case .waiting: "Waiting for an iPhone"
+        case .paired: "Registered · Waiting for Readings"
+        case .live: "Connected via USB"
+        case .disconnected: "Waiting for USB"
+        case .rejected: "The iPhone did not recognize this Mac"
+        }
+    }
+}
+
+private struct MacView: View {
+    @ObservedObject var link: MacLink
+    @State private var selectedDevice = ""
+    @State private var code = ""
+    @State private var confirmReset = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("MacLounge").font(.largeTitle.weight(.semibold))
+                Label(statusTitle, systemImage: link.status == .live ? "cable.connector" : "iphone")
+                    .foregroundStyle(.secondary)
+                if let message = link.message {
+                    Text(message).font(.callout).foregroundStyle(.orange)
+                }
+            }
+            if link.needsPairing {
+                pairing
+            } else {
+                Text("USB readings received: \(link.pollCount)").monospacedDigit()
+                Button("Remove Registered iPhone", role: .destructive) { confirmReset = true }
+            }
+            Toggle("Show Disk Space on iPhone", isOn: $link.sharesDiskSpace)
+            if let free = link.metrics?.diskFree {
+                Text("Mac disk free: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: free), countStyle: .decimal))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Favorite Folder").font(.headline)
+                Text(link.folder.lastPathComponent)
+                    .help(link.folder.path(percentEncoded: false))
+                HStack {
+                    Button("Choose Folder…") { link.pickFolder() }
+                    Button("Reset to Downloads") { link.useDownloads() }
+                }
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Screen Capture").font(.headline)
+                Text("Screenshots are saved in Pictures/MacLounge on this Mac.")
+                    .foregroundStyle(.secondary)
+                SettingsLink { Text("Screen Recording Settings…") }
+            }
+            Spacer(minLength: 0)
+        }
+        .confirmationDialog("Remove this iPhone?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Remove iPhone", role: .destructive) { link.forgetDevice() }
+        } message: {
+            Text("Before registering again, remove this Mac from MacLounge on the iPhone.")
+        }
+        .onChange(of: link.devices, initial: true) { _, devices in
+            if !devices.contains(where: { $0.id == selectedDevice }) {
+                selectedDevice = devices.first?.id ?? ""
+            }
+        }
+    }
+
+    private var pairing: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("Open MacLounge on the iPhone and enter the code it shows. This lets the iPhone display Mac readings and run the actions below.")
+                .foregroundStyle(.secondary)
+            if !link.devices.isEmpty {
+                Picker("USB Device", selection: $selectedDevice) {
+                    ForEach(link.devices) { device in Text(device.label).tag(device.id) }
+                }
+                HStack {
+                    TextField("6-digit registration code", text: $code)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("pairingCodeField")
+                        .onSubmit(register)
+                    Button("Register", action: register)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canRegister)
+                }
+            }
+        }
+    }
+
+    private var canRegister: Bool {
+        link.canPair && !selectedDevice.isEmpty && code.utf8.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    private func register() {
+        guard canRegister else { return }
+        Task {
+            await link.pair(deviceID: selectedDevice, code: code)
+            if !link.needsPairing { code = "" }
+        }
+    }
+
+    private var statusTitle: String {
+        switch link.status {
+        case .waiting: "Waiting for an iPhone"
+        case .paired: "Registered · Waiting for Readings"
+        case .live: "Connected via USB"
+        case .disconnected: "Waiting for USB · Check the cable and keep MacLounge open on the iPhone"
+        case .rejected: "The iPhone did not recognize this Mac"
+        }
+    }
+}

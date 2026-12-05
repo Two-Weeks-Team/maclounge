@@ -9,3 +9,6 @@ xcuserdata/
 *.p12
 *.ipa
 .DS_Store
+
+# Generated from project.yml
+/MacLounge.xcodeproj/

@@ -1,11 +1,33 @@
 # MacLounge
 
-쓰던 iPhone을 책상 위 Mac 상태판과 조작기로 다시 씁니다. 처음 한 번 USB로 기기를 등록하고, 같은 Wi-Fi에서는 케이블 없이도 다시 연결하는 것이 목표입니다.
+MacLounge turns a spare iPhone into a USB dashboard and controller for your Mac. The iPhone shows the Mac’s memory pressure, recent memory use, CPU, and free disk space. Use the dial to open your favorite folder, show all Mac windows, or capture the Mac screen.
 
-첫 화면은 CPU, 메모리, 저장공간을 보여줍니다. 고정된 픽셀 사과의 여섯 색은 위에서 아래로 전환되고, CPU 부하가 높으면 전환이 빨라집니다. 다운로드 폴더 열기, 모든 창 보기, 화면 캡처는 즐겨찾기에서 한 번 누릅니다. UI는 짧은 조작 동선과 그림 중심의 표시를 사용합니다.
+<img src="docs/images/iphone-dashboard.png" alt="The satin-silver MacLounge dashboard on iPhone 13 with live USB readings, memory pressure history, and the action dial" width="270">
+<img src="docs/images/mac-settings.png" alt="MacLounge on macOS showing its USB connection, favorite folder, and screen capture settings" width="380">
 
-현재 MacBook Pro 16″ M1 Max와 iPhone 13에서 검증용 앱이 실제 USB로 데이터를 주고받는 것을 확인했습니다. 제품 구현은 [로드맵](docs/ROADMAP.md#마일스톤)을 따릅니다.
+The iPhone and Mac apps are shown with an active USB connection. Both devices use a Korean system locale and display MacLounge in English.
 
-- [개발 목표와 완료 기준](docs/GOAL.md)
-- [GitHub 마일스톤](https://github.com/Two-Weeks-Team/maclounge/milestones)
-- [MIT 라이선스](LICENSE)
+## Run the USB Dashboard
+
+You need macOS 14 or later, iOS 17 or later, Xcode, and XcodeGen. From the repository checkout, generate and open the Xcode project.
+
+```sh
+xcodegen generate
+open MacLounge.xcodeproj
+```
+
+1. Run the **MacLoungeMac** scheme on your Mac and leave its window open.
+2. In the **MacLoungePhone** target, choose a development team in Xcode’s **Signing & Capabilities** settings. Connect the iPhone with a data-capable USB cable, trust the Mac, and enable Developer Mode. Select the iPhone in Xcode and run the **MacLoungePhone** scheme.
+3. On the iPhone, tap **Show Registration Code**. On the Mac, select the USB device, enter the six-digit code, and click **Register**. Turn on **Show Disk Space on iPhone** if you want the iPhone to show the Mac’s free disk space.
+4. Choose a favorite on the iPhone with the dial or the three favorite buttons, then press **Run**. To change where **Open Folder** goes, click **Choose Folder…** in the Mac app. Before taking a screenshot, choose **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Turn on MacLounge in System Settings and reopen it if macOS asks. Screenshots stay on the Mac in **Pictures/MacLounge**.
+
+The memory waveform and pressure history show the latest 10 minutes by default. You can switch to 30 minutes or one hour. The iPhone keeps readings in memory while the app runs. Gaps show periods without readings, and **Updates Paused** marks the last known readings when the connection stops.
+
+## Development
+
+Run `swift test` for the protocol, Mac action dispatch, and memory history tests. Run the **MacLoungePhone** Xcode scheme on an iPhone simulator to test signing into the USB dashboard with a test peer, English labels under a Korean device locale, history, loss of updates, and foreground recovery.
+
+- [Roadmap and milestone acceptance](docs/ROADMAP.md)
+- [Development goal and completion criteria](docs/GOAL.md)
+- [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones)
+- [MIT license](LICENSE)
