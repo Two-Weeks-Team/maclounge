@@ -1,6 +1,7 @@
 import Foundation
 import MacLoungeKit
 import Network
+import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
@@ -52,16 +53,17 @@ final class DashboardTests: XCTestCase {
         }
 
         let staleNotice = app.staticTexts["Showing the last received readings."]
-        XCTAssertNil(try poll(update, key: key).action)
-        XCTAssertTrue(link.label.contains("Connected via USB"))
-        XCTAssertFalse(staleNotice.exists)
+        try withDashboardUpdates(update, key: key) {
+            XCTAssertTrue(link.label.contains("Connected via USB"))
+            XCTAssertFalse(staleNotice.exists)
 
-        let center = run.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let dx = run.frame.width * 0.5
-        let dy = run.frame.height * 0.9
-        center.withOffset(CGVector(dx: -dx, dy: -dy)).press(forDuration: 0.05, thenDragTo:
-            center.withOffset(CGVector(dx: dx, dy: -dy)))
-        XCTAssertEqual(app.staticTexts["selectedAction"].label, "Show All Windows")
+            let center = run.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let dx = run.frame.width * 0.5
+            let dy = run.frame.height * 0.9
+            center.withOffset(CGVector(dx: -dx, dy: -dy)).press(forDuration: 0.05, thenDragTo:
+                center.withOffset(CGVector(dx: dx, dy: -dy)))
+            XCTAssertEqual(app.staticTexts["selectedAction"].label, "Show All Windows")
+        }
 
         app.buttons[MacAction.captureScreen.rawValue].tap()
         XCTAssertNil(try poll(update, key: key).action)
@@ -212,6 +214,32 @@ final class DashboardTests: XCTestCase {
         throw TransportError.activationTimedOut
     }
 
+    private func withDashboardUpdates(_ update: MacPoll, key: Data, during gesture: () -> Void) throws {
+        XCTAssertNil(try poll(update, key: key).action)
+        let queue = DispatchQueue(label: "org.maclounge.uitest.dashboard-updates")
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let stopped = DispatchSemaphore(value: 0)
+        let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
+        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+        timer.setEventHandler {
+            guard failure.withLock({ $0 == nil }) else { return }
+            do {
+                if try self.poll(update, key: key).action != nil {
+                    throw TransportError.unexpectedAction
+                }
+            } catch {
+                failure.withLock { $0 = error }
+            }
+        }
+        timer.setCancelHandler { stopped.signal() }
+        timer.resume()
+        gesture()
+        // Keep the later action receipt and stale checks free of in-flight updates.
+        timer.cancel()
+        stopped.wait()
+        if let error = failure.withLock({ $0 }) { throw error }
+    }
+
     private func poll(_ poll: MacPoll, key: Data) throws -> PhoneStatus {
         let (reply, nonce) = try exchange { nonce in
             .poll(try SessionCipher.seal(poll, key: key, challenge: nonce, direction: .toPhone))
@@ -228,13 +256,15 @@ final class DashboardTests: XCTestCase {
         defer { connection.cancel() }
 
         let nonce = try receive(SessionCipher.challengeLength, stage: "USB challenge", on: connection)
-        let sent = expectation(description: "request sent")
+        let sent = XCTestExpectation(description: "request sent")
+        let sendError = OSAllocatedUnfairLock<NWError?>(initialState: nil)
         let frame = try Wire.encode(makeRequest(nonce))
         connection.send(content: frame, completion: .contentProcessed { error in
-            XCTAssertNil(error)
+            sendError.withLock { $0 = error }
             sent.fulfill()
         })
-        wait(for: [sent], timeout: 3)
+        guard XCTWaiter.wait(for: [sent], timeout: 3) == .completed else { throw TransportError.sendTimedOut }
+        if let error = sendError.withLock({ $0 }) { throw error }
 
         let header = try receive(Wire.headerLength, stage: "response header", on: connection)
         let size = try Wire.bodyLength(header)
@@ -245,23 +275,27 @@ final class DashboardTests: XCTestCase {
     private enum TransportError: Error {
         case invalidResponse
         case activationTimedOut
+        case unexpectedAction
+        case sendTimedOut
         case readTimedOut(String)
     }
 
     private func receive(_ count: Int, stage: String, on connection: NWConnection) throws -> Data {
-        let ready = expectation(description: "read \(stage)")
-        var output: Result<Data, Error> = .failure(TransportError.invalidResponse)
+        let ready = XCTestExpectation(description: "read \(stage)")
+        let output = OSAllocatedUnfairLock<Result<Data, Error>>(initialState: .failure(TransportError.invalidResponse))
         connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
-            if let error {
-                output = .failure(error)
-            } else if let data, data.count == count {
-                output = .success(data)
+            output.withLock {
+                if let error {
+                    $0 = .failure(error)
+                } else if let data, data.count == count {
+                    $0 = .success(data)
+                }
             }
             ready.fulfill()
         }
         guard XCTWaiter.wait(for: [ready], timeout: 3) == .completed else {
             throw TransportError.readTimedOut(stage)
         }
-        return try output.get()
+        return try output.withLock { try $0.get() }
     }
 }
