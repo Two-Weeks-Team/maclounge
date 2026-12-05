@@ -12,18 +12,19 @@ public enum ConnectionRoute: String, Hashable, Sendable {
 }
 
 public struct PollResponse: Sendable {
-    public let route: ConnectionRoute
     public let reply: PhoneReply
-    public let challenge: Data
+    public let context: SessionCipher.Context
+
+    public var route: ConnectionRoute { context.route }
 
     @MainActor
     public static func preferred(usb: (PhoneReply, Data)?,
-                                 wifi: () async -> (PhoneReply, Data)?) async -> Self? {
+                                 wifi: () async -> (PhoneReply, Data, Data)?) async -> Self? {
         if let (reply, challenge) = usb {
-            return Self(route: .usb, reply: reply, challenge: challenge)
+            return Self(reply: reply, context: .usb(challenge))
         }
-        guard let (reply, challenge) = await wifi() else { return nil }
-        return Self(route: .wifi, reply: reply, challenge: challenge)
+        guard let (reply, mac, phone) = await wifi() else { return nil }
+        return Self(reply: reply, context: .wifi(mac: mac, phone: phone))
     }
 }
 

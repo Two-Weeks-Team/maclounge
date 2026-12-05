@@ -42,7 +42,7 @@ final class WiFiPeer {
         browser.start(queue: .main)
     }
 
-    func exchange(_ poll: MacPoll, key: Data) async throws -> (PhoneReply, Data)? {
+    func exchange(_ poll: MacPoll, key: Data) async throws -> (PhoneReply, Data, Data)? {
         guard key == registeredKey, let endpoint else { return nil }
         let connection = NWConnection(to: endpoint, using: Self.parameters())
         return try await WiFiPoll(connection: connection, poll: poll, key: key).run()
@@ -65,11 +65,12 @@ final class WiFiPeer {
 @MainActor
 private final class WiFiPoll {
     private enum Failure: Error { case closed, timedOut }
-    private typealias Reply = (PhoneReply, Data)
+    private typealias Reply = (PhoneReply, Data, Data)
 
     private let connection: NWConnection
     private let poll: MacPoll
     private let key: Data
+    private let macChallenge = SessionCipher.makeChallenge()
     private var waiter: CheckedContinuation<Reply, Error>?
     private var deadline: Task<Void, Never>?
 
@@ -79,7 +80,7 @@ private final class WiFiPoll {
         self.key = key
     }
 
-    func run() async throws -> (PhoneReply, Data) {
+    func run() async throws -> (PhoneReply, Data, Data) {
         try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { waiter in
@@ -100,8 +101,11 @@ private final class WiFiPoll {
 
     private func sendPoll(challenge: Data) {
         do {
-            let encrypted = try SessionCipher.seal(poll, key: key, challenge: challenge, direction: .toPhone, route: .wifi)
-            let request = try Wire.encode(MacRequest.poll(encrypted))
+            let context = SessionCipher.Context.wifi(mac: macChallenge, phone: challenge)
+            let encrypted = try SessionCipher.seal(poll, key: key, context: context, direction: .toPhone)
+            // The Wi-Fi request prefixes the Mac challenge to the framed ciphertext.
+            var request = macChallenge
+            request.append(try Wire.encode(MacRequest.poll(encrypted)))
             connection.send(content: request, completion: .contentProcessed { [weak self] error in
                 Task { @MainActor in
                     guard let self, self.waiter != nil else { return }
@@ -119,7 +123,8 @@ private final class WiFiPoll {
             do {
                 let length = try Wire.bodyLength(header)
                 read(length) { [weak self] body in
-                    self?.finish(Result { (try Wire.decode(PhoneReply.self, body: body), challenge) })
+                    guard let self else { return }
+                    self.finish(Result { (try Wire.decode(PhoneReply.self, body: body), self.macChallenge, challenge) })
                 }
             } catch {
                 finish(.failure(error))

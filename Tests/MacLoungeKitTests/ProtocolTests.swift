@@ -32,21 +32,41 @@ final class ProtocolTests: XCTestCase {
                                                     challenge: challenge, direction: .toPhone))
     }
 
+    func testWiFiTrafficAuthenticatesBothChallenges() throws {
+        let key = SessionCipher.makeKey()
+        let firstMac = SessionCipher.makeChallenge()
+        let secondMac = SessionCipher.makeChallenge()
+        let firstPhone = SessionCipher.makeChallenge()
+        let secondPhone = SessionCipher.makeChallenge()
+        let context = SessionCipher.Context.wifi(mac: firstMac, phone: firstPhone)
+
+        for direction in [SessionCipher.Direction.toMac, .toPhone] {
+            let sealed = try SessionCipher.seal("authenticated payload", key: key, context: context, direction: direction)
+            XCTAssertEqual(try SessionCipher.open(String.self, sealed: sealed, key: key,
+                                                  context: context, direction: direction), "authenticated payload")
+            XCTAssertThrowsError(try SessionCipher.open(String.self, sealed: sealed, key: key,
+                                                        context: .wifi(mac: secondMac, phone: firstPhone), direction: direction))
+            XCTAssertThrowsError(try SessionCipher.open(String.self, sealed: sealed, key: key,
+                                                        context: .wifi(mac: firstMac, phone: secondPhone), direction: direction))
+        }
+    }
+
     func testSessionTrafficAuthenticatesOnlyOnItsOwnRoute() throws {
         let key = SessionCipher.makeKey()
         let challenge = SessionCipher.makeChallenge()
         let poll = MacPoll(metrics: Metrics(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil), receipt: nil)
+        let wifiContext = SessionCipher.Context.wifi(mac: SessionCipher.makeChallenge(), phone: challenge)
         let usb = try SessionCipher.seal(poll, key: key, challenge: challenge, direction: .toPhone)
-        let wifi = try SessionCipher.seal(poll, key: key, challenge: challenge, direction: .toPhone, route: .wifi)
+        let wifi = try SessionCipher.seal(poll, key: key, context: wifiContext, direction: .toPhone)
 
         XCTAssertEqual(try SessionCipher.open(MacPoll.self, sealed: usb, key: key,
-                                              challenge: challenge, direction: .toPhone, route: .usb), poll)
+                                              context: .usb(challenge), direction: .toPhone), poll)
         XCTAssertEqual(try SessionCipher.open(MacPoll.self, sealed: wifi, key: key,
-                                              challenge: challenge, direction: .toPhone, route: .wifi), poll)
+                                              context: wifiContext, direction: .toPhone), poll)
         XCTAssertThrowsError(try SessionCipher.open(MacPoll.self, sealed: usb, key: key,
-                                                    challenge: challenge, direction: .toPhone, route: .wifi))
+                                                    context: wifiContext, direction: .toPhone))
         XCTAssertThrowsError(try SessionCipher.open(MacPoll.self, sealed: wifi, key: key,
-                                                    challenge: challenge, direction: .toPhone, route: .usb))
+                                                    context: .usb(challenge), direction: .toPhone))
     }
 
     func testWiFiDiscoveryNameIsDerivedFromTheRegistrationKey() throws {
@@ -68,18 +88,19 @@ final class ProtocolTests: XCTestCase {
 
         XCTAssertEqual(selected?.route, .usb)
         XCTAssertEqual(selected?.reply, .rejected)
-        XCTAssertEqual(selected?.challenge, challenge)
+        XCTAssertEqual(selected?.context, .usb(challenge))
     }
 
     func testWiFiIsTriedOnlyWhenTheUSBExchangeIsUnavailable() async {
-        let challenge = SessionCipher.makeChallenge()
+        let mac = SessionCipher.makeChallenge()
+        let phone = SessionCipher.makeChallenge()
         let reply = PhoneReply.status(Data([7]))
-        let fallback = await PollResponse.preferred(usb: nil) { (reply, challenge) }
+        let fallback = await PollResponse.preferred(usb: nil) { (reply, mac, phone) }
         let unavailable = await PollResponse.preferred(usb: nil) { nil }
 
         XCTAssertEqual(fallback?.route, .wifi)
         XCTAssertEqual(fallback?.reply, reply)
-        XCTAssertEqual(fallback?.challenge, challenge)
+        XCTAssertEqual(fallback?.context, .wifi(mac: mac, phone: phone))
         XCTAssertNil(unavailable)
     }
 

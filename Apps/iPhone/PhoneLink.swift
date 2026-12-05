@@ -211,12 +211,19 @@ final class PhoneLink: ObservableObject {
             Task { @MainActor in
                 guard let self, let connection, self.connections[id] != nil else { return }
                 guard error == nil else { self.finish(connection); return }
-                self.receiveRequest(connection, nonce: nonce, route: route)
+                if route == .usb {
+                    self.receiveRequest(connection, context: .usb(nonce))
+                } else {
+                    self.read(connection, count: SessionCipher.challengeLength) { [weak self, weak connection] macChallenge in
+                        guard let connection else { return }
+                        self?.receiveRequest(connection, context: .wifi(mac: macChallenge, phone: nonce))
+                    }
+                }
             }
         })
     }
 
-    private func receiveRequest(_ connection: NWConnection, nonce: Data, route: ConnectionRoute) {
+    private func receiveRequest(_ connection: NWConnection, context: SessionCipher.Context) {
         read(connection, count: Wire.headerLength) { [weak self, weak connection] header in
             guard let self, let connection else { return }
             guard let size = try? Wire.bodyLength(header) else {
@@ -226,7 +233,7 @@ final class PhoneLink: ObservableObject {
             self.read(connection, count: size) { [weak self, weak connection] body in
                 guard let self, let connection else { return }
                 guard let request = try? Wire.decode(MacRequest.self, body: body),
-                      let reply = try? Wire.encode(self.reply(to: request, nonce: nonce, route: route)) else {
+                      let reply = try? Wire.encode(self.reply(to: request, context: context)) else {
                     self.finish(connection)
                     return
                 }
@@ -258,7 +265,8 @@ final class PhoneLink: ObservableObject {
         connection.cancel()
     }
 
-    private func reply(to request: MacRequest, nonce: Data, route: ConnectionRoute) -> PhoneReply {
+    private func reply(to request: MacRequest, context: SessionCipher.Context) -> PhoneReply {
+        let route = context.route
         switch request {
         case let .pair(code, offeredKey):
             guard route == .usb, storageAvailable, SessionCipher.isValidKey(offeredKey) else { return .rejected }
@@ -277,9 +285,9 @@ final class PhoneLink: ObservableObject {
             startListener(on: .wifi)
             return .paired
         case let .poll(sealed):
-            guard storageAvailable, let key,
+            guard storageAvailable, route == .usb || wifiServiceRegistered, let key,
                   let poll = try? SessionCipher.open(MacPoll.self, sealed: sealed, key: key,
-                                                     challenge: nonce, direction: .toPhone, route: route) else { return .rejected }
+                                                     context: context, direction: .toPhone) else { return .rejected }
             let time = now()
             actionQueue.expire(now: time)
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
@@ -296,8 +304,8 @@ final class PhoneLink: ObservableObject {
             status = .live
             let action = actionQueue.takeForDelivery()
             let status = PhoneStatus(action: action)
-            guard let encrypted = try? SessionCipher.seal(status, key: key, challenge: nonce,
-                                                          direction: .toMac, route: route) else { return .rejected }
+            guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
+                                                          direction: .toMac) else { return .rejected }
             if let action {
                 logger.notice("Action in reply: \(action.id.uuidString, privacy: .public) via \(route.displayName, privacy: .public)")
             }

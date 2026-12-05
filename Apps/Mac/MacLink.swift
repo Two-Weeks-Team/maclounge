@@ -165,22 +165,20 @@ final class MacLink: ObservableObject {
         }
         guard !Task.isCancelled, current == registration else { return }
 
-        guard let response,
-              let authenticated = try? actionSession.receive(response.reply, key: current.key,
-                                                             nonce: response.challenge, route: response.route,
-                                                             acknowledging: receipt) else {
-            updateRun = nil
-            if let activeRoute {
-                logger.notice("Authenticated \(activeRoute.displayName, privacy: .public) updates interrupted.")
-            }
-            activeRoute = nil
-            status = .disconnected
+        guard let response else {
+            markDisconnected()
             return
         }
-        guard authenticated else {
-            updateRun = nil
-            activeRoute = nil
-            status = .rejected
+        let authenticated = try? actionSession.receive(response.reply, key: current.key,
+                                                        context: response.context, acknowledging: receipt)
+        guard authenticated == true else {
+            if response.route == .usb, response.reply == .rejected {
+                updateRun = nil
+                activeRoute = nil
+                status = .rejected
+            } else if ConnectionStatus.resolve(lastReceivedAt: lastSeen, now: ProcessInfo.processInfo.systemUptime) != .live {
+                markDisconnected()
+            }
             return
         }
 
@@ -199,6 +197,15 @@ final class MacLink: ObservableObject {
             logger.debug("\(route.displayName, privacy: .public) sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
         }
         status = .live
+    }
+
+    private func markDisconnected() {
+        updateRun = nil
+        if let activeRoute {
+            logger.notice("Authenticated \(activeRoute.displayName, privacy: .public) updates interrupted.")
+        }
+        activeRoute = nil
+        status = .disconnected
     }
 
     private func recordUpdate(metrics: Metrics, at time: TimeInterval, gap: TimeInterval) {

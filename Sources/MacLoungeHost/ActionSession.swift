@@ -20,13 +20,17 @@ public final class ActionSession {
 
     public var pendingReceipt: ActionReceipt? { receipts.first }
 
-    public func receive(_ reply: PhoneReply, key: Data, nonce: Data,
-                        route: ConnectionRoute = .usb, acknowledging receipt: ActionReceipt?) throws -> Bool {
+    public func receive(_ reply: PhoneReply, key: Data, nonce: Data, acknowledging receipt: ActionReceipt?) throws -> Bool {
+        try receive(reply, key: key, context: .usb(nonce), acknowledging: receipt)
+    }
+
+    public func receive(_ reply: PhoneReply, key: Data, context: SessionCipher.Context,
+                        acknowledging receipt: ActionReceipt?) throws -> Bool {
         guard case let .status(sealed) = reply else { return false }
         let status = try SessionCipher.open(PhoneStatus.self, sealed: sealed, key: key,
-                                            challenge: nonce, direction: .toMac, route: route)
+                                            context: context, direction: .toMac)
         if let receipt, receipts.first == receipt { receipts.removeFirst() }
-        if let action = status.action { submit(action, route: route) }
+        if let action = status.action { submit(action, route: context.route) }
         return true
     }
 
