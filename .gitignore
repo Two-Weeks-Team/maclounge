@@ -1,0 +1,11 @@
+# Local builds and Xcode user state
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Device signing and installation artifacts
+*.mobileprovision
+*.p12
+*.ipa
+.DS_Store
