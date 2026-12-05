@@ -1,3 +1,4 @@
+import Darwin
 import MacLoungeKit
 import SwiftUI
 
@@ -117,11 +118,13 @@ private struct DialIndex: Shape {
         let center = CGPoint(x: rect.midX, y: rect.midY)
         let radius = min(rect.width, rect.height) / 2
         let angle = Double(-116 + position * 26) * .pi / 180
+        let horizontal = CGFloat(Darwin.cos(angle))
+        let vertical = CGFloat(Darwin.sin(angle))
         var mark = Path()
-        mark.move(to: CGPoint(x: center.x + (radius - 5) * cos(angle),
-                              y: center.y + (radius - 5) * sin(angle)))
-        mark.addLine(to: CGPoint(x: center.x + radius * cos(angle),
-                                 y: center.y + radius * sin(angle)))
+        mark.move(to: CGPoint(x: center.x + (radius - 5) * horizontal,
+                              y: center.y + (radius - 5) * vertical))
+        mark.addLine(to: CGPoint(x: center.x + radius * horizontal,
+                                 y: center.y + radius * vertical))
         return mark
     }
 }
