@@ -8,20 +8,21 @@ The checkout uses the MIT license. The screenshots come from MacLounge, and the 
 
 Generate the project from a clean checkout. Archive the **MacLoungeMac** Release scheme with the distribution team selected. In Xcode Organizer, choose **Developer ID** distribution and export the Developer ID Application–signed app. Use a keychain profile configured for the authorized Apple developer team. [Apple Developer ID](https://developer.apple.com/developer-id/)
 
-From the directory containing the exported `MacLounge.app`, verify the signature, submit the ZIP, and attach the accepted notarization ticket before creating the download. Replace `MacLounge-Notary` with the existing keychain profile for the team.
+From the directory containing the exported app, verify the signature, submit the ZIP, and attach the accepted notarization ticket before creating the download. The archive contains `MacLoungeMac.app`, with the bundle display name MacLounge. Set `maclounge_app` to the exported filename and replace `MacLounge-Notary` with the existing keychain profile for the team.
 
 ```sh
-codesign --verify --strict --verbose=2 MacLounge.app
-ditto -c -k --sequesterRsrc --keepParent MacLounge.app MacLounge-submission.zip
+maclounge_app=MacLoungeMac.app
+codesign --verify --strict --verbose=2 "$maclounge_app"
+ditto -c -k --sequesterRsrc --keepParent "$maclounge_app" MacLounge-submission.zip
 xcrun notarytool submit MacLounge-submission.zip --keychain-profile MacLounge-Notary --wait
 ```
 
 After the service reports `Accepted`, staple and validate the app. Record the notarization submission and status.
 
 ```sh
-xcrun stapler staple MacLounge.app
-xcrun stapler validate MacLounge.app
-ditto -c -k --sequesterRsrc --keepParent MacLounge.app MacLounge-macOS.zip
+xcrun stapler staple "$maclounge_app"
+xcrun stapler validate "$maclounge_app"
+ditto -c -k --sequesterRsrc --keepParent "$maclounge_app" MacLounge-macOS.zip
 shasum -a 256 MacLounge-macOS.zip
 ```
 
