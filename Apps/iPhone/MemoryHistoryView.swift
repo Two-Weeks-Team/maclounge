@@ -102,7 +102,7 @@ struct MemoryHistoryView: View {
     }
 
     private func graph(_ samples: [MemoryHistory.Sample], start: TimeInterval) -> some View {
-        Canvas { context, size in
+        Canvas(rendersAsynchronously: true) { context, size in
             let waveformHeight = size.height - 15
             let end = start + range.seconds
             func x(_ sample: MemoryHistory.Sample) -> CGFloat {
@@ -132,36 +132,47 @@ struct MemoryHistoryView: View {
             context.stroke(grid, with: .color(.white.opacity(0.12)), lineWidth: 0.5)
 
             var usagePath = Path()
+            var usageMarks = Path()
+            var pressurePaths: [MemoryPressure: Path] = [:]
+            var pressureMarks: [MemoryPressure: Path] = [:]
             var previous: MemoryHistory.Sample?
             for sample in samples {
                 let position = x(sample)
                 if let usage = sample.usage {
                     let point = CGPoint(x: position, y: usageY(usage))
-                    if let previous, !sample.breakBefore, let priorValue = previous.usage {
-                        usagePath.move(to: CGPoint(x: x(previous), y: usageY(priorValue)))
+                    if let previous, !sample.breakBefore, previous.usage != nil {
                         usagePath.addLine(to: point)
                     } else {
+                        usagePath.move(to: point)
                         let mark = CGRect(x: max(0, position - 0.75), y: point.y - 0.75, width: 1.5, height: 1.5)
-                        context.fill(Path(ellipseIn: mark), with: .color(DeviceFinish.signal))
+                        usageMarks.addEllipse(in: mark)
                     }
                 }
                 if let pressure = sample.pressure {
                     let y = pressureY(pressure)
                     if let previous, !sample.breakBefore, let priorPressure = previous.pressure {
-                        var step = Path()
-                        let left = x(previous)
                         let bottom = pressureY(priorPressure)
-                        step.move(to: CGPoint(x: left, y: bottom))
-                        step.addLine(to: CGPoint(x: position, y: bottom))
-                        step.addLine(to: CGPoint(x: position, y: y))
-                        context.stroke(step, with: .color(priorPressure.displayColor), lineWidth: 1.8)
+                        pressurePaths[priorPressure, default: Path()].move(to: CGPoint(x: x(previous), y: bottom))
+                        pressurePaths[priorPressure, default: Path()].addLine(to: CGPoint(x: position, y: bottom))
+                        pressurePaths[priorPressure, default: Path()].addLine(to: CGPoint(x: position, y: y))
                     }
-                    let mark = CGRect(x: max(0, position - 1), y: y - 0.8, width: 1.5, height: 1.6)
-                    context.fill(Path(mark), with: .color(pressure.displayColor))
+                    if sample.breakBefore || previous?.pressure != pressure {
+                        let mark = CGRect(x: max(0, position - 1), y: y - 0.8, width: 1.5, height: 1.6)
+                        pressureMarks[pressure, default: Path()].addRect(mark)
+                    }
                 }
                 previous = sample
             }
             context.stroke(usagePath, with: .color(DeviceFinish.signal), lineWidth: 1)
+            context.fill(usageMarks, with: .color(DeviceFinish.signal))
+            for pressure in MemoryPressure.allCases {
+                if let path = pressurePaths[pressure] {
+                    context.stroke(path, with: .color(pressure.displayColor), lineWidth: 1.8)
+                }
+                if let marks = pressureMarks[pressure] {
+                    context.fill(marks, with: .color(pressure.displayColor))
+                }
+            }
         }
         .clipped()
         .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
