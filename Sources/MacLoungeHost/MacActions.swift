@@ -6,18 +6,33 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 
 @MainActor
-struct MacActions {
+public struct MacActions {
     private static let folderKey = "favoriteFolder"
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private let openURL: @Sendable (URL) async throws -> Void
+    private let screenRecordingAllowed: () -> Bool
 
-    var folder: URL {
+    public init() {
+        self.init(defaults: .standard, openURL: { url in
+            _ = try await NSWorkspace.shared.open(url, configuration: .init())
+        }, screenRecordingAllowed: CGPreflightScreenCaptureAccess)
+    }
+
+    init(defaults: UserDefaults, openURL: @escaping @Sendable (URL) async throws -> Void,
+         screenRecordingAllowed: @escaping () -> Bool) {
+        self.defaults = defaults
+        self.openURL = openURL
+        self.screenRecordingAllowed = screenRecordingAllowed
+    }
+
+    public var folder: URL {
         if let saved = defaults.url(forKey: Self.folderKey) {
             return saved
         }
         return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
     }
 
-    func chooseFolder() -> URL? {
+    public func chooseFolder() -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -27,19 +42,28 @@ struct MacActions {
         return url
     }
 
-    func useDownloads() -> URL {
+    public func useDownloads() -> URL {
         defaults.removeObject(forKey: Self.folderKey)
         return folder
     }
 
-    func execute(_ action: MacAction) async -> ActionOutcome {
+    public func execute(_ action: MacAction) async -> ActionOutcome {
         switch action {
         case .openFolder:
             let url = folder
-            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
-                return .failed
-            }
-            return NSWorkspace.shared.open(url) ? .completed : .failed
+            // Launch Services and filesystem checks can wait for macOS permission UI.
+            // Keep the USB session and the settings window responsive during that wait.
+            return await Task.detached(priority: .userInitiated) { [openURL] in
+                guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+                    return ActionOutcome.failed
+                }
+                do {
+                    try await openURL(url)
+                    return .completed
+                } catch {
+                    return .failed
+                }
+            }.value
         case .showWindows:
             guard let missionControl = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.exposelauncher") else {
                 return .failed
@@ -56,7 +80,7 @@ struct MacActions {
     }
 
     private func captureScreen() async -> ActionOutcome {
-        guard CGPreflightScreenCaptureAccess() else { return .screenRecordingDenied }
+        guard screenRecordingAllowed() else { return .screenRecordingDenied }
         do {
             let desktop = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let display = desktop.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
@@ -83,7 +107,7 @@ struct MacActions {
             try (data as Data).write(to: url, options: .atomic)
             return .completed
         } catch {
-            return CGPreflightScreenCaptureAccess() ? .failed : .screenRecordingDenied
+            return screenRecordingAllowed() ? .failed : .screenRecordingDenied
         }
     }
 }

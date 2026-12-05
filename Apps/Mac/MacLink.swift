@@ -1,4 +1,5 @@
 import Foundation
+import MacLoungeHost
 import MacLoungeKit
 import OSLog
 
@@ -25,8 +26,7 @@ final class MacLink: ObservableObject {
     private var sampler = MetricsSampler()
     private var lastSeen: TimeInterval?
     private var updateRun: UpdateRun?
-    private var receipts: [ActionReceipt] = []
-    private var executingAction: UUID?
+    private var actionSession: ActionSession
     private var storageAvailable = true
     private var loadingDevices = false
 
@@ -41,13 +41,10 @@ final class MacLink: ObservableObject {
         let key: Data
     }
 
-    private enum PollResult: Sendable {
-        case connected(PhoneStatus), rejected
-    }
-
     init() {
         let actions = MacActions()
         self.actions = actions
+        actionSession = ActionSession(execute: actions.execute)
         folder = actions.folder
         do {
             registration = try store.load()
@@ -111,7 +108,7 @@ final class MacLink: ObservableObject {
             lastSeen = nil
             updateRun = nil
             pollCount = 0
-            receipts = []
+            actionSession = ActionSession(execute: actions.execute)
             status = .waiting
             message = nil
             storageAvailable = true
@@ -137,52 +134,52 @@ final class MacLink: ObservableObject {
         let current = registration
         let metrics = sampler.snapshot()
         self.metrics = metrics
-        let receipt = receipts.first
+        let receipt = actionSession.pendingReceipt
         let outboundMetrics = Metrics(cpuPercent: metrics.cpuPercent, memoryUsed: metrics.memoryUsed,
                                       memoryTotal: metrics.memoryTotal, diskFree: sharesDiskSpace ? metrics.diskFree : nil)
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt)
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
-                return (devices, nil as PollResult?)
+                return (devices, nil as (PhoneReply, Data)?)
             }
-            return (devices, try? Self.exchange(request, key: current.key, device: device))
+            let exchange = try? USBMux.exchange(device: device) { challenge in
+                .poll(try SessionCipher.seal(request, key: current.key, challenge: challenge, direction: .toPhone))
+            }
+            return (devices, exchange)
         }
         guard !Task.isCancelled else { return }
         let detected = result?.0 ?? []
         if devices != detected { devices = detected }
         guard let current, current == registration else { return }
 
-        switch result?.1 {
-        case let .connected(statusReply):
-            if let receipt, receipts.first == receipt { receipts.removeFirst() }
-            let time = ProcessInfo.processInfo.systemUptime
-            let gap = lastSeen.map { time - $0 } ?? 0
-            lastSeen = time
-            pollCount += 1
-            if status != .live {
-                logger.notice("USB updates active. Gap in seconds: \(gap, privacy: .public)")
-            }
-            recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
-            status = .live
-            if let action = statusReply.action { execute(action, for: current) }
-        case .rejected:
-            updateRun = nil
-            status = .rejected
-        default:
+        guard let (reply, challenge) = result?.1,
+              let authenticated = try? actionSession.receive(reply, key: current.key, nonce: challenge,
+                                                             acknowledging: receipt) else {
             updateRun = nil
             if status == .live { logger.notice("Authenticated USB updates interrupted.") }
             status = .disconnected
+            return
         }
-    }
+        guard authenticated else {
+            updateRun = nil
+            status = .rejected
+            return
+        }
 
-    private nonisolated static func exchange(_ poll: MacPoll, key: Data, device: USBDevice) throws -> PollResult {
-        let (reply, challenge) = try USBMux.exchange(device: device) { challenge in
-            .poll(try SessionCipher.seal(poll, key: key, challenge: challenge, direction: .toPhone))
+        let time = ProcessInfo.processInfo.systemUptime
+        let gap = lastSeen.map { time - $0 } ?? 0
+        lastSeen = time
+        pollCount += 1
+        if status != .live {
+            logger.notice("USB updates active. Gap in seconds: \(gap, privacy: .public)")
         }
-        guard case let .status(sealed) = reply else { return .rejected }
-        return .connected(try SessionCipher.open(PhoneStatus.self, sealed: sealed, key: key,
-                                                 challenge: challenge, direction: .toMac))
+        recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
+        if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
+           let disk = outboundMetrics.diskFree {
+            logger.debug("USB sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes")
+        }
+        status = .live
     }
 
     private func recordUpdate(metrics: Metrics, at time: TimeInterval, gap: TimeInterval) {
@@ -198,22 +195,6 @@ final class MacLink: ObservableObject {
         let duration = time - run.startedAt
         if run.count.isMultiple(of: 60) || (duration >= 3600 && duration - gap < 3600) {
             logger.notice("Complete USB samples: \(run.count, privacy: .public), seconds: \(duration, privacy: .public), longest gap: \(run.longestGap, privacy: .public)")
-        }
-    }
-
-    private func execute(_ request: ActionRequest, for registration: Registration) {
-        guard !receipts.contains(where: { $0.id == request.id }), executingAction != request.id else { return }
-        guard executingAction == nil else {
-            if receipts.count < 8 { receipts.append(ActionReceipt(id: request.id, outcome: .failed)) }
-            return
-        }
-        executingAction = request.id
-        Task {
-            let outcome = await actions.execute(request.action)
-            executingAction = nil
-            guard self.registration == registration else { return }
-            receipts.append(ActionReceipt(id: request.id, outcome: outcome))
-            logger.notice("Action \(request.action.rawValue, privacy: .public): \(outcome.rawValue, privacy: .public)")
         }
     }
 

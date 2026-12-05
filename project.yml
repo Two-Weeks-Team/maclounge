@@ -19,6 +19,8 @@ targets:
     sources: [Apps/Mac]
     dependencies:
       - package: MacLoungeKit
+      - package: MacLoungeKit
+        product: MacLoungeHost
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.mac
