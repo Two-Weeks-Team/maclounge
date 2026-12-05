@@ -11,8 +11,15 @@ The iPhone screenshot captures the CPU phase in an iPhone 16 simulator with samp
 
 You need macOS 14 or later, iOS 17 or later, a data-capable USB cable, and a Wi-Fi network shared by both devices.
 
-1. Download the Mac archive supplied for the beta. Unzip it, move the MacLounge app to **Applications**, and open it.
-2. Open the beta invitation on the iPhone and install MacLounge through TestFlight. Open MacLounge on both devices.
+1. When the beta is published, open its entry on [GitHub Releases](https://github.com/Two-Weeks-Team/maclounge/releases). Download **MacLounge-macOS.zip** and **MacLounge-macOS.zip.sha256** from the same release.
+2. In Terminal, open the folder containing both downloads and verify the archive.
+
+   ```sh
+   shasum -a 256 -c MacLounge-macOS.zip.sha256
+   ```
+
+   When the command reports `MacLounge-macOS.zip: OK`, unzip the archive, move the MacLounge app to **Applications**, and open it.
+3. Open the beta invitation on the iPhone and install MacLounge through TestFlight. Open MacLounge on both devices.
 
 ## Register and use the dashboard
 

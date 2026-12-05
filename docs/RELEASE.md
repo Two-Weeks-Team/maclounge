@@ -23,14 +23,17 @@ After the service reports `Accepted`, staple and validate the app. Record the no
 xcrun stapler staple "$maclounge_app"
 xcrun stapler validate "$maclounge_app"
 ditto -c -k --sequesterRsrc --keepParent "$maclounge_app" MacLounge-macOS.zip
-shasum -a 256 MacLounge-macOS.zip
+shasum -a 256 MacLounge-macOS.zip > MacLounge-macOS.zip.sha256
+shasum -a 256 -c MacLounge-macOS.zip.sha256
 ```
 
-Check the final download on a clean Mac under its default security settings. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+Publish the archive and checksum together on the same [GitHub release](https://github.com/Two-Weeks-Team/maclounge/releases). Check the final download on a clean Mac under its default security settings. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ## iPhone archive and TestFlight
 
 Archive the **MacLoungePhone** Release scheme on a generic iOS device destination. Upload the build to the `org.maclounge.phone` app record using an App Store Connect account with upload permission. Wait for processing and confirm the version and build number. [Apple build upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+
+MacLounge uses CryptoKit AES-GCM to encrypt and authenticate traffic between the Mac and iPhone. In App Store Connect, open the iOS build under **TestFlight** and have the person responsible for export compliance answer the questions for the app's actual use of encryption and planned distribution. If Apple requires documentation, follow the instructions to attach it. Confirm the build has cleared **Missing Compliance** before assigning it to testers. [Apple export compliance overview](https://developer.apple.com/help/app-store-connect/manage-app-information/overview-of-export-compliance) · [TestFlight export compliance](https://developer.apple.com/help/app-store-connect/test-a-beta-version/provide-export-compliance-information-for-beta-builds)
 
 Add the processed build and authorized testers to the appropriate TestFlight group. Verify that a tester receives the invitation and installs that build on the iPhone. [TestFlight internal testing](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/) · [TestFlight external testing](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/)
 
@@ -48,19 +51,26 @@ top -l 2 -s 1 -n 0 | awk '/^CPU usage:/ { reading = $0 } END { print reading }'
 sysctl -n kern.memorystatus_vm_pressure_level
 ```
 
-Read both capacities from the same filesystem and use the app's decimal byte formatter to match the visible units and rounding.
+Read both capacities from the same filesystem. The built-in JavaScript interpreter uses Foundation's decimal byte formatter to match the app's units and rounding.
 
 ```sh
-swift - <<'SWIFT'
-import Foundation
-
-let volume = try FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
-for (label, key) in [("Disk Free", FileAttributeKey.systemFreeSize), ("Disk Total", .systemSize)] {
-    if let bytes = (volume[key] as? NSNumber)?.int64Value {
-        print("\(label) \(bytes) bytes (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)))")
-    }
+/usr/bin/osascript -l JavaScript <<'JXA'
+ObjC.import('Foundation')
+const volume = $.NSFileManager.defaultManager.attributesOfFileSystemForPathError(
+  $.NSHomeDirectory(), null
+)
+const capacities = [
+  ['Disk Free', $.NSFileSystemFreeSize],
+  ['Disk Total', $.NSFileSystemSize],
+]
+for (const [label, key] of capacities) {
+  const bytes = ObjC.unwrap(volume.objectForKey(key))
+  const formatted = ObjC.unwrap($.NSByteCountFormatter.stringFromByteCountCountStyle(
+    bytes, $.NSByteCountFormatterCountStyleDecimal
+  ))
+  console.log(label + ' ' + bytes + ' bytes (' + formatted + ')')
 }
-SWIFT
+JXA
 ```
 
 Record the exact step, result, and message for any failure. Once the prerequisite is available, resume at that step and record the new result.
