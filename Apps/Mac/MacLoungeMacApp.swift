@@ -1,5 +1,4 @@
 import AppKit
-import CoreGraphics
 import MacLoungeKit
 import SwiftUI
 
@@ -30,6 +29,10 @@ struct MacLoungeMacApp: App {
         } label: {
             MacMenuLabel(link: appDelegate.link)
         }
+
+        Settings {
+            ScreenRecordingSettings()
+        }
     }
 }
 
@@ -52,12 +55,17 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
 private struct MacMenu: View {
     @ObservedObject var link: MacLink
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         Text(link.status.menuTitle)
         Button("Open MacLounge") {
             openWindow(id: "dashboard")
             NSApp.activate()
+        }
+        Button("Settings…") {
+            NSApp.activate()
+            openSettings()
         }
     }
 }
@@ -126,7 +134,7 @@ private struct MacView: View {
                 Text("Screen Capture").font(.headline)
                 Text("Screenshots are saved in Pictures/MacLounge on this Mac.")
                     .foregroundStyle(.secondary)
-                Button("Request Screen Recording Access") { _ = CGRequestScreenCaptureAccess() }
+                SettingsLink { Text("Screen Recording Settings…") }
             }
             Spacer(minLength: 0)
         }
