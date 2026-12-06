@@ -4,7 +4,7 @@ Turn a spare iPhone into a live performance dashboard and control dial for your 
 
 <img src="docs/images/iphone-dashboard.gif" alt="MacLounge on an iPhone 13 connected over USB, cycling between live ten-minute CPU and memory graphs above the action dial" width="288">
 
-The GIF uses consecutive screenshots from an iPhone 13 receiving live USB readings. The status bar is cropped and memory and disk capacity values are hidden. [CPU still](docs/images/iphone-dashboard-cpu.png) · [Memory still](docs/images/iphone-dashboard-memory.png)
+The GIF uses consecutive screenshots from an iPhone 13 receiving live USB readings. The status bar is cropped. [CPU still](docs/images/iphone-dashboard-cpu.png) · [Memory still](docs/images/iphone-dashboard-memory.png)
 
 ## What it does
 
