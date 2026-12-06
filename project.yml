@@ -26,8 +26,12 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.mac
         INFOPLIST_KEY_CFBundleDisplayName: MacLounge
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
         INFOPLIST_FILE: Supporting/LocalNetworkInfo.plist
         CODE_SIGN_STYLE: Automatic
+      configs:
+        Release:
+          ENABLE_HARDENED_RUNTIME: YES
   MacLoungePhone:
     type: application
     platform: iOS
@@ -40,6 +44,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: MacLounge
         INFOPLIST_FILE: Supporting/LocalNetworkInfo.plist
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
   MacLoungePhoneUITests:

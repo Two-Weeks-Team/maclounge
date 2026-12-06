@@ -1,6 +1,8 @@
 # MacLounge
 
-Turn a spare iPhone into a live performance dashboard and control dial for your Mac. Open a favorite folder, show all windows, or take a screenshot on the Mac.
+MacLounge started as a way to give a spare iPhone a new job. It turns the phone into a live performance dashboard and control dial for your Mac. Open a favorite folder, show all windows, or take a screenshot on the Mac.
+
+We published the source under the [MIT license](LICENSE) so anyone with a Mac and a spare iPhone can build and use it, see how it works, and adapt it to their setup.
 
 <img src="docs/images/iphone-dashboard.gif" alt="MacLounge on an iPhone 13 connected over USB, cycling between live ten-minute CPU and memory graphs above the action dial" width="288">
 
@@ -8,14 +10,14 @@ The GIF uses consecutive screenshots from an iPhone 13 receiving live USB readin
 
 ## What it does
 
-- **See what your Mac is doing.** The iPhone switches between CPU and memory graphs every five seconds. Choose a 10-, 30-, or 60-minute view. The other metric's current reading and macOS Memory Pressure (Normal, Warning, or Critical) stay visible. Gaps show periods without readings. Reduce Motion turns off the crossfade.
+- **See what your Mac is doing.** Every five seconds, the iPhone switches between CPU and memory cards with their current readings and history graphs. Choose a 10-, 30-, or 60-minute view. The other metric's current reading and macOS Memory Pressure (Normal, Warning, or Critical) stay visible. Gaps show periods without readings. Reduce Motion turns off the crossfade.
 - **Run a Mac action.** Pick a favorite with the dial or the three shortcuts, then press **Run**. Use the Mac app to choose the folder that **Open Folder** opens.
 - **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. The iPhone labels the active connection and marks paused updates.
 - **See readings on the Mac too.** The MacLounge window and menu bar menu show the connection status, current CPU usage, and memory pressure.
 
 ## Build and connect
 
-Build from source with macOS 14 or later, an iPhone with iOS 17 or later, Xcode, XcodeGen, and a data-capable USB cable.
+To run MacLounge today, build from source with macOS 14 or later, an iPhone with iOS 17 or later, Xcode, XcodeGen, and a data-capable USB cable.
 
 ```sh
 git clone https://github.com/Two-Weeks-Team/maclounge.git
@@ -48,4 +50,4 @@ USB control and same-network Wi-Fi continuity have been tested on real devices. 
 
 Run `swift test` for package tests. The **MacLoungePhone** scheme also has simulator UI tests.
 
-[MIT license](LICENSE)
+[Maintainer release procedure](docs/RELEASE.md)

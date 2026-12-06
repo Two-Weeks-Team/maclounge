@@ -1,0 +1,107 @@
+# Maintainer release procedure
+
+Follow this procedure to prepare a distribution candidate and verify it on clean devices. The [README](../README.md#build-and-connect) gives the current source installation steps.
+
+Use one Git commit for both apps. Record the full SHA, marketing version, build number, and Xcode version. Check the iPhone version and build number against the App Store Connect record before uploading.
+
+The README shows MacLounge receiving live readings from a Mac over USB on an iPhone 13. The Mac images show the app and its screen recording guide. The iPhone icon was created for this project with image generation. [MIT license](../LICENSE) · [iPhone icon artwork](../Apps/iPhone/Assets.xcassets/AppIcon.appiconset/AppIcon.png)
+
+## Build both Release archives locally
+
+Start from a clean checkout of the candidate commit. These commands build unsigned archives for inspecting the bundles and compiled app icon.
+
+```sh
+maclounge_archives=$(mktemp -d)
+xcodegen generate
+xcodebuild -project MacLounge.xcodeproj -scheme MacLoungeMac -configuration Release \
+  -destination 'generic/platform=macOS' -archivePath "$maclounge_archives/MacLoungeMac.xcarchive" \
+  CODE_SIGNING_ALLOWED=NO archive
+xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath "$maclounge_archives/MacLoungePhone.xcarchive" \
+  CODE_SIGNING_ALLOWED=NO archive
+```
+
+Check the generated app bundles for their identifiers, versions, and deployment targets. Check that the iPhone archive includes the compiled AppIcon and that the Mac Release configuration enables Hardened Runtime. Record the local build separately from signing, notarization, and device installation.
+
+## Mac archive and notarization
+
+Generate the project from a clean checkout. Archive the **MacLoungeMac** Release scheme with the distribution team selected. In Xcode Organizer, choose **Developer ID** distribution and export the Developer ID Application–signed app. Use a keychain profile configured for the authorized Apple developer team. [Apple Developer ID](https://developer.apple.com/developer-id/)
+
+From the directory containing the exported app, verify the signature, submit the ZIP, and attach the accepted notarization ticket before creating the download. The archive contains `MacLoungeMac.app`, with the bundle display name MacLounge. Set `maclounge_app` to the exported filename and replace `MacLounge-Notary` with the existing keychain profile for the team.
+
+```sh
+maclounge_app=MacLoungeMac.app
+codesign --verify --deep --strict --verbose=2 "$maclounge_app"
+codesign -d --entitlements :- "$maclounge_app"
+ditto -c -k --sequesterRsrc --keepParent "$maclounge_app" MacLounge-submission.zip
+xcrun notarytool submit MacLounge-submission.zip --keychain-profile MacLounge-Notary --wait
+```
+
+After the service reports `Accepted`, staple and validate the app. Record the notarization submission and status.
+
+```sh
+xcrun stapler staple "$maclounge_app"
+xcrun stapler validate "$maclounge_app"
+ditto -c -k --sequesterRsrc --keepParent "$maclounge_app" MacLounge-macOS.zip
+shasum -a 256 MacLounge-macOS.zip > MacLounge-macOS.zip.sha256
+shasum -a 256 -c MacLounge-macOS.zip.sha256
+```
+
+Publish the archive and checksum together on the same [GitHub release](https://github.com/Two-Weeks-Team/maclounge/releases). Check the final download on a clean Mac under its default security settings. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+## iPhone archive and TestFlight
+
+Archive the **MacLoungePhone** Release scheme on a generic iOS device destination. Upload the build to the `org.maclounge.phone` app record using an App Store Connect account with upload permission. Wait for processing and confirm the version and build number. [Apple build upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+
+MacLounge uses CryptoKit AES-GCM to encrypt and authenticate traffic between the Mac and iPhone. In App Store Connect, open the iOS build under **TestFlight** and have the person responsible for export compliance answer the questions for the app's actual use of encryption and planned distribution. If Apple requires documentation, follow the instructions to attach it. Confirm the build has cleared **Missing Compliance** before assigning it to testers. [Apple export compliance overview](https://developer.apple.com/help/app-store-connect/manage-app-information/overview-of-export-compliance) · [TestFlight export compliance](https://developer.apple.com/help/app-store-connect/test-a-beta-version/provide-export-compliance-information-for-beta-builds)
+
+Add the processed build and authorized testers to the appropriate TestFlight group. Verify that a tester receives the invitation and installs that build on the iPhone. [TestFlight internal testing](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/) · [TestFlight external testing](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers/)
+
+## Verify a clean installation
+
+When the signed Mac download and processed TestFlight build are available, have a tester use a clean Mac environment and an iPhone without a saved MacLounge registration.
+
+1. Download the Mac ZIP and checksum from the same release. Run `shasum -a 256 -c MacLounge-macOS.zip.sha256` in their download directory. Unzip the app, move it to **Applications**, and open it under the Mac's default security settings.
+2. Install the invited build from TestFlight. Connect the iPhone with a data-capable USB cable, trust the Mac if asked, and open both apps.
+3. Tap **Show Registration Code** on the iPhone. Select the USB device on the Mac, enter the six-digit code, and click **Register**. Confirm **Connected via USB**.
+4. Allow local network access when prompted. With both apps open on the same Wi-Fi network, unplug the cable and wait for **Connected via Wi-Fi**. Choose **Open Folder**, press **Run**, and confirm that the Mac opens **Downloads**. Reconnect the cable and confirm the return to USB.
+
+Record both devices' OS versions, the release identifiers, and a short recording of the connection and first action. Keep device identifiers, registration codes, and personal data out of the recording.
+
+During the same session, record the **CPU Usage** and **Memory Usage** cards switching every five seconds. Each card's title, reading, and graph should switch together. **Memory Pressure** stays visible on both cards. The other metric's current reading stays above the disk row, including memory used and total while the CPU card is active.
+
+Check **10 min**, **30 min**, and **1 hr**. Confirm that the range carries over between the two cards. Leave the app briefly and return to verify that the rotation resumes from CPU. Confirm gaps in the history after interruptions and **Updates Paused** when readings stop.
+
+Enable **Show Disk Space on iPhone** and compare the single **Disk Free / Total** row against the Mac's home volume. Turn sharing off and verify that the row disappears after the next update. Restore the tester's initial setting.
+
+On the Mac, capture the time, an interval CPU reading in percent, and the current memory pressure flags alongside the iPhone observations. The second `top` CPU report covers one sampling interval. Compare `100 − idle` with the iPhone's whole-percent reading from the corresponding interval. The macOS pressure flags use 1 for normal, 2 for warning, and 4 for critical.
+
+```sh
+date -u
+top -l 2 -s 1 -n 0 | awk '/^CPU usage:/ { reading = $0 } END { print reading }'
+sysctl -n kern.memorystatus_vm_pressure_level
+```
+
+Read both capacities from the same filesystem. The built-in JavaScript interpreter uses Foundation's decimal byte formatter to match the app's units and rounding.
+
+```sh
+/usr/bin/osascript -l JavaScript <<'JXA'
+ObjC.import('Foundation')
+const volume = $.NSFileManager.defaultManager.attributesOfFileSystemForPathError(
+  $.NSHomeDirectory(), null
+)
+const capacities = [
+  ['Disk Free', $.NSFileSystemFreeSize],
+  ['Disk Total', $.NSFileSystemSize],
+]
+for (const [label, key] of capacities) {
+  const bytes = ObjC.unwrap(volume.objectForKey(key))
+  const formatted = ObjC.unwrap($.NSByteCountFormatter.stringFromByteCountCountStyle(
+    bytes, $.NSByteCountFormatterCountStyleDecimal
+  ))
+  console.log(label + ' ' + bytes + ' bytes (' + formatted + ')')
+}
+JXA
+```
+
+Record the exact step, result, and message for any failure. Once the prerequisite is available, resume at that step and record the new result.
