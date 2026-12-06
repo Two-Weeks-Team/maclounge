@@ -249,7 +249,7 @@ struct DashboardMetricRow: View {
     @ScaledMetric(relativeTo: .title2) private var primaryRowHeight: CGFloat = 28
 
     private var keepsPrimaryValueOnOneLine: Bool {
-        valueStyle != nil && !dynamicTypeSize.isAccessibilitySize
+        valueStyle != nil && dynamicTypeSize <= .large
     }
 
     var body: some View {

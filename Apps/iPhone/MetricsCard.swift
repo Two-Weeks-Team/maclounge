@@ -38,9 +38,13 @@ struct MetricsCard: View {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let now = ProcessInfo.processInfo.systemUptime
                     let samples = history.samples(in: range, at: now)
-                    ZStack(alignment: .topLeading) {
-                        card(for: .cpu, samples: samples, now: now)
-                        card(for: .memory, samples: samples, now: now)
+                    VStack(alignment: .leading, spacing: 5) {
+                        rotatingContent { metric in
+                            primaryReading(for: metric)
+                        }
+                        rotatingContent { metric in
+                            plot(samples, now: now, metric: metric)
+                        }
                     }
                     .animation(phaseAnimation, value: activeMetric)
                 }
@@ -102,18 +106,24 @@ struct MetricsCard: View {
         reduceMotion ? nil : .easeInOut(duration: 0.30)
     }
 
-    private func card(for metric: Metric, samples: [MetricsHistory.Sample], now: TimeInterval) -> some View {
-        let isActive = activeMetric == metric
+    private func primaryReading(for metric: Metric) -> some View {
         let current = metric == .cpu ? cpuValue : memoryValue
         let accessibilityTitle = metric == .cpu ? "CPU" : "Memory Used / Total"
-        return VStack(alignment: .leading, spacing: 5) {
-            DashboardMetricRow(title: metric.title, value: current,
-                               accessibilityTitle: accessibilityTitle, textStyle: .subheadline, valueStyle: .title2)
-            plot(samples, now: now, metric: metric)
+        return DashboardMetricRow(title: metric.title, value: current,
+                                  accessibilityTitle: accessibilityTitle, textStyle: .subheadline, valueStyle: .title2)
+    }
+
+    private func rotatingContent<Content: View>(_ content: (Metric) -> Content) -> some View {
+        ZStack(alignment: .topLeading) {
+            content(.cpu)
+                .opacity(activeMetric == .cpu ? 1 : 0)
+                .allowsHitTesting(activeMetric == .cpu)
+                .accessibilityHidden(activeMetric != .cpu)
+            content(.memory)
+                .opacity(activeMetric == .memory ? 1 : 0)
+                .allowsHitTesting(activeMetric == .memory)
+                .accessibilityHidden(activeMetric != .memory)
         }
-        .opacity(isActive ? 1 : 0)
-        .allowsHitTesting(isActive)
-        .accessibilityHidden(!isActive)
     }
 
     private var pressureReading: some View {
