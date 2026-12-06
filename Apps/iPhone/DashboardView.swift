@@ -96,46 +96,37 @@ struct DashboardView: View {
     private var display: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Memory Pressure")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(DeviceFinish.screenInk)
-                    HStack(spacing: 6) {
-                        Image(systemName: pressureSymbol).accessibilityHidden(true)
-                        Text(link.metrics?.memoryPressure?.displayName ?? "Unavailable")
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(statusTitle, systemImage: link.status == .live ? "cable.connector" : "clock")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(link.status == .live ? DeviceFinish.signal : DeviceFinish.warning)
+                        .accessibilityIdentifier("linkStatus")
+                    if link.status == .stale {
+                        Text("Showing the last received readings.")
+                            .font(.caption)
+                            .foregroundStyle(DeviceFinish.screenInk)
                     }
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(pressureColor)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(link.metrics?.memoryPressure?.displayName ?? "Unavailable")
-                    .accessibilityIdentifier("pressureStatus")
                 }
-                .accessibilityElement(children: .contain)
                 Spacer(minLength: 4)
                 StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
-                    .frame(width: 52, height: 50)
+                    .frame(width: 44, height: 42)
                     .accessibilityHidden(true)
             }
-            Label(statusTitle, systemImage: link.status == .live ? "cable.connector" : "clock")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(link.status == .live ? DeviceFinish.signal : DeviceFinish.warning)
-                .accessibilityIdentifier("linkStatus")
-            if link.status == .stale {
-                Text("Showing the last received readings.")
-                    .font(.caption)
-                    .foregroundStyle(DeviceFinish.screenInk)
-            }
 
-            MetricsHistoryView(history: link.metricsHistory, range: $historyRange)
+            MetricsCard(
+                history: link.metricsHistory,
+                cpuValue: cpu,
+                memoryValue: memory,
+                pressure: link.metrics?.memoryPressure,
+                range: $historyRange
+            )
 
             VStack(spacing: 5) {
-                metric("CPU", value: cpu)
-                metric("Memory Used", value: memory, accessibilityTitle: "Memory Used / Total")
                 if let free = link.metrics?.diskFree {
-                    metric("Disk Free", value: capacity(free))
+                    DashboardMetricRow(title: "Disk Free", value: capacity(free))
                 }
                 if let total = link.metrics?.diskTotal {
-                    metric("Disk Total", value: capacity(total))
+                    DashboardMetricRow(title: "Disk Total", value: capacity(total))
                 }
             }
             .padding(.top, 2)
@@ -246,19 +237,6 @@ struct DashboardView: View {
         }
     }
 
-    private var pressureColor: Color {
-        link.metrics?.memoryPressure?.displayColor ?? DeviceFinish.screenInk
-    }
-
-    private var pressureSymbol: String {
-        switch link.metrics?.memoryPressure {
-        case .normal: "circle.fill"
-        case .warning: "exclamationmark.circle.fill"
-        case .critical: "exclamationmark.triangle.fill"
-        case nil: "circle.dashed"
-        }
-    }
-
     private var cpu: String {
         guard let value = link.metrics?.cpuPercent else { return "—" }
         return (min(100, max(0, value)) / 100).formatted(.percent.precision(.fractionLength(0)))
@@ -273,17 +251,23 @@ struct DashboardView: View {
         guard let value else { return "—" }
         return ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .decimal)
     }
+}
 
-    private func metric(_ title: String, value: String, accessibilityTitle: String? = nil) -> some View {
+struct DashboardMetricRow: View {
+    let title: String
+    let value: String
+    var accessibilityTitle: String? = nil
+
+    var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).foregroundStyle(DeviceFinish.screenInk).fixedSize()
                 Spacer(minLength: 14)
-                number(value).fixedSize()
+                number.fixedSize()
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).foregroundStyle(DeviceFinish.screenInk)
-                number(value).fixedSize(horizontal: false, vertical: true)
+                number.fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.callout)
@@ -293,7 +277,7 @@ struct DashboardView: View {
         .accessibilityIdentifier("metric-\(accessibilityTitle ?? title)")
     }
 
-    private func number(_ value: String) -> some View {
+    private var number: some View {
         Text(value)
             .font(.system(.callout, design: .monospaced).weight(.semibold))
             .monospacedDigit()
