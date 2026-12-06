@@ -1,12 +1,19 @@
 # MacLounge
 
-MacLounge started as a way to give a spare iPhone a new job. It turns the phone into a live performance dashboard and control dial for your Mac. Open a favorite folder, show all windows, or take a screenshot on the Mac.
+I was using an iPhone on my desk for automated tests and hands-on validation of autonomous workflows. Between runs, I hated seeing that screen sit blank. The phone was already plugged into my Mac, so I gave its screen a job between tests.
 
-We published the source under the [MIT license](LICENSE) so anyone with a Mac and a spare iPhone can build and use it, see how it works, and adapt it to their setup.
+MacLounge turns a spare iPhone into a live Mac system monitor and control dial. At a glance, I can see what the CPU has been doing or whether the Mac is under memory pressure. The retro dial puts everyday actions, like opening my Downloads folder, within reach.
 
-<img src="docs/images/iphone-dashboard.gif" alt="MacLounge on an iPhone 13 connected over USB, cycling between live ten-minute CPU and memory graphs above the action dial" width="288">
+The [MIT-licensed source](LICENSE) is open so you can build MacLounge in Xcode, change it to suit your setup, and have some fun giving a spare phone a new job.
 
-The GIF uses consecutive screenshots from an iPhone 13 receiving live USB readings. The status bar is cropped. [CPU still](docs/images/iphone-dashboard-cpu.png) · [Memory still](docs/images/iphone-dashboard-memory.png)
+<p>
+  <img src="docs/images/desk-setup.jpg" alt="MacLounge running on a USB-connected iPhone 13 in the creator's desk setup during an automation test" width="290">
+  <img src="docs/images/iphone-dashboard.gif" alt="MacLounge on an iPhone 13 cycling between live ten-minute CPU and memory graphs above the control dial" width="235">
+</p>
+
+The photo shows my desk during an automation run. The GIF uses consecutive screenshots of live USB readings on an iPhone 13, cropped at the status bar. [CPU screenshot](docs/images/iphone-dashboard-cpu.png) · [Memory screenshot](docs/images/iphone-dashboard-memory.png)
+
+[Build from source](#build-and-connect) · [See what was tested](#project-status) · [Share feedback](https://github.com/Two-Weeks-Team/maclounge/issues)
 
 ## What it does
 
@@ -46,8 +53,14 @@ open MacLounge.xcodeproj
 
 ## Project status
 
-USB control and same-network Wi-Fi continuity have been tested on real devices. See the [roadmap](docs/ROADMAP.md) and [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) for planned work and acceptance criteria.
+On a MacBook Pro and iPhone 13, one 60-minute USB run recorded 3,383 authenticated updates. We also verified Mac actions and tested unplugging to switch to Wi-Fi on the same network, then reconnecting the cable to return to USB. [USB test results](https://github.com/Two-Weeks-Team/maclounge/pull/2) · [Wi-Fi and USB recovery results](https://github.com/Two-Weeks-Team/maclounge/pull/3)
+
+MacLounge is available to [build from source](#build-and-connect). The first GitHub Release, a notarized Mac download, TestFlight, and clean-device installation verification are pending in [M3](https://github.com/Two-Weeks-Team/maclounge/milestone/3).
+
+See the [roadmap](docs/ROADMAP.md) and [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) for planned work and acceptance criteria.
 
 Run `swift test` for package tests. The **MacLoungePhone** scheme also has simulator UI tests.
 
 [Maintainer release procedure](docs/RELEASE.md)
+
+MacLounge is an independent open-source project. Mac, macOS, and iPhone are trademarks of Apple Inc.
