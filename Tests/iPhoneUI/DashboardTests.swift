@@ -9,8 +9,8 @@ final class DashboardTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         let key = try registerTestMac(in: app)
-        let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
-                              diskFree: 30_000_000_000, memoryPressure: .warning, diskTotal: 100_000_000_000)
+        let metrics = Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000, memoryTotal: 68_720_000_000,
+                              diskFree: 112_310_000_000, memoryPressure: .warning, diskTotal: 994_660_000_000)
         let update = MacPoll(metrics: metrics, receipt: nil)
         let elements = app.descendants(matching: .any)
         let cpuHistory = elements.matching(NSPredicate(format: "label == %@", "CPU Usage History")).firstMatch
@@ -18,35 +18,59 @@ final class DashboardTests: XCTestCase {
         let cpuValue = elements["metric-CPU"]
         let memoryValue = elements["metric-Memory Used / Total"]
         let pressure = elements["pressureStatus"]
-        let fixedControls = [
-            elements["linkStatus"],
-            elements["metric-Disk Free"],
-            elements["metric-Disk Total"],
-            app.buttons[MacAction.openFolder.rawValue],
-            app.buttons["runAction"],
-        ]
+        let disk = elements["metric-Disk Free / Total"]
+        let run = app.buttons["runAction"]
+        let favoriteKeys = MacAction.allCases.map { app.buttons[$0.rawValue] }
+        let rangeButtons = HistoryRange.allCases.map { app.buttons[$0.displayName] }
+        let fixedControls = [elements["linkStatus"], pressure, disk, run] + favoriteKeys + rangeButtons
 
         try withDashboardUpdates(update, key: key) {
             guard cpuHistory.waitForExistence(timeout: 12) else {
                 return XCTFail("CPU usage did not appear.")
             }
             XCTAssertEqual(cpuValue.value as? String, "37%")
-            XCTAssertFalse(memoryValue.exists, "Only the active metric card should be exposed to accessibility.")
-            XCTAssertFalse(pressure.exists, "Memory pressure belongs to the memory card.")
+            XCTAssertTrue((memoryValue.value as? String)?.contains("/") == true, "Memory stays readable on the CPU phase.")
+            XCTAssertEqual(elements.matching(identifier: "metric-Memory Used / Total").count, 1)
+            XCTAssertTrue((disk.value as? String)?.contains("/") == true, "Disk free and total belong to one row.")
+            XCTAssertLessThan(memoryValue.frame.maxY, disk.frame.minY)
+            XCTAssertEqual(pressure.label, "Memory Pressure")
+            XCTAssertEqual(pressure.value as? String, "Warning")
             XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
             let fixedFrames = fixedControls.map { $0.frame }
             XCTAssertTrue(fixedFrames.allSatisfy { !$0.isEmpty })
+            let cpuGraphFrame = cpuHistory.frame
+            XCTAssertGreaterThanOrEqual(cpuGraphFrame.height, 90)
+            for button in rangeButtons {
+                XCTAssertGreaterThanOrEqual(button.frame.width, 43.99)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
+            }
+            // The center button uses the dial's scale factor plus its 6-point rim.
+            let wheelRadius = (run.frame.width - 6) / 0.66
+            if app.frame.width >= 390 && app.frame.height >= 820 {
+                let bottomGap = app.frame.maxY - run.frame.midY - wheelRadius
+                XCTAssertGreaterThanOrEqual(wheelRadius * 2, 295)
+                XCTAssertTrue((24...88).contains(bottomGap), "Wheel bottom gap: \(bottomGap) pt")
+            }
+            for favorite in favoriteKeys {
+                let hitArea = favorite.frame
+                let dx = max(hitArea.minX - run.frame.midX, run.frame.midX - hitArea.maxX, 0)
+                let dy = max(hitArea.minY - run.frame.midY, run.frame.midY - hitArea.maxY, 0)
+                XCTAssertGreaterThanOrEqual(hypot(dx, dy), wheelRadius - 1)
+            }
 
             app.buttons["30 min"].tap()
             guard memoryHistory.waitForExistence(timeout: 12) else {
                 return XCTFail("The CPU card never switched to memory usage.")
             }
             XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
-            XCTAssertFalse(cpuValue.exists)
+            XCTAssertEqual(cpuValue.value as? String, "37%")
+            XCTAssertEqual(elements.matching(identifier: "metric-CPU").count, 1)
+            XCTAssertLessThan(cpuValue.frame.maxY, disk.frame.minY)
             XCTAssertTrue((memoryValue.value as? String)?.contains("/") == true)
             XCTAssertEqual(pressure.value as? String, "Warning")
             XCTAssertTrue((memoryHistory.value as? String)?.contains("30 min") == true)
             XCTAssertTrue((memoryHistory.value as? String)?.contains("0 to 100 percent") == true)
+            XCTAssertEqual(memoryHistory.frame, cpuGraphFrame, "The graph stays aligned when memory has longer values.")
             XCTAssertEqual(fixedControls.map { $0.frame }, fixedFrames)
         }
 
@@ -93,11 +117,10 @@ final class DashboardTests: XCTestCase {
         app.buttons["1 hr"].tap()
         XCTAssertTrue((history.value as? String)?.contains("1 hr") == true)
         app.buttons["10 min"].tap()
-        for metric in ["Disk Free", "Disk Total"] {
-            let value = app.descendants(matching: .any)["metric-\(metric)"].value as? String
-            XCTAssertNotNil(value)
-            XCTAssertNotEqual(value, "—")
-        }
+        let fullDisk = elements["metric-Disk Free / Total"]
+        XCTAssertTrue((fullDisk.value as? String)?.contains("/") == true)
+        XCTAssertFalse(elements["metric-Disk Free"].exists)
+        XCTAssertFalse(elements["metric-Disk Total"].exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "USB dashboard (simulator fixture)"
         screenshot.lifetime = .keepAlways
@@ -149,14 +172,17 @@ final class DashboardTests: XCTestCase {
         let hiddenStorage = MacPoll(metrics: metrics.withoutDiskSpace(), receipt: nil)
         XCTAssertNil(try pollAfterActivation(hiddenStorage, key: key).action)
         XCTAssertTrue(link.label.contains("Connected via USB"))
-        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Free"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Total"].exists)
+        XCTAssertFalse(fullDisk.exists)
+        XCTAssertFalse(elements["metric-Disk Free"].exists)
+        XCTAssertFalse(elements["metric-Disk Total"].exists)
 
         let oldMetrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
                                  memoryTotal: 20_000_000_000, diskFree: 30_000_000_000)
         XCTAssertNil(try poll(MacPoll(metrics: oldMetrics, receipt: nil), key: key).action)
-        XCTAssertTrue(app.descendants(matching: .any)["metric-Disk Free"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Total"].exists)
+        XCTAssertTrue(elements["metric-Disk Free"].exists)
+        XCTAssertFalse((elements["metric-Disk Free"].value as? String)?.contains("/") == true)
+        XCTAssertFalse(fullDisk.exists)
+        XCTAssertFalse(elements["metric-Disk Total"].exists)
 
         app.buttons["Registration Settings"].tap()
         app.buttons["Remove Registered Mac"].tap()
