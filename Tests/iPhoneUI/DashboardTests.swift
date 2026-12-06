@@ -5,40 +5,59 @@ import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
-    func testHistoryAlternatesBetweenCPUAndMemoryAtTheSelectedRange() throws {
+    func testMetricCardsSwitchTogetherAndKeepTheDashboardStable() throws {
         let app = XCUIApplication()
         app.launch()
         let key = try registerTestMac(in: app)
         let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
-                              diskFree: nil, memoryPressure: .normal)
-        XCTAssertNil(try poll(MacPoll(metrics: metrics, receipt: nil), key: key).action)
+                              diskFree: 30_000_000_000, memoryPressure: .warning, diskTotal: 100_000_000_000)
+        let update = MacPoll(metrics: metrics, receipt: nil)
+        let elements = app.descendants(matching: .any)
+        let cpuHistory = elements.matching(NSPredicate(format: "label == %@", "CPU Usage History")).firstMatch
+        let memoryHistory = elements.matching(NSPredicate(format: "label == %@", "Memory Usage History")).firstMatch
+        let cpuValue = elements["metric-CPU"]
+        let memoryValue = elements["metric-Memory Used / Total"]
+        let pressure = elements["pressureStatus"]
+        let fixedControls = [
+            elements["linkStatus"],
+            elements["metric-Disk Free"],
+            elements["metric-Disk Total"],
+            app.buttons[MacAction.openFolder.rawValue],
+            app.buttons["runAction"],
+        ]
 
-        let cpuHistory = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "CPU Usage History")
-        ).firstMatch
-        let memoryHistory = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "Memory Usage History")
-        ).firstMatch
-        XCTAssertTrue(cpuHistory.waitForExistence(timeout: 12))
-        app.buttons["30 min"].tap()
-        guard memoryHistory.waitForExistence(timeout: 12) else {
-            return XCTFail("The CPU history never switched to memory usage.")
+        try withDashboardUpdates(update, key: key) {
+            guard cpuHistory.waitForExistence(timeout: 12) else {
+                return XCTFail("CPU usage did not appear.")
+            }
+            XCTAssertEqual(cpuValue.value as? String, "37%")
+            XCTAssertFalse(memoryValue.exists, "Only the active metric card should be exposed to accessibility.")
+            XCTAssertFalse(pressure.exists, "Memory pressure belongs to the memory card.")
+            XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
+            let fixedFrames = fixedControls.map { $0.frame }
+            XCTAssertTrue(fixedFrames.allSatisfy { !$0.isEmpty })
+
+            app.buttons["30 min"].tap()
+            guard memoryHistory.waitForExistence(timeout: 12) else {
+                return XCTFail("The CPU card never switched to memory usage.")
+            }
+            XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
+            XCTAssertFalse(cpuValue.exists)
+            XCTAssertTrue((memoryValue.value as? String)?.contains("/") == true)
+            XCTAssertEqual(pressure.value as? String, "Warning")
+            XCTAssertTrue((memoryHistory.value as? String)?.contains("30 min") == true)
+            XCTAssertTrue((memoryHistory.value as? String)?.contains("0 to 100 percent") == true)
+            XCTAssertEqual(fixedControls.map { $0.frame }, fixedFrames)
         }
-        XCTAssertTrue((memoryHistory.value as? String)?.contains("30 min") == true)
-        XCTAssertTrue((memoryHistory.value as? String)?.contains("0 to 100 percent") == true)
 
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertNil(try pollAfterActivation(MacPoll(metrics: metrics, receipt: nil), key: key).action)
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
         XCTAssertTrue(cpuHistory.waitForExistence(timeout: 4))
         XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
 
-        guard memoryHistory.waitForExistence(timeout: 12) else {
-            return XCTFail("Memory usage history did not resume after returning to the dashboard.")
-        }
-        guard cpuHistory.waitForExistence(timeout: 12) else {
-            return XCTFail("The memory usage history never switched back to CPU.")
-        }
+        XCTAssertTrue(memoryHistory.waitForExistence(timeout: 12))
+        XCTAssertTrue(cpuHistory.waitForExistence(timeout: 12))
         XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
     }
 
@@ -55,7 +74,6 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(update, key: key).action)
         let link = app.descendants(matching: .any)["linkStatus"]
         XCTAssertTrue(link.label.contains("Connected via USB"))
-        XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Warning"))
         let history = app.descendants(matching: .any)["metricsHistory"]
         XCTAssertTrue(["CPU Usage History", "Memory Usage History"].contains(history.label))
         XCTAssertTrue((history.value as? String)?.contains("0 to 100 percent") == true)
@@ -65,8 +83,7 @@ final class DashboardTests: XCTestCase {
         app.buttons["1 hr"].tap()
         XCTAssertTrue((history.value as? String)?.contains("1 hr") == true)
         app.buttons["10 min"].tap()
-        XCTAssertTrue(app.staticTexts["Memory Pressure"].exists)
-        for metric in ["CPU", "Memory Used / Total", "Disk Free", "Disk Total"] {
+        for metric in ["Disk Free", "Disk Total"] {
             let value = app.descendants(matching: .any)["metric-\(metric)"].value as? String
             XCTAssertNotNil(value)
             XCTAssertNotEqual(value, "—")
@@ -140,7 +157,6 @@ final class DashboardTests: XCTestCase {
         let replacementCode = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
         XCTAssertEqual(try exchange { _ in .pair(code: replacementCode, key: SessionCipher.makeKey()) }.0, .paired)
         XCTAssertTrue((history.value as? String)?.contains("0 readings") == true)
-        XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Unavailable"))
         XCTAssertEqual(try exchange { nonce in
             .poll(try SessionCipher.seal(update, key: key, challenge: nonce, direction: .toPhone))
         }.0, .rejected)
@@ -209,7 +225,7 @@ final class DashboardTests: XCTestCase {
         for _ in 0..<6 {
             if element.exists {
                 let frame = element.frame
-                if !frame.isEmpty && viewport.contains(frame) { return }
+                if !frame.isEmpty && viewport.contains(frame) && element.isHittable { return }
                 if !frame.isEmpty && frame.minY < viewport.minY {
                     app.swipeDown(velocity: .slow)
                     continue

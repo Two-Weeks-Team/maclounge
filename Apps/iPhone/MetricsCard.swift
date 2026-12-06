@@ -1,10 +1,15 @@
 import MacLoungeKit
 import SwiftUI
 
-struct MetricsHistoryView: View {
+struct MetricsCard: View {
     let history: MetricsHistory
+    let cpuValue: String
+    let memoryValue: String
+    let pressure: MemoryPressure?
     @Binding var range: HistoryRange
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var activeMetric = Metric.cpu
 
     private enum Metric {
@@ -26,64 +31,36 @@ struct MetricsHistoryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    chartTitle.fixedSize()
-                    Spacer(minLength: 0)
-                    rangeControls.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    chartTitle
-                    rangeControls.fixedSize(horizontal: true, vertical: false)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    chartTitle
-                    rangeMenu
-                }
-            }
-
+        VStack(alignment: .leading, spacing: 3) {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let now = ProcessInfo.processInfo.systemUptime
                 let samples = history.samples(in: range, at: now)
-                let count = samples.filter { activeMetric.fraction(in: $0) != nil }.count
-                HStack(spacing: 5) {
-                    VStack(alignment: .trailing) {
-                        Text("100%")
-                        Spacer(minLength: 0)
-                        Text("0%")
-                    }
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(DeviceFinish.screenInk)
-                    graph(samples, start: now - range.seconds, metric: activeMetric)
-                        .overlay(alignment: .topLeading) {
-                            if count < 2 {
-                                Text(count == 0 ? "Waiting for readings" : "Collecting readings")
-                                    .font(.caption2)
-                                    .foregroundStyle(DeviceFinish.screenInk)
-                                    .padding(7)
-                            }
-                        }
+                ZStack(alignment: .topLeading) {
+                    card(for: .cpu, samples: samples, now: now)
+                    card(for: .memory, samples: samples, now: now)
                 }
-                .frame(height: 74)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(activeMetric.title) History")
-                .accessibilityValue("\(range.displayName), \(count) readings, 0 to 100 percent")
-                .accessibilityIdentifier("metricsHistory")
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.30), value: activeMetric)
             }
 
             HStack {
-                Text("−\(range.displayName)")
-                Spacer()
-                Text("Now")
+                Spacer(minLength: 0)
+                if dynamicTypeSize.isAccessibilitySize {
+                    rangeMenu
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        rangeControls.fixedSize()
+                        rangeMenu
+                    }
+                }
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(DeviceFinish.screenInk)
-            .accessibilityHidden(true)
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
-            activeMetric = .cpu
+
+            var reset = Transaction()
+            reset.disablesAnimations = true
+            withTransaction(reset) { activeMetric = .cpu }
+
             while !Task.isCancelled {
                 do {
                     try await Task.sleep(for: .seconds(5))
@@ -96,14 +73,85 @@ struct MetricsHistoryView: View {
         }
     }
 
-    private var chartTitle: some View {
-        ZStack(alignment: .leading) {
-            Text(Metric.memory.title).hidden()
-            Text(activeMetric.title)
+    private func card(for metric: Metric, samples: [MetricsHistory.Sample], now: TimeInterval) -> some View {
+        let isActive = activeMetric == metric
+        let current = metric == .cpu ? cpuValue : memoryValue
+        let accessibilityTitle = metric == .cpu ? "CPU" : "Memory Used / Total"
+        return VStack(alignment: .leading, spacing: 5) {
+            DashboardMetricRow(title: metric.title, value: current, accessibilityTitle: accessibilityTitle)
+            if metric == .memory {
+                pressureReading
+            } else {
+                pressureReading.hidden().accessibilityHidden(true)
+            }
+            plot(samples, now: now, metric: metric)
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(DeviceFinish.screenInk)
-        .accessibilityHidden(true)
+        .opacity(isActive ? 1 : 0)
+        .allowsHitTesting(isActive)
+        .accessibilityHidden(!isActive)
+    }
+
+    private var pressureReading: some View {
+        let value = pressure?.displayName ?? "Unavailable"
+        return HStack(spacing: 5) {
+            Text("Memory Pressure")
+                .foregroundStyle(DeviceFinish.screenInk)
+            Label(value, systemImage: pressureSymbol)
+                .fontWeight(.semibold)
+                .foregroundStyle(pressure?.displayColor ?? DeviceFinish.screenInk)
+        }
+        .font(.caption)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Memory Pressure")
+        .accessibilityValue(value)
+        .accessibilityIdentifier("pressureStatus")
+    }
+
+    private var pressureSymbol: String {
+        switch pressure {
+        case .normal: "circle.fill"
+        case .warning: "exclamationmark.circle.fill"
+        case .critical: "exclamationmark.triangle.fill"
+        case nil: "circle.dashed"
+        }
+    }
+
+    private func plot(_ samples: [MetricsHistory.Sample], now: TimeInterval, metric: Metric) -> some View {
+        let count = samples.filter { metric.fraction(in: $0) != nil }.count
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                VStack(alignment: .trailing) {
+                    Text("100%")
+                    Spacer(minLength: 0)
+                    Text("0%")
+                }
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(DeviceFinish.screenInk)
+                graph(samples, start: now - range.seconds, metric: metric)
+                    .overlay(alignment: .topLeading) {
+                        if count < 2 {
+                            Text(count == 0 ? "Waiting for readings" : "Collecting readings")
+                                .font(.caption2)
+                                .foregroundStyle(DeviceFinish.screenInk)
+                                .padding(7)
+                        }
+                    }
+            }
+            .frame(height: 74)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(metric.title) History")
+            .accessibilityValue("\(range.displayName), \(count) readings, 0 to 100 percent")
+            .accessibilityIdentifier("metricsHistory")
+
+            HStack {
+                Text("−\(range.displayName)")
+                Spacer()
+                Text("Now")
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(DeviceFinish.screenInk)
+            .accessibilityHidden(true)
+        }
     }
 
     private var rangeControls: some View {
