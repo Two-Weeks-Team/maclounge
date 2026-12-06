@@ -2,10 +2,10 @@
 
 MacLounge turns a spare iPhone into a USB dashboard and controller for your Mac. The iPhone shows CPU and memory usage history, current memory pressure, memory used and total memory, and free and total disk space. Use the dial to open your favorite folder, show all Mac windows, or capture the Mac screen.
 
-<img src="docs/images/iphone-dashboard.png" alt="The MacLounge dashboard in an iPhone simulator with a CPU history graph, current memory pressure, free and total disk space, and the action dial" width="270">
+<img src="docs/images/iphone-dashboard.png" alt="The MacLounge CPU card in an iPhone 13 simulator with current CPU usage, a history graph, free and total disk space, and the action dial" width="270">
 <img src="docs/images/mac-settings.png" alt="MacLounge on macOS showing its USB connection, favorite folder, and screen capture settings" width="380">
 
-The iPhone screenshot captures the CPU phase in an iPhone 16 simulator with sample readings and a simulated USB connection. The Mac screenshot shows the English app connected over USB on a Mac with a Korean system locale.
+The iPhone screenshot captures the CPU phase in an iPhone 13 simulator with sample readings and a simulated USB connection. The Mac screenshot shows the English app connected over USB on a Mac with a Korean system locale.
 
 ## Run the USB Dashboard
 

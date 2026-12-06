@@ -74,7 +74,17 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(update, key: key).action)
         let link = app.descendants(matching: .any)["linkStatus"]
         XCTAssertTrue(link.label.contains("Connected via USB"))
-        let history = app.descendants(matching: .any)["metricsHistory"]
+        let elements = app.descendants(matching: .any)
+        let history = elements["metricsHistory"]
+        let memoryHistory = elements.matching(NSPredicate(format: "label == %@", "Memory Usage History")).firstMatch
+        let pressure = elements["pressureStatus"]
+        try withDashboardUpdates(update, key: key) {
+            guard memoryHistory.waitForExistence(timeout: 12) else {
+                return XCTFail("The memory card did not appear under a Korean system locale.")
+            }
+            XCTAssertEqual(pressure.label, "Memory Pressure")
+            XCTAssertEqual(pressure.value as? String, "Warning")
+        }
         XCTAssertTrue(["CPU Usage History", "Memory Usage History"].contains(history.label))
         XCTAssertTrue((history.value as? String)?.contains("0 to 100 percent") == true)
         XCTAssertTrue((history.value as? String)?.contains("10 min") == true)
@@ -157,6 +167,11 @@ final class DashboardTests: XCTestCase {
         let replacementCode = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
         XCTAssertEqual(try exchange { _ in .pair(code: replacementCode, key: SessionCipher.makeKey()) }.0, .paired)
         XCTAssertTrue((history.value as? String)?.contains("0 readings") == true)
+        guard memoryHistory.waitForExistence(timeout: 12) else {
+            return XCTFail("The memory card did not appear after registration was replaced.")
+        }
+        XCTAssertEqual(pressure.label, "Memory Pressure")
+        XCTAssertEqual(pressure.value as? String, "Unavailable")
         XCTAssertEqual(try exchange { nonce in
             .poll(try SessionCipher.seal(update, key: key, challenge: nonce, direction: .toPhone))
         }.0, .rejected)
