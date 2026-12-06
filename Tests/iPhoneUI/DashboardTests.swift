@@ -5,40 +5,83 @@ import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
-    func testHistoryAlternatesBetweenCPUAndMemoryAtTheSelectedRange() throws {
+    func testMetricCardsSwitchTogetherAndKeepTheDashboardStable() throws {
         let app = XCUIApplication()
         app.launch()
         let key = try registerTestMac(in: app)
-        let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
-                              diskFree: nil, memoryPressure: .normal)
-        XCTAssertNil(try poll(MacPoll(metrics: metrics, receipt: nil), key: key).action)
+        let metrics = Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000, memoryTotal: 68_720_000_000,
+                              diskFree: 112_310_000_000, memoryPressure: .warning, diskTotal: 994_660_000_000)
+        let update = MacPoll(metrics: metrics, receipt: nil)
+        let elements = app.descendants(matching: .any)
+        let cpuHistory = elements.matching(NSPredicate(format: "label == %@", "CPU Usage History")).firstMatch
+        let memoryHistory = elements.matching(NSPredicate(format: "label == %@", "Memory Usage History")).firstMatch
+        let cpuValue = elements["metric-CPU"]
+        let memoryValue = elements["metric-Memory Used / Total"]
+        let pressure = elements["pressureStatus"]
+        let disk = elements["metric-Disk Free / Total"]
+        let run = app.buttons["runAction"]
+        let favoriteKeys = MacAction.allCases.map { app.buttons[$0.rawValue] }
+        let rangeButtons = HistoryRange.allCases.map { app.buttons[$0.displayName] }
+        let fixedControls = [elements["linkStatus"], pressure, disk, run] + favoriteKeys + rangeButtons
 
-        let cpuHistory = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "CPU Usage History")
-        ).firstMatch
-        let memoryHistory = app.descendants(matching: .any).matching(
-            NSPredicate(format: "label == %@", "Memory Usage History")
-        ).firstMatch
-        XCTAssertTrue(cpuHistory.waitForExistence(timeout: 12))
-        app.buttons["30 min"].tap()
-        guard memoryHistory.waitForExistence(timeout: 12) else {
-            return XCTFail("The CPU history never switched to memory usage.")
+        try withDashboardUpdates(update, key: key) {
+            guard cpuHistory.waitForExistence(timeout: 12) else {
+                return XCTFail("CPU usage did not appear.")
+            }
+            XCTAssertEqual(cpuValue.value as? String, "37%")
+            XCTAssertTrue((memoryValue.value as? String)?.contains("/") == true, "Memory stays readable on the CPU phase.")
+            XCTAssertEqual(elements.matching(identifier: "metric-Memory Used / Total").count, 1)
+            XCTAssertTrue((disk.value as? String)?.contains("/") == true, "Disk free and total belong to one row.")
+            XCTAssertLessThan(memoryValue.frame.maxY, disk.frame.minY)
+            XCTAssertEqual(pressure.label, "Memory Pressure")
+            XCTAssertEqual(pressure.value as? String, "Warning")
+            XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
+            let fixedFrames = fixedControls.map { $0.frame }
+            XCTAssertTrue(fixedFrames.allSatisfy { !$0.isEmpty })
+            let cpuGraphFrame = cpuHistory.frame
+            XCTAssertGreaterThanOrEqual(cpuGraphFrame.height, 90)
+            for button in rangeButtons {
+                XCTAssertGreaterThanOrEqual(button.frame.width, 43.99)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
+            }
+            // The center button uses the dial's scale factor plus its 6-point rim.
+            let wheelRadius = (run.frame.width - 6) / 0.66
+            if app.frame.width >= 390 && app.frame.height >= 820 {
+                let bottomGap = app.frame.maxY - run.frame.midY - wheelRadius
+                XCTAssertGreaterThanOrEqual(wheelRadius * 2, 295)
+                XCTAssertTrue((24...88).contains(bottomGap), "Wheel bottom gap: \(bottomGap) pt")
+            }
+            for favorite in favoriteKeys {
+                let hitArea = favorite.frame
+                let dx = max(hitArea.minX - run.frame.midX, run.frame.midX - hitArea.maxX, 0)
+                let dy = max(hitArea.minY - run.frame.midY, run.frame.midY - hitArea.maxY, 0)
+                XCTAssertGreaterThanOrEqual(hypot(dx, dy), wheelRadius - 1)
+            }
+
+            app.buttons["30 min"].tap()
+            guard memoryHistory.waitForExistence(timeout: 12) else {
+                return XCTFail("The CPU card never switched to memory usage.")
+            }
+            XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
+            XCTAssertEqual(cpuValue.value as? String, "37%")
+            XCTAssertEqual(elements.matching(identifier: "metric-CPU").count, 1)
+            XCTAssertLessThan(cpuValue.frame.maxY, disk.frame.minY)
+            XCTAssertTrue((memoryValue.value as? String)?.contains("/") == true)
+            XCTAssertEqual(pressure.value as? String, "Warning")
+            XCTAssertTrue((memoryHistory.value as? String)?.contains("30 min") == true)
+            XCTAssertTrue((memoryHistory.value as? String)?.contains("0 to 100 percent") == true)
+            XCTAssertEqual(memoryHistory.frame, cpuGraphFrame, "The graph stays aligned when memory has longer values.")
+            XCTAssertEqual(fixedControls.map { $0.frame }, fixedFrames)
         }
-        XCTAssertTrue((memoryHistory.value as? String)?.contains("30 min") == true)
-        XCTAssertTrue((memoryHistory.value as? String)?.contains("0 to 100 percent") == true)
 
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertNil(try pollAfterActivation(MacPoll(metrics: metrics, receipt: nil), key: key).action)
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
         XCTAssertTrue(cpuHistory.waitForExistence(timeout: 4))
         XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
 
-        guard memoryHistory.waitForExistence(timeout: 12) else {
-            return XCTFail("Memory usage history did not resume after returning to the dashboard.")
-        }
-        guard cpuHistory.waitForExistence(timeout: 12) else {
-            return XCTFail("The memory usage history never switched back to CPU.")
-        }
+        XCTAssertTrue(memoryHistory.waitForExistence(timeout: 12))
+        XCTAssertTrue(cpuHistory.waitForExistence(timeout: 12))
         XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
     }
 
@@ -55,8 +98,17 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(update, key: key).action)
         let link = app.descendants(matching: .any)["linkStatus"]
         XCTAssertTrue(link.label.contains("Connected via USB"))
-        XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Warning"))
-        let history = app.descendants(matching: .any)["metricsHistory"]
+        let elements = app.descendants(matching: .any)
+        let history = elements["metricsHistory"]
+        let memoryHistory = elements.matching(NSPredicate(format: "label == %@", "Memory Usage History")).firstMatch
+        let pressure = elements["pressureStatus"]
+        try withDashboardUpdates(update, key: key) {
+            guard memoryHistory.waitForExistence(timeout: 12) else {
+                return XCTFail("The memory card did not appear under a Korean system locale.")
+            }
+            XCTAssertEqual(pressure.label, "Memory Pressure")
+            XCTAssertEqual(pressure.value as? String, "Warning")
+        }
         XCTAssertTrue(["CPU Usage History", "Memory Usage History"].contains(history.label))
         XCTAssertTrue((history.value as? String)?.contains("0 to 100 percent") == true)
         XCTAssertTrue((history.value as? String)?.contains("10 min") == true)
@@ -65,12 +117,10 @@ final class DashboardTests: XCTestCase {
         app.buttons["1 hr"].tap()
         XCTAssertTrue((history.value as? String)?.contains("1 hr") == true)
         app.buttons["10 min"].tap()
-        XCTAssertTrue(app.staticTexts["Memory Pressure"].exists)
-        for metric in ["CPU", "Memory Used / Total", "Disk Free", "Disk Total"] {
-            let value = app.descendants(matching: .any)["metric-\(metric)"].value as? String
-            XCTAssertNotNil(value)
-            XCTAssertNotEqual(value, "—")
-        }
+        let fullDisk = elements["metric-Disk Free / Total"]
+        XCTAssertTrue((fullDisk.value as? String)?.contains("/") == true)
+        XCTAssertFalse(elements["metric-Disk Free"].exists)
+        XCTAssertFalse(elements["metric-Disk Total"].exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "USB dashboard (simulator fixture)"
         screenshot.lifetime = .keepAlways
@@ -122,14 +172,17 @@ final class DashboardTests: XCTestCase {
         let hiddenStorage = MacPoll(metrics: metrics.withoutDiskSpace(), receipt: nil)
         XCTAssertNil(try pollAfterActivation(hiddenStorage, key: key).action)
         XCTAssertTrue(link.label.contains("Connected via USB"))
-        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Free"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Total"].exists)
+        XCTAssertFalse(fullDisk.exists)
+        XCTAssertFalse(elements["metric-Disk Free"].exists)
+        XCTAssertFalse(elements["metric-Disk Total"].exists)
 
         let oldMetrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
                                  memoryTotal: 20_000_000_000, diskFree: 30_000_000_000)
         XCTAssertNil(try poll(MacPoll(metrics: oldMetrics, receipt: nil), key: key).action)
-        XCTAssertTrue(app.descendants(matching: .any)["metric-Disk Free"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["metric-Disk Total"].exists)
+        XCTAssertTrue(elements["metric-Disk Free"].exists)
+        XCTAssertFalse((elements["metric-Disk Free"].value as? String)?.contains("/") == true)
+        XCTAssertFalse(fullDisk.exists)
+        XCTAssertFalse(elements["metric-Disk Total"].exists)
 
         app.buttons["Registration Settings"].tap()
         app.buttons["Remove Registered Mac"].tap()
@@ -140,7 +193,11 @@ final class DashboardTests: XCTestCase {
         let replacementCode = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
         XCTAssertEqual(try exchange { _ in .pair(code: replacementCode, key: SessionCipher.makeKey()) }.0, .paired)
         XCTAssertTrue((history.value as? String)?.contains("0 readings") == true)
-        XCTAssertTrue(app.descendants(matching: .any)["pressureStatus"].label.contains("Unavailable"))
+        guard memoryHistory.waitForExistence(timeout: 12) else {
+            return XCTFail("The memory card did not appear after registration was replaced.")
+        }
+        XCTAssertEqual(pressure.label, "Memory Pressure")
+        XCTAssertEqual(pressure.value as? String, "Unavailable")
         XCTAssertEqual(try exchange { nonce in
             .poll(try SessionCipher.seal(update, key: key, challenge: nonce, direction: .toPhone))
         }.0, .rejected)
@@ -198,10 +255,10 @@ final class DashboardTests: XCTestCase {
         screenshot.name = "Accessible controls at largest text size"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        XCTAssertNil(try poll(sample, key: key).action)
-        XCTAssertTrue(run.isEnabled)
-        run.tap()
-        XCTAssertEqual(try poll(sample, key: key).action?.action, .captureScreen)
+        try withDashboardUpdates(sample, key: key, expecting: .captureScreen) {
+            XCTAssertTrue(run.isEnabled)
+            run.tap()
+        }
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
@@ -209,7 +266,7 @@ final class DashboardTests: XCTestCase {
         for _ in 0..<6 {
             if element.exists {
                 let frame = element.frame
-                if !frame.isEmpty && viewport.contains(frame) { return }
+                if !frame.isEmpty && viewport.contains(frame) && element.isHittable { return }
                 if !frame.isEmpty && frame.minY < viewport.minY {
                     app.swipeDown(velocity: .slow)
                     continue
@@ -244,37 +301,46 @@ final class DashboardTests: XCTestCase {
         repeat {
             do {
                 return try poll(update, key: key)
-            } catch NWError.posix(.ECONNREFUSED) where Date.now < deadline {
+            } catch NWError.posix(let code)
+                where Date.now < deadline && (code == .ECONNREFUSED || code == .ECONNRESET) {
                 Thread.sleep(forTimeInterval: 0.2)
             }
         } while Date.now < deadline
         throw TransportError.activationTimedOut
     }
 
-    private func withDashboardUpdates(_ update: MacPoll, key: Data, during gesture: () -> Void) throws {
+    private func withDashboardUpdates(_ update: MacPoll, key: Data, expecting expectedAction: MacAction? = nil,
+                                      during gesture: () -> Void) throws {
         XCTAssertNil(try poll(update, key: key).action)
         let queue = DispatchQueue(label: "org.maclounge.uitest.dashboard-updates")
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let stopped = DispatchSemaphore(value: 0)
-        let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
-        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
-        timer.setEventHandler {
-            guard failure.withLock({ $0 == nil }) else { return }
+        let result = OSAllocatedUnfairLock<Result<MacAction?, Error>>(initialState: .success(nil))
+        let pollUpdate = { [self] in
+            guard case .success(nil) = result.withLock({ $0 }) else { return }
             do {
-                if try self.poll(update, key: key).action != nil {
-                    throw TransportError.unexpectedAction
+                if let request = try poll(update, key: key).action {
+                    guard expectedAction != nil else { throw TransportError.unexpectedAction }
+                    result.withLock { $0 = .success(request.action) }
                 }
             } catch {
-                failure.withLock { $0 = error }
+                result.withLock { $0 = .failure(error) }
             }
         }
+        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+        timer.setEventHandler(handler: pollUpdate)
         timer.setCancelHandler { stopped.signal() }
         timer.resume()
         gesture()
         // Keep the later action receipt and stale checks free of in-flight updates.
         timer.cancel()
         stopped.wait()
-        if let error = failure.withLock({ $0 }) { throw error }
+        if expectedAction != nil {
+            // Read through the same receiver if the tap finished before the next scheduled poll.
+            queue.sync(execute: pollUpdate)
+        }
+        let receivedAction = try result.withLock { try $0.get() }
+        XCTAssertEqual(receivedAction, expectedAction)
     }
 
     private func poll(_ poll: MacPoll, key: Data) throws -> PhoneStatus {

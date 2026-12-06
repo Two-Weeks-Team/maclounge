@@ -18,7 +18,7 @@ struct MacLoungeMacApp: App {
                 Button("About MacLounge") {
                     NSApplication.shared.orderFrontStandardAboutPanel(options: [
                         .applicationName: "MacLounge",
-                        .credits: NSAttributedString(string: "Turn your iPhone into a USB dashboard for your Mac.")
+                        .credits: NSAttributedString(string: "Use a spare iPhone to see live Mac performance and run favorite actions over USB or the same Wi-Fi network.")
                     ])
                 }
             }
@@ -59,6 +59,10 @@ private struct MacMenu: View {
 
     var body: some View {
         Text(link.menuTitle)
+        Divider()
+        Text(link.cpuUsageTitle)
+        Text(link.memoryPressureTitle)
+        Divider()
         Button("Open MacLounge") {
             openWindow(id: "dashboard")
             NSApp.activate()
@@ -97,6 +101,16 @@ private extension MacLink {
         case .rejected: "The iPhone did not recognize this Mac"
         }
     }
+
+    var cpuUsageTitle: String {
+        guard let value = metrics?.cpuPercent else { return "CPU Usage: Unavailable" }
+        let percentage = (min(100, max(0, value)) / 100).formatted(.percent.precision(.fractionLength(0)))
+        return "CPU Usage: \(percentage)"
+    }
+
+    var memoryPressureTitle: String {
+        "Memory Pressure: \(metrics?.memoryPressure?.displayName ?? "Unavailable")"
+    }
 }
 
 private struct MacView: View {
@@ -111,6 +125,12 @@ private struct MacView: View {
                 Text("MacLounge").font(.largeTitle.weight(.semibold))
                 Label(statusTitle, systemImage: statusIcon)
                     .foregroundStyle(.secondary)
+                HStack(spacing: 16) {
+                    Text(link.cpuUsageTitle).monospacedDigit()
+                    Text(link.memoryPressureTitle)
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
                 if let message = link.message {
                     Text(message).font(.callout).foregroundStyle(.orange)
                 }

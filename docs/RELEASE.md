@@ -1,8 +1,27 @@
-# Build and verify a release
+# Maintainer release procedure
 
-Use one Git commit for both apps. Record the full SHA, marketing version, build number, and Xcode version in the release notes or verification record. Confirm the iPhone version and build number in App Store Connect before uploading.
+Follow this procedure to prepare a distribution candidate and verify it on clean devices. The [README](../README.md#build-and-connect) gives the current source installation steps.
 
-The checkout uses the MIT license. The screenshots come from MacLounge, and the iPhone icon was created for this project with image generation. [iPhone icon artwork](../Apps/iPhone/Assets.xcassets/AppIcon.appiconset/AppIcon.png)
+Use one Git commit for both apps. Record the full SHA, marketing version, build number, and Xcode version. Check the iPhone version and build number against the App Store Connect record before uploading.
+
+The README shows MacLounge receiving live readings from a Mac over USB on an iPhone 13. The Mac images show the app and its screen recording guide. The iPhone icon was created for this project with image generation. [MIT license](../LICENSE) · [iPhone icon artwork](../Apps/iPhone/Assets.xcassets/AppIcon.appiconset/AppIcon.png)
+
+## Build both Release archives locally
+
+Start from a clean checkout of the candidate commit. These commands build unsigned archives for inspecting the bundles and compiled app icon.
+
+```sh
+maclounge_archives=$(mktemp -d)
+xcodegen generate
+xcodebuild -project MacLounge.xcodeproj -scheme MacLoungeMac -configuration Release \
+  -destination 'generic/platform=macOS' -archivePath "$maclounge_archives/MacLoungeMac.xcarchive" \
+  CODE_SIGNING_ALLOWED=NO archive
+xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath "$maclounge_archives/MacLoungePhone.xcarchive" \
+  CODE_SIGNING_ALLOWED=NO archive
+```
+
+Check the generated app bundles for their identifiers, versions, and deployment targets. Check that the iPhone archive includes the compiled AppIcon and that the Mac Release configuration enables Hardened Runtime. Record the local build separately from signing, notarization, and device installation.
 
 ## Mac archive and notarization
 
@@ -12,7 +31,8 @@ From the directory containing the exported app, verify the signature, submit the
 
 ```sh
 maclounge_app=MacLoungeMac.app
-codesign --verify --strict --verbose=2 "$maclounge_app"
+codesign --verify --deep --strict --verbose=2 "$maclounge_app"
+codesign -d --entitlements :- "$maclounge_app"
 ditto -c -k --sequesterRsrc --keepParent "$maclounge_app" MacLounge-submission.zip
 xcrun notarytool submit MacLounge-submission.zip --keychain-profile MacLounge-Notary --wait
 ```
@@ -39,9 +59,20 @@ Add the processed build and authorized testers to the appropriate TestFlight gro
 
 ## Verify a clean installation
 
-Have a tester with an unused Mac environment and an iPhone without a saved MacLounge registration follow the [installation steps](../README.md#install-the-beta). Capture the USB registration, Wi-Fi reconnection after cable removal, and the Downloads folder opening from the iPhone. Record both devices' OS versions and the release identifiers. Keep a short recording that omits device identifiers, registration codes, and personal data.
+When the signed Mac download and processed TestFlight build are available, have a tester use a clean Mac environment and an iPhone without a saved MacLounge registration.
 
-During the same session, record the history graph switching from **CPU Usage** to **Memory Usage** and back at five-second intervals. Check **10 min**, **30 min**, and **1 hr**, and verify that the selected range carries over between metrics. Briefly leave and reopen the app to verify that rotation resumes from CPU. Confirm that both graphs leave gaps during interruptions and that the current **Memory Pressure** label and memory capacity stay visible. With sharing on, compare **Disk Free** and **Disk Total** against the Mac's home volume. Turn off **Show Disk Space on iPhone** on the Mac and verify that both rows disappear after the next update. Return sharing to its initial setting.
+1. Download the Mac ZIP and checksum from the same release. Run `shasum -a 256 -c MacLounge-macOS.zip.sha256` in their download directory. Unzip the app, move it to **Applications**, and open it under the Mac's default security settings.
+2. Install the invited build from TestFlight. Connect the iPhone with a data-capable USB cable, trust the Mac if asked, and open both apps.
+3. Tap **Show Registration Code** on the iPhone. Select the USB device on the Mac, enter the six-digit code, and click **Register**. Confirm **Connected via USB**.
+4. Allow local network access when prompted. With both apps open on the same Wi-Fi network, unplug the cable and wait for **Connected via Wi-Fi**. Choose **Open Folder**, press **Run**, and confirm that the Mac opens **Downloads**. Reconnect the cable and confirm the return to USB.
+
+Record both devices' OS versions, the release identifiers, and a short recording of the connection and first action. Keep device identifiers, registration codes, and personal data out of the recording.
+
+During the same session, record the **CPU Usage** and **Memory Usage** cards switching every five seconds. Each card's title, reading, and graph should switch together. **Memory Pressure** stays visible on both cards. The other metric's current reading stays above the disk row, including memory used and total while the CPU card is active.
+
+Check **10 min**, **30 min**, and **1 hr**. Confirm that the range carries over between the two cards. Leave the app briefly and return to verify that the rotation resumes from CPU. Confirm gaps in the history after interruptions and **Updates Paused** when readings stop.
+
+Enable **Show Disk Space on iPhone** and compare the single **Disk Free / Total** row against the Mac's home volume. Turn sharing off and verify that the row disappears after the next update. Restore the tester's initial setting.
 
 On the Mac, capture the time, an interval CPU reading in percent, and the current memory pressure flags alongside the iPhone observations. The second `top` CPU report covers one sampling interval. Compare `100 − idle` with the iPhone's whole-percent reading from the corresponding interval. The macOS pressure flags use 1 for normal, 2 for warning, and 4 for critical.
 

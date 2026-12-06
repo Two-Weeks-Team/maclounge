@@ -1,52 +1,53 @@
 # MacLounge
 
-MacLounge turns a spare iPhone into a USB dashboard and controller for your Mac. The iPhone shows CPU and memory usage history, current memory pressure, memory used and total memory, and free and total disk space. Use the dial to open your favorite folder, show all Mac windows, or capture the Mac screen.
+MacLounge started as a way to give a spare iPhone a new job. It turns the phone into a live performance dashboard and control dial for your Mac. Open a favorite folder, show all windows, or take a screenshot on the Mac.
 
-<img src="docs/images/iphone-dashboard.png" alt="The MacLounge dashboard in an iPhone simulator with a CPU history graph, current memory pressure, free and total disk space, and the action dial" width="270">
-<img src="docs/images/mac-settings.png" alt="MacLounge on macOS showing its USB connection, favorite folder, and screen capture settings" width="380">
+The [MIT license](LICENSE) lets anyone with a similar setup build and use MacLounge, see how it works, and adapt it to their needs.
 
-The iPhone screenshot captures the CPU phase in an iPhone 16 simulator with sample readings and a simulated USB connection. The Mac screenshot shows the English app connected over USB on a Mac with a Korean system locale.
+<img src="docs/images/iphone-dashboard.gif" alt="MacLounge on an iPhone 13 connected over USB, cycling between live ten-minute CPU and memory graphs above the action dial" width="288">
 
-## Install the beta
+The GIF uses consecutive screenshots from an iPhone 13 receiving live USB readings. The status bar is cropped. [CPU still](docs/images/iphone-dashboard-cpu.png) · [Memory still](docs/images/iphone-dashboard-memory.png)
 
-You need macOS 14 or later, iOS 17 or later, a data-capable USB cable, and a Wi-Fi network shared by both devices.
+## What it does
 
-1. When the beta is published, open its entry on [GitHub Releases](https://github.com/Two-Weeks-Team/maclounge/releases). Download **MacLounge-macOS.zip** and **MacLounge-macOS.zip.sha256** from the same release.
-2. In Terminal, open the folder containing both downloads and verify the archive.
+- **See what your Mac is doing.** Every five seconds, the iPhone switches between CPU and memory cards with their current readings and history graphs. Choose a 10-, 30-, or 60-minute view. The other metric's current reading and macOS Memory Pressure (Normal, Warning, or Critical) stay visible. Gaps show periods without readings. Reduce Motion turns off the crossfade.
+- **Run a Mac action.** Pick a favorite with the dial or the three shortcuts, then press **Run**. Use the Mac app to choose the folder that **Open Folder** opens.
+- **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. The iPhone labels the active connection and marks paused updates.
+- **See readings on the Mac too.** The MacLounge window and menu bar menu show the connection status, current CPU usage, and memory pressure.
 
-   ```sh
-   shasum -a 256 -c MacLounge-macOS.zip.sha256
-   ```
+## Build and connect
 
-   When the command reports `MacLounge-macOS.zip: OK`, unzip the archive, move the MacLounge app to **Applications**, and open it.
-3. Open the beta invitation on the iPhone and install MacLounge through TestFlight. Open MacLounge on both devices.
-
-## Register and use the dashboard
-
-1. Connect the iPhone with a data-capable USB cable. Keep it unlocked and trust the Mac if the iPhone asks.
-2. On the iPhone, tap **Show Registration Code**. On the Mac, select the USB device, enter the six-digit code, and click **Register**. The iPhone should show **Connected via USB**.
-3. Allow local network access if prompted. With both apps open on the same Wi-Fi network, unplug the cable and wait for **Connected via Wi-Fi**. Choose **Open Folder** on the iPhone and press **Run**. The Mac opens **Downloads** by default.
-4. To change the folder, click **Choose Folder…** in the Mac app. Use **Show Disk Space on iPhone** to share both free space and total capacity for the Mac’s home volume. Before taking a screenshot, choose **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Turn on MacLounge in System Settings and reopen it if macOS asks. Screenshots stay on the Mac in **Pictures/MacLounge**.
-
-The graph alternates between CPU and memory usage every five seconds and shows each as a percentage from 0% to 100%. The same range applies to both. It starts at 10 minutes, with options for 30 minutes or one hour. Periods without readings appear as gaps. Current memory pressure and memory used and total are shown separately. **Updates Paused** marks the last known readings when the connection stops.
-
-The dashboard shows the active connection and returns to USB when you plug the cable back in. You can still use USB if local network access is off.
-
-## Development
-
-To build from source, install Xcode and XcodeGen, then generate the project from the checkout.
+To run MacLounge today, build from source with macOS 14 or later, an iPhone with iOS 17 or later, Xcode, XcodeGen, and a data-capable USB cable.
 
 ```sh
+git clone https://github.com/Two-Weeks-Team/maclounge.git
+cd maclounge
 xcodegen generate
 open MacLounge.xcodeproj
 ```
 
-Run **MacLoungeMac** on the Mac. To run **MacLoungePhone** on an iPhone from Xcode, select your development team in **Signing & Capabilities**, enable Developer Mode on the iPhone, and select it as the run destination.
+1. Run the **MacLoungeMac** scheme on your Mac.
+2. In the **MacLoungePhone** target's **Signing & Capabilities**, select your development team. Connect and trust the iPhone, turn on Developer Mode, and run **MacLoungePhone** from Xcode with the iPhone selected.
+3. Tap **Show Registration Code** on the iPhone. On the Mac, select the USB device, enter the code, and click **Register**.
+4. For Wi-Fi fallback, allow local network access when prompted and keep both devices on the same network. USB works with local network access off.
 
-Run `swift test` for protocol compatibility, Mac action dispatch, metrics history, and disk-space sharing. Run the **MacLoungePhone** scheme on an iPhone simulator to test USB registration with a test peer, chart rotation, English labels under a Korean system locale, interrupted updates, foreground recovery, and the controls at larger text sizes.
+## Permissions and data
 
-- [Build and verify a release](docs/RELEASE.md)
-- [Roadmap and milestone acceptance](docs/ROADMAP.md)
-- [Development goal and completion criteria](docs/GOAL.md)
-- [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones)
-- [MIT license](LICENSE)
+- The Mac sends readings to the registered iPhone over USB or local Wi-Fi. Turn on **Show Disk Space on iPhone** to show **Disk Free / Total** for the Mac's home volume.
+- To use **Capture Screen**, open **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Enable MacLounge in System Settings and reopen it if macOS asks. Captures stay on the Mac in **Pictures/MacLounge**.
+
+<details>
+<summary>Mac dashboard and screen recording guide</summary>
+
+<img src="docs/images/mac-settings.png" alt="The MacLounge Mac window showing the USB connection, current CPU usage, memory pressure and screen recording settings button" width="360">
+<img src="docs/images/mac-screen-recording.png" alt="MacLounge's Screen Recording guide with the button that opens macOS privacy settings" width="360">
+
+</details>
+
+## Project status
+
+USB control and same-network Wi-Fi continuity have been tested on real devices. See the [roadmap](docs/ROADMAP.md) and [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) for planned work and acceptance criteria.
+
+Run `swift test` for package tests. The **MacLoungePhone** scheme also has simulator UI tests.
+
+[Maintainer release procedure](docs/RELEASE.md)
