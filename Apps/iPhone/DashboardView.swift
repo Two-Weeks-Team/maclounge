@@ -9,27 +9,31 @@ struct DashboardView: View {
     @State private var confirmReset = false
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 15) {
-                header
-                if let error = link.errorMessage {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(DeviceFinish.caseWarning)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(spacing: 0) {
+                    header.padding(.bottom, 12)
+                    if let error = link.errorMessage {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(DeviceFinish.caseWarning)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.bottom, 12)
+                    }
+                    if link.isPaired {
+                        display
+                        Spacer(minLength: 16)
+                        controls(width: min(viewport.size.width - 32, 460) - 4, height: viewport.size.height)
+                    } else {
+                        pairing
+                    }
                 }
-                if link.isPaired {
-                    display
-                    controls
-                } else {
-                    pairing
-                }
+                .frame(maxWidth: 460)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 18)
+                .frame(maxWidth: .infinity, minHeight: link.isPaired ? viewport.size.height : 0, alignment: .top)
             }
-            .frame(maxWidth: 460)
-            .padding(.horizontal, 16)
-            .padding(.top, 3)
-            .padding(.bottom, 18)
-            .frame(maxWidth: .infinity)
         }
         .clipped()
         .background(SatinMetal().ignoresSafeArea())
@@ -118,18 +122,11 @@ struct DashboardView: View {
                 cpuValue: cpu,
                 memoryValue: memory,
                 pressure: link.metrics?.memoryPressure,
+                diskFree: link.metrics?.diskFree.map { capacity($0) },
+                diskTotal: link.metrics?.diskTotal.map { capacity($0) },
                 range: $historyRange
             )
 
-            VStack(spacing: 5) {
-                if let free = link.metrics?.diskFree {
-                    DashboardMetricRow(title: "Disk Free", value: capacity(free))
-                }
-                if let total = link.metrics?.diskTotal {
-                    DashboardMetricRow(title: "Disk Total", value: capacity(total))
-                }
-            }
-            .padding(.top, 2)
             if let feedback = link.actionQueue.feedback {
                 Divider()
                 Text(feedback.title)
@@ -141,8 +138,9 @@ struct DashboardView: View {
         .lcdPanel()
     }
 
-    private var controls: some View {
-        VStack(spacing: 9) {
+    private func controls(width: CGFloat, height: CGFloat) -> some View {
+        let diameter = min(width * 0.85, max(176, height * 0.39), 312)
+        return VStack(spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     favoritesHeading
@@ -160,15 +158,9 @@ struct DashboardView: View {
             }
             .foregroundStyle(DeviceFinish.caseInk)
 
-            ViewThatFits(in: .horizontal) {
-                wheelDeck(size: 244)
-                wheelDeck(size: 222)
-                wheelDeck(size: 200)
-                wheelDeck(size: 176)
-            }
+            wheelDeck(width: width, diameter: diameter)
         }
         .padding(.horizontal, 2)
-        .padding(.bottom, 3)
     }
 
     private var favoritesHeading: some View {
@@ -183,32 +175,26 @@ struct DashboardView: View {
             .accessibilityIdentifier("selectedAction")
     }
 
-    private func wheelDeck(size: CGFloat) -> some View {
-        HStack(spacing: 6) {
-            VStack {
-                favoriteKey(.openFolder)
-                Spacer()
-                favoriteKey(.showWindows)
-            }
-            .padding(.vertical, 12)
-
-            ControlWheel(
-                size: size,
-                selectedAction: selected,
-                canRun: link.status == .live && !link.actionQueue.isPending,
-                running: link.actionQueue.isPending,
-                select: move,
-                run: { link.request(selected) }
-            )
-
-            VStack {
-                favoriteKey(.captureScreen)
-                Spacer()
-            }
-            .padding(.vertical, 12)
+    private func wheelDeck(width: CGFloat, diameter: CGFloat) -> some View {
+        let keyInset = min(8, max(0, (width - 304) / 4))
+        return ControlWheel(
+            size: diameter,
+            selectedAction: selected,
+            canRun: link.status == .live && !link.actionQueue.isPending,
+            running: link.actionQueue.isPending,
+            select: move,
+            run: { link.request(selected) }
+        )
+        .frame(width: width, height: diameter)
+        .overlay(alignment: .topLeading) {
+            favoriteKey(.openFolder).padding(.top, keyInset)
         }
-        .frame(height: size)
-        .fixedSize(horizontal: true, vertical: false)
+        .overlay(alignment: .topTrailing) {
+            favoriteKey(.captureScreen).padding(.top, keyInset)
+        }
+        .overlay(alignment: .bottomLeading) {
+            favoriteKey(.showWindows).padding(.bottom, keyInset)
+        }
     }
 
     private func favoriteKey(_ action: MacAction) -> some View {
@@ -257,29 +243,51 @@ struct DashboardMetricRow: View {
     let title: String
     let value: String
     var accessibilityTitle: String? = nil
+    var textStyle: Font.TextStyle = .callout
+    var valueStyle: Font.TextStyle? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .title2) private var primaryRowHeight: CGFloat = 28
+
+    private var keepsPrimaryValueOnOneLine: Bool {
+        valueStyle != nil && !dynamicTypeSize.isAccessibilitySize
+    }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(title).foregroundStyle(DeviceFinish.screenInk).fixedSize()
-                Spacer(minLength: 14)
-                number.fixedSize()
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundStyle(DeviceFinish.screenInk)
-                number.fixedSize(horizontal: false, vertical: true)
+        Group {
+            if keepsPrimaryValueOnOneLine {
+                inline
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    inline
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).foregroundStyle(DeviceFinish.screenInk)
+                        number.fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
-        .font(.callout)
+        .font(.system(textStyle))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityValue(value)
         .accessibilityIdentifier("metric-\(accessibilityTitle ?? title)")
     }
 
+    private var inline: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).foregroundStyle(DeviceFinish.screenInk).fixedSize()
+            Spacer(minLength: 10)
+            number
+                .lineLimit(1)
+                .minimumScaleFactor(keepsPrimaryValueOnOneLine ? 0.78 : 1)
+                .fixedSize(horizontal: !keepsPrimaryValueOnOneLine, vertical: false)
+        }
+        .frame(minHeight: keepsPrimaryValueOnOneLine ? primaryRowHeight : nil)
+    }
+
     private var number: some View {
         Text(value)
-            .font(.system(.callout, design: .monospaced).weight(.semibold))
+            .font(.system(valueStyle ?? textStyle, design: valueStyle == nil ? .monospaced : .default).weight(.semibold))
             .monospacedDigit()
     }
 }

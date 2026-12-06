@@ -57,10 +57,10 @@ struct ControlWheel: View {
 
     private var ring: some View {
         Circle()
-            .fill(LinearGradient(colors: [
-                Color(red: 0.96, green: 0.95, blue: 0.91),
-                Color(red: 0.91, green: 0.90, blue: 0.87),
-                Color(red: 0.82, green: 0.82, blue: 0.79),
+            .fill(LinearGradient(stops: [
+                .init(color: Color(red: 0.97, green: 0.97, blue: 0.95), location: 0),
+                .init(color: Color(red: 0.90, green: 0.91, blue: 0.90), location: 0.34),
+                .init(color: Color(red: 0.77, green: 0.79, blue: 0.79), location: 1),
             ], startPoint: .topLeading, endPoint: .bottomTrailing))
             .overlay {
                 Circle().strokeBorder(DeviceFinish.edgeLight, lineWidth: 1)
@@ -72,6 +72,7 @@ struct ControlWheel: View {
                     .allowsHitTesting(false)
             }
             .padding(3)
+            .contentShape(Circle())
             .gesture(DragGesture(minimumDistance: 6)
                 .onChanged { drag in rotate(at: drag.location) }
                 .onEnded { _ in
