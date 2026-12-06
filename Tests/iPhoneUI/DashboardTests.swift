@@ -255,10 +255,10 @@ final class DashboardTests: XCTestCase {
         screenshot.name = "Accessible controls at largest text size"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        XCTAssertNil(try poll(sample, key: key).action)
-        XCTAssertTrue(run.isEnabled)
-        run.tap()
-        XCTAssertEqual(try poll(sample, key: key).action?.action, .captureScreen)
+        try withDashboardUpdates(sample, key: key, expecting: .captureScreen) {
+            XCTAssertTrue(run.isEnabled)
+            run.tap()
+        }
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
@@ -301,37 +301,46 @@ final class DashboardTests: XCTestCase {
         repeat {
             do {
                 return try poll(update, key: key)
-            } catch NWError.posix(.ECONNREFUSED) where Date.now < deadline {
+            } catch NWError.posix(let code)
+                where Date.now < deadline && (code == .ECONNREFUSED || code == .ECONNRESET) {
                 Thread.sleep(forTimeInterval: 0.2)
             }
         } while Date.now < deadline
         throw TransportError.activationTimedOut
     }
 
-    private func withDashboardUpdates(_ update: MacPoll, key: Data, during gesture: () -> Void) throws {
+    private func withDashboardUpdates(_ update: MacPoll, key: Data, expecting expectedAction: MacAction? = nil,
+                                      during gesture: () -> Void) throws {
         XCTAssertNil(try poll(update, key: key).action)
         let queue = DispatchQueue(label: "org.maclounge.uitest.dashboard-updates")
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let stopped = DispatchSemaphore(value: 0)
-        let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
-        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
-        timer.setEventHandler {
-            guard failure.withLock({ $0 == nil }) else { return }
+        let result = OSAllocatedUnfairLock<Result<MacAction?, Error>>(initialState: .success(nil))
+        let pollUpdate = { [self] in
+            guard case .success(nil) = result.withLock({ $0 }) else { return }
             do {
-                if try self.poll(update, key: key).action != nil {
-                    throw TransportError.unexpectedAction
+                if let request = try poll(update, key: key).action {
+                    guard expectedAction != nil else { throw TransportError.unexpectedAction }
+                    result.withLock { $0 = .success(request.action) }
                 }
             } catch {
-                failure.withLock { $0 = error }
+                result.withLock { $0 = .failure(error) }
             }
         }
+        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1))
+        timer.setEventHandler(handler: pollUpdate)
         timer.setCancelHandler { stopped.signal() }
         timer.resume()
         gesture()
         // Keep the later action receipt and stale checks free of in-flight updates.
         timer.cancel()
         stopped.wait()
-        if let error = failure.withLock({ $0 }) { throw error }
+        if expectedAction != nil {
+            // Read through the same receiver if the tap finished before the next scheduled poll.
+            queue.sync(execute: pollUpdate)
+        }
+        let receivedAction = try result.withLock { try $0.get() }
+        XCTAssertEqual(receivedAction, expectedAction)
     }
 
     private func poll(_ poll: MacPoll, key: Data) throws -> PhoneStatus {
