@@ -2,7 +2,7 @@
 
 MacLounge started as a way to give a spare iPhone a new job. It turns the phone into a live performance dashboard and control dial for your Mac. Open a favorite folder, show all windows, or take a screenshot on the Mac.
 
-The [MIT license](LICENSE) lets anyone with a similar setup build and use MacLounge, see how it works, and adapt it to their needs.
+We published the source under the [MIT license](LICENSE) so anyone with a Mac and a spare iPhone can build and use it, see how it works, and adapt it to their setup.
 
 <img src="docs/images/iphone-dashboard.gif" alt="MacLounge on an iPhone 13 connected over USB, cycling between live ten-minute CPU and memory graphs above the action dial" width="288">
 
