@@ -46,7 +46,11 @@ open MacLounge.xcodeproj
 
 ## Project status
 
-USB control and same-network Wi-Fi continuity have been tested on real devices. See the [roadmap](docs/ROADMAP.md) and [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) for planned work and acceptance criteria.
+USB readings and Mac actions were verified on a MacBook Pro and iPhone 13. MacLounge switched to Wi-Fi on the same network when the cable was unplugged and returned to USB when reconnected. [USB testing](https://github.com/Two-Weeks-Team/maclounge/pull/2) · [Wi-Fi and USB recovery testing](https://github.com/Two-Weeks-Team/maclounge/pull/3)
+
+Today you can build and run MacLounge from source in Xcode. The first GitHub Release, a notarized Mac download, TestFlight, and clean-device installation verification are pending in M3. [Build from source](#build-and-connect) · [GitHub Releases](https://github.com/Two-Weeks-Team/maclounge/releases) · [M3 milestone](https://github.com/Two-Weeks-Team/maclounge/milestone/3)
+
+See the [roadmap](docs/ROADMAP.md) and [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) for planned work and acceptance criteria.
 
 Run `swift test` for package tests. The **MacLoungePhone** scheme also has simulator UI tests.
 
