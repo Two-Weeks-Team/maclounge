@@ -31,7 +31,7 @@ struct DashboardView: View {
                 .frame(maxWidth: 460)
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
-                .padding(.bottom, 16)
+                .padding(.bottom, 12)
                 .frame(maxWidth: .infinity, minHeight: link.isPaired ? viewport.size.height : 0, alignment: .top)
             }
             .scrollBounceBehavior(.basedOnSize)

@@ -303,9 +303,21 @@ final class DashboardTests: XCTestCase {
         screenshot.name = "Accessible controls at largest text size"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        try withDashboardUpdates(sample, key: key, expecting: .captureScreen) {
-            XCTAssertTrue(run.isEnabled)
-            run.tap()
+        XCTAssertNil(try poll(sample, key: key).action)
+        XCTAssertTrue(run.isEnabled)
+        run.tap()
+        let request = try XCTUnwrap(poll(sample, key: key).action)
+        XCTAssertEqual(request.action, .captureScreen)
+
+        let denied = MacPoll(metrics: sample.metrics,
+                            receipt: ActionReceipt(id: request.id, outcome: .screenRecordingDenied))
+        try withDashboardUpdates(denied, key: key) {
+            let feedback = app.staticTexts["actionFeedback"]
+            reveal(feedback, in: app)
+            XCTAssertTrue(feedback.isHittable)
+            XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
+            reveal(run, in: app)
+            XCTAssertTrue(run.isHittable)
         }
     }
 
