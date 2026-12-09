@@ -5,6 +5,53 @@ import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testFittingDashboardKeepsControlsInPlaceAfterGutterDrags() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        try XCTSkipUnless(app.frame.width >= 390 && app.frame.height >= 820,
+                          "This test needs the full-size dashboard layout.")
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000,
+                             memoryTotal: 68_720_000_000, diskFree: 112_310_000_000,
+                             memoryPressure: .warning, diskTotal: 994_660_000_000),
+            receipt: nil
+        )
+        let header = app.staticTexts["MacLounge"]
+        let card = app.descendants(matching: .any)["linkStatus"]
+        let run = app.buttons["runAction"]
+        let bottomKey = app.buttons[MacAction.showWindows.rawValue]
+        let controls = [header, card, run, bottomKey]
+        let upperGutter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.38))
+        let lowerGutter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.66))
+
+        func checkGutterDrags() {
+            let frames = controls.map { $0.frame }
+            XCTAssertTrue(controls.allSatisfy { $0.isHittable })
+            for (start, end) in [(lowerGutter, upperGutter), (upperGutter, lowerGutter)] {
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 1)
+                XCTAssertEqual(controls.map { $0.frame }, frames)
+                XCTAssertEqual(app.staticTexts["selectedAction"].label, "Open Folder")
+            }
+        }
+
+        try withDashboardUpdates(update, key: key, during: checkGutterDrags)
+        let restingRunFrame = run.frame
+        run.tap()
+        let action = try XCTUnwrap(poll(update, key: key).action)
+        XCTAssertEqual(action.action, .openFolder)
+        let completed = MacPoll(metrics: update.metrics, receipt: ActionReceipt(id: action.id, outcome: .completed))
+        try withDashboardUpdates(completed, key: key) {
+            let feedback = app.staticTexts["actionFeedback"]
+            XCTAssertTrue(feedback.waitForExistence(timeout: 3))
+            XCTAssertEqual(feedback.label, "Action completed.")
+            XCTAssertEqual(run.frame, restingRunFrame, "The action result should fit without moving the wheel.")
+            checkGutterDrags()
+            XCTAssertEqual(feedback.label, "Action completed.")
+        }
+    }
+
     func testMetricCardsSwitchTogetherAndKeepTheDashboardStable() throws {
         let app = XCUIApplication()
         app.launch()
@@ -165,6 +212,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(staleNotice.waitForExistence(timeout: 12),
                       "The dashboard should mark the last readings as stale after polling stops.")
         XCTAssertTrue(link.label.contains("Updates Paused"))
+        XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
         XCTAssertFalse(app.buttons["runAction"].isEnabled)
 
         XCUIDevice.shared.press(.home)
@@ -255,9 +303,21 @@ final class DashboardTests: XCTestCase {
         screenshot.name = "Accessible controls at largest text size"
         screenshot.lifetime = .keepAlways
         add(screenshot)
-        try withDashboardUpdates(sample, key: key, expecting: .captureScreen) {
-            XCTAssertTrue(run.isEnabled)
-            run.tap()
+        XCTAssertNil(try poll(sample, key: key).action)
+        XCTAssertTrue(run.isEnabled)
+        run.tap()
+        let request = try XCTUnwrap(poll(sample, key: key).action)
+        XCTAssertEqual(request.action, .captureScreen)
+
+        let denied = MacPoll(metrics: sample.metrics,
+                            receipt: ActionReceipt(id: request.id, outcome: .screenRecordingDenied))
+        try withDashboardUpdates(denied, key: key) {
+            let feedback = app.staticTexts["actionFeedback"]
+            reveal(feedback, in: app)
+            XCTAssertTrue(feedback.isHittable)
+            XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
+            reveal(run, in: app)
+            XCTAssertTrue(run.isHittable)
         }
     }
 

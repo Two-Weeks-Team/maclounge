@@ -31,9 +31,10 @@ struct DashboardView: View {
                 .frame(maxWidth: 460)
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
-                .padding(.bottom, 18)
+                .padding(.bottom, 12)
                 .frame(maxWidth: .infinity, minHeight: link.isPaired ? viewport.size.height : 0, alignment: .top)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
         .clipped()
         .background(SatinMetal().ignoresSafeArea())
@@ -110,6 +111,12 @@ struct DashboardView: View {
                             .font(.caption)
                             .foregroundStyle(DeviceFinish.screenInk)
                     }
+                    if let feedback = link.actionQueue.feedback {
+                        Text(feedback.title)
+                            .font(.caption)
+                            .foregroundStyle(DeviceFinish.screenInk)
+                            .accessibilityIdentifier("actionFeedback")
+                    }
                 }
                 Spacer(minLength: 4)
                 StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
@@ -126,14 +133,6 @@ struct DashboardView: View {
                 diskTotal: link.metrics?.diskTotal.map { capacity($0) },
                 range: $historyRange
             )
-
-            if let feedback = link.actionQueue.feedback {
-                Divider()
-                Text(feedback.title)
-                    .font(.caption)
-                    .foregroundStyle(DeviceFinish.screenInk)
-                    .accessibilityIdentifier("actionFeedback")
-            }
         }
         .lcdPanel()
     }
