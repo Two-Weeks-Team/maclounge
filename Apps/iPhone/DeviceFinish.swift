@@ -85,26 +85,3 @@ extension View {
             .foregroundStyle(.white)
     }
 }
-
-struct FavoriteKeyStyle: ButtonStyle {
-    let selected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(selected ? Color(white: 0.96) : DeviceFinish.caseInk)
-            .background {
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(LinearGradient(colors: selected
-                        ? [Color(white: configuration.isPressed ? 0.19 : 0.29), Color(white: 0.22)]
-                        : [Color(white: configuration.isPressed ? 0.76 : 0.95), Color(white: 0.77)],
-                        startPoint: .top, endPoint: .bottom))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 9)
-                            .strokeBorder(selected ? .black.opacity(0.36) : .black.opacity(0.21), lineWidth: 0.7)
-                    }
-                    .shadow(color: .black.opacity(configuration.isPressed ? 0 : 0.15), radius: 0.7, y: 1)
-            }
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-    }
-}
