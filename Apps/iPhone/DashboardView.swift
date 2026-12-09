@@ -59,7 +59,7 @@ struct DashboardView: View {
             NavigationStack {
                 Group {
                     switch current {
-                    case .decorate: DecorateLoungeView(theme: $theme)
+                    case .decorate: DecorateLoungeView(theme: $theme, catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
                     }
                 }

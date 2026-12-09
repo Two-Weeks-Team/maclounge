@@ -171,7 +171,7 @@ final class VisitStateTests: XCTestCase {
         XCTAssertEqual(link.commands, [])
     }
 
-    func testLostArrivalAcknowledgementDismissesTheMacBeforeTheCatReturns() {
+    func testMacThatShowedTheVisitReportsItEvenWhenTheFirstAcknowledgementIsLost() {
         var link = Link()
         let id = invite(&link)
         link.exchange()
@@ -185,10 +185,106 @@ final class VisitStateTests: XCTestCase {
         XCTAssertEqual(link.phone.stage, .recalling)
         XCTAssertEqual(link.commands, [.show(id), .dismiss(id)])
         XCTAssertEqual(link.catsDrawn, 0)
+        XCTAssertEqual(link.mac.outbound, VisitSignal(id: id, phase: .returned))
         link.advance(1)
         link.exchange()
         XCTAssertEqual(link.phone.stage, .coming)
-        XCTAssertEqual(link.phone.outcome, .unanswered)
+        XCTAssertEqual(link.phone.outcome, .visited, "The Mac did show the cat, so the phone must not say it never answered.")
+    }
+
+    func testCallingHomeBeforeTheMacEverShowedTheVisitIsAQuietCancel() {
+        var link = Link()
+        let id = invite(&link)
+        // The first offers never reach the Mac.
+        link.exchange(replyLost: true)
+        link.advance(1)
+        link.phone.recall(now: link.now)
+        XCTAssertEqual(link.phone.stage, .recalling, "An offer may still be in flight, so the cushion stays empty.")
+        link.advance(0.5)
+        // The Mac's poll names nothing, which proves it never accepted an offer.
+        link.exchange()
+        XCTAssertEqual(link.phone.stage, .coming)
+        XCTAssertEqual(link.phone.outcome, .cancelled)
+        XCTAssertEqual(link.commands, [])
+        XCTAssertNil(link.mac.outbound)
+        _ = id
+    }
+
+    func testMacThatNeverShowedTheVisitSaysSoInsteadOfReturned() {
+        // A recall the Mac has no record of, for example after its saved history was lost.
+        var mac = MacVisit()
+        let id = UUID()
+        XCTAssertEqual(mac.receive(VisitSignal(id: id, phase: .recall), now: 0, canShow: true), [])
+        XCTAssertEqual(mac.outbound, VisitSignal(id: id, phase: .unseen))
+        XCTAssertEqual(mac.receive(VisitSignal(id: id, phase: .arrive), now: 1, canShow: true), [],
+                       "A visit answered as never shown is not drawn later.")
+        var restored = PhoneVisit(restoring: id, now: 0, homecoming: 2.6)
+        restored.receive(mac.outbound, exchangeOpenedAt: 1, now: 1)
+        XCTAssertEqual(restored.outcome, .unanswered)
+
+        var cancelled = PhoneVisit()
+        let visit = cancelled.invite(now: 0, departure: 3, homecoming: 2.6)!
+        cancelled.tick(now: 3)
+        _ = cancelled.outbound(now: 3)
+        cancelled.recall(now: 4)
+        cancelled.receive(VisitSignal(id: visit, phase: .unseen), exchangeOpenedAt: 3.5, now: 5)
+        XCTAssertEqual(cancelled.outcome, .cancelled)
+
+        var shown = PhoneVisit()
+        let other = shown.invite(now: 0, departure: 3, homecoming: 2.6)!
+        shown.tick(now: 3)
+        _ = shown.outbound(now: 3)
+        shown.receive(VisitSignal(id: other, phase: .returned), exchangeOpenedAt: 3.5, now: 5)
+        XCTAssertEqual(shown.outcome, .visited, "A returned answer means the Mac showed the cat.")
+    }
+
+    func testRestartedMacWithSavedHistoryNeverRedrawsAVisitBeforeItsFirstAcknowledgement() throws {
+        var link = Link()
+        let id = invite(&link)
+        link.exchange()
+        XCTAssertEqual(link.commands, [.show(id)])
+        // The Mac saves its history before it draws, then quits before any `arrived` reaches the phone.
+        let saved = try JSONDecoder().decode([MacVisit.Record].self, from: JSONEncoder().encode(link.mac.history))
+        XCTAssertEqual(saved, [MacVisit.Record(id: id, answer: .returned)])
+        var forgetful = MacVisit()
+        XCTAssertEqual(forgetful.receive(VisitSignal(id: id, phase: .arrive), now: link.now, canShow: true), [.show(id)],
+                       "Without the saved history a restarted Mac would draw the same visit again.")
+        link.mac = MacVisit(history: saved)
+        link.lastReply = nil
+        XCTAssertFalse(link.phone.acknowledged)
+        for _ in 0..<3 {
+            link.advance(1)
+            link.exchange()
+            XCTAssertLessThanOrEqual(link.catsDrawn, 1)
+        }
+        XCTAssertEqual(link.commands, [.show(id)], "The same visit id is never drawn twice.")
+        XCTAssertEqual(link.phone.stage, .coming)
+        XCTAssertEqual(link.phone.outcome, .visited)
+    }
+
+    func testMacHistoryStaysBoundedAndKeepsTheNewestVisits() {
+        var mac = MacVisit()
+        var ids: [UUID] = []
+        for second in 0..<(MacVisit.historyLimit + 5) {
+            let id = UUID()
+            ids.append(id)
+            _ = mac.receive(VisitSignal(id: id, phase: .arrive), now: TimeInterval(second), canShow: true)
+        }
+        XCTAssertEqual(mac.history.count, MacVisit.historyLimit)
+        XCTAssertEqual(mac.history.last?.id, ids.last)
+        let restored = MacVisit(history: mac.history)
+        XCTAssertNil(restored.showing, "An overlay from an earlier run is gone.")
+    }
+
+    func testSavedVisitsBelongToOneRegistration() throws {
+        let key = SessionCipher.makeKey()
+        let tag = VisitRegistration.tag(for: key)
+        XCTAssertEqual(tag, VisitRegistration.tag(for: key))
+        XCTAssertNotEqual(tag, VisitRegistration.tag(for: SessionCipher.makeKey()))
+        XCTAssertEqual(tag.count, 16)
+        XCTAssertFalse(tag.contains(key.base64EncodedString()))
+        let saved = SavedPhoneVisit(registration: tag, id: UUID())
+        XCTAssertEqual(try JSONDecoder().decode(SavedPhoneVisit.self, from: JSONEncoder().encode(saved)), saved)
     }
 
     func testLostReturnUsesTheMacLimitsAsTheBoundary() {

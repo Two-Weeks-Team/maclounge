@@ -49,22 +49,32 @@ final class PhoneLink: ObservableObject {
     }
 
     /// Keeps an away visit across restarts so the cat is recalled from the Mac before it is drawn again.
+    /// The saved visit names its registration, and only removing or replacing that registration clears it.
     private func saveVisit() {
-        if visit.awayFromCushion, let id = visit.id {
-            UserDefaults.standard.set(id.uuidString, forKey: Self.visitKey)
+        if visit.awayFromCushion, let id = visit.id, let key,
+           let data = try? JSONEncoder().encode(SavedPhoneVisit(registration: VisitRegistration.tag(for: key), id: id)) {
+            UserDefaults.standard.set(data, forKey: Self.visitKey)
         } else {
             UserDefaults.standard.removeObject(forKey: Self.visitKey)
         }
     }
 
     private func restoreVisit() {
-        guard visit.id == nil, let saved = UserDefaults.standard.string(forKey: Self.visitKey),
-              let id = UUID(uuidString: saved) else { return }
-        visit = PhoneVisit(restoring: id, now: now(), homecoming: CatChoreography.homecoming)
-        logger.notice("Recalling an earlier cat visit: \(saved, privacy: .public)")
+        UserDefaults.standard.removeObject(forKey: Self.earlierVisitKey)
+        guard visit.id == nil, let key, let data = UserDefaults.standard.data(forKey: Self.visitKey) else { return }
+        guard let saved = try? JSONDecoder().decode(SavedPhoneVisit.self, from: data),
+              saved.registration == VisitRegistration.tag(for: key) else {
+            // The visit belonged to a registration that is gone.
+            UserDefaults.standard.removeObject(forKey: Self.visitKey)
+            return
+        }
+        visit = PhoneVisit(restoring: saved.id, now: now(), homecoming: CatChoreography.homecoming)
+        logger.notice("Recalling an earlier cat visit: \(saved.id.uuidString, privacy: .public)")
     }
 
-    private static let visitKey = "catVisitInProgress"
+    private static let visitKey = "catVisitAway"
+    /// Earlier test builds saved the visit without its registration.
+    private static let earlierVisitKey = "catVisitInProgress"
 
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }
@@ -140,6 +150,7 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             resetReadings()
+            UserDefaults.standard.removeObject(forKey: Self.visitKey)
             errorMessage = nil
         } catch {
             errorMessage = "MacLounge could not remove the saved registration."
@@ -153,9 +164,8 @@ final class PhoneLink: ObservableObject {
         status = .waiting
         activeRoute = nil
         actionQueue = ActionQueue()
-        visit = PhoneVisit()
-        saveVisit()
-    }
+        // The saved visit stays: a new PhoneLink reloads the same registration and recalls it.
+        visit = PhoneVisit()    }
 
     func request(_ action: MacAction) {
         guard status == .live else { return }

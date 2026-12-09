@@ -64,10 +64,12 @@ public struct VisitSignal: Codable, Equatable, Sendable {
         case recall
         /// Mac to phone: the cat is showing on the Mac.
         case arrived
-        /// Mac to phone: nothing for this visit is showing on the Mac.
+        /// Mac to phone: the Mac showed this visit and nothing for it is showing any more.
         case returned
         /// Mac to phone: the Mac could not show the visit, and nothing is showing.
         case declined
+        /// Mac to phone: the Mac never showed this visit and nothing for it is showing.
+        case unseen
     }
 
     public let id: UUID

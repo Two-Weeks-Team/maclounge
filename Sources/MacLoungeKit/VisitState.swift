@@ -1,4 +1,24 @@
+import CryptoKit
 import Foundation
+
+/// Ties saved visit state to one registration, so a new or removed registration never inherits it.
+public enum VisitRegistration {
+    /// A short one-way tag of the registration key. It is not the key and cannot unlock anything.
+    public static func tag(for key: Data) -> String {
+        SHA256.hash(data: key).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// A visit the phone must still settle with the Mac, saved so it survives the app being closed.
+public struct SavedPhoneVisit: Codable, Equatable, Sendable {
+    public let registration: String
+    public let id: UUID
+
+    public init(registration: String, id: UUID) {
+        self.registration = registration
+        self.id = id
+    }
+}
 
 public enum VisitTiming {
     /// The phone offers a visit to the Mac for at most this long after the cushion is empty.
@@ -147,6 +167,10 @@ public struct PhoneVisit: Equatable, Sendable {
         case .arrived:
             if stage == .away { acknowledged = true }
         case .returned:
+            // The Mac showed the cat, even if its acknowledgement was lost on the way.
+            outcome = cancelled ? .cancelled : .visited
+            come(now: now)
+        case .unseen:
             outcome = cancelled ? .cancelled : acknowledged ? .visited : .unanswered
             come(now: now)
         case .declined:
@@ -190,19 +214,41 @@ public struct PhoneVisit: Equatable, Sendable {
 }
 
 /// The Mac side of visits. The Mac draws a visit only after the phone offers it from an empty
-/// cushion, and it keeps reporting `returned` until the phone stops naming that visit.
+/// cushion, and it keeps answering for that visit until the phone stops naming it.
 public struct MacVisit: Equatable, Sendable {
     public enum Command: Equatable, Sendable {
         case show(UUID)
         case dismiss(UUID)
     }
 
+    /// A visit this Mac has handled and the answer it keeps giving for it.
+    public struct Record: Codable, Equatable, Sendable {
+        public let id: UUID
+        /// `returned` when the Mac showed the visit, otherwise `declined` or `unseen`.
+        public let answer: VisitSignal.Phase
+
+        public init(id: UUID, answer: VisitSignal.Phase) {
+            self.id = id
+            self.answer = answer
+        }
+    }
+
     public private(set) var showing: UUID?
+    /// Visits handled for the current registration, newest last. Save it before drawing a visit so
+    /// that a restarted Mac never draws the same visit twice.
+    public private(set) var history: [Record] = []
     private var shownAt: TimeInterval = 0
     private var answer: VisitSignal?
-    private var finished: [UUID] = []
+
+    public static let historyLimit = 32
 
     public init() {}
+
+    /// Restores the visits an earlier run handled for the same registration. That run's overlay is
+    /// gone, so a visit it was showing counts as shown and ended.
+    public init(history: [Record]) {
+        self.history = Array(history.suffix(Self.historyLimit))
+    }
 
     /// The visit field for the next poll.
     public var outbound: VisitSignal? {
@@ -226,25 +272,28 @@ public struct MacVisit: Equatable, Sendable {
         switch signal.phase {
         case .arrive:
             guard showing != visit else { break }
-            if finished.contains(visit) {
-                if answer == nil { answer = VisitSignal(id: visit, phase: .returned) }
+            if let known = record(for: visit) {
+                if answer == nil { answer = VisitSignal(id: visit, phase: known.answer) }
             } else if canShow {
+                remember(visit, answer: .returned)
                 showing = visit
                 shownAt = now
                 answer = nil
                 commands.append(.show(visit))
             } else {
-                finish(visit)
+                remember(visit, answer: .declined)
                 answer = VisitSignal(id: visit, phase: .declined)
             }
         case .stay, .recall:
             if showing == visit {
                 if signal.phase == .recall { commands.append(end(visit)) }
             } else {
-                finish(visit)
-                if answer == nil { answer = VisitSignal(id: visit, phase: .returned) }
+                if record(for: visit) == nil { remember(visit, answer: .unseen) }
+                if answer == nil, let known = record(for: visit) {
+                    answer = VisitSignal(id: visit, phase: known.answer)
+                }
             }
-        case .arrived, .returned, .declined:
+        case .arrived, .returned, .declined, .unseen:
             break
         }
         return commands
@@ -270,16 +319,18 @@ public struct MacVisit: Equatable, Sendable {
         return showing.map { .dismiss($0) }
     }
 
+    private func record(for visit: UUID) -> Record? {
+        history.last { $0.id == visit }
+    }
+
     private mutating func end(_ visit: UUID) -> Command {
         showing = nil
-        finish(visit)
         answer = VisitSignal(id: visit, phase: .returned)
         return .dismiss(visit)
     }
 
-    private mutating func finish(_ visit: UUID) {
-        guard !finished.contains(visit) else { return }
-        finished.append(visit)
-        if finished.count > 32 { finished.removeFirst() }
+    private mutating func remember(_ visit: UUID, answer: VisitSignal.Phase) {
+        history.append(Record(id: visit, answer: answer))
+        if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
     }
 }

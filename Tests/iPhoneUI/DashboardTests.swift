@@ -421,6 +421,50 @@ final class DashboardTests: XCTestCase {
         saveScreenshot(app, named: "Visit - home")
     }
 
+    func testRelaunchedPhoneKeepsTheCushionEmptyUntilTheMacEndsTheVisit() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = visitUpdate
+        XCTAssertNil(try poll(update, key: key).visit)
+        let cat = app.buttons["loungeCat"]
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+        let status = app.staticTexts["visitStatus"]
+
+        // This mock Mac keeps showing the visit until the phone recalls it or goes silent.
+        let host = VisitHost(overlayLength: nil)
+        var relaunchedAt = Date.distantFuture
+        var homeAt = Date.distantPast
+        try withVisitHost(host, update: update, key: key) {
+            app.buttons["managementMenu"].tap()
+            app.buttons["Invite to Your Mac"].tap()
+            XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 15))
+            openManagementPage("Decorate Lounge", in: app)
+            saveScreenshot(app, named: "Decorate Lounge - while visiting")
+            closeManagementPage("Decorate Lounge", in: app)
+
+            // Quit the app completely and open it again with the same registration.
+            app.terminate()
+            app.launch()
+            relaunchedAt = Date()
+            XCTAssertTrue(cat.waitForExistence(timeout: 10))
+            XCTAssertNotEqual(cat.label, "Sleeping cat", "The Mac may still show the cat, so the cushion stays empty.")
+            XCTAssertTrue(["Empty cushion", "Cat coming home"].contains(cat.label), cat.label)
+            saveScreenshot(app, named: "Relaunch - recalling")
+            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            homeAt = Date()
+        }
+        let log = host.state.withLock { $0 }
+        XCTAssertNil(log.failure)
+        guard case let .show(id)? = log.commands.first else { return XCTFail("The Mac should show the visit.") }
+        XCTAssertEqual(log.commands, [.show(id), .dismiss(id)], "The relaunch never shows the visit twice.")
+        XCTAssertLessThan(try XCTUnwrap(log.endedAt), homeAt, "The cat is drawn again only after the Mac ended the visit.")
+        XCTAssertLessThan(relaunchedAt, homeAt)
+        XCTAssertFalse(app.staticTexts["Your Mac did not answer. Update MacLounge on your Mac."].exists,
+                       "The Mac showed the visit, so the phone must not say it never answered.")
+    }
+
     func testCallHomeAtLargestTextDismissesTheMacVisitFirst() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]

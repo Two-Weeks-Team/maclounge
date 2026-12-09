@@ -36,7 +36,6 @@ struct CatSprite: Equatable {
     var pose: Pose
     var frame: Int
     var center: CGFloat = 0.509
-    var mirrored = false
     var opacity: Double = 1
 
     var name: String { "\(pose.rawValue)-\(frame)" }
@@ -44,15 +43,34 @@ struct CatSprite: Equatable {
 
 /// Timings follow the approved rest-and-blink, standing-up and walking references.
 enum CatChoreography {
-    static let departure: TimeInterval = 3.0
-    static let homecoming: TimeInterval = 3.4
+    static let departure: TimeInterval = rise + walk
+    static let homecoming: TimeInterval = walk + settle
     static let petting: TimeInterval = 2.6
     /// Reduce Motion replaces travel with a short still pose.
     static let still: TimeInterval = 0.6
 
     static let resting = CatSprite(pose: .repose, frame: 0)
-    private static let door: CGFloat = 0.839
+    private static let home: CGFloat = 0.509
+    private static let rise: TimeInterval = 1.0
+    private static let settle: TimeInterval = 1.4
     private static let stride: TimeInterval = 0.141
+    /// Two full walk cycles. The walk ends on the frame it started with.
+    private static let steps = 12
+    private static let walk = stride * Double(steps + 1)
+
+    /// Ground travel, in walk-frame pixels, from each walk frame to the next. Between changes the cat
+    /// holds still, so no paw slides. At each change the paw that touches the floor in both frames keeps
+    /// its place: the front paw from frame 1 to 2 and 2 to 3, both hind paws from 4 to 5 and 5 to 0.
+    /// From 3 to 4 every planted paw lifts, so the cat does not travel. From 0 to 1 no paw touches the
+    /// floor in both frames, and the advance keeps the pace even.
+    static let advance: [CGFloat] = [14, 16, 26.5, 0, 20.5, 15.5]
+    /// Converts walk-frame pixels to fractions of the room.
+    private static let walkPixel = CatSprite.Pose.walk.width / 370
+
+    /// How far the cat has walked after `count` frame changes, as a fraction of the room.
+    static func travel(after count: Int) -> CGFloat {
+        (0..<count).reduce(0) { $0 + advance[$1 % advance.count] } * walkPixel
+    }
 
     private static func frame(at time: TimeInterval, _ cue: [(until: TimeInterval, frame: Int)]) -> Int {
         (cue.first { time < $0.until } ?? cue[cue.count - 1]).frame
@@ -65,35 +83,43 @@ enum CatChoreography {
         return [CatSprite(pose: .repose, frame: index)]
     }
 
-    /// Pushes up on the forepaws, stands, and walks to the doorway.
+    /// The walk frame and its place on the floor. Each frame holds its place until the next one.
+    static func walking(at time: TimeInterval, from start: CGFloat) -> CatSprite {
+        let count = min(steps, max(0, Int(time / stride)))
+        return CatSprite(pose: .walk, frame: count % 6, center: start + travel(after: count))
+    }
+
+    /// Pushes up on the forepaws, stands, and walks out to the right.
     static func leaving(at time: TimeInterval) -> [CatSprite] {
-        if time < 1.0 {
+        if time < rise {
             let index = frame(at: time, [(0.14, 0), (0.40, 1), (0.66, 2), (1.0, 3)])
             return blend(from: resting, to: CatSprite(pose: .rise, frame: index), progress: time / 0.14)
         }
-        let walking = time - 1.0
-        let progress = min(1, walking / 2.0)
-        guard progress < 1 else { return [] }
-        let step = CatSprite(pose: .walk, frame: Int(walking / stride) % 6, center: 0.509 + (door - 0.509) * progress,
-                             opacity: min(1, (1 - progress) / 0.2))
-        return blend(from: CatSprite(pose: .rise, frame: 3), to: step, progress: walking / 0.12)
+        let walked = time - rise
+        guard walked < walk else { return [] }
+        var step = walking(at: walked, from: home)
+        // The last two frames fade out where the cat leaves the room.
+        step.opacity = min(1, (walk - walked) / (2 * stride))
+        return blend(from: CatSprite(pose: .rise, frame: 3), to: step, progress: walked / 0.12)
     }
 
-    /// Walks in from the doorway, turns, lowers the body and rests the chin on the forepaws.
+    /// Walks in from the left, still facing the way the approved art faces, sits up, turns to the
+    /// front and rests the chin on the forepaws.
     static func coming(at time: TimeInterval) -> [CatSprite] {
-        if time < 2.0 {
-            let progress = time / 2.0
-            return [CatSprite(pose: .walk, frame: Int(time / stride) % 6, center: door - (door - 0.509) * progress,
-                              mirrored: true, opacity: min(1, progress / 0.2))]
+        if time < walk {
+            var step = walking(at: time, from: home - travel(after: steps))
+            step.opacity = min(1, (time + stride / 2) / (2 * stride))
+            return [step]
         }
-        if time < 2.74 {
-            let index = frame(at: time, [(2.18, 3), (2.38, 2), (2.56, 1), (2.74, 0)])
-            let turn = CatSprite(pose: .rise, frame: index, mirrored: index != 0)
-            return blend(from: CatSprite(pose: .walk, frame: 0, mirrored: true), to: turn, progress: (time - 2.0) / 0.12)
+        let sitting = time - walk
+        if sitting < 0.74 {
+            let index = frame(at: sitting, [(0.18, 3), (0.38, 2), (0.56, 1), (0.74, 0)])
+            return blend(from: CatSprite(pose: .walk, frame: 0), to: CatSprite(pose: .rise, frame: index),
+                         progress: sitting / 0.12)
         }
-        let index = frame(at: time, [(2.9, 3), (3.06, 2), (3.22, 1), (3.4, 0)])
+        let index = frame(at: sitting, [(0.9, 3), (1.06, 2), (1.22, 1), (1.4, 0)])
         return blend(from: CatSprite(pose: .rise, frame: 0), to: CatSprite(pose: .repose, frame: index),
-                     progress: (time - 2.74) / 0.14)
+                     progress: (sitting - 0.74) / 0.14)
     }
 
     /// Cross-fades between two source pictures so the change of pose does not jump.
@@ -168,6 +194,7 @@ private struct CatPicture: View {
     let photo: CGRect
     let breathing: Bool
     @State private var inhale = false
+    @State private var earFlick = false
 
     var body: some View {
         if let image = CatFrames.image(sprite.name) {
@@ -175,11 +202,25 @@ private struct CatPicture: View {
             let height = width * image.size.height / image.size.width
             picture(image)
                 .frame(width: width, height: height)
-                .scaleEffect(x: sprite.mirrored ? -1 : 1, y: 1)
                 .shadow(color: Color(red: 0.29, green: 0.15, blue: 0.12).opacity(0.42), radius: 3, y: 3)
                 .opacity(sprite.opacity)
                 .offset(x: photo.minX + photo.width * sprite.center - width / 2,
                         y: photo.minY + photo.height * sprite.pose.floor - height)
+                .task(id: breathing) { await flickEarNowAndThen() }
+        }
+    }
+
+    /// Now and then the resting cat flicks its raised ear, once or twice.
+    private func flickEarNowAndThen() async {
+        guard breathing else { return }
+        while !Task.isCancelled {
+            guard (try? await Task.sleep(for: .seconds(Double.random(in: 6...11)))) != nil else { return }
+            for _ in 0..<(Bool.random() ? 2 : 1) {
+                withAnimation(.easeOut(duration: 0.08)) { earFlick = true }
+                guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+                withAnimation(.easeInOut(duration: 0.22)) { earFlick = false }
+                guard (try? await Task.sleep(for: .milliseconds(380))) != nil else { return }
+            }
         }
     }
 
@@ -199,6 +240,20 @@ private struct CatPicture: View {
                         .onAppear {
                             withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) { inhale = true }
                         }
+                    // The raised ear on the resting pose pricks up and turns a little, from its base.
+                    Image(uiImage: image)
+                        .resizable()
+                        .mask {
+                            GeometryReader { box in
+                                Ellipse()
+                                    .frame(width: box.size.width * 0.17, height: box.size.height * 0.19)
+                                    .position(x: box.size.width * 0.447, y: box.size.height * 0.40)
+                                    .blur(radius: 1.5)
+                            }
+                        }
+                        .scaleEffect(x: 1, y: earFlick ? 1.07 : 1, anchor: UnitPoint(x: 0.43, y: 0.47))
+                        .rotationEffect(.degrees(earFlick ? -5 : 0), anchor: UnitPoint(x: 0.43, y: 0.47))
+                        .accessibilityHidden(true)
                 }
             }
     }
@@ -350,6 +405,8 @@ struct LoungeScene: View {
 
 struct DecorateLoungeView: View {
     @Binding var theme: LoungeTheme
+    /// While the cat visits the Mac the previews show the empty room, like the home screen.
+    var catIsHome = true
 
     var body: some View {
         ScrollView {
@@ -359,8 +416,18 @@ struct DecorateLoungeView: View {
                         theme = option
                     } label: {
                         VStack(alignment: .leading, spacing: 0) {
-                            LoungeRoom(theme: option, sprites: [CatChoreography.resting])
+                            LoungeRoom(theme: option, sprites: catIsHome ? [CatChoreography.resting] : [])
                                 .aspectRatio(4 / 3, contentMode: .fit)
+                                .overlay(alignment: .topLeading) {
+                                    Text("Preview")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(DeviceFinish.caseInk)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(.regularMaterial, in: .capsule)
+                                        .padding(10)
+                                        .accessibilityHidden(true)
+                                }
                             HStack(spacing: 12) {
                                 Text(option.title)
                                     .font(.headline)
@@ -381,6 +448,7 @@ struct DecorateLoungeView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(option.title)
+                    .accessibilityHint("Room preview.")
                     .accessibilityAddTraits(option == theme ? .isSelected : [])
                     .accessibilityIdentifier("loungeTheme-\(option.rawValue)")
                 }

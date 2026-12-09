@@ -55,6 +55,7 @@ final class MacLink: ObservableObject {
         do {
             registration = try store.load()
             if registration != nil { status = .paired }
+            restoreVisitHistory()
         } catch {
             storageAvailable = false
             message = "MacLounge could not read the registration from Keychain."
@@ -119,6 +120,7 @@ final class MacLink: ObservableObject {
             pollCount = 0
             actionSession = ActionSession(execute: actions.execute)
             if let command = visit.reset() { apply([command]) }
+            UserDefaults.standard.removeObject(forKey: Self.visitHistoryKey)
             status = .waiting
             activeRoute = nil
             wifiPeer.discover(key: nil)
@@ -200,12 +202,40 @@ final class MacLink: ObservableObject {
         recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
         // Checking for full screen and display sleep is needed only when the phone offers a visit.
         let canShow = phoneStatus.visit?.phase == .arrive && VisitOverlay.canShowVisit()
-        apply(visit.receive(phoneStatus.visit, now: time, canShow: canShow))
+        let handled = visit.history
+        let commands = visit.receive(phoneStatus.visit, now: time, canShow: canShow)
+        // Save before drawing, so a restarted Mac never draws the same visit again.
+        if visit.history != handled { saveVisitHistory(for: current) }
+        apply(commands)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {
             logger.debug("\(route.displayName, privacy: .public) sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
         }
         status = .live
+    }
+
+    private struct SavedVisitHistory: Codable {
+        let registration: String
+        let visits: [MacVisit.Record]
+    }
+
+    private static let visitHistoryKey = "catVisitHistory"
+
+    private func saveVisitHistory(for registration: Registration) {
+        let saved = SavedVisitHistory(registration: VisitRegistration.tag(for: registration.key), visits: visit.history)
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        UserDefaults.standard.set(data, forKey: Self.visitHistoryKey)
+    }
+
+    /// Visits an earlier run handled for this registration are never drawn again.
+    private func restoreVisitHistory() {
+        guard let data = UserDefaults.standard.data(forKey: Self.visitHistoryKey) else { return }
+        guard let registration, let saved = try? JSONDecoder().decode(SavedVisitHistory.self, from: data),
+              saved.registration == VisitRegistration.tag(for: registration.key) else {
+            UserDefaults.standard.removeObject(forKey: Self.visitHistoryKey)
+            return
+        }
+        visit = MacVisit(history: saved.visits)
     }
 
     private func apply(_ commands: [MacVisit.Command]) {
