@@ -64,6 +64,8 @@ final class VisitStateTests: XCTestCase {
         var mac = MacVisit()
         var now: TimeInterval = 100
         var canShow = true
+        /// Whether the Mac's overlay manages to draw a visit it is asked to show.
+        var overlayWorks = true
         var commands: [MacVisit.Command] = []
         var lastReply: TimeInterval?
 
@@ -79,7 +81,11 @@ final class VisitStateTests: XCTestCase {
             let reply = phone.outbound(now: now)
             if replyLost { return }
             lastReply = now
-            commands += mac.receive(reply, now: now, canShow: canShow)
+            let received = mac.receive(reply, now: now, canShow: canShow)
+            commands += received
+            for case let .show(id) in received {
+                if overlayWorks { mac.overlayShown(id) } else { mac.drawingFailed(id) }
+            }
         }
 
         mutating func advance(_ seconds: TimeInterval) {
@@ -134,6 +140,7 @@ final class VisitStateTests: XCTestCase {
         let offer = VisitSignal(id: id, phase: .arrive)
         XCTAssertEqual(link.mac.receive(offer, now: link.now, canShow: true), [.show(id)])
         XCTAssertEqual(link.mac.receive(offer, now: link.now, canShow: true), [], "Same offer over USB and Wi-Fi")
+        link.mac.overlayShown(id)
         link.mac.overlayEnded(id)
         XCTAssertEqual(link.mac.receive(offer, now: link.now + 1, canShow: true), [], "A late offer after the visit ended")
         XCTAssertEqual(link.mac.outbound, VisitSignal(id: id, phase: .returned))
@@ -236,6 +243,64 @@ final class VisitStateTests: XCTestCase {
         _ = shown.outbound(now: 3)
         shown.receive(VisitSignal(id: other, phase: .returned), exchangeOpenedAt: 3.5, now: 5)
         XCTAssertEqual(shown.outcome, .visited, "A returned answer means the Mac showed the cat.")
+
+        var forgotten = PhoneVisit()
+        let taken = forgotten.invite(now: 0, departure: 3, homecoming: 2.6)!
+        forgotten.tick(now: 3)
+        _ = forgotten.outbound(now: 3)
+        forgotten.receive(VisitSignal(id: taken, phase: .arrived), exchangeOpenedAt: 3.5, now: 4)
+        forgotten.receive(VisitSignal(id: taken, phase: .unseen), exchangeOpenedAt: 4.5, now: 5)
+        XCTAssertEqual(forgotten.outcome, .unconfirmed, "The Mac took the visit but has no record that it appeared.")
+    }
+
+    // MARK: Only a visit that appeared counts as a visit
+
+    func testOverlayThatCannotDrawReportsAFailureInsteadOfAVisit() {
+        var link = Link()
+        link.overlayWorks = false
+        let id = invite(&link)
+        link.exchange()
+        XCTAssertEqual(link.commands, [.show(id)])
+        XCTAssertNil(link.mac.showing)
+        XCTAssertEqual(link.mac.history, [MacVisit.Record(id: id, state: .failed)])
+        XCTAssertEqual(link.mac.outbound, VisitSignal(id: id, phase: .failed))
+        link.advance(1)
+        link.exchange()
+        XCTAssertEqual(link.phone.stage, .coming)
+        XCTAssertEqual(link.phone.outcome, .failed)
+        XCTAssertEqual(link.mac.receive(VisitSignal(id: id, phase: .arrive), now: link.now, canShow: true), [],
+                       "A visit that failed is not tried again.")
+    }
+
+    func testVisitRemovedBeforeItsOverlayAppearedIsNotAVisit() {
+        var mac = MacVisit()
+        let id = UUID()
+        XCTAssertEqual(mac.receive(VisitSignal(id: id, phase: .arrive), now: 0, canShow: true), [.show(id)])
+        XCTAssertEqual(mac.outbound, VisitSignal(id: id, phase: .arrived))
+        XCTAssertEqual(mac.receive(VisitSignal(id: id, phase: .recall), now: 1, canShow: true), [.dismiss(id)])
+        XCTAssertEqual(mac.outbound, VisitSignal(id: id, phase: .unseen))
+        mac.overlayShown(id)
+        XCTAssertEqual(mac.history, [MacVisit.Record(id: id, state: .unseen)], "A late report from a removed overlay changes nothing.")
+    }
+
+    func testMacThatQuitWhileDrawingAnswersUnconfirmedAndNeverRedraws() throws {
+        var link = Link()
+        let id = invite(&link)
+        // The record is saved as drawing, then the Mac quits before its overlay reports anything.
+        XCTAssertEqual(link.mac.receive(VisitSignal(id: id, phase: .arrive), now: link.now, canShow: true), [.show(id)])
+        let saved = try JSONDecoder().decode([MacVisit.Record].self, from: JSONEncoder().encode(link.mac.history))
+        XCTAssertEqual(saved, [MacVisit.Record(id: id, state: .drawing)])
+        link.mac = MacVisit(history: saved)
+        XCTAssertEqual(link.mac.history, [MacVisit.Record(id: id, state: .interrupted)])
+        link.lastReply = nil
+        for _ in 0..<3 {
+            link.advance(1)
+            link.exchange()
+            XCTAssertLessThanOrEqual(link.catsDrawn, 1)
+        }
+        XCTAssertEqual(link.commands, [], "The restarted Mac never draws the visit.")
+        XCTAssertEqual(link.phone.stage, .coming)
+        XCTAssertEqual(link.phone.outcome, .unconfirmed)
     }
 
     func testRestartedMacWithSavedHistoryNeverRedrawsAVisitBeforeItsFirstAcknowledgement() throws {
@@ -245,7 +310,7 @@ final class VisitStateTests: XCTestCase {
         XCTAssertEqual(link.commands, [.show(id)])
         // The Mac saves its history before it draws, then quits before any `arrived` reaches the phone.
         let saved = try JSONDecoder().decode([MacVisit.Record].self, from: JSONEncoder().encode(link.mac.history))
-        XCTAssertEqual(saved, [MacVisit.Record(id: id, answer: .returned)])
+        XCTAssertEqual(saved, [MacVisit.Record(id: id, state: .shown)])
         var forgetful = MacVisit()
         XCTAssertEqual(forgetful.receive(VisitSignal(id: id, phase: .arrive), now: link.now, canShow: true), [.show(id)],
                        "Without the saved history a restarted Mac would draw the same visit again.")
@@ -435,5 +500,163 @@ final class VisitStateTests: XCTestCase {
         XCTAssertEqual(mac.receive(nil, now: 2, canShow: true), [.dismiss(second)])
         XCTAssertNil(mac.outbound)
         XCTAssertEqual(mac.reset(), nil)
+    }
+
+    // MARK: Records in storage
+
+    private func scratchFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("VisitStateTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
+    /// A file whose folder is a plain file, so nothing can be written there.
+    private func unwritableFile() throws -> DurableFile {
+        let blocker = try scratchFolder().appendingPathComponent("blocker")
+        try Data("not a folder".utf8).write(to: blocker)
+        return DurableFile(url: blocker.appendingPathComponent("history.json"))
+    }
+
+    private func fileNumber(_ file: DurableFile) throws -> Int {
+        try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.url.path)[.systemFileNumber] as? Int)
+    }
+
+    func testDurableFileReplacesReadsAndRemoves() throws {
+        let file = DurableFile(url: try scratchFolder().appendingPathComponent("nested/record.json"))
+        XCTAssertNil(try file.read())
+        try file.write(Data("one".utf8))
+        try file.write(Data("two".utf8))
+        XCTAssertEqual(try file.read(), Data("two".utf8))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: file.url.deletingLastPathComponent().path)
+        XCTAssertEqual(leftovers, ["record.json"], "No draft file is left behind.")
+        try file.remove()
+        try file.remove()
+        XCTAssertNil(try file.read())
+        XCTAssertThrowsError(try unwritableFile().write(Data("x".utf8)))
+    }
+
+    func testMacSavesAVisitBeforeDrawingItAndARestartedMacNeverDrawsItAgain() throws {
+        let file = DurableFile(url: try scratchFolder().appendingPathComponent("history.json"))
+        let registration = VisitRegistration.tag(for: SessionCipher.makeKey())
+        var first = MacVisitLedger(file: file)
+        first.load(registration: registration)
+        let id = UUID()
+        XCTAssertEqual(first.receive(VisitSignal(id: id, phase: .arrive), now: 0, canShow: true), [.show(id)])
+        XCTAssertNil(first.unsaved)
+        XCTAssertNotNil(try file.read(), "The record is in storage before the overlay is asked to draw.")
+
+        // Quits before the overlay appeared.
+        var restarted = MacVisitLedger(file: file)
+        restarted.load(registration: registration)
+        XCTAssertEqual(restarted.receive(VisitSignal(id: id, phase: .arrive), now: 0, canShow: true), [])
+        XCTAssertEqual(restarted.outbound, VisitSignal(id: id, phase: .unconfirmed))
+        var phone = PhoneVisit(restoring: id, now: 0, homecoming: 2.6)
+        phone.receive(restarted.outbound, exchangeOpenedAt: 1, now: 1)
+        XCTAssertEqual(phone.outcome, .unconfirmed)
+    }
+
+    func testShownVisitKeepsItsResultAcrossALostAcknowledgementAndAMacRestart() throws {
+        let file = DurableFile(url: try scratchFolder().appendingPathComponent("history.json"))
+        let registration = VisitRegistration.tag(for: SessionCipher.makeKey())
+        var phone = PhoneVisit()
+        let id = phone.invite(now: 0, departure: 3, homecoming: 2.6)!
+        phone.tick(now: 3)
+        var mac = MacVisitLedger(file: file)
+        mac.load(registration: registration)
+        XCTAssertEqual(mac.receive(phone.outbound(now: 3), now: 3, canShow: true), [.show(id)])
+        mac.overlayShown(id)
+        // Every poll carrying `arrived` is lost, then the Mac quits and starts again.
+        var restarted = MacVisitLedger(file: file)
+        restarted.load(registration: registration)
+        XCTAssertEqual(restarted.visit.history, [MacVisit.Record(id: id, state: .shown)])
+        XCTAssertEqual(restarted.receive(phone.outbound(now: 4), now: 4, canShow: true), [])
+        phone.receive(restarted.outbound, exchangeOpenedAt: 4.5, now: 5)
+        XCTAssertEqual(phone.outcome, .visited)
+    }
+
+    func testMacThatCannotSaveTheVisitDrawsNothingAndSaysItFailed() throws {
+        var mac = MacVisitLedger(file: try unwritableFile())
+        mac.load(registration: VisitRegistration.tag(for: SessionCipher.makeKey()))
+        var phone = PhoneVisit()
+        let id = phone.invite(now: 0, departure: 3, homecoming: 2.6)!
+        phone.tick(now: 3)
+        XCTAssertEqual(mac.receive(phone.outbound(now: 3), now: 3, canShow: true), [])
+        XCTAssertEqual(mac.unsaved, id)
+        XCTAssertNil(mac.visit.showing)
+        phone.receive(mac.outbound, exchangeOpenedAt: 3.5, now: 4)
+        XCTAssertEqual(phone.outcome, .failed)
+    }
+
+    func testOverlayFailureIsSavedAsAFailure() throws {
+        let file = DurableFile(url: try scratchFolder().appendingPathComponent("history.json"))
+        let registration = VisitRegistration.tag(for: SessionCipher.makeKey())
+        var mac = MacVisitLedger(file: file)
+        mac.load(registration: registration)
+        let id = UUID()
+        XCTAssertEqual(mac.receive(VisitSignal(id: id, phase: .arrive), now: 0, canShow: true), [.show(id)])
+        mac.drawingFailed(id)
+        var restarted = MacVisitLedger(file: file)
+        restarted.load(registration: registration)
+        _ = restarted.receive(VisitSignal(id: id, phase: .arrive), now: 1, canShow: true)
+        XCTAssertEqual(restarted.outbound, VisitSignal(id: id, phase: .failed))
+    }
+
+    func testMacWritesHistoryOnlyWhenAVisitChangesAndOnlyForItsRegistration() throws {
+        let file = DurableFile(url: try scratchFolder().appendingPathComponent("history.json"))
+        let registration = VisitRegistration.tag(for: SessionCipher.makeKey())
+        var mac = MacVisitLedger(file: file)
+        mac.load(registration: registration)
+        let id = UUID()
+        _ = mac.receive(VisitSignal(id: id, phase: .arrive), now: 0, canShow: true)
+        mac.overlayShown(id)
+        let written = try fileNumber(file)
+        for second in 1...5 {
+            _ = mac.receive(VisitSignal(id: id, phase: .stay), now: TimeInterval(second), canShow: true)
+            _ = mac.tick(now: TimeInterval(second), lastReply: TimeInterval(second))
+        }
+        XCTAssertEqual(try fileNumber(file), written, "Polls that change nothing write nothing.")
+
+        var other = MacVisitLedger(file: file)
+        other.load(registration: VisitRegistration.tag(for: SessionCipher.makeKey()))
+        XCTAssertEqual(other.visit.history, [])
+        XCTAssertNil(try file.read(), "History of another registration is removed.")
+        let next = UUID()
+        XCTAssertEqual(other.receive(VisitSignal(id: next, phase: .arrive), now: 0, canShow: true), [.show(next)])
+        XCTAssertEqual(other.use(registration: nil), .dismiss(next), "Removing the registration removes its visit.")
+        XCTAssertNil(try file.read())
+    }
+
+    func testRelaunchedPhoneReadsItsAwayVisitFromStorage() throws {
+        let location = DurableFile(url: try scratchFolder().appendingPathComponent("visit.json"))
+        let registration = VisitRegistration.tag(for: SessionCipher.makeKey())
+        let id = UUID()
+        var first = PhoneVisitFile(file: location)
+        XCTAssertTrue(first.keep(SavedPhoneVisit(registration: registration, id: id)))
+        let written = try fileNumber(location)
+        XCTAssertTrue(first.keep(SavedPhoneVisit(registration: registration, id: id)))
+        XCTAssertEqual(try fileNumber(location), written, "An unchanged visit is not written again.")
+
+        var relaunched = PhoneVisitFile(file: location)
+        XCTAssertEqual(relaunched.visit(for: registration), id)
+        var replaced = PhoneVisitFile(file: location)
+        XCTAssertNil(replaced.visit(for: VisitRegistration.tag(for: SessionCipher.makeKey())))
+        XCTAssertNil(try location.read(), "A visit of another registration is removed.")
+    }
+
+    func testPhoneThatCannotSaveTheVisitNeverOffersIt() throws {
+        var storage = PhoneVisitFile(file: try unwritableFile())
+        let registration = VisitRegistration.tag(for: SessionCipher.makeKey())
+        var phone = PhoneVisit()
+        let id = phone.invite(now: 0, departure: 3, homecoming: 2.6)!
+        XCTAssertNil(phone.mustSurviveRestart, "Nothing needs saving while the cat is still on the cushion.")
+        phone.tick(now: 3)
+        XCTAssertEqual(phone.mustSurviveRestart, id)
+        // PhoneLink saves the away visit before building each reply and withdraws it when that fails.
+        if !storage.keep(SavedPhoneVisit(registration: registration, id: id)) { phone.couldNotSave(now: 3) }
+        XCTAssertNil(phone.outbound(now: 3))
+        XCTAssertEqual(phone.stage, .coming)
+        XCTAssertEqual(phone.outcome, .notSaved)
+        XCTAssertTrue(storage.keep(nil))
     }
 }

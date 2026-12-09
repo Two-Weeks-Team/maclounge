@@ -4,11 +4,17 @@ import CoreGraphics
 /// Draws a cat visit near the lower-right corner of the menu-bar display without taking focus.
 @MainActor
 final class VisitOverlay {
+    /// The visit is on screen. Only after this does the Mac count it as shown.
+    var onShown: ((UUID) -> Void)?
+    /// The visit could not be drawn. Nothing is on screen for it.
+    var onFailed: ((UUID) -> Void)?
+    /// A visit that was drawn has finished or the user dismissed it.
     var onEnded: ((UUID) -> Void)?
     var prefersReducedMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private(set) var panel: NSPanel?
     private var visit: UUID?
     private var animation: Task<Void, Never>?
+    private var reportedShown: UUID?
     private let bundle: Bundle
     private lazy var frames: [NSImage] = (0..<4).compactMap { index in
         bundle.url(forResource: "reach-\(index)", withExtension: "webp").flatMap(NSImage.init(contentsOf:))
@@ -45,7 +51,7 @@ final class VisitOverlay {
     func show(_ id: UUID) {
         dismiss(nil)
         guard frames.count == 4, let screen = NSScreen.screens.first else {
-            onEnded?(id)
+            onFailed?(id)
             return
         }
         let size = NSSize(width: 190, height: 167)
@@ -73,6 +79,7 @@ final class VisitOverlay {
                 view.image = frames[3]
                 view.touching = true
                 panel.alphaValue = 1
+                self?.reportIfShown(id, panel: panel)
                 try? await Task.sleep(for: .seconds(3.5))
             } else {
                 // Timing follows the approved paw-point reference.
@@ -81,6 +88,7 @@ final class VisitOverlay {
                     let time = elapsed()
                     if time >= 4.7 { break }
                     panel.alphaValue = min(1, time / 0.3, max(0, (4.7 - time) / 0.4))
+                    self?.reportIfShown(id, panel: panel)
                     let index = cue.first { time < $0.until }?.frame ?? 0
                     if view.image !== frames[index] { view.image = frames[index] }
                     view.touching = index == 3
@@ -100,6 +108,13 @@ final class VisitOverlay {
         panel?.orderOut(nil)
         panel = nil
         visit = nil
+    }
+
+    /// Reports the visit once, when its panel is on screen with some opacity.
+    private func reportIfShown(_ id: UUID, panel: NSPanel) {
+        guard reportedShown != id, visit == id, panel.isVisible, panel.alphaValue > 0 else { return }
+        reportedShown = id
+        onShown?(id)
     }
 
     private func finish(_ id: UUID) {

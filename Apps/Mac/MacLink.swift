@@ -30,7 +30,7 @@ final class MacLink: ObservableObject {
     private var lastSeen: TimeInterval?
     private var updateRun: UpdateRun?
     private var actionSession: ActionSession
-    private var visit = MacVisit()
+    private var visits = MacVisitLedger(file: .applicationSupport("CatVisitHistory.json", folder: "org.maclounge.mac"))
     private let overlay = VisitOverlay()
     private var storageAvailable = true
     private var loadingDevices = false
@@ -51,11 +51,21 @@ final class MacLink: ObservableObject {
         self.actions = actions
         actionSession = ActionSession(execute: actions.execute)
         folder = actions.folder
-        overlay.onEnded = { [weak self] id in self?.visit.overlayEnded(id) }
+        overlay.onShown = { [weak self] id in
+            self?.logger.notice("Cat visit on screen: \(id.uuidString, privacy: .public)")
+            self?.visits.overlayShown(id)
+        }
+        overlay.onFailed = { [weak self] id in
+            self?.logger.error("Cat visit could not be drawn: \(id.uuidString, privacy: .public)")
+            self?.visits.drawingFailed(id)
+        }
+        overlay.onEnded = { [weak self] id in self?.visits.overlayEnded(id) }
+        // Earlier test builds kept the visit history in UserDefaults.
+        UserDefaults.standard.removeObject(forKey: "catVisitHistory")
         do {
             registration = try store.load()
             if registration != nil { status = .paired }
-            restoreVisitHistory()
+            visits.load(registration: registration.map { VisitRegistration.tag(for: $0.key) })
         } catch {
             storageAvailable = false
             message = "MacLounge could not read the registration from Keychain."
@@ -68,7 +78,7 @@ final class MacLink: ObservableObject {
     func run() async {
         while !Task.isCancelled {
             if !pairing { await poll() }
-            if let command = visit.tick(now: ProcessInfo.processInfo.systemUptime, lastReply: lastSeen) {
+            if let command = visits.tick(now: ProcessInfo.processInfo.systemUptime, lastReply: lastSeen) {
                 apply([command])
             }
             try? await Task.sleep(for: .seconds(1))
@@ -99,6 +109,7 @@ final class MacLink: ObservableObject {
             }
             try store.save(candidate)
             registration = candidate
+            if let command = visits.use(registration: VisitRegistration.tag(for: candidate.key)) { apply([command]) }
             draft = nil
             status = .paired
         } catch let error as RegistrationStore<Registration>.Failure {
@@ -119,8 +130,7 @@ final class MacLink: ObservableObject {
             updateRun = nil
             pollCount = 0
             actionSession = ActionSession(execute: actions.execute)
-            if let command = visit.reset() { apply([command]) }
-            UserDefaults.standard.removeObject(forKey: Self.visitHistoryKey)
+            if let command = visits.use(registration: nil) { apply([command]) }
             status = .waiting
             activeRoute = nil
             wifiPeer.discover(key: nil)
@@ -151,7 +161,7 @@ final class MacLink: ObservableObject {
         self.metrics = metrics
         let receipt = actionSession.pendingReceipt
         let outboundMetrics = sharesDiskSpace ? metrics : metrics.withoutDiskSpace()
-        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visit.outbound)
+        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound)
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -202,10 +212,11 @@ final class MacLink: ObservableObject {
         recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
         // Checking for full screen and display sleep is needed only when the phone offers a visit.
         let canShow = phoneStatus.visit?.phase == .arrive && VisitOverlay.canShowVisit()
-        let handled = visit.history
-        let commands = visit.receive(phoneStatus.visit, now: time, canShow: canShow)
-        // Save before drawing, so a restarted Mac never draws the same visit again.
-        if visit.history != handled { saveVisitHistory(for: current) }
+        // The ledger saves a visit before it may be drawn, so a restarted Mac never draws it again.
+        let commands = visits.receive(phoneStatus.visit, now: time, canShow: canShow)
+        if let unsaved = visits.unsaved {
+            logger.error("Cat visit not drawn because its record could not be saved: \(unsaved.uuidString, privacy: .public)")
+        }
         apply(commands)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {
@@ -214,35 +225,11 @@ final class MacLink: ObservableObject {
         status = .live
     }
 
-    private struct SavedVisitHistory: Codable {
-        let registration: String
-        let visits: [MacVisit.Record]
-    }
-
-    private static let visitHistoryKey = "catVisitHistory"
-
-    private func saveVisitHistory(for registration: Registration) {
-        let saved = SavedVisitHistory(registration: VisitRegistration.tag(for: registration.key), visits: visit.history)
-        guard let data = try? JSONEncoder().encode(saved) else { return }
-        UserDefaults.standard.set(data, forKey: Self.visitHistoryKey)
-    }
-
-    /// Visits an earlier run handled for this registration are never drawn again.
-    private func restoreVisitHistory() {
-        guard let data = UserDefaults.standard.data(forKey: Self.visitHistoryKey) else { return }
-        guard let registration, let saved = try? JSONDecoder().decode(SavedVisitHistory.self, from: data),
-              saved.registration == VisitRegistration.tag(for: registration.key) else {
-            UserDefaults.standard.removeObject(forKey: Self.visitHistoryKey)
-            return
-        }
-        visit = MacVisit(history: saved.visits)
-    }
-
     private func apply(_ commands: [MacVisit.Command]) {
         for command in commands {
             switch command {
             case let .show(id):
-                logger.notice("Cat visit shown: \(id.uuidString, privacy: .public)")
+                logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)")
                 overlay.show(id)
             case let .dismiss(id):
                 logger.notice("Cat visit dismissed: \(id.uuidString, privacy: .public)")

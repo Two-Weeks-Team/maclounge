@@ -70,6 +70,11 @@ public struct VisitSignal: Codable, Equatable, Sendable {
         case declined
         /// Mac to phone: the Mac never showed this visit and nothing for it is showing.
         case unseen
+        /// Mac to phone: the Mac tried to show this visit and could not, and nothing is showing.
+        case failed
+        /// Mac to phone: an earlier run of the Mac app quit while drawing this visit, so whether it
+        /// appeared is unknown. Nothing for it is showing.
+        case unconfirmed
     }
 
     public let id: UUID

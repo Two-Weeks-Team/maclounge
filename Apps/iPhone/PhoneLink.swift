@@ -14,6 +14,7 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var isPaired = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var visit = PhoneVisit()
+    private var visitFile = PhoneVisitFile(file: PhoneLink.visitLocation)
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false
@@ -30,51 +31,81 @@ final class PhoneLink: ObservableObject {
     private let now: () -> TimeInterval = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestFrozenClock")
         ? { [start = ProcessInfo.processInfo.systemUptime] in start }
         : { ProcessInfo.processInfo.systemUptime }
+    // UI tests can hold the visit clock while the cat is away, so slow XCUITest steps cannot outlast a visit.
+    // Leaving, coming home and every other clock run normally.
+    private let holdsVisitClock = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestHeldVisitClock")
+    private var heldVisitTime: TimeInterval?
     #else
     private let now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     #endif
+
+    /// The clock for the visit's own limits.
+    private func visitNow() -> TimeInterval {
+        let time = now()
+        #if DEBUG
+        if holdsVisitClock {
+            guard visit.awayFromCushion else {
+                heldVisitTime = nil
+                return time
+            }
+            if heldVisitTime == nil { heldVisitTime = time }
+            return heldVisitTime ?? time
+        }
+        #endif
+        return time
+    }
 
     var canInviteCat: Bool { status == .live && visit.stage == .home }
 
     func inviteCat(reduceMotion: Bool) {
         guard canInviteCat else { return }
-        visit.invite(now: now(), departure: reduceMotion ? CatChoreography.still : CatChoreography.departure,
+        let time = visitNow()
+        visit.invite(now: time, departure: reduceMotion ? CatChoreography.still : CatChoreography.departure,
                      homecoming: reduceMotion ? CatChoreography.still : CatChoreography.homecoming)
         logger.notice("Cat visit invited: \(self.visit.id?.uuidString ?? "", privacy: .public)")
     }
 
     func callCatHome() {
-        visit.recall(now: now())
-        saveVisit()
+        let time = visitNow()
+        visit.recall(now: time)
+        keepVisitSaved()
     }
 
-    /// Keeps an away visit across restarts so the cat is recalled from the Mac before it is drawn again.
+    /// Keeps an away visit in storage so a relaunch recalls it from the Mac before the cat is drawn again.
     /// The saved visit names its registration, and only removing or replacing that registration clears it.
-    private func saveVisit() {
-        if visit.awayFromCushion, let id = visit.id, let key,
-           let data = try? JSONEncoder().encode(SavedPhoneVisit(registration: VisitRegistration.tag(for: key), id: id)) {
-            UserDefaults.standard.set(data, forKey: Self.visitKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: Self.visitKey)
+    /// The file is written only when the away visit changes, and a visit is offered only after it is saved.
+    private func keepVisitSaved() {
+        let wanted = key.flatMap { key in
+            visit.mustSurviveRestart.map { SavedPhoneVisit(registration: VisitRegistration.tag(for: key), id: $0) }
         }
+        guard !visitFile.keep(wanted) else { return }
+        guard let wanted else {
+            logger.error("Could not clear the saved cat visit.")
+            return
+        }
+        logger.error("Could not save cat visit \(wanted.id.uuidString, privacy: .public), so it is not offered.")
+        let time = visitNow()
+        visit.couldNotSave(now: time)
     }
 
     private func restoreVisit() {
-        UserDefaults.standard.removeObject(forKey: Self.earlierVisitKey)
-        guard visit.id == nil, let key, let data = UserDefaults.standard.data(forKey: Self.visitKey) else { return }
-        guard let saved = try? JSONDecoder().decode(SavedPhoneVisit.self, from: data),
-              saved.registration == VisitRegistration.tag(for: key) else {
-            // The visit belonged to a registration that is gone.
-            UserDefaults.standard.removeObject(forKey: Self.visitKey)
-            return
-        }
-        visit = PhoneVisit(restoring: saved.id, now: now(), homecoming: CatChoreography.homecoming)
-        logger.notice("Recalling an earlier cat visit: \(saved.id.uuidString, privacy: .public)")
+        // Earlier test builds kept the visit in UserDefaults.
+        UserDefaults.standard.removeObject(forKey: "catVisitAway")
+        UserDefaults.standard.removeObject(forKey: "catVisitInProgress")
+        guard visit.id == nil, let key, let id = visitFile.visit(for: VisitRegistration.tag(for: key)) else { return }
+        visit = PhoneVisit(restoring: id, now: visitNow(), homecoming: CatChoreography.homecoming)
+        logger.notice("Recalling an earlier cat visit: \(id.uuidString, privacy: .public)")
     }
 
-    private static let visitKey = "catVisitAway"
-    /// Earlier test builds saved the visit without its registration.
-    private static let earlierVisitKey = "catVisitInProgress"
+    private static var visitLocation: DurableFile {
+        #if DEBUG
+        // UI tests check that a visit that cannot be saved is never offered.
+        if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestVisitStorageFails") {
+            return DurableFile(url: URL(fileURLWithPath: "/dev/null/CatVisit.json"))
+        }
+        #endif
+        return .applicationSupport("CatVisit.json")
+    }
 
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }
@@ -99,8 +130,9 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
-            visit.interrupted(now: now())
-            saveVisit()
+            let time = visitNow()
+            visit.interrupted(now: time)
+            keepVisitSaved()
             metricsHistory.endSegment()
             status = metrics == nil ? .waiting : .stale
             activeRoute = nil
@@ -128,8 +160,9 @@ final class PhoneLink: ObservableObject {
         }
         if actionQueue.isPending { actionQueue.expire(now: time) }
         if visit.stage != .home {
-            visit.tick(now: time)
-            saveVisit()
+            let visitTime = visitNow()
+            visit.tick(now: visitTime)
+            keepVisitSaved()
         }
     }
 
@@ -150,7 +183,7 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             resetReadings()
-            UserDefaults.standard.removeObject(forKey: Self.visitKey)
+            visitFile.keep(nil)
             errorMessage = nil
         } catch {
             errorMessage = "MacLounge could not remove the saved registration."
@@ -165,7 +198,8 @@ final class PhoneLink: ObservableObject {
         activeRoute = nil
         actionQueue = ActionQueue()
         // The saved visit stays: a new PhoneLink reloads the same registration and recalls it.
-        visit = PhoneVisit()    }
+        visit = PhoneVisit()
+    }
 
     func request(_ action: MacAction) {
         guard status == .live else { return }
@@ -368,9 +402,12 @@ final class PhoneLink: ObservableObject {
             }
             status = .live
             let action = actionQueue.takeForDelivery()
-            visit.receive(poll.visit, exchangeOpenedAt: openedAt, now: time)
-            let visitSignal = visit.outbound(now: time)
-            saveVisit()
+            let visitTime = visitNow()
+            visit.receive(poll.visit, exchangeOpenedAt: openedAt, now: visitTime)
+            // The away visit is in storage before it is first offered.
+            keepVisitSaved()
+            let offerTime = visitNow()
+            let visitSignal = visit.outbound(now: offerTime)
             let status = PhoneStatus(action: action, visit: visitSignal)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }

@@ -396,6 +396,8 @@ struct LoungeScene: View {
     static func notice(for outcome: PhoneVisit.Outcome?) -> String? {
         switch outcome {
         case .declined: "Your Mac is busy, so the cat came home."
+        case .failed: "Your Mac could not show the cat, so it came home."
+        case .notSaved: "MacLounge could not save the visit, so the cat stayed home."
         case .unanswered: "Your Mac did not answer. Update MacLounge on your Mac."
         case .unconfirmed: "MacLounge could not confirm the visit."
         case .visited, .cancelled, nil: nil

@@ -48,7 +48,20 @@ public struct PhoneVisit: Equatable, Sendable {
     }
 
     public enum Outcome: Equatable, Sendable {
-        case visited, cancelled, declined, unanswered, unconfirmed
+        /// The Mac showed the cat.
+        case visited
+        /// The user called the cat home.
+        case cancelled
+        /// The Mac was busy.
+        case declined
+        /// The Mac tried to show the cat and could not.
+        case failed
+        /// The phone could not save the visit, so it never offered it to the Mac.
+        case notSaved
+        /// The Mac never answered the offer.
+        case unanswered
+        /// Whether the Mac showed the cat is unknown.
+        case unconfirmed
     }
 
     public private(set) var stage: Stage = .home
@@ -75,6 +88,17 @@ public struct PhoneVisit: Equatable, Sendable {
 
     /// The cat is away from the cushion and the visit must survive an app restart.
     public var awayFromCushion: Bool { stage == .away || stage == .recalling }
+
+    /// The visit the phone must have saved before it offers it, so that a relaunch recalls it before the
+    /// cat is drawn again. Nil when nothing needs to survive a restart.
+    public var mustSurviveRestart: UUID? { awayFromCushion ? id : nil }
+
+    /// The phone could not save the visit before its first offer, so it is never offered and the cat comes home.
+    public mutating func couldNotSave(now: TimeInterval) {
+        guard stage == .away, lastOfferAt == nil else { return }
+        outcome = .notSaved
+        come(now: now)
+    }
 
     @discardableResult
     public mutating func invite(now: TimeInterval, departure: TimeInterval, homecoming: TimeInterval) -> UUID? {
@@ -158,7 +182,8 @@ public struct PhoneVisit: Equatable, Sendable {
             // handling the previous reply. A poll on a connection opened after the last offer that
             // still says nothing about this visit proves that no offer was accepted.
             if stage == .recalling, lastOfferAt.map({ exchangeOpenedAt > $0 }) ?? true {
-                outcome = cancelled ? .cancelled : acknowledged ? .visited : .unanswered
+                // An acknowledged visit the Mac no longer knows about may or may not have appeared.
+                outcome = cancelled ? .cancelled : acknowledged ? .unconfirmed : .unanswered
                 come(now: now)
             }
             return
@@ -171,7 +196,14 @@ public struct PhoneVisit: Equatable, Sendable {
             outcome = cancelled ? .cancelled : .visited
             come(now: now)
         case .unseen:
-            outcome = cancelled ? .cancelled : acknowledged ? .visited : .unanswered
+            // An acknowledged visit the Mac never showed was dropped before it appeared or forgotten.
+            outcome = cancelled ? .cancelled : acknowledged ? .unconfirmed : .unanswered
+            come(now: now)
+        case .failed:
+            outcome = cancelled ? .cancelled : .failed
+            come(now: now)
+        case .unconfirmed:
+            outcome = cancelled ? .cancelled : .unconfirmed
             come(now: now)
         case .declined:
             outcome = .declined
@@ -221,39 +253,70 @@ public struct MacVisit: Equatable, Sendable {
         case dismiss(UUID)
     }
 
-    /// A visit this Mac has handled and the answer it keeps giving for it.
+    /// A visit this Mac has handled.
     public struct Record: Codable, Equatable, Sendable {
-        public let id: UUID
-        /// `returned` when the Mac showed the visit, otherwise `declined` or `unseen`.
-        public let answer: VisitSignal.Phase
+        public enum State: String, Codable, Sendable {
+            /// The overlay was asked to draw the visit and has not appeared yet.
+            case drawing
+            /// The overlay appeared on screen.
+            case shown
+            /// The overlay could not draw the visit, or the Mac could not save it first.
+            case failed
+            /// The Mac was busy and drew nothing.
+            case declined
+            /// The Mac never drew the visit.
+            case unseen
+            /// An earlier run quit while drawing the visit, so whether it appeared is unknown.
+            case interrupted
+        }
 
-        public init(id: UUID, answer: VisitSignal.Phase) {
+        public let id: UUID
+        public var state: State
+
+        public init(id: UUID, state: State) {
             self.id = id
-            self.answer = answer
+            self.state = state
+        }
+
+        /// The answer once nothing for this visit is showing.
+        public var answer: VisitSignal.Phase {
+            switch state {
+            case .shown: .returned
+            case .failed: .failed
+            case .declined: .declined
+            case .drawing, .unseen: .unseen
+            case .interrupted: .unconfirmed
+            }
         }
     }
 
     public private(set) var showing: UUID?
-    /// Visits handled for the current registration, newest last. Save it before drawing a visit so
-    /// that a restarted Mac never draws the same visit twice.
+    /// Visits handled for the current registration, newest last. A visit is recorded as `drawing`
+    /// before the overlay is asked to draw it, so that history saved at that point keeps a restarted
+    /// Mac from drawing the same visit twice.
     public private(set) var history: [Record] = []
     private var shownAt: TimeInterval = 0
-    private var answer: VisitSignal?
+    private var answering: UUID?
 
     public static let historyLimit = 32
 
     public init() {}
 
     /// Restores the visits an earlier run handled for the same registration. That run's overlay is
-    /// gone, so a visit it was showing counts as shown and ended.
+    /// gone. A visit it was still drawing may or may not have appeared.
     public init(history: [Record]) {
-        self.history = Array(history.suffix(Self.historyLimit))
+        self.history = history.suffix(Self.historyLimit).map { record in
+            var record = record
+            if record.state == .drawing { record.state = .interrupted }
+            return record
+        }
     }
 
     /// The visit field for the next poll.
     public var outbound: VisitSignal? {
         if let showing { return VisitSignal(id: showing, phase: .arrived) }
-        return answer
+        guard let answering, let record = record(for: answering) else { return nil }
+        return VisitSignal(id: answering, phase: record.answer)
     }
 
     /// Handles the visit field of an authenticated reply from the phone.
@@ -263,40 +326,44 @@ public struct MacVisit: Equatable, Sendable {
             // The phone no longer names this visit, so it may already be drawing the cat.
             commands.append(end(showing))
         }
-        guard let signal else {
-            answer = nil
-            return commands
-        }
-        if let answer, answer.id != signal.id { self.answer = nil }
+        answering = signal?.id
+        guard let signal else { return commands }
         let visit = signal.id
         switch signal.phase {
         case .arrive:
-            guard showing != visit else { break }
-            if let known = record(for: visit) {
-                if answer == nil { answer = VisitSignal(id: visit, phase: known.answer) }
-            } else if canShow {
-                remember(visit, answer: .returned)
+            guard showing != visit, record(for: visit) == nil else { break }
+            if canShow {
+                remember(visit, .drawing)
                 showing = visit
                 shownAt = now
-                answer = nil
                 commands.append(.show(visit))
             } else {
-                remember(visit, answer: .declined)
-                answer = VisitSignal(id: visit, phase: .declined)
+                remember(visit, .declined)
             }
         case .stay, .recall:
             if showing == visit {
                 if signal.phase == .recall { commands.append(end(visit)) }
-            } else {
-                if record(for: visit) == nil { remember(visit, answer: .unseen) }
-                if answer == nil, let known = record(for: visit) {
-                    answer = VisitSignal(id: visit, phase: known.answer)
-                }
+            } else if record(for: visit) == nil {
+                remember(visit, .unseen)
             }
-        case .arrived, .returned, .declined, .unseen:
+        case .arrived, .returned, .declined, .unseen, .failed, .unconfirmed:
             break
         }
         return commands
+    }
+
+    /// The overlay is on screen. Only now does the visit count as shown.
+    public mutating func overlayShown(_ visit: UUID) {
+        guard showing == visit, record(for: visit)?.state == .drawing else { return }
+        update(visit, to: .shown)
+    }
+
+    /// The overlay could not draw the visit, or the visit could not be saved before drawing it.
+    /// Nothing is showing for it.
+    public mutating func drawingFailed(_ visit: UUID) {
+        guard showing == visit else { return }
+        showing = nil
+        update(visit, to: .failed)
     }
 
     /// The overlay finished its visit or the user dismissed it.
@@ -325,12 +392,174 @@ public struct MacVisit: Equatable, Sendable {
 
     private mutating func end(_ visit: UUID) -> Command {
         showing = nil
-        answer = VisitSignal(id: visit, phase: .returned)
+        // A visit removed before the overlay appeared was never seen.
+        if record(for: visit)?.state == .drawing { update(visit, to: .unseen) }
         return .dismiss(visit)
     }
 
-    private mutating func remember(_ visit: UUID, answer: VisitSignal.Phase) {
-        history.append(Record(id: visit, answer: answer))
+    private mutating func update(_ visit: UUID, to state: Record.State) {
+        guard let index = history.lastIndex(where: { $0.id == visit }) else { return }
+        history[index].state = state
+    }
+
+    private mutating func remember(_ visit: UUID, _ state: Record.State) {
+        history.append(Record(id: visit, state: state))
         if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
+    }
+}
+
+/// The Mac's visits together with the saved history that keeps a restarted Mac from drawing a visit twice.
+/// A visit is drawn only after its record is in storage.
+public struct MacVisitLedger: Sendable {
+    public private(set) var visit = MacVisit()
+    /// The visit from the last reply that was not drawn because its record could not be saved.
+    public private(set) var unsaved: UUID?
+    private let file: DurableFile
+    private var registration: String?
+    private var stored: [MacVisit.Record] = []
+    private var readable = true
+
+    private struct Saved: Codable {
+        let registration: String
+        let visits: [MacVisit.Record]
+    }
+
+    /// Reads nothing yet. Call `load(registration:)` once the registration is known.
+    public init(file: DurableFile) {
+        self.file = file
+    }
+
+    /// Restores what an earlier run saved for this registration and drops history of any other.
+    public mutating func load(registration: String?) {
+        self.registration = registration
+        visit = MacVisit()
+        stored = []
+        let data: Data?
+        do {
+            data = try file.read()
+            readable = true
+        } catch {
+            // Without the history a visit might be drawn twice, so none is drawn until it can be read.
+            readable = false
+            return
+        }
+        guard let data else { return }
+        guard let registration, let saved = try? JSONDecoder().decode(Saved.self, from: data),
+              saved.registration == registration else {
+            try? file.remove()
+            return
+        }
+        visit = MacVisit(history: saved.visits)
+        stored = saved.visits
+    }
+
+    /// Starts over for a new registration, or for none after the registration is removed.
+    public mutating func use(registration: String?) -> MacVisit.Command? {
+        guard registration != self.registration else { return nil }
+        let command = visit.reset()
+        self.registration = registration
+        stored = []
+        readable = (try? file.remove()) != nil
+        return command
+    }
+
+    public var outbound: VisitSignal? { visit.outbound }
+
+    /// Handles the visit field of an authenticated reply. A visit is drawn only when its record was saved.
+    public mutating func receive(_ signal: VisitSignal?, now: TimeInterval, canShow: Bool) -> [MacVisit.Command] {
+        unsaved = nil
+        var commands = visit.receive(signal, now: now, canShow: canShow)
+        let drawing = commands.firstIndex { if case .show = $0 { true } else { false } }
+        guard let drawing, case let .show(id) = commands[drawing] else {
+            save()
+            return commands
+        }
+        if !save() {
+            commands.remove(at: drawing)
+            visit.drawingFailed(id)
+            unsaved = id
+        }
+        return commands
+    }
+
+    public mutating func overlayShown(_ id: UUID) {
+        visit.overlayShown(id)
+        save()
+    }
+
+    public mutating func drawingFailed(_ id: UUID) {
+        visit.drawingFailed(id)
+        save()
+    }
+
+    public mutating func overlayEnded(_ id: UUID) {
+        visit.overlayEnded(id)
+        save()
+    }
+
+    public mutating func tick(now: TimeInterval, lastReply: TimeInterval?) -> MacVisit.Command? {
+        let command = visit.tick(now: now, lastReply: lastReply)
+        save()
+        return command
+    }
+
+    /// Writes the history when it changed since the last write. Most polls change nothing and write nothing.
+    @discardableResult
+    private mutating func save() -> Bool {
+        guard visit.history != stored else { return true }
+        guard readable, let registration,
+              let data = try? JSONEncoder().encode(Saved(registration: registration, visits: visit.history)) else { return false }
+        do {
+            try file.write(data)
+        } catch {
+            return false
+        }
+        stored = visit.history
+        return true
+    }
+}
+
+/// The phone's away visit, kept in a file so that a relaunch recalls the visit before drawing the cat.
+public struct PhoneVisitFile: Sendable {
+    private let file: DurableFile
+    private var stored: SavedPhoneVisit?
+    private var readable: Bool
+
+    public init(file: DurableFile) {
+        self.file = file
+        do {
+            stored = try file.read().flatMap { try? JSONDecoder().decode(SavedPhoneVisit.self, from: $0) }
+            readable = true
+        } catch {
+            stored = nil
+            readable = false
+        }
+    }
+
+    /// The saved visit for this registration. A visit saved for another registration is removed.
+    public mutating func visit(for registration: String) -> UUID? {
+        guard let stored else { return nil }
+        if stored.registration == registration { return stored.id }
+        keep(nil)
+        return nil
+    }
+
+    /// Makes the file hold exactly this visit, writing only when it changes.
+    /// Returns false when the visit is not in storage.
+    @discardableResult
+    public mutating func keep(_ visit: SavedPhoneVisit?) -> Bool {
+        guard visit != stored else { return true }
+        guard readable else { return visit == nil }
+        do {
+            if let visit {
+                try file.write(JSONEncoder().encode(visit))
+            } else {
+                try file.remove()
+            }
+        } catch {
+            return false
+        }
+        stored = visit
+        return true
     }
 }
