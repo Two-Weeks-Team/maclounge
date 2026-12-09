@@ -218,10 +218,6 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(staleNotice.exists)
             tapMacAction("Show All Windows", in: app)
         })
-        try withDashboardUpdates(update, key: key) {
-            XCTAssertEqual(app.staticTexts["actionFeedback"].label, "Waiting for the Mac…")
-            assertMacActions(enabled: false, in: app, because: "the previous action is still waiting for its receipt")
-        }
         XCTAssertNil(try poll(MacPoll(metrics: metrics, receipt: ActionReceipt(id: windows.id, outcome: .completed)),
                              key: key).action)
         let action = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .captureScreen,
@@ -272,6 +268,45 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(try exchange { nonce in
             .poll(try SessionCipher.seal(update, key: key, challenge: nonce, direction: .toPhone))
         }.0, .rejected)
+    }
+
+    func testPendingActionKeepsMacActionsUnavailableUntilItsReceipt() throws {
+        let app = XCUIApplication()
+        // The frozen link clock keeps the pending action from expiring while XCUITest opens menus.
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                               "-MacLoungeUITestFrozenClock"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                             diskFree: 30_000_000_000, memoryPressure: .normal, diskTotal: 100_000_000_000),
+            receipt: nil
+        )
+        XCTAssertNil(try poll(update, key: key).action)
+        let feedback = app.staticTexts["actionFeedback"]
+
+        let request = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .showWindows) {
+            tapMacAction("Show All Windows", in: app)
+        })
+        // Polling continues during these checks; a second request would fail with unexpectedAction.
+        try withDashboardUpdates(update, key: key) {
+            XCTAssertEqual(feedback.label, "Waiting for the Mac…")
+            assertMacActions(enabled: false, in: app, because: "the previous action is still waiting for its receipt",
+                             thenTap: "Capture Screen")
+            XCTAssertEqual(feedback.label, "Waiting for the Mac…")
+        }
+
+        let completed = MacPoll(metrics: update.metrics, receipt: ActionReceipt(id: request.id, outcome: .completed))
+        try withDashboardUpdates(completed, key: key) {
+            XCTAssertEqual(feedback.label, "Action completed.")
+            assertMacActions(enabled: true, in: app, because: "the receipt for the pending action arrived")
+        }
+        let next = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .captureScreen,
+                                                      reply: { self.deniedReply(to: $0, with: update.metrics) }) {
+            tapMacAction("Capture Screen", in: app)
+        })
+        XCTAssertNotEqual(next.id, request.id)
+        XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
     }
 
     func testAccessibilityTextKeepsLoungeAndMacActionsReachable() throws {
