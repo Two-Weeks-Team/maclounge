@@ -4,12 +4,26 @@ import SwiftUI
 struct DashboardView: View {
     @ObservedObject var link: PhoneLink
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selected = MacAction.openFolder
+    @AppStorage("loungeTheme") private var theme = LoungeTheme.terracotta
     @State private var historyRange = HistoryRange.defaultRange
-    @State private var confirmReset = false
+    @State private var page: ManagementPage?
+
+    private enum ManagementPage: String, Identifiable {
+        case decorate, settings
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .decorate: "Decorate Lounge"
+            case .settings: "Settings"
+            }
+        }
+    }
 
     var body: some View {
         GeometryReader { viewport in
+            let loungeWidth = min(viewport.size.width - 32, 460)
             ScrollView {
                 VStack(spacing: 0) {
                     header.padding(.bottom, 12)
@@ -23,7 +37,8 @@ struct DashboardView: View {
                     if link.isPaired {
                         display
                         Spacer(minLength: 16)
-                        controls(width: min(viewport.size.width - 32, 460) - 4, height: viewport.size.height)
+                        LoungeScene(theme: theme)
+                            .frame(height: min(viewport.size.height * 0.42, loungeWidth * 0.85))
                     } else {
                         pairing
                     }
@@ -38,8 +53,22 @@ struct DashboardView: View {
         }
         .clipped()
         .background(SatinMetal().ignoresSafeArea())
-        .confirmationDialog("Remove this Mac?", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("Remove Mac", role: .destructive) { link.forgetMac() }
+        .fullScreenCover(item: $page) { current in
+            NavigationStack {
+                Group {
+                    switch current {
+                    case .decorate: DecorateLoungeView(theme: $theme)
+                    case .settings: MacSettingsView(link: link)
+                    }
+                }
+                .navigationTitle(current.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { page = nil }
+                    }
+                }
+            }
         }
     }
 
@@ -53,18 +82,31 @@ struct DashboardView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if link.isPaired {
-                Menu {
-                    Button("Remove Registered Mac", role: .destructive) { confirmReset = true }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("Registration Settings")
+                managementMenu
             }
         }
         .frame(minHeight: 32)
         .padding(.leading, 5)
         .foregroundStyle(DeviceFinish.caseInk)
+    }
+
+    private var managementMenu: some View {
+        Menu {
+            Menu("Mac Actions", systemImage: "macwindow") {
+                ForEach(MacAction.allCases, id: \.self) { action in
+                    Button(action.title, systemImage: action.icon) { link.request(action) }
+                }
+            }
+            .disabled(link.status != .live || link.actionQueue.isPending)
+
+            Button("Decorate Lounge", systemImage: "paintbrush") { page = .decorate }
+            Button("Settings", systemImage: "gearshape") { page = .settings }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("MacLounge Menu")
+        .accessibilityIdentifier("managementMenu")
     }
 
     private var pairing: some View {
@@ -137,83 +179,6 @@ struct DashboardView: View {
         .lcdPanel()
     }
 
-    private func controls(width: CGFloat, height: CGFloat) -> some View {
-        let diameter = min(width * 0.85, max(176, height * 0.39), 312)
-        return VStack(spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    favoritesHeading
-                        .fixedSize(horizontal: true, vertical: false)
-                    Spacer(minLength: 0)
-                    selectedAction
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    favoritesHeading
-                    selectedAction
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .foregroundStyle(DeviceFinish.caseInk)
-
-            wheelDeck(width: width, diameter: diameter)
-        }
-        .padding(.horizontal, 2)
-    }
-
-    private var favoritesHeading: some View {
-        Text("Favorites")
-            .font(.caption.weight(.semibold))
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private var selectedAction: some View {
-        Text(selected.title)
-            .font(.callout.weight(.semibold))
-            .accessibilityIdentifier("selectedAction")
-    }
-
-    private func wheelDeck(width: CGFloat, diameter: CGFloat) -> some View {
-        let keyInset = min(8, max(0, (width - 304) / 4))
-        return ControlWheel(
-            size: diameter,
-            selectedAction: selected,
-            canRun: link.status == .live && !link.actionQueue.isPending,
-            running: link.actionQueue.isPending,
-            select: move,
-            run: { link.request(selected) }
-        )
-        .frame(width: width, height: diameter)
-        .overlay(alignment: .topLeading) {
-            favoriteKey(.openFolder).padding(.top, keyInset)
-        }
-        .overlay(alignment: .topTrailing) {
-            favoriteKey(.captureScreen).padding(.top, keyInset)
-        }
-        .overlay(alignment: .bottomLeading) {
-            favoriteKey(.showWindows).padding(.bottom, keyInset)
-        }
-    }
-
-    private func favoriteKey(_ action: MacAction) -> some View {
-        Button { selected = action } label: {
-            Image(systemName: action.icon)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 34, height: 27)
-        }
-        .buttonStyle(FavoriteKeyStyle(selected: selected == action))
-        .accessibilityLabel(action.title)
-        .accessibilityAddTraits(selected == action ? .isSelected : [])
-        .accessibilityIdentifier(action.rawValue)
-    }
-
-    private func move(_ offset: Int) {
-        let actions = MacAction.allCases
-        guard let index = actions.firstIndex(of: selected) else { return }
-        selected = actions[(index + offset + actions.count) % actions.count]
-    }
-
     private var statusTitle: String {
         switch link.status {
         case .waiting: link.isPaired ? "Waiting for USB or Wi-Fi" : "Waiting for USB"
@@ -235,6 +200,30 @@ struct DashboardView: View {
     private func capacity(_ value: UInt64?) -> String {
         guard let value else { return "—" }
         return ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .decimal)
+    }
+}
+
+private struct MacSettingsView: View {
+    @ObservedObject var link: PhoneLink
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmReset = false
+
+    var body: some View {
+        List {
+            Section("Connection") {
+                if let error = link.errorMessage {
+                    Text(error).foregroundStyle(.red)
+                }
+                Button("Remove Registered Mac", role: .destructive) { confirmReset = true }
+            }
+        }
+        .alert("Remove this Mac?", isPresented: $confirmReset) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove Mac", role: .destructive) {
+                link.forgetMac()
+                if !link.isPaired { dismiss() }
+            }
+        }
     }
 }
 

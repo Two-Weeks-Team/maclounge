@@ -5,6 +5,61 @@ import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testDecoratingLoungeUpdatesHomeAndSurvivesRelaunch() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000, memoryTotal: 68_720_000_000,
+                             diskFree: 112_310_000_000, memoryPressure: .warning, diskTotal: 994_660_000_000),
+            receipt: nil
+        )
+        let cat = app.buttons["loungeCat"]
+        guard cat.waitForExistence(timeout: 5) else {
+            return XCTFail("The resting cat should appear on the paired home.")
+        }
+        XCTAssertEqual(cat.label, "Sleeping cat")
+        try withDashboardUpdates(update, key: key) {
+            openManagementPage("Decorate Lounge", in: app)
+            let terracotta = app.buttons["loungeTheme-terracotta"]
+            XCTAssertTrue(terracotta.waitForExistence(timeout: 5))
+            terracotta.tap()
+            XCTAssertTrue(terracotta.isSelected)
+            closeManagementPage("Decorate Lounge", in: app)
+            XCTAssertEqual(cat.value as? String, "Terracotta, resting")
+            saveScreenshot(app, named: "Home - Terracotta")
+
+            let restingFrame = cat.frame
+            cat.tap()
+            XCTAssertEqual(cat.frame, restingFrame)
+            XCTAssertFalse(app.navigationBars["Decorate Lounge"].exists)
+            XCTAssertTrue(app.descendants(matching: .any)["metricsHistory"].isHittable)
+
+            openManagementPage("Decorate Lounge", in: app)
+            let sage = app.buttons["loungeTheme-sage"]
+            reveal(sage, in: app)
+            sage.tap()
+            XCTAssertTrue(sage.isSelected)
+            saveScreenshot(app, named: "Decorate Lounge")
+            closeManagementPage("Decorate Lounge", in: app)
+            XCTAssertEqual(cat.value as? String, "Sage, resting")
+            saveScreenshot(app, named: "Home - Sage")
+        }
+
+        app.terminate()
+        app.launch()
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        XCTAssertEqual(cat.value as? String, "Sage, resting")
+    }
+
+    private func saveScreenshot(_ app: XCUIApplication, named name: String) {
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
     func testFittingDashboardKeepsControlsInPlaceAfterGutterDrags() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -20,9 +75,8 @@ final class DashboardTests: XCTestCase {
         )
         let header = app.staticTexts["MacLounge"]
         let card = app.descendants(matching: .any)["linkStatus"]
-        let run = app.buttons["runAction"]
-        let bottomKey = app.buttons[MacAction.showWindows.rawValue]
-        let controls = [header, card, run, bottomKey]
+        let cat = app.buttons["loungeCat"]
+        let controls = [header, card, app.buttons["managementMenu"], cat]
         let upperGutter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.38))
         let lowerGutter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.66))
 
@@ -32,21 +86,21 @@ final class DashboardTests: XCTestCase {
             for (start, end) in [(lowerGutter, upperGutter), (upperGutter, lowerGutter)] {
                 start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 1)
                 XCTAssertEqual(controls.map { $0.frame }, frames)
-                XCTAssertEqual(app.staticTexts["selectedAction"].label, "Open Folder")
             }
         }
 
         try withDashboardUpdates(update, key: key, during: checkGutterDrags)
-        let restingRunFrame = run.frame
-        run.tap()
-        let action = try XCTUnwrap(poll(update, key: key).action)
+        let restingLoungeFrame = cat.frame
+        let action = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .openFolder) {
+            tapMacAction("Open Folder", in: app)
+        })
         XCTAssertEqual(action.action, .openFolder)
         let completed = MacPoll(metrics: update.metrics, receipt: ActionReceipt(id: action.id, outcome: .completed))
         try withDashboardUpdates(completed, key: key) {
             let feedback = app.staticTexts["actionFeedback"]
             XCTAssertTrue(feedback.waitForExistence(timeout: 3))
             XCTAssertEqual(feedback.label, "Action completed.")
-            XCTAssertEqual(run.frame, restingRunFrame, "The action result should fit without moving the wheel.")
+            XCTAssertEqual(cat.frame, restingLoungeFrame, "The action result should fit without moving the lounge.")
             checkGutterDrags()
             XCTAssertEqual(feedback.label, "Action completed.")
         }
@@ -66,10 +120,9 @@ final class DashboardTests: XCTestCase {
         let memoryValue = elements["metric-Memory Used / Total"]
         let pressure = elements["pressureStatus"]
         let disk = elements["metric-Disk Free / Total"]
-        let run = app.buttons["runAction"]
-        let favoriteKeys = MacAction.allCases.map { app.buttons[$0.rawValue] }
+        let cat = app.buttons["loungeCat"]
         let rangeButtons = HistoryRange.allCases.map { app.buttons[$0.displayName] }
-        let fixedControls = [elements["linkStatus"], pressure, disk, run] + favoriteKeys + rangeButtons
+        let fixedControls = [elements["linkStatus"], pressure, disk, cat] + rangeButtons
 
         try withDashboardUpdates(update, key: key) {
             guard cpuHistory.waitForExistence(timeout: 12) else {
@@ -91,33 +144,22 @@ final class DashboardTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(button.frame.width, 43.99)
                 XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
             }
-            // The center button uses the dial's scale factor plus its 6-point rim.
-            let wheelRadius = (run.frame.width - 6) / 0.66
-            if app.frame.width >= 390 && app.frame.height >= 820 {
-                let bottomGap = app.frame.maxY - run.frame.midY - wheelRadius
-                XCTAssertGreaterThanOrEqual(wheelRadius * 2, 295)
-                XCTAssertTrue((24...88).contains(bottomGap), "Wheel bottom gap: \(bottomGap) pt")
-            }
-            for favorite in favoriteKeys {
-                let hitArea = favorite.frame
-                let dx = max(hitArea.minX - run.frame.midX, run.frame.midX - hitArea.maxX, 0)
-                let dy = max(hitArea.minY - run.frame.midY, run.frame.midY - hitArea.maxY, 0)
-                XCTAssertGreaterThanOrEqual(hypot(dx, dy), wheelRadius - 1)
-            }
+            XCTAssertGreaterThan(cat.frame.minY, cpuGraphFrame.maxY)
+            XCTAssertTrue(app.frame.contains(cat.frame))
 
             app.buttons["30 min"].tap()
             guard memoryHistory.waitForExistence(timeout: 12) else {
                 return XCTFail("The CPU card never switched to memory usage.")
             }
+            XCTAssertTrue((elements["metricsHistory"].value as? String)?.contains("30 min") == true)
+            XCTAssertTrue((elements["metricsHistory"].value as? String)?.contains("0 to 100 percent") == true)
+            XCTAssertEqual(elements["metricsHistory"].frame, cpuGraphFrame, "The graph stays aligned when memory has longer values.")
             XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
             XCTAssertEqual(cpuValue.value as? String, "37%")
             XCTAssertEqual(elements.matching(identifier: "metric-CPU").count, 1)
             XCTAssertLessThan(cpuValue.frame.maxY, disk.frame.minY)
             XCTAssertTrue((memoryValue.value as? String)?.contains("/") == true)
             XCTAssertEqual(pressure.value as? String, "Warning")
-            XCTAssertTrue((memoryHistory.value as? String)?.contains("30 min") == true)
-            XCTAssertTrue((memoryHistory.value as? String)?.contains("0 to 100 percent") == true)
-            XCTAssertEqual(memoryHistory.frame, cpuGraphFrame, "The graph stays aligned when memory has longer values.")
             XCTAssertEqual(fixedControls.map { $0.frame }, fixedFrames)
         }
 
@@ -168,41 +210,20 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue((fullDisk.value as? String)?.contains("/") == true)
         XCTAssertFalse(elements["metric-Disk Free"].exists)
         XCTAssertFalse(elements["metric-Disk Total"].exists)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "USB dashboard (simulator fixture)"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-
-        let run = app.buttons["runAction"]
-        if !run.isHittable { app.swipeUp() }
-        for action in MacAction.allCases {
-            let favorite = app.buttons[action.rawValue]
-            XCTAssertTrue(favorite.isHittable)
-            XCTAssertGreaterThanOrEqual(favorite.frame.width, 43.99)
-            XCTAssertGreaterThanOrEqual(favorite.frame.height, 43.99)
-            XCTAssertLessThanOrEqual(favorite.frame.width, 52)
-        }
-        if app.frame.width >= 375 {
-            XCTAssertGreaterThan(run.frame.width, 68)
-        }
+        XCTAssertTrue(app.buttons["loungeCat"].isHittable)
 
         let staleNotice = app.staticTexts["Showing the last received readings."]
-        try withDashboardUpdates(update, key: key) {
+        let windows = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .showWindows) {
             XCTAssertTrue(link.label.contains("Connected via USB"))
             XCTAssertFalse(staleNotice.exists)
-
-            let center = run.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            let dx = run.frame.width * 0.5
-            let dy = run.frame.height * 0.9
-            center.withOffset(CGVector(dx: -dx, dy: -dy)).press(forDuration: 0.05, thenDragTo:
-                center.withOffset(CGVector(dx: dx, dy: -dy)))
-            XCTAssertEqual(app.staticTexts["selectedAction"].label, "Show All Windows")
-        }
-
-        app.buttons[MacAction.captureScreen.rawValue].tap()
-        XCTAssertNil(try poll(update, key: key).action)
-        app.buttons["runAction"].tap()
-        let action = try XCTUnwrap(poll(update, key: key).action)
+            tapMacAction("Show All Windows", in: app)
+        })
+        XCTAssertNil(try poll(MacPoll(metrics: metrics, receipt: ActionReceipt(id: windows.id, outcome: .completed)),
+                             key: key).action)
+        let action = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .captureScreen,
+                                                        reply: { self.deniedReply(to: $0, with: metrics) }) {
+            tapMacAction("Capture Screen", in: app)
+        })
         XCTAssertEqual(action.action, .captureScreen)
         let denied = MacPoll(metrics: metrics, receipt: ActionReceipt(id: action.id, outcome: .screenRecordingDenied))
         let deniedReply = try poll(denied, key: key)
@@ -213,7 +234,7 @@ final class DashboardTests: XCTestCase {
                       "The dashboard should mark the last readings as stale after polling stops.")
         XCTAssertTrue(link.label.contains("Updates Paused"))
         XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
-        XCTAssertFalse(app.buttons["runAction"].isEnabled)
+        assertMacActions(enabled: false, in: app, because: "updates are paused", thenTap: "Open Folder")
 
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -232,9 +253,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(fullDisk.exists)
         XCTAssertFalse(elements["metric-Disk Total"].exists)
 
-        app.buttons["Registration Settings"].tap()
-        app.buttons["Remove Registered Mac"].tap()
-        app.buttons["Remove Mac"].tap()
+        removeRegisteredMac(in: app)
         let pairingButton = app.buttons["pairingButton"]
         XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
         pairingButton.tap()
@@ -251,7 +270,46 @@ final class DashboardTests: XCTestCase {
         }.0, .rejected)
     }
 
-    func testAccessibilityTextKeepsFavoriteKeysAndRunReachable() throws {
+    func testPendingActionKeepsMacActionsUnavailableUntilItsReceipt() throws {
+        let app = XCUIApplication()
+        // The frozen link clock keeps the pending action from expiring while XCUITest opens menus.
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                               "-MacLoungeUITestFrozenClock"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                             diskFree: 30_000_000_000, memoryPressure: .normal, diskTotal: 100_000_000_000),
+            receipt: nil
+        )
+        XCTAssertNil(try poll(update, key: key).action)
+        let feedback = app.staticTexts["actionFeedback"]
+
+        let request = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .showWindows) {
+            tapMacAction("Show All Windows", in: app)
+        })
+        // Polling continues during these checks; a second request would fail with unexpectedAction.
+        try withDashboardUpdates(update, key: key) {
+            XCTAssertEqual(feedback.label, "Waiting for the Mac…")
+            assertMacActions(enabled: false, in: app, because: "the previous action is still waiting for its receipt",
+                             thenTap: "Capture Screen")
+            XCTAssertEqual(feedback.label, "Waiting for the Mac…")
+        }
+
+        let completed = MacPoll(metrics: update.metrics, receipt: ActionReceipt(id: request.id, outcome: .completed))
+        try withDashboardUpdates(completed, key: key) {
+            XCTAssertEqual(feedback.label, "Action completed.")
+            assertMacActions(enabled: true, in: app, because: "the receipt for the pending action arrived")
+        }
+        let next = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .captureScreen,
+                                                      reply: { self.deniedReply(to: $0, with: update.metrics) }) {
+            tapMacAction("Capture Screen", in: app)
+        })
+        XCTAssertNotEqual(next.id, request.id)
+        XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
+    }
+
+    func testAccessibilityTextKeepsLoungeAndMacActionsReachable() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
@@ -286,27 +344,15 @@ final class DashboardTests: XCTestCase {
         }
         XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
 
-        for action in MacAction.allCases {
-            let button = app.buttons[action.rawValue]
-            reveal(button, in: app)
-            XCTAssertTrue(button.isHittable)
-            XCTAssertGreaterThanOrEqual(button.frame.width, 43.99)
-            XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
-            button.tap()
-            XCTAssertTrue(button.isSelected)
-        }
-
-        let run = app.buttons["runAction"]
-        reveal(run, in: app)
-        XCTAssertTrue(run.isHittable)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "Accessible controls at largest text size"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-        XCTAssertNil(try poll(sample, key: key).action)
-        XCTAssertTrue(run.isEnabled)
-        run.tap()
-        let request = try XCTUnwrap(poll(sample, key: key).action)
+        let cat = app.buttons["loungeCat"]
+        reveal(cat, in: app)
+        XCTAssertTrue(cat.isHittable)
+        saveScreenshot(app, named: "Largest text - lounge")
+        let request = try XCTUnwrap(withDashboardUpdates(sample, key: key, expecting: .captureScreen,
+                                                         reply: { self.deniedReply(to: $0, with: sample.metrics) }) {
+            reveal(app.buttons["managementMenu"], in: app)
+            tapMacAction("Capture Screen", in: app)
+        })
         XCTAssertEqual(request.action, .captureScreen)
 
         let denied = MacPoll(metrics: sample.metrics,
@@ -316,9 +362,54 @@ final class DashboardTests: XCTestCase {
             reveal(feedback, in: app)
             XCTAssertTrue(feedback.isHittable)
             XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
-            reveal(run, in: app)
-            XCTAssertTrue(run.isHittable)
+            reveal(cat, in: app)
+            XCTAssertTrue(cat.isHittable)
         }
+    }
+
+    private func tapMacAction(_ title: String, in app: XCUIApplication) {
+        app.buttons["managementMenu"].tap()
+        app.buttons["Mac Actions"].tap()
+        app.buttons[title].tap()
+    }
+
+    private func assertMacActions(enabled: Bool, in app: XCUIApplication, because reason: String,
+                                  thenTap attempted: String? = nil) {
+        app.buttons["managementMenu"].tap()
+        let submenu = app.buttons["Mac Actions"]
+        XCTAssertTrue(submenu.waitForExistence(timeout: 5))
+        submenu.tap()
+        for title in ["Open Folder", "Show All Windows", "Capture Screen"] {
+            let item = app.buttons[title]
+            XCTAssertTrue(item.waitForExistence(timeout: 5), "\(title) should stay listed while \(reason).")
+            XCTAssertEqual(item.isEnabled, enabled, "\(title) availability is wrong while \(reason).")
+        }
+        if let attempted { app.buttons[attempted].tap() }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.87)).tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                               object: app.buttons["Show All Windows"])
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "The Mac Actions menu should close.")
+    }
+
+    private func removeRegisteredMac(in app: XCUIApplication) {
+        openManagementPage("Settings", in: app)
+        app.buttons["Remove Registered Mac"].tap()
+        let confirm = app.alerts.buttons["Remove Mac"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+    }
+
+    private func openManagementPage(_ title: String, in app: XCUIApplication) {
+        app.buttons["managementMenu"].tap()
+        app.buttons[title].tap()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
+    }
+
+    private func closeManagementPage(_ title: String, in app: XCUIApplication) {
+        app.buttons["Done"].tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                               object: app.navigationBars[title])
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
     }
 
     private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
@@ -339,9 +430,7 @@ final class DashboardTests: XCTestCase {
     private func registerTestMac(in app: XCUIApplication) throws -> Data {
         let pairingButton = app.buttons["pairingButton"]
         if !pairingButton.waitForExistence(timeout: 2) {
-            app.buttons["Registration Settings"].tap()
-            app.buttons["Remove Registered Mac"].tap()
-            app.buttons["Remove Mac"].tap()
+            removeRegisteredMac(in: app)
         }
         XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Register Your Mac"].exists)
@@ -354,6 +443,10 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(try exchange { _ in .pair(code: badCode, key: key) }.0, .rejected)
         XCTAssertEqual(try exchange { _ in .pair(code: code, key: key) }.0, .paired)
         return key
+    }
+
+    private func deniedReply(to request: ActionRequest, with metrics: Metrics) -> MacPoll {
+        MacPoll(metrics: metrics, receipt: ActionReceipt(id: request.id, outcome: .screenRecordingDenied))
     }
 
     private func pollAfterActivation(_ update: MacPoll, key: Data) throws -> PhoneStatus {
@@ -369,19 +462,25 @@ final class DashboardTests: XCTestCase {
         throw TransportError.activationTimedOut
     }
 
+    /// Polls like the Mac every second while `gesture` runs. When `reply` is set, the Mac answers the
+    /// expected request on the next poll, as the real Mac does, instead of waiting for XCUITest to return.
+    @discardableResult
     private func withDashboardUpdates(_ update: MacPoll, key: Data, expecting expectedAction: MacAction? = nil,
-                                      during gesture: () -> Void) throws {
+                                      reply: ((ActionRequest) -> MacPoll)? = nil,
+                                      during gesture: () -> Void) throws -> ActionRequest? {
         XCTAssertNil(try poll(update, key: key).action)
         let queue = DispatchQueue(label: "org.maclounge.uitest.dashboard-updates")
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let stopped = DispatchSemaphore(value: 0)
-        let result = OSAllocatedUnfairLock<Result<MacAction?, Error>>(initialState: .success(nil))
+        let result = OSAllocatedUnfairLock<Result<ActionRequest?, Error>>(initialState: .success(nil))
         let pollUpdate = { [self] in
-            guard case .success(nil) = result.withLock({ $0 }) else { return }
+            guard case let .success(received) = result.withLock({ $0 }) else { return }
+            let answer = received.flatMap { request in reply.map { $0(request) } }
+            guard received == nil || answer != nil else { return }
             do {
-                if let request = try poll(update, key: key).action {
-                    guard expectedAction != nil else { throw TransportError.unexpectedAction }
-                    result.withLock { $0 = .success(request.action) }
+                if let request = try poll(answer ?? update, key: key).action {
+                    guard expectedAction != nil, received == nil else { throw TransportError.unexpectedAction }
+                    result.withLock { $0 = .success(request) }
                 }
             } catch {
                 result.withLock { $0 = .failure(error) }
@@ -398,9 +497,14 @@ final class DashboardTests: XCTestCase {
         if expectedAction != nil {
             // Read through the same receiver if the tap finished before the next scheduled poll.
             queue.sync(execute: pollUpdate)
+            if reply != nil {
+                // Deliver the reply if the request only arrived in that final read.
+                queue.sync(execute: pollUpdate)
+            }
         }
-        let receivedAction = try result.withLock { try $0.get() }
-        XCTAssertEqual(receivedAction, expectedAction)
+        let request = try result.withLock { try $0.get() }
+        XCTAssertEqual(request?.action, expectedAction)
+        return request
     }
 
     private func poll(_ poll: MacPoll, key: Data) throws -> PhoneStatus {

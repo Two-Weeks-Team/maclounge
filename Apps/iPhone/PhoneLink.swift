@@ -24,7 +24,14 @@ final class PhoneLink: ObservableObject {
     private var storageAvailable = false
     private let store = RegistrationStore<Data>(service: "org.maclounge.phone.usb")
     private let logger = Logger(subsystem: "org.maclounge.phone", category: "Connection")
+    #if DEBUG
+    // UI tests can hold the link's clock still to check pending actions without racing slow XCUITest menus.
+    private let now: () -> TimeInterval = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestFrozenClock")
+        ? { [start = ProcessInfo.processInfo.systemUptime] in start }
+        : { ProcessInfo.processInfo.systemUptime }
+    #else
     private let now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    #endif
 
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }

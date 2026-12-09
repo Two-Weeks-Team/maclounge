@@ -2,23 +2,24 @@
 
 I was using an iPhone on my desk for automated tests and hands-on validation of autonomous workflows. Between runs, I hated seeing that screen sit blank. The phone was already plugged into my Mac, so I gave its screen a job between tests.
 
-MacLounge turns a spare iPhone into a live Mac system monitor and control dial. At a glance, I can see what the CPU has been doing or whether the Mac is under memory pressure. The retro dial puts everyday actions, like opening my Downloads folder, within reach.
+MacLounge turns a spare iPhone into a live Mac system monitor and a quiet place for a cat to rest. At a glance, I can see what the CPU has been doing or whether the Mac is under memory pressure. The Mac Actions menu puts everyday actions, like opening my Downloads folder, within reach.
 
 The [MIT-licensed source](LICENSE) is open so you can build MacLounge in Xcode, change it to suit your setup, and have some fun giving a spare phone a new job.
 
 <p>
   <img src="docs/images/desk-setup.jpg" alt="MacLounge running on a USB-connected iPhone 13 in the creator's desk setup during an automation test" width="290">
-  <img src="docs/images/iphone-dashboard.gif" alt="MacLounge on an iPhone 13 cycling between live ten-minute CPU and memory graphs above the control dial" width="235">
+  <img src="docs/images/iphone-lounge.png" alt="MacLounge on an iPhone 13 showing live CPU, memory, and disk readings above a white cat sleeping on a Terracotta cushion" width="235">
 </p>
 
-The photo shows my desk during an automation run. The GIF uses consecutive screenshots of live USB readings on an iPhone 13, cropped at the status bar. [CPU screenshot](docs/images/iphone-dashboard-cpu.png) · [Memory screenshot](docs/images/iphone-dashboard-memory.png)
+The photo shows my desk during an automation run. The screenshot shows the current lounge with live USB readings on an iPhone 13, cropped at the status bar. Earlier dial layout: [GIF](docs/images/iphone-dashboard.gif) · [CPU screenshot](docs/images/iphone-dashboard-cpu.png) · [Memory screenshot](docs/images/iphone-dashboard-memory.png)
 
 [Build from source](#build-and-connect) · [See what was tested](#project-status) · [Share feedback](https://github.com/Two-Weeks-Team/maclounge/issues)
 
 ## What it does
 
 - **See what your Mac is doing.** Every five seconds, the iPhone switches between CPU and memory cards with their current readings and history graphs. Choose a 10-, 30-, or 60-minute view. The other metric's current reading and macOS Memory Pressure (Normal, Warning, or Critical) stay visible. Gaps show periods without readings. Reduce Motion turns off the crossfade.
-- **Run a Mac action.** Pick a favorite with the dial or the three shortcuts, then press **Run**. Use the Mac app to choose the folder that **Open Folder** opens.
+- **Give the cat a place to rest.** Open **Decorate Lounge** from the menu to choose a Terracotta or Sage cushion. MacLounge remembers the selection on your iPhone. Tap the cat for a brief response.
+- **Run a Mac action.** Open **Mac Actions** from the menu to choose **Open Folder**, **Show All Windows**, or **Capture Screen**. Use the Mac app to choose the folder that **Open Folder** opens.
 - **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. The iPhone labels the active connection and marks paused updates.
 - **See readings on the Mac too.** The MacLounge window and menu bar menu show the connection status, current CPU usage, and memory pressure.
 
