@@ -224,7 +224,8 @@ final class DashboardTests: XCTestCase {
         }
         XCTAssertNil(try poll(MacPoll(metrics: metrics, receipt: ActionReceipt(id: windows.id, outcome: .completed)),
                              key: key).action)
-        let action = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .captureScreen) {
+        let action = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .captureScreen,
+                                                        reply: { self.deniedReply(to: $0, with: metrics) }) {
             tapMacAction("Capture Screen", in: app)
         })
         XCTAssertEqual(action.action, .captureScreen)
@@ -312,7 +313,8 @@ final class DashboardTests: XCTestCase {
         reveal(cat, in: app)
         XCTAssertTrue(cat.isHittable)
         saveScreenshot(app, named: "Largest text - lounge")
-        let request = try XCTUnwrap(withDashboardUpdates(sample, key: key, expecting: .captureScreen) {
+        let request = try XCTUnwrap(withDashboardUpdates(sample, key: key, expecting: .captureScreen,
+                                                         reply: { self.deniedReply(to: $0, with: sample.metrics) }) {
             reveal(app.buttons["managementMenu"], in: app)
             tapMacAction("Capture Screen", in: app)
         })
@@ -408,6 +410,10 @@ final class DashboardTests: XCTestCase {
         return key
     }
 
+    private func deniedReply(to request: ActionRequest, with metrics: Metrics) -> MacPoll {
+        MacPoll(metrics: metrics, receipt: ActionReceipt(id: request.id, outcome: .screenRecordingDenied))
+    }
+
     private func pollAfterActivation(_ update: MacPoll, key: Data) throws -> PhoneStatus {
         let deadline = Date.now.addingTimeInterval(6)
         repeat {
@@ -421,8 +427,11 @@ final class DashboardTests: XCTestCase {
         throw TransportError.activationTimedOut
     }
 
+    /// Polls like the Mac every second while `gesture` runs. When `reply` is set, the Mac answers the
+    /// expected request on the next poll, as the real Mac does, instead of waiting for XCUITest to return.
     @discardableResult
     private func withDashboardUpdates(_ update: MacPoll, key: Data, expecting expectedAction: MacAction? = nil,
+                                      reply: ((ActionRequest) -> MacPoll)? = nil,
                                       during gesture: () -> Void) throws -> ActionRequest? {
         XCTAssertNil(try poll(update, key: key).action)
         let queue = DispatchQueue(label: "org.maclounge.uitest.dashboard-updates")
@@ -430,10 +439,12 @@ final class DashboardTests: XCTestCase {
         let stopped = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock<Result<ActionRequest?, Error>>(initialState: .success(nil))
         let pollUpdate = { [self] in
-            guard case .success(nil) = result.withLock({ $0 }) else { return }
+            guard case let .success(received) = result.withLock({ $0 }) else { return }
+            let answer = received.flatMap { request in reply.map { $0(request) } }
+            guard received == nil || answer != nil else { return }
             do {
-                if let request = try poll(update, key: key).action {
-                    guard expectedAction != nil else { throw TransportError.unexpectedAction }
+                if let request = try poll(answer ?? update, key: key).action {
+                    guard expectedAction != nil, received == nil else { throw TransportError.unexpectedAction }
                     result.withLock { $0 = .success(request) }
                 }
             } catch {
@@ -451,6 +462,10 @@ final class DashboardTests: XCTestCase {
         if expectedAction != nil {
             // Read through the same receiver if the tap finished before the next scheduled poll.
             queue.sync(execute: pollUpdate)
+            if reply != nil {
+                // Deliver the reply if the request only arrived in that final read.
+                queue.sync(execute: pollUpdate)
+            }
         }
         let request = try result.withLock { try $0.get() }
         XCTAssertEqual(request?.action, expectedAction)
