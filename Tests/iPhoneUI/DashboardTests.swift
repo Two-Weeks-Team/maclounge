@@ -26,7 +26,7 @@ final class DashboardTests: XCTestCase {
         let upperGutter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.38))
         let lowerGutter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.66))
 
-        try withDashboardUpdates(update, key: key) {
+        func checkGutterDrags() {
             let frames = controls.map { $0.frame }
             XCTAssertTrue(controls.allSatisfy { $0.isHittable })
             for (start, end) in [(lowerGutter, upperGutter), (upperGutter, lowerGutter)] {
@@ -34,6 +34,21 @@ final class DashboardTests: XCTestCase {
                 XCTAssertEqual(controls.map { $0.frame }, frames)
                 XCTAssertEqual(app.staticTexts["selectedAction"].label, "Open Folder")
             }
+        }
+
+        try withDashboardUpdates(update, key: key, during: checkGutterDrags)
+        let restingRunFrame = run.frame
+        run.tap()
+        let action = try XCTUnwrap(poll(update, key: key).action)
+        XCTAssertEqual(action.action, .openFolder)
+        let completed = MacPoll(metrics: update.metrics, receipt: ActionReceipt(id: action.id, outcome: .completed))
+        try withDashboardUpdates(completed, key: key) {
+            let feedback = app.staticTexts["actionFeedback"]
+            XCTAssertTrue(feedback.waitForExistence(timeout: 3))
+            XCTAssertEqual(feedback.label, "Action completed.")
+            XCTAssertEqual(run.frame, restingRunFrame, "The action result should fit without moving the wheel.")
+            checkGutterDrags()
+            XCTAssertEqual(feedback.label, "Action completed.")
         }
     }
 
@@ -197,6 +212,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(staleNotice.waitForExistence(timeout: 12),
                       "The dashboard should mark the last readings as stale after polling stops.")
         XCTAssertTrue(link.label.contains("Updates Paused"))
+        XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
         XCTAssertFalse(app.buttons["runAction"].isEnabled)
 
         XCUIDevice.shared.press(.home)
