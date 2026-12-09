@@ -5,6 +5,38 @@ import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testFittingDashboardKeepsControlsInPlaceAfterGutterDrags() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        try XCTSkipUnless(app.frame.width >= 390 && app.frame.height >= 820,
+                          "This test needs the full-size dashboard layout.")
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000,
+                             memoryTotal: 68_720_000_000, diskFree: 112_310_000_000,
+                             memoryPressure: .warning, diskTotal: 994_660_000_000),
+            receipt: nil
+        )
+        let header = app.staticTexts["MacLounge"]
+        let card = app.descendants(matching: .any)["linkStatus"]
+        let run = app.buttons["runAction"]
+        let bottomKey = app.buttons[MacAction.showWindows.rawValue]
+        let controls = [header, card, run, bottomKey]
+        let upperGutter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.38))
+        let lowerGutter = app.coordinate(withNormalizedOffset: CGVector(dx: 0.975, dy: 0.66))
+
+        try withDashboardUpdates(update, key: key) {
+            let frames = controls.map { $0.frame }
+            XCTAssertTrue(controls.allSatisfy { $0.isHittable })
+            for (start, end) in [(lowerGutter, upperGutter), (upperGutter, lowerGutter)] {
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 1)
+                XCTAssertEqual(controls.map { $0.frame }, frames)
+                XCTAssertEqual(app.staticTexts["selectedAction"].label, "Open Folder")
+            }
+        }
+    }
+
     func testMetricCardsSwitchTogetherAndKeepTheDashboardStable() throws {
         let app = XCUIApplication()
         app.launch()
