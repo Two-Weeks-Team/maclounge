@@ -31,7 +31,7 @@ public enum VisitTiming {
     public static let silence: TimeInterval = 5
 }
 
-/// The phone side of one visit. The phone owns the cat until the Mac acknowledges it,
+/// The phone side of one visit. The phone owns the cat until the Mac takes it (drawing or showing),
 /// and owns it again only after the Mac confirms that nothing is showing or the Mac's own limits prove it.
 public struct PhoneVisit: Equatable, Sendable {
     public enum Stage: Equatable, Sendable {
@@ -66,7 +66,10 @@ public struct PhoneVisit: Equatable, Sendable {
 
     public private(set) var stage: Stage = .home
     public private(set) var id: UUID?
+    /// The Mac has shown the visit on screen.
     public private(set) var acknowledged = false
+    /// The Mac took the visit, drawing or showing it, so the phone stops offering it and waits for the Mac.
+    public private(set) var accepted = false
     public private(set) var outcome: Outcome?
     public private(set) var stageStartedAt: TimeInterval = 0
     private var stageEndsAt: TimeInterval = 0
@@ -106,6 +109,7 @@ public struct PhoneVisit: Equatable, Sendable {
         let visit = UUID()
         id = visit
         acknowledged = false
+        accepted = false
         cancelled = false
         outcome = nil
         lastOfferAt = nil
@@ -137,7 +141,7 @@ public struct PhoneVisit: Equatable, Sendable {
             enter(.away, now: now)
             offeredUntil = now + VisitTiming.offer
         case .away, .recalling:
-            if stage == .away, !acknowledged {
+            if stage == .away, !accepted {
                 guard now >= offeredUntil else { return }
                 enter(.recalling, now: now)
                 settleIfNeverOffered(now: now)
@@ -161,7 +165,7 @@ public struct PhoneVisit: Equatable, Sendable {
     public mutating func outbound(now: TimeInterval) -> VisitSignal? {
         guard let id else { return nil }
         switch stage {
-        case .away where acknowledged:
+        case .away where accepted:
             return VisitSignal(id: id, phase: .stay)
         case .away where now < offeredUntil:
             lastOfferAt = now
@@ -182,22 +186,26 @@ public struct PhoneVisit: Equatable, Sendable {
             // handling the previous reply. A poll on a connection opened after the last offer that
             // still says nothing about this visit proves that no offer was accepted.
             if stage == .recalling, lastOfferAt.map({ exchangeOpenedAt > $0 }) ?? true {
-                // An acknowledged visit the Mac no longer knows about may or may not have appeared.
-                outcome = cancelled ? .cancelled : acknowledged ? .unconfirmed : .unanswered
+                // An accepted visit the Mac no longer knows about may or may not have appeared.
+                outcome = cancelled ? .cancelled : accepted ? .unconfirmed : .unanswered
                 come(now: now)
             }
             return
         }
         switch signal.phase {
+        case .drawing:
+            // The Mac owns the cat but nothing has appeared yet, so the cushion stays empty without a visit.
+            accepted = true
         case .arrived:
+            accepted = true
             if stage == .away { acknowledged = true }
         case .returned:
             // The Mac showed the cat, even if its acknowledgement was lost on the way.
             outcome = cancelled ? .cancelled : .visited
             come(now: now)
         case .unseen:
-            // An acknowledged visit the Mac never showed was dropped before it appeared or forgotten.
-            outcome = cancelled ? .cancelled : acknowledged ? .unconfirmed : .unanswered
+            // An accepted visit the Mac never showed was dropped before it appeared or forgotten.
+            outcome = cancelled ? .cancelled : accepted ? .unconfirmed : .unanswered
             come(now: now)
         case .failed:
             outcome = cancelled ? .cancelled : .failed
@@ -312,9 +320,12 @@ public struct MacVisit: Equatable, Sendable {
         }
     }
 
-    /// The visit field for the next poll.
+    /// The visit field for the next poll. A visit counts as arrived only after its overlay is on screen.
     public var outbound: VisitSignal? {
-        if let showing { return VisitSignal(id: showing, phase: .arrived) }
+        if let showing {
+            let appeared = record(for: showing)?.state == .shown
+            return VisitSignal(id: showing, phase: appeared ? .arrived : .drawing)
+        }
         guard let answering, let record = record(for: answering) else { return nil }
         return VisitSignal(id: answering, phase: record.answer)
     }
@@ -346,7 +357,7 @@ public struct MacVisit: Equatable, Sendable {
             } else if record(for: visit) == nil {
                 remember(visit, .unseen)
             }
-        case .arrived, .returned, .declined, .unseen, .failed, .unconfirmed:
+        case .arrived, .drawing, .returned, .declined, .unseen, .failed, .unconfirmed:
             break
         }
         return commands

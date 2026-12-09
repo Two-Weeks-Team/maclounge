@@ -66,6 +66,8 @@ final class VisitStateTests: XCTestCase {
         var canShow = true
         /// Whether the Mac's overlay manages to draw a visit it is asked to show.
         var overlayWorks = true
+        /// Leaves a visit drawing: the overlay reports neither success nor failure until the test says so.
+        var overlayDelayed = false
         var commands: [MacVisit.Command] = []
         var lastReply: TimeInterval?
 
@@ -83,7 +85,7 @@ final class VisitStateTests: XCTestCase {
             lastReply = now
             let received = mac.receive(reply, now: now, canShow: canShow)
             commands += received
-            for case let .show(id) in received {
+            for case let .show(id) in received where !overlayDelayed {
                 if overlayWorks { mac.overlayShown(id) } else { mac.drawingFailed(id) }
             }
         }
@@ -276,11 +278,87 @@ final class VisitStateTests: XCTestCase {
         var mac = MacVisit()
         let id = UUID()
         XCTAssertEqual(mac.receive(VisitSignal(id: id, phase: .arrive), now: 0, canShow: true), [.show(id)])
-        XCTAssertEqual(mac.outbound, VisitSignal(id: id, phase: .arrived))
+        XCTAssertEqual(mac.outbound, VisitSignal(id: id, phase: .drawing))
         XCTAssertEqual(mac.receive(VisitSignal(id: id, phase: .recall), now: 1, canShow: true), [.dismiss(id)])
         XCTAssertEqual(mac.outbound, VisitSignal(id: id, phase: .unseen))
         mac.overlayShown(id)
         XCTAssertEqual(mac.history, [MacVisit.Record(id: id, state: .unseen)], "A late report from a removed overlay changes nothing.")
+    }
+
+    func testMacSaysDrawingUntilItsOverlayAppearsAndOnlyThenArrived() {
+        var link = Link()
+        link.overlayDelayed = true
+        let id = invite(&link)
+        link.exchange()
+        XCTAssertEqual(link.commands, [.show(id)])
+        XCTAssertEqual(link.mac.outbound, VisitSignal(id: id, phase: .drawing))
+        // Longer than the phone's offer window and shorter than the Mac's limit.
+        for _ in 0..<10 {
+            link.advance(1)
+            link.exchange()
+            XCTAssertEqual(link.phone.stage, .away, "The Mac owns the cat while it draws.")
+            XCTAssertTrue(link.phone.accepted)
+            XCTAssertFalse(link.phone.acknowledged, "Nothing has appeared, so the phone does not say the cat is visiting.")
+            XCTAssertEqual(link.phone.outbound(now: link.now), VisitSignal(id: id, phase: .stay))
+            XCTAssertLessThanOrEqual(link.catsDrawn, 1)
+        }
+        link.mac.overlayShown(id)
+        XCTAssertEqual(link.mac.outbound, VisitSignal(id: id, phase: .arrived))
+        link.advance(1)
+        link.exchange()
+        XCTAssertTrue(link.phone.acknowledged, "The cat is visiting only after the overlay is on screen.")
+        link.mac.overlayEnded(id)
+        link.advance(1)
+        link.exchange()
+        XCTAssertEqual(link.phone.outcome, .visited)
+        XCTAssertEqual(link.commands, [.show(id)])
+    }
+
+    func testCallingHomeBeforeTheOverlayAppearsDismissesItAndOnlyThePhoneDrawsTheCat() {
+        var link = Link()
+        link.overlayDelayed = true
+        let id = invite(&link)
+        link.exchange()
+        link.advance(1)
+        link.exchange()
+        XCTAssertTrue(link.phone.accepted)
+        link.phone.recall(now: link.now)
+        XCTAssertEqual(link.phone.stage, .recalling)
+        link.advance(1)
+        // A poll that named nothing here would prove an empty Mac and bring the cat home while the Mac draws it.
+        var misled = link.phone
+        misled.receive(nil, exchangeOpenedAt: link.now, now: link.now)
+        XCTAssertEqual(misled.stage, .coming, "This is why a drawing Mac must keep naming the visit.")
+        link.exchange()
+        XCTAssertEqual(link.commands, [.show(id), .dismiss(id)], "The recall removes the overlay before it appears.")
+        XCTAssertEqual(link.phone.stage, .recalling, "The drawing visit is not proof that the Mac is empty.")
+        XCTAssertEqual(link.catsDrawn, 0)
+        link.mac.overlayShown(id)
+        XCTAssertNil(link.mac.showing, "A late report from the removed overlay draws nothing.")
+        link.advance(1)
+        link.exchange()
+        XCTAssertEqual(link.phone.stage, .coming)
+        XCTAssertEqual(link.phone.outcome, .cancelled)
+        XCTAssertEqual(link.catsDrawn, 1, "Only the phone draws the cat.")
+        XCTAssertEqual(link.mac.history, [MacVisit.Record(id: id, state: .unseen)])
+    }
+
+    func testOverlayThatNeverAppearsIsRemovedAtTheMacLimitAndIsNotAVisit() {
+        var link = Link()
+        link.overlayDelayed = true
+        let id = invite(&link)
+        link.exchange()
+        while link.mac.showing != nil {
+            link.advance(1)
+            link.exchange()
+            XCTAssertFalse(link.phone.acknowledged)
+            XCTAssertLessThanOrEqual(link.catsDrawn, 1)
+        }
+        XCTAssertEqual(link.commands, [.show(id), .dismiss(id)])
+        link.advance(1)
+        link.exchange()
+        XCTAssertEqual(link.phone.stage, .coming)
+        XCTAssertEqual(link.phone.outcome, .unconfirmed, "The Mac took the visit but never showed it.")
     }
 
     func testMacThatQuitWhileDrawingAnswersUnconfirmedAndNeverRedraws() throws {

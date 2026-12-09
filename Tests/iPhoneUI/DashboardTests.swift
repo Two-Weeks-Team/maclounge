@@ -505,6 +505,62 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(cat.isHittable)
     }
 
+    func testMacVisitCountsOnlyAfterItsOverlayAppears() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        // XCUITest can wait up to a minute for an animated screen to settle, so both sides hold their
+        // visit clocks while the cat is away and the overlay appears only when this test says so.
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                               "-MacLoungeUITestHeldVisitClock"]
+        app.launch()
+        let update = visitUpdate
+        XCTAssertNil(try pollAfterActivation(update, key: key).visit)
+        let cat = app.buttons["loungeCat"]
+        let status = app.staticTexts["visitStatus"]
+        let callHome = app.buttons["callHome"]
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+
+        let host = VisitHost(overlayLength: nil, holdsClock: true, holdsOverlay: true)
+        var calledBack: UUID?
+        var shown: UUID?
+        try withVisitHost(host, update: update, key: key) {
+            // The Mac takes the visit but its overlay has not appeared: the cushion is empty and the cat is on its way.
+            app.buttons["managementMenu"].tap()
+            app.buttons["Invite to Your Mac"].tap()
+            calledBack = host.waitForDrawingReplies(3, timeout: 30)
+            XCTAssertNotNil(calledBack, "The Mac should keep naming the visit as drawing.")
+            XCTAssertEqual(cat.label, "Empty cushion")
+            XCTAssertEqual(status.label, "Heading to your Mac…", "Nothing has appeared on the Mac yet.")
+            saveScreenshot(app, named: "Visit - Mac drawing")
+            // Calling the cat home before the overlay appears removes it on the Mac and the cat walks home.
+            callHome.tap()
+            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+
+            app.buttons["managementMenu"].tap()
+            app.buttons["Invite to Your Mac"].tap()
+            shown = host.waitForDrawingReplies(1, timeout: 30)
+            XCTAssertNotNil(shown)
+            XCTAssertEqual(status.label, "Heading to your Mac…")
+            host.showOverlay()
+            XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 10),
+                          "The cat is visiting once the overlay is on screen.")
+            XCTAssertEqual(cat.label, "Empty cushion")
+            callHome.tap()
+            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+        }
+        let log = host.state.withLock { $0 }
+        XCTAssertNil(log.failure)
+        let first = try XCTUnwrap(calledBack)
+        let second = try XCTUnwrap(shown)
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(log.commands, [.show(first), .dismiss(first), .show(second), .dismiss(second)])
+        XCTAssertEqual(log.mac.history, [MacVisit.Record(id: first, state: .unseen), MacVisit.Record(id: second, state: .shown)],
+                       "Only the visit whose overlay appeared counts as shown.")
+        XCTAssertTrue(log.signals.contains(VisitSignal(id: first, phase: .recall)))
+    }
+
     func testReduceMotionVisitUsesStillPosesWithTheSameStatus() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL", "-MacLoungeUITestReduceMotion"]
@@ -621,11 +677,38 @@ final class DashboardTests: XCTestCase {
         let canShow: Bool
         /// Skips the Mac's own visit limits, for tests whose phone holds its visit clock too.
         let holdsClock: Bool
+        /// Keeps a visit drawing: the overlay appears only when the test calls `showOverlay()`.
+        let holdsOverlay: Bool
 
-        init(overlayLength: TimeInterval?, canShow: Bool = true, holdsClock: Bool = false) {
+        init(overlayLength: TimeInterval?, canShow: Bool = true, holdsClock: Bool = false, holdsOverlay: Bool = false) {
             self.overlayLength = overlayLength
             self.canShow = canShow
             self.holdsClock = holdsClock
+            self.holdsOverlay = holdsOverlay
+        }
+
+        /// The held overlay of the visit being drawn reports that it is on screen.
+        func showOverlay() {
+            state.withLock { log in
+                guard let id = log.mac.showing else { return }
+                log.mac.overlayShown(id)
+                log.shownAt = Date()
+            }
+        }
+
+        /// Waits until the phone has answered this many polls that named the visit as still drawing.
+        func waitForDrawingReplies(_ count: Int, timeout: TimeInterval) -> UUID? {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                let drawing = state.withLock { log -> UUID? in
+                    guard let id = log.mac.showing, log.mac.outbound?.phase == .drawing,
+                          log.signals.filter({ $0 == VisitSignal(id: id, phase: .stay) }).count >= count else { return nil }
+                    return id
+                }
+                if let drawing { return drawing }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            return nil
         }
     }
 
@@ -668,7 +751,8 @@ final class DashboardTests: XCTestCase {
                 for command in commands {
                     switch command {
                     case let .show(id):
-                        // The mock overlay appears as soon as it is asked to draw.
+                        // The mock overlay appears as soon as it is asked to draw, unless the test holds it.
+                        guard !host.holdsOverlay else { break }
                         log.mac.overlayShown(id)
                         log.shownAt = Date()
                     case .dismiss: log.endedAt = Date()
