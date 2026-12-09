@@ -13,6 +13,7 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var pairingCode: String?
     @Published private(set) var isPaired = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var visit = PhoneVisit()
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false
@@ -33,6 +34,38 @@ final class PhoneLink: ObservableObject {
     private let now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     #endif
 
+    var canInviteCat: Bool { status == .live && visit.stage == .home }
+
+    func inviteCat(reduceMotion: Bool) {
+        guard canInviteCat else { return }
+        visit.invite(now: now(), departure: reduceMotion ? CatChoreography.still : CatChoreography.departure,
+                     homecoming: reduceMotion ? CatChoreography.still : CatChoreography.homecoming)
+        logger.notice("Cat visit invited: \(self.visit.id?.uuidString ?? "", privacy: .public)")
+    }
+
+    func callCatHome() {
+        visit.recall(now: now())
+        saveVisit()
+    }
+
+    /// Keeps an away visit across restarts so the cat is recalled from the Mac before it is drawn again.
+    private func saveVisit() {
+        if visit.awayFromCushion, let id = visit.id {
+            UserDefaults.standard.set(id.uuidString, forKey: Self.visitKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.visitKey)
+        }
+    }
+
+    private func restoreVisit() {
+        guard visit.id == nil, let saved = UserDefaults.standard.string(forKey: Self.visitKey),
+              let id = UUID(uuidString: saved) else { return }
+        visit = PhoneVisit(restoring: id, now: now(), homecoming: CatChoreography.homecoming)
+        logger.notice("Recalling an earlier cat visit: \(saved, privacy: .public)")
+    }
+
+    private static let visitKey = "catVisitInProgress"
+
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }
         foreground = active
@@ -48,6 +81,7 @@ final class PhoneLink: ObservableObject {
                 storageAvailable = false
                 errorMessage = "MacLounge could not read the saved registration."
             }
+            if isPaired { restoreVisit() }
             startListeners()
         } else {
             stopListener(on: .usb)
@@ -55,6 +89,8 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
+            visit.interrupted(now: now())
+            saveVisit()
             metricsHistory.endSegment()
             status = metrics == nil ? .waiting : .stale
             activeRoute = nil
@@ -81,6 +117,10 @@ final class PhoneLink: ObservableObject {
             }
         }
         if actionQueue.isPending { actionQueue.expire(now: time) }
+        if visit.stage != .home {
+            visit.tick(now: time)
+            saveVisit()
+        }
     }
 
     func beginPairing() {
@@ -113,6 +153,8 @@ final class PhoneLink: ObservableObject {
         status = .waiting
         activeRoute = nil
         actionQueue = ActionQueue()
+        visit = PhoneVisit()
+        saveVisit()
     }
 
     func request(_ action: MacAction) {
@@ -218,24 +260,25 @@ final class PhoneLink: ObservableObject {
             self?.finish(connection)
         }
         connection.start(queue: .main)
+        let openedAt = now()
         let nonce = SessionCipher.makeChallenge()
         connection.send(content: nonce, completion: .contentProcessed { [weak self, weak connection] error in
             Task { @MainActor in
                 guard let self, let connection, self.connections[id] != nil else { return }
                 guard error == nil else { self.finish(connection); return }
                 if route == .usb {
-                    self.receiveRequest(connection, context: .usb(nonce))
+                    self.receiveRequest(connection, context: .usb(nonce), openedAt: openedAt)
                 } else {
                     self.read(connection, count: SessionCipher.challengeLength) { [weak self, weak connection] macChallenge in
                         guard let connection else { return }
-                        self?.receiveRequest(connection, context: .wifi(mac: macChallenge, phone: nonce))
+                        self?.receiveRequest(connection, context: .wifi(mac: macChallenge, phone: nonce), openedAt: openedAt)
                     }
                 }
             }
         })
     }
 
-    private func receiveRequest(_ connection: NWConnection, context: SessionCipher.Context) {
+    private func receiveRequest(_ connection: NWConnection, context: SessionCipher.Context, openedAt: TimeInterval) {
         read(connection, count: Wire.headerLength) { [weak self, weak connection] header in
             guard let self, let connection else { return }
             guard let size = try? Wire.bodyLength(header) else {
@@ -245,7 +288,7 @@ final class PhoneLink: ObservableObject {
             self.read(connection, count: size) { [weak self, weak connection] body in
                 guard let self, let connection else { return }
                 guard let request = try? Wire.decode(MacRequest.self, body: body),
-                      let reply = try? Wire.encode(self.reply(to: request, context: context)) else {
+                      let reply = try? Wire.encode(self.reply(to: request, context: context, openedAt: openedAt)) else {
                     self.finish(connection)
                     return
                 }
@@ -277,7 +320,7 @@ final class PhoneLink: ObservableObject {
         connection.cancel()
     }
 
-    private func reply(to request: MacRequest, context: SessionCipher.Context) -> PhoneReply {
+    private func reply(to request: MacRequest, context: SessionCipher.Context, openedAt: TimeInterval) -> PhoneReply {
         let route = context.route
         switch request {
         case let .pair(code, offeredKey):
@@ -315,11 +358,17 @@ final class PhoneLink: ObservableObject {
             }
             status = .live
             let action = actionQueue.takeForDelivery()
-            let status = PhoneStatus(action: action)
+            visit.receive(poll.visit, exchangeOpenedAt: openedAt, now: time)
+            let visitSignal = visit.outbound(now: time)
+            saveVisit()
+            let status = PhoneStatus(action: action, visit: visitSignal)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {
                 logger.notice("Action in reply: \(action.id.uuidString, privacy: .public) via \(route.displayName, privacy: .public)")
+            }
+            if let visitSignal, visitSignal.phase != .stay {
+                logger.notice("Visit \(visitSignal.phase.rawValue, privacy: .public): \(visitSignal.id.uuidString, privacy: .public) via \(route.displayName, privacy: .public)")
             }
             return .status(encrypted)
         }

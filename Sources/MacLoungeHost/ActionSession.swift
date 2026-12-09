@@ -26,12 +26,18 @@ public final class ActionSession {
 
     public func receive(_ reply: PhoneReply, key: Data, context: SessionCipher.Context,
                         acknowledging receipt: ActionReceipt?) throws -> Bool {
-        guard case let .status(sealed) = reply else { return false }
+        try receiveStatus(reply, key: key, context: context, acknowledging: receipt) != nil
+    }
+
+    /// Opens an authenticated status, handles its action, and returns it for the other fields.
+    public func receiveStatus(_ reply: PhoneReply, key: Data, context: SessionCipher.Context,
+                              acknowledging receipt: ActionReceipt?) throws -> PhoneStatus? {
+        guard case let .status(sealed) = reply else { return nil }
         let status = try SessionCipher.open(PhoneStatus.self, sealed: sealed, key: key,
                                             context: context, direction: .toMac)
         if let receipt, receipts.first == receipt { receipts.removeFirst() }
         if let action = status.action { submit(action, route: context.route) }
-        return true
+        return status
     }
 
     private func submit(_ request: ActionRequest, route: ConnectionRoute) {

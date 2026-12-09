@@ -53,21 +53,65 @@ public struct ActionReceipt: Codable, Equatable, Sendable {
     }
 }
 
+/// One step of a cat visit. The phone and the Mac each send the phase for the visit they own.
+public struct VisitSignal: Codable, Equatable, Sendable {
+    public enum Phase: String, Codable, Sendable {
+        /// Phone to Mac: the cat has left the cushion and may appear on the Mac.
+        case arrive
+        /// Phone to Mac: the visit was acknowledged; keep it only while it is already showing.
+        case stay
+        /// Phone to Mac: dismiss the visit and confirm.
+        case recall
+        /// Mac to phone: the cat is showing on the Mac.
+        case arrived
+        /// Mac to phone: nothing for this visit is showing on the Mac.
+        case returned
+        /// Mac to phone: the Mac could not show the visit, and nothing is showing.
+        case declined
+    }
+
+    public let id: UUID
+    public let phase: Phase
+
+    public init(id: UUID, phase: Phase) {
+        self.id = id
+        self.phase = phase
+    }
+}
+
 public struct MacPoll: Codable, Equatable, Sendable {
     public let metrics: Metrics
     public let receipt: ActionReceipt?
+    public let visit: VisitSignal?
 
-    public init(metrics: Metrics, receipt: ActionReceipt?) {
+    public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil) {
         self.metrics = metrics
         self.receipt = receipt
+        self.visit = visit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        metrics = try container.decode(Metrics.self, forKey: .metrics)
+        receipt = try container.decodeIfPresent(ActionReceipt.self, forKey: .receipt)
+        // A visit phase from a newer app is ignored instead of discarding the readings.
+        visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
     }
 }
 
 public struct PhoneStatus: Codable, Equatable, Sendable {
     public let action: ActionRequest?
+    public let visit: VisitSignal?
 
-    public init(action: ActionRequest?) {
+    public init(action: ActionRequest?, visit: VisitSignal? = nil) {
         self.action = action
+        self.visit = visit
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        action = try container.decodeIfPresent(ActionRequest.self, forKey: .action)
+        visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
     }
 }
 

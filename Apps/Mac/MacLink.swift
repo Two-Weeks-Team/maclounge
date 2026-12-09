@@ -30,6 +30,8 @@ final class MacLink: ObservableObject {
     private var lastSeen: TimeInterval?
     private var updateRun: UpdateRun?
     private var actionSession: ActionSession
+    private var visit = MacVisit()
+    private let overlay = VisitOverlay()
     private var storageAvailable = true
     private var loadingDevices = false
 
@@ -49,6 +51,7 @@ final class MacLink: ObservableObject {
         self.actions = actions
         actionSession = ActionSession(execute: actions.execute)
         folder = actions.folder
+        overlay.onEnded = { [weak self] id in self?.visit.overlayEnded(id) }
         do {
             registration = try store.load()
             if registration != nil { status = .paired }
@@ -64,6 +67,9 @@ final class MacLink: ObservableObject {
     func run() async {
         while !Task.isCancelled {
             if !pairing { await poll() }
+            if let command = visit.tick(now: ProcessInfo.processInfo.systemUptime, lastReply: lastSeen) {
+                apply([command])
+            }
             try? await Task.sleep(for: .seconds(1))
         }
     }
@@ -112,6 +118,7 @@ final class MacLink: ObservableObject {
             updateRun = nil
             pollCount = 0
             actionSession = ActionSession(execute: actions.execute)
+            if let command = visit.reset() { apply([command]) }
             status = .waiting
             activeRoute = nil
             wifiPeer.discover(key: nil)
@@ -142,7 +149,7 @@ final class MacLink: ObservableObject {
         self.metrics = metrics
         let receipt = actionSession.pendingReceipt
         let outboundMetrics = sharesDiskSpace ? metrics : metrics.withoutDiskSpace()
-        let request = MacPoll(metrics: outboundMetrics, receipt: receipt)
+        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visit.outbound)
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -167,9 +174,9 @@ final class MacLink: ObservableObject {
             markDisconnected()
             return
         }
-        let authenticated = try? actionSession.receive(response.reply, key: current.key,
-                                                        context: response.context, acknowledging: receipt)
-        guard authenticated == true else {
+        let phoneStatus = try? actionSession.receiveStatus(response.reply, key: current.key,
+                                                           context: response.context, acknowledging: receipt)
+        guard let phoneStatus else {
             if response.route == .wifi { logger.debug("Discarded a Wi-Fi reply that did not authenticate.") }
             if response.route == .usb, response.reply == .rejected {
                 updateRun = nil
@@ -191,11 +198,27 @@ final class MacLink: ObservableObject {
             activeRoute = route
         }
         recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
+        // Checking for full screen and display sleep is needed only when the phone offers a visit.
+        let canShow = phoneStatus.visit?.phase == .arrive && VisitOverlay.canShowVisit()
+        apply(visit.receive(phoneStatus.visit, now: time, canShow: canShow))
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {
             logger.debug("\(route.displayName, privacy: .public) sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
         }
         status = .live
+    }
+
+    private func apply(_ commands: [MacVisit.Command]) {
+        for command in commands {
+            switch command {
+            case let .show(id):
+                logger.notice("Cat visit shown: \(id.uuidString, privacy: .public)")
+                overlay.show(id)
+            case let .dismiss(id):
+                logger.notice("Cat visit dismissed: \(id.uuidString, privacy: .public)")
+                overlay.dismiss(id)
+            }
+        }
     }
 
     private func markDisconnected() {
