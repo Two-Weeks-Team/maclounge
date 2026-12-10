@@ -16,9 +16,22 @@ final class MacLink: ObservableObject {
     @Published private(set) var pairing = false
     @Published private(set) var folder: URL
     @Published var sharesDiskSpace = UserDefaults.standard.bool(forKey: "sharesDiskSpace") {
-        didSet { UserDefaults.standard.set(sharesDiskSpace, forKey: "sharesDiskSpace") }
+        didSet {
+            UserDefaults.standard.set(sharesDiskSpace, forKey: "sharesDiskSpace")
+            // A request that arrives after sharing stopped is refused, even while a poll is under way.
+            storageSession.sharing = sharesDiskSpace
+        }
     }
     /// The open or last resolved low-space suggestion.
+    /// The cat stays on the iPhone while this is on.
+    @Published var quietVisits = UserDefaults.standard.bool(forKey: "quietVisits") {
+        didSet { UserDefaults.standard.set(quietVisits, forKey: "quietVisits") }
+    }
+    /// The cat stays on the iPhone during a Focus, read only after the person allows it.
+    @Published var quietDuringFocus = UserDefaults.standard.bool(forKey: "quietDuringFocus") {
+        didSet { UserDefaults.standard.set(quietDuringFocus, forKey: "quietDuringFocus") }
+    }
+    let focus = FocusStatus()
     @Published private(set) var storageNotice: StorageNotice?
     @Published private(set) var lowSpaceThreshold: UInt64 = StorageLimits.defaultThreshold
     private let actions: MacActions
@@ -283,9 +296,13 @@ final class MacLink: ObservableObject {
         if !sharesDiskSpace, phoneStatus.storage?.request != nil {
             logger.notice("Storage request not started because disk space is not shared.")
         }
+        storageSession.sharing = sharesDiskSpace
         storageSession.receive(phoneStatus.storage)
-        // Checking for full screen and display sleep is needed only when the phone offers a visit.
-        let canShow = phoneStatus.visit?.phase == .arrive && VisitOverlay.canShowVisit()
+        // Checking quiet visits, Focus, full screen and display sleep is needed only when the phone offers a visit.
+        let offered = phoneStatus.visit?.phase == .arrive
+        let quiet = offered && VisitQuiet.holds(quietVisits: quietVisits, quietDuringFocus: quietDuringFocus,
+                                                focused: focus.isFocused)
+        let canShow = offered && !quiet && VisitOverlay.canShowVisit()
         // The ledger saves a visit before it may be drawn, so a restarted Mac never draws it again.
         let commands = visits.receive(phoneStatus.visit, now: time, canShow: canShow)
         if let unsaved = visits.unsaved {
@@ -303,12 +320,18 @@ final class MacLink: ObservableObject {
         for command in commands {
             switch command {
             case let .show(id):
-                // Only the visit the phone started for a file Finder confirmed points at it, once, while
-                // Finder still shows that file selected. Any other visit appears in the corner.
-                guard let pointer = storageSession.pointer, pointer.visit == id,
-                      let file = storageAssistant.fileToPointAt(reveal: pointer.reveal) else {
+                // Any visit other than one started to point at a file appears in the corner.
+                guard storageSession.pointsAtFile(visit: id) else {
                     logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)")
                     overlay.show(id)
+                    continue
+                }
+                // A visit started for a file Finder confirmed points at that file, once, only while Finder still
+                // shows exactly that file selected. When it cannot, it ends quietly rather than appearing
+                // somewhere else as if it had found the file.
+                guard let pointer = storageSession.pointer, pointer.visit == id,
+                      let file = storageAssistant.fileToPointAt(reveal: pointer.reveal) else {
+                    skipDrawing(id, because: "the file is no longer the one Finder confirmed")
                     continue
                 }
                 pendingShows.insert(id)
@@ -317,9 +340,17 @@ final class MacLink: ObservableObject {
                     let selected = await storageAssistant.finderStillSelects(file)
                     // A visit ended while Finder was asked is not drawn.
                     guard pendingShows.remove(id) != nil else { return }
-                    logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)\(selected ? " beside the file selected in Finder" : ", Finder no longer shows the file selected", privacy: .public)")
-                    overlay.show(id, pointingAt: selected ? file : nil)
-                    if selected { logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)") }
+                    guard selected else {
+                        skipDrawing(id, because: "Finder no longer shows the file selected")
+                        return
+                    }
+                    guard let target = FinderTarget.current(file: file) else {
+                        skipDrawing(id, because: "Finder does not show where the file is")
+                        return
+                    }
+                    logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public) beside the file selected in Finder")
+                    overlay.show(id, at: target)
+                    logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
                 }
             case let .dismiss(id):
                 logger.notice("Cat visit dismissed: \(id.uuidString, privacy: .public)")
@@ -327,6 +358,12 @@ final class MacLink: ObservableObject {
                 overlay.dismiss(id)
             }
         }
+    }
+
+    /// Ends an accepted visit without drawing it. The phone hears the same answer as from a busy Mac.
+    private func skipDrawing(_ id: UUID, because reason: String) {
+        logger.notice("Cat visit not drawn, \(reason, privacy: .public): \(id.uuidString, privacy: .public)")
+        visits.drawingSkipped(id)
     }
 
     private func markDisconnected() {

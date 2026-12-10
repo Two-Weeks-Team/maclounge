@@ -144,13 +144,20 @@ public struct StorageDestination: Codable, Equatable, Identifiable, Sendable {
     public let format: String?
     /// Why files cannot move to this disk, or nil when they can.
     public let problem: String?
+    /// The disk's size, so two disks with the same name can be told apart.
+    public let totalBytes: UInt64?
+    /// The name of the disk's mount point, which the Mac keeps different for two disks with the same name.
+    public let mountName: String?
 
-    public init(id: String, name: String, freeBytes: UInt64?, format: String? = nil, problem: String? = nil) {
+    public init(id: String, name: String, freeBytes: UInt64?, format: String? = nil, problem: String? = nil,
+                totalBytes: UInt64? = nil, mountName: String? = nil) {
         self.id = id
         self.name = name.count > StorageFile.longestName ? String(name.prefix(StorageFile.longestName - 1)) + "…" : name
         self.freeBytes = freeBytes
         self.format = format
         self.problem = problem
+        self.totalBytes = totalBytes
+        self.mountName = mountName.map { $0.count > StorageFile.longestName ? String($0.prefix(StorageFile.longestName - 1)) + "…" : $0 }
     }
 }
 

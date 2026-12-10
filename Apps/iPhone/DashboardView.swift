@@ -72,8 +72,8 @@ struct DashboardView: View {
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction) }
         }
-        .onChange(of: link.storage.notice == nil) { _, gone in
-            if gone { lcdPage = .readings }
+        .onChange(of: keepsStoragePage) { _, keeps in
+            if !keeps { lcdPage = .readings }
         }
         .onChange(of: listedFiles) { _, files in
             // When the Mac withdraws its files (sharing turned off, a new suggestion, another registration),
@@ -238,7 +238,7 @@ struct DashboardView: View {
             DragGesture(minimumDistance: 30).onEnded { drag in
                 let width = drag.translation.width
                 guard abs(width) > 60, abs(width) > abs(drag.translation.height) * 2 else { return }
-                if width < 0, link.storage.notice != nil { lcdPage = .storage }
+                if width < 0, keepsStoragePage { lcdPage = .storage }
                 if width > 0 { lcdPage = .readings }
             }
         )
@@ -246,7 +246,18 @@ struct DashboardView: View {
 
     private var listedFiles: [String] { (link.storage.listing?.files ?? []).map { $0.id } }
 
-    private var showsStorageSignal: Bool { link.storage.openSuggestion != nil || lcdPage == .storage }
+    private var showsStorageSignal: Bool {
+        link.storage.openSuggestion != nil || lcdPage == .storage || link.storage.unresolvedMove != nil
+    }
+
+    /// The storage page stays while there is a suggestion, and while a move is unresolved or its result is
+    /// the latest, so its general state stays readable even after the Mac stops sharing disk space.
+    private var keepsStoragePage: Bool {
+        let storage = link.storage
+        if storage.notice != nil || storage.unresolvedMove != nil { return true }
+        guard let move = storage.move, let result = storage.result else { return false }
+        return result.request == move.request.id
+    }
 
     /// Switches the LCD between the readings and the storage suggestion, in the status apple's frame.
     private var storageSignal: some View {

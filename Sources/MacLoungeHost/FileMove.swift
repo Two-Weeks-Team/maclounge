@@ -17,11 +17,38 @@ public enum MovePhase: String, Codable, Sendable {
 public struct MoveResult: Equatable, Sendable {
     public let outcome: StorageReply.Outcome
     public let detail: String?
+    /// False when a later check could still find a different answer, for example once a disk is connected
+    /// again. Such a result is not saved as the move's final reply.
+    public let settled: Bool
 
-    public init(_ outcome: StorageReply.Outcome, _ detail: String? = nil) {
+    public init(_ outcome: StorageReply.Outcome, _ detail: String? = nil, settled: Bool = true) {
         self.outcome = outcome
         self.detail = detail
+        self.settled = settled
     }
+}
+
+/// The device and inode of a folder, so a later check can tell the same folder from another at the same path.
+public struct FolderIdentity: Codable, Equatable, Sendable {
+    public let device: Int32
+    public let inode: UInt64
+
+    public init(device: Int32, inode: UInt64) {
+        self.device = device
+        self.inode = inode
+    }
+
+    init(_ info: stat) {
+        self.init(device: info.st_dev, inode: info.st_ino)
+    }
+}
+
+/// What a move hands to its record at each phase.
+public struct MoveProgress: Equatable, Sendable {
+    /// The copy's SHA-256, once the copy has the file's name.
+    public let digest: String?
+    /// The "MacLounge Moved" folder the move writes into.
+    public let folder: FolderIdentity?
 }
 
 /// Moves one file to an approved disk. Every step works through descriptors opened once: the original
@@ -43,11 +70,22 @@ public enum FileMove {
     /// before the phase it depends on is saved.
     public static func move(_ source: URL, identity: FileIdentity, into root: URL, volume: StorageVolume?,
                             draft: String, tag: String, freeOnDestination: UInt64? = nil,
-                            record: (MovePhase, String?) -> Bool) -> MoveResult {
+                            record: (MovePhase, MoveProgress) -> Bool) -> MoveResult {
+        move(source, identity: identity, into: root, volume: volume, draft: draft, tag: tag,
+             freeOnDestination: freeOnDestination, afterSettingAside: nil, record: record)
+    }
+
+    /// `afterSettingAside` runs between setting the original aside and checking it, for tests that change
+    /// files at that moment.
+    static func move(_ source: URL, identity: FileIdentity, into root: URL, volume: StorageVolume?,
+                     draft: String, tag: String, freeOnDestination: UInt64? = nil,
+                     afterSettingAside: (() -> Void)?,
+                     record: (MovePhase, MoveProgress) -> Bool) -> MoveResult {
         let name = source.lastPathComponent
         let diskName = volume?.name ?? root.lastPathComponent
         let folderName = source.deletingLastPathComponent().lastPathComponent
-        let both = "The copy is in \(StorageDestination.folderName) on \(diskName), and the original is still in \(folderName)."
+        let moved = StorageDestination.folderName
+        let both = "The copy is in \(moved) on \(diskName), and the original is still in \(folderName)."
 
         // The original, held open from here on.
         let sourceFolder = open(source.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
@@ -83,8 +121,15 @@ public enum FileMove {
         guard available >= identity.size &+ headroom else { return MoveResult(.noRoom) }
 
         // The "MacLounge Moved" folder: a real folder on this disk, never a link to somewhere else.
-        let refused = "\(StorageDestination.folderName) on \(diskName) is not a plain folder on that disk. Nothing was moved."
-        if mkdirat(disk, StorageDestination.folderName, 0o755) != 0, errno != EEXIST { return MoveResult(.failed, refused) }
+        let refused = "\(moved) on \(diskName) is not a plain folder on that disk. Nothing was moved."
+        if mkdirat(disk, moved, 0o755) == 0 {
+            // A new folder counts only once the disk has saved it.
+            guard fcntl(disk, F_FULLFSYNC) == 0 else {
+                return MoveResult(.failed, "\(diskName) could not confirm the \(moved) folder is saved. Nothing was moved.")
+            }
+        } else if errno != EEXIST {
+            return MoveResult(.failed, refused)
+        }
         let folder = openat(disk, StorageDestination.folderName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard folder >= 0 else { return MoveResult(.failed, refused) }
         defer { close(folder) }
@@ -94,7 +139,7 @@ public enum FileMove {
         }
         var existing = stat()
         if fstatat(folder, name, &existing, AT_SYMLINK_NOFOLLOW) == 0 { return MoveResult(.conflict) }
-        guard record(.started, nil) else {
+        guard record(.started, MoveProgress(digest: nil, folder: FolderIdentity(folderInfo))) else {
             return MoveResult(.failed, "MacLounge could not record the move on your Mac. Nothing was moved.")
         }
 
@@ -130,9 +175,10 @@ public enum FileMove {
             return MoveResult(.unsupportedDisk, "\(diskName) did not keep the file's \(lost). Nothing was moved.")
         }
 
-        // The original must still be the chosen file, unchanged, under its name.
+        // The original must still be the chosen file, unchanged, under its name. Any change to its bytes or
+        // its metadata, such as an extended attribute, moves its change time.
         var now = stat()
-        guard fstat(input, &now) == 0, FileIdentity(now) == identity,
+        guard fstat(input, &now) == 0, FileIdentity(now) == identity, sameTime(now.st_ctimespec, original.st_ctimespec),
               fstatat(sourceFolder, name, &now, AT_SYMLINK_NOFOLLOW) == 0,
               now.st_ino == original.st_ino, now.st_dev == original.st_dev else {
             discard()
@@ -150,31 +196,85 @@ public enum FileMove {
             return MoveResult(.failed, "MacLounge could not name the copy on \(diskName). The original is unchanged.")
         }
         var named = stat()
+        var published = stat()
         guard fcntl(folder, F_FULLFSYNC) == 0, fstatat(folder, name, &named, AT_SYMLINK_NOFOLLOW) == 0,
-              named.st_ino == draftInfo.st_ino else {
+              named.st_ino == draftInfo.st_ino, fstat(output, &published) == 0 else {
             return MoveResult(.needsAttention, both)
         }
-        guard record(.named, hex(digest)) else { return MoveResult(.needsAttention, both) }
-        return removeOriginal(name, in: sourceFolder, original: original, identity: identity, tag: tag, both: both)
+        guard record(.named, MoveProgress(digest: hex(digest), folder: FolderIdentity(folderInfo))) else {
+            return MoveResult(.needsAttention, both)
+        }
+
+        // Saving the record takes a moment, and Finder or a sync app may act meanwhile. Right before the
+        // original goes, the disk, the folder, the named copy and the original are each checked again.
+        let destinationChanged = "\(moved) on \(diskName) is no longer the folder MacLounge checked, so the original stays in \(folderName)."
+        let again = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard again >= 0 else { return MoveResult(.needsAttention, destinationChanged) }
+        defer { close(again) }
+        var rootNow = stat()
+        var folderNow = stat()
+        guard fstat(again, &rootNow) == 0, rootNow.st_dev == diskRoot.st_dev, rootNow.st_ino == diskRoot.st_ino,
+              volume.map({ isSameVolume(rootNow, root: root, as: $0) }) ?? true,
+              fstatat(again, moved, &folderNow, AT_SYMLINK_NOFOLLOW) == 0,
+              FolderIdentity(folderNow) == FolderIdentity(folderInfo) else {
+            return MoveResult(.needsAttention, destinationChanged)
+        }
+        var copyNow = stat()
+        guard fstatat(folder, name, &named, AT_SYMLINK_NOFOLLOW) == 0, named.st_ino == draftInfo.st_ino,
+              named.st_dev == draftInfo.st_dev, fstat(output, &copyNow) == 0,
+              sameTime(copyNow.st_ctimespec, published.st_ctimespec) else {
+            return MoveResult(.needsAttention, "The copy in \(moved) on \(diskName) changed before the original was removed, so the original stays in \(folderName). Check both.")
+        }
+        let originalChanged = "\(name) changed while it was being moved, so it stays in \(folderName). The copy in \(moved) on \(diskName) is from before the change."
+        guard fstat(input, &now) == 0, FileIdentity(now) == identity, sameTime(now.st_ctimespec, original.st_ctimespec),
+              fstatat(sourceFolder, name, &now, AT_SYMLINK_NOFOLLOW) == 0,
+              now.st_ino == original.st_ino, now.st_dev == original.st_dev else {
+            return MoveResult(.needsAttention, originalChanged)
+        }
+        return removeOriginal(name, in: sourceFolder, folderName: folderName, original: original, identity: identity,
+                              copy: output, tag: tag, both: both, changed: originalChanged,
+                              removedUnconfirmed: "The copy is in \(moved) on \(diskName). MacLounge removed the original from \(folderName) but could not confirm that change was saved.",
+                              afterSettingAside: afterSettingAside)
     }
 
+    static func sameTime(_ a: timespec, _ b: timespec) -> Bool { a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec }
+
     /// Removes the original only if the name still leads to the same, unchanged file. The name is first
-    /// moved aside in one step, so a file put in its place meanwhile is never the one removed.
-    private static func removeOriginal(_ name: String, in folder: Int32, original: stat, identity: FileIdentity,
-                                       tag: String, both: String) -> MoveResult {
+    /// moved aside in one step under a name only this move uses, so a file put in its place meanwhile is
+    /// never the one removed. The file under that name is then checked against the original and the copy.
+    private static func removeOriginal(_ name: String, in folder: Int32, folderName: String, original: stat,
+                                       identity: FileIdentity, copy: Int32, tag: String, both: String,
+                                       changed: String, removedUnconfirmed: String,
+                                       afterSettingAside: (() -> Void)?) -> MoveResult {
         let aside = removingName(name, tag: tag)
         guard renameatx_np(folder, name, folder, aside, UInt32(RENAME_EXCL)) == 0 else {
             return MoveResult(.needsAttention, both)
         }
+        afterSettingAside?()
         var held = stat()
-        if fstatat(folder, aside, &held, AT_SYMLINK_NOFOLLOW) == 0, held.st_ino == original.st_ino,
-           held.st_dev == original.st_dev, FileIdentity(held) == identity, unlinkat(folder, aside, 0) == 0 {
-            _ = fcntl(folder, F_FULLFSYNC)
+        let descriptor = openat(folder, aside, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        var same = false
+        if descriptor >= 0 {
+            // Setting the file aside moves its change time, so its metadata is compared with the checked copy.
+            same = fstat(descriptor, &held) == 0 && held.st_ino == original.st_ino && held.st_dev == original.st_dev
+                && FileIdentity(held) == identity && missingMetadata(from: descriptor, in: copy) == nil
+            close(descriptor)
+        }
+        if same, unlinkat(folder, aside, 0) == 0 {
+            guard fcntl(folder, F_FULLFSYNC) == 0 else { return MoveResult(.needsAttention, removedUnconfirmed) }
             return MoveResult(.moved)
         }
-        // Something else is under the name now, or removing failed: everything goes back as it was.
-        _ = renameatx_np(folder, aside, folder, name, UInt32(RENAME_EXCL))
-        return MoveResult(.needsAttention, both)
+        // Something else is under the aside name, or removing failed: the original goes back under its name.
+        if renameatx_np(folder, aside, folder, name, UInt32(RENAME_EXCL)) == 0 {
+            _ = fcntl(folder, F_FULLFSYNC)
+            return MoveResult(.needsAttention, same ? both : changed)
+        }
+        // Another file took the name meanwhile. Both stay, and the person learns where the original is.
+        return MoveResult(.needsAttention, keptAside(name, aside: aside, folder: folderName))
+    }
+
+    static func keptAside(_ name: String, aside: String, folder: String) -> String {
+        "Another file now has the name \(name), so the original is kept as \(aside) in \(folder). It is a hidden file: press Command-Shift-Period in Finder to see it. Nothing was removed."
     }
 
     static func removingName(_ name: String, tag: String) -> String { ".\(name).\(tag).maclounge-removing" }
@@ -182,48 +282,102 @@ public enum FileMove {
     // MARK: Restart
 
     /// Works out what happened to a move an earlier run of the app did not finish, from the files themselves.
-    /// It never copies or removes the chosen file; it only puts a set-aside original back and removes its
-    /// own hidden partial copy.
+    /// It never copies the chosen file. The only changes it makes are putting a set-aside original back
+    /// under its free name and removing this move's own hidden partial copy, and the partial copy only from
+    /// the folder the move recorded, on the disk it recorded, while the original is still in place.
+    /// Anything it cannot check stays as it is, and the result is not settled.
     public static func reconcile(_ entry: MoveJournal.Entry) -> MoveResult {
         let source = URL(fileURLWithPath: entry.source)
         let name = source.lastPathComponent
-        let folderPath = source.deletingLastPathComponent().path
-        let folderName = source.deletingLastPathComponent().lastPathComponent
-        let both = "The copy is in \(StorageDestination.folderName) on \(entry.volumeName), and the original is still in \(folderName)."
-        // An original set aside just before removal goes back under its name.
-        let aside = URL(fileURLWithPath: folderPath).appendingPathComponent(removingName(name, tag: entry.tag))
-        if let held = FileIdentity(aside), held == entry.identity, FileIdentity(source) == nil {
-            _ = renamex_np(aside.path, source.path, UInt32(RENAME_EXCL))
-        }
-        let originalStays = FileIdentity(source) == entry.identity
-        guard let root = mountedRoot(for: entry) else {
-            if originalStays {
-                return MoveResult(.interrupted, "\(entry.volumeName) is not connected. Its \(StorageDestination.folderName) folder may hold a hidden partial copy.")
+        let sourceFolderURL = source.deletingLastPathComponent()
+        let folderName = sourceFolderURL.lastPathComponent
+        let disk = entry.volumeName
+        let moved = StorageDestination.folderName
+        let both = "The copy is in \(moved) on \(disk), and the original is still in \(folderName)."
+
+        // An original set aside just before removal goes back under its name, if nothing else has it.
+        var originalStays = FileIdentity(source) == entry.identity
+        if !originalStays {
+            let aside = removingName(name, tag: entry.tag)
+            let sourceFolder = open(sourceFolderURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if sourceFolder >= 0 {
+                defer { close(sourceFolder) }
+                var held = stat()
+                if fstatat(sourceFolder, aside, &held, AT_SYMLINK_NOFOLLOW) == 0, FileIdentity(held) == entry.identity {
+                    var taken = stat()
+                    guard fstatat(sourceFolder, name, &taken, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT,
+                          renameatx_np(sourceFolder, aside, sourceFolder, name, UInt32(RENAME_EXCL)) == 0 else {
+                        return MoveResult(.needsAttention, keptAside(name, aside: aside, folder: folderName), settled: false)
+                    }
+                    _ = fcntl(sourceFolder, F_FULLFSYNC)
+                    originalStays = FileIdentity(source) == entry.identity
+                }
             }
-            return MoveResult(.needsAttention, "Connect \(entry.volumeName) and check \(StorageDestination.folderName) and \(folderName).")
         }
-        let movedFolder = root.appendingPathComponent(StorageDestination.folderName, isDirectory: true)
-        let target = movedFolder.appendingPathComponent(name)
-        let draft = movedFolder.appendingPathComponent(entry.draft)
-        if let partial = FileIdentity(draft), partial.size <= entry.identity.size {
-            _ = unlink(draft.path)
+        let stays = originalStays ? " \(name) is still in \(folderName)." : ""
+
+        guard let rootURL = mountedRoot(for: entry) else {
+            if originalStays {
+                return MoveResult(.unknown, "\(name) is still in \(folderName). Connect \(disk) so MacLounge can check its \(moved) folder.", settled: false)
+            }
+            return MoveResult(.unknown, "Connect \(disk) so MacLounge can check where \(name) is.", settled: false)
+        }
+        // The folder must be the one the move recorded, reached without following a link.
+        let unchecked = MoveResult(.unknown, "MacLounge could not confirm that \(moved) on \(disk) is the folder it used, so it changed nothing there.\(stays)", settled: false)
+        guard let expected = entry.movedFolder else { return unchecked }
+        let root = open(rootURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard root >= 0 else { return unchecked }
+        defer { close(root) }
+        var rootInfo = stat()
+        guard fstat(root, &rootInfo) == 0 else { return unchecked }
+        let folder = openat(root, moved, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else {
+            var missing = stat()
+            if originalStays, fstatat(root, moved, &missing, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT {
+                return MoveResult(.interrupted, "MacLounge stopped before the copy was finished. Nothing was moved.")
+            }
+            return unchecked
+        }
+        defer { close(folder) }
+        var folderInfo = stat()
+        guard fstat(folder, &folderInfo) == 0, folderInfo.st_dev == rootInfo.st_dev,
+              FolderIdentity(folderInfo) == expected else { return unchecked }
+
+        // This move's hidden partial copy goes only while the original is in place: it is then never the only copy.
+        var partialLeft = false
+        var partial = stat()
+        if fstatat(folder, entry.draft, &partial, AT_SYMLINK_NOFOLLOW) == 0 {
+            if originalStays, (partial.st_mode & S_IFMT) == S_IFREG, partial.st_nlink == 1,
+               UInt64(partial.st_size) <= entry.identity.size, unlinkat(folder, entry.draft, 0) == 0 {
+                _ = fcntl(folder, F_FULLFSYNC)
+            } else {
+                partialLeft = true
+            }
         }
         // The copy counts only if its bytes are the original's: by the digest saved once it was named,
         // or, before that, by the original itself.
         var copyMatches = false
-        if let copy = FileIdentity(target), copy.size == entry.identity.size {
-            let found = fileDigest(target).map(hex)
-            if let expected = entry.digest {
-                copyMatches = found == expected
-            } else if originalStays {
-                copyMatches = found != nil && found == fileDigest(source).map(hex)
+        let copy = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        if copy >= 0 {
+            var info = stat()
+            if fstat(copy, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, UInt64(info.st_size) == entry.identity.size {
+                let found = digest(of: copy).map(hex)
+                if let expected = entry.digest {
+                    copyMatches = found == expected
+                } else if originalStays {
+                    copyMatches = found != nil && found == fileDigest(source).map(hex)
+                }
             }
+            close(copy)
         }
         if copyMatches { return originalStays ? MoveResult(.needsAttention, both) : MoveResult(.moved) }
         if originalStays {
+            if partialLeft {
+                return MoveResult(.interrupted, "MacLounge stopped before the copy was finished. Nothing was moved. A hidden partial copy may remain in \(moved) on \(disk).")
+            }
             return MoveResult(.interrupted, "MacLounge stopped before the copy was finished. Nothing was moved.")
         }
-        return MoveResult(.needsAttention, "Check \(StorageDestination.folderName) on \(entry.volumeName) and \(folderName).")
+        return MoveResult(.needsAttention, "Check \(moved) on \(disk) and \(folderName).", settled: false)
     }
 
     private static func mountedRoot(for entry: MoveJournal.Entry) -> URL? {

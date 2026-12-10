@@ -51,7 +51,8 @@ final class VisitOverlay {
         }
     }
 
-    func show(_ id: UUID, pointingAt file: URL? = nil) {
+    /// Draws the visit beside `target`, or in the corner when there is none.
+    func show(_ id: UUID, at target: FinderTarget? = nil) {
         dismiss(nil)
         guard frames.count == 4, let screen = NSScreen.screens.first else {
             onFailed?(id)
@@ -61,7 +62,7 @@ final class VisitOverlay {
         let area = screen.visibleFrame
         var frame = NSRect(x: area.maxX - size.width - 28, y: area.minY + 20, width: size.width, height: size.height)
         placement = "corner"
-        if let file, let target = FinderTarget.current(file: file) {
+        if let target {
             frame = Self.frame(size: size, pointingAt: target, paw: pawPoint(in: size))
             placement = target.source.rawValue
         }

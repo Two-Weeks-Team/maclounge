@@ -18,6 +18,8 @@ public final class MoveJournal: @unchecked Sendable {
         public let file: StorageFile
         public let folder: String
         public let freeBefore: UInt64?
+        /// The "MacLounge Moved" folder the move wrote into, saved when it started.
+        public var movedFolder: FolderIdentity?
         public var phase: MovePhase
         /// The copy's SHA-256, saved once the copy has the file's name.
         public var digest: String?
@@ -27,7 +29,7 @@ public final class MoveJournal: @unchecked Sendable {
         public init(request: UUID, registration: String, source: String, identity: FileIdentity, volumeUUID: String?,
                     volumePath: String, volumeName: String, draft: String, tag: String, file: StorageFile,
                     folder: String, freeBefore: UInt64?, phase: MovePhase = .started, digest: String? = nil,
-                    reply: StorageReply? = nil, startedAt: Date = Date()) {
+                    reply: StorageReply? = nil, startedAt: Date = Date(), movedFolder: FolderIdentity? = nil) {
             self.request = request
             self.registration = registration
             self.source = source
@@ -44,6 +46,7 @@ public final class MoveJournal: @unchecked Sendable {
             self.digest = digest
             self.reply = reply
             self.startedAt = startedAt
+            self.movedFolder = movedFolder
         }
     }
 

@@ -30,6 +30,8 @@ public struct StorageFlow: Equatable, Sendable {
     /// A move the Mac stops reporting for this long, without a reply, is no longer awaited.
     /// Moving a large file has no other limit while the Mac keeps reporting it.
     public static let quietLimit: TimeInterval = 10
+    /// After the Mac says it cannot tell yet what happened to a move, it is asked again this much later.
+    public static let recheckDelay: TimeInterval = 30
 
     public enum Step: Equatable, Sendable {
         case idle
@@ -57,6 +59,11 @@ public struct StorageFlow: Equatable, Sendable {
     private var expiresAt: TimeInterval?
     private var workingAt: TimeInterval?
     private var acknowledge: UUID?
+    /// The next lookup waits until then, after an answer that could not settle the move.
+    private var lookupAfter: TimeInterval?
+    /// The move's result came while disk space was not shared, without its file and measurements.
+    /// Once sharing resumes the phone asks for the full result.
+    private var refreshWhenShared = false
 
     public init() {}
 
@@ -86,6 +93,14 @@ public struct StorageFlow: Equatable, Sendable {
         guard let unresolved = unresolvedMove else { return nil }
         if case let .waiting(request) = step, request.id == unresolved.request.id { return nil }
         return unresolved.request
+    }
+
+    /// The Mac's latest answer about the unresolved move when that answer could not settle it, such as a
+    /// disk that is not connected or a record from another registration.
+    public var pendingCheck: StorageReply? {
+        guard let unresolved = unresolvedMove, let result, result.request == unresolved.request.id,
+              result.outcome == .unknown else { return nil }
+        return result
     }
 
     @discardableResult
@@ -134,7 +149,14 @@ public struct StorageFlow: Equatable, Sendable {
             deliveredAt = now
             request = waiting
         }
-        let lookup = lostMove?.id
+        var lookup: UUID?
+        if lookupAfter.map({ now >= $0 }) ?? true {
+            if let lost = lostMove {
+                lookup = lost.id
+            } else if refreshWhenShared, !withheld, let move {
+                lookup = move.request.id
+            }
+        }
         guard request != nil || acknowledge != nil || lookup != nil || pointAt != nil else { return nil }
         return PhoneStorage(request: request, acknowledged: acknowledge, lookup: lookup, pointAt: pointAt)
     }
@@ -144,9 +166,17 @@ public struct StorageFlow: Equatable, Sendable {
         // A Mac without the storage field, or one that stopped sharing disk space, shows no files.
         guard let storage, storage.withheld != true else {
             withdrawFiles()
-            if let storage { settle(storage.reply) }
+            if let storage, let reply = storage.reply {
+                let settled = move?.reply
+                settle(reply, now: now)
+                if move?.reply != settled, move?.request.id == reply.request { refreshWhenShared = true }
+            }
             if case let .waiting(request) = step, storage?.working == request.id { workingAt = now }
             return
+        }
+        if withheld {
+            // Sharing resumed: ask about the move again right away.
+            lookupAfter = nil
         }
         withheld = false
         if let notice = storage.notice {
@@ -160,7 +190,7 @@ public struct StorageFlow: Equatable, Sendable {
             noticeAge = storage.noticeAge
         }
         if case let .waiting(request) = step, storage.working == request.id { workingAt = now }
-        settle(storage.reply)
+        settle(storage.reply, now: now)
     }
 
     private mutating func withdrawFiles() {
@@ -172,9 +202,20 @@ public struct StorageFlow: Equatable, Sendable {
         if let result, move?.request.id != result.request { self.result = nil }
     }
 
-    private mutating func settle(_ reply: StorageReply?) {
+    private mutating func settle(_ reply: StorageReply?, now: TimeInterval) {
         guard let reply else { return }
         acknowledge = reply.request
+        // The full result of a move settled while disk space was not shared.
+        if refreshWhenShared, !withheld, let move, move.request.id == reply.request, move.reply != nil {
+            if reply.outcome == .unknown {
+                lookupAfter = now + Self.recheckDelay
+            } else {
+                self.move?.reply = reply
+                refreshWhenShared = false
+                if result?.request == reply.request || result == nil { result = reply }
+            }
+            return
+        }
         let request: StorageRequest
         switch step {
         case let .waiting(waiting) where waiting.id == reply.request && delivered:
@@ -188,6 +229,15 @@ public struct StorageFlow: Equatable, Sendable {
             guard let lost = lostMove, lost.id == reply.request else { return }
             request = lost
         }
+        // "Unknown" is not a result: the Mac has no record it can vouch for yet. The move stays unresolved,
+        // and the phone asks again later instead of concluding that nothing moved.
+        if case .move = request.kind, reply.outcome == .unknown {
+            step = .unconfirmed(request)
+            result = reply
+            lookupAfter = now + Self.recheckDelay
+            return
+        }
+        lookupAfter = nil
         if case .move = request.kind, move?.request.id == request.id, move?.reply == nil {
             move?.reply = reply
         }
@@ -228,6 +278,8 @@ public struct StorageFlow: Equatable, Sendable {
 
     /// The link went stale or the app left the foreground. A late reply can still settle the request.
     public mutating func disconnected() {
+        // A new connection asks about an unresolved move right away.
+        lookupAfter = nil
         guard case let .waiting(request) = step else { return }
         step = .unconfirmed(request)
         expiresAt = nil

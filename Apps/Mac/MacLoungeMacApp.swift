@@ -31,7 +31,12 @@ struct MacLoungeMacApp: App {
         }
 
         Settings {
-            ScreenRecordingSettings()
+            TabView {
+                ScreenRecordingSettings()
+                    .tabItem { Label("Screen Recording", systemImage: "rectangle.dashed.badge.record") }
+                CatVisitSettings(link: appDelegate.link, focus: appDelegate.link.focus)
+                    .tabItem { Label("Cat Visits", systemImage: "pawprint") }
+            }
         }
     }
 }

@@ -122,10 +122,22 @@ struct StorageCard: View {
                         .disabled((listing.destinations ?? []).isEmpty)
                 }
             }
-            if flow.revealed?.id == file.id, (listing.destinations ?? []).isEmpty {
-                Text("Connect an external disk to your Mac to move this file.")
-                    .font(.caption)
-                    .foregroundStyle(DeviceFinish.screenInk)
+            if flow.revealed?.id == file.id {
+                let disks = listing.destinations ?? []
+                if disks.isEmpty {
+                    Text("Connect an external disk to your Mac to move this file.")
+                        .font(.caption)
+                        .foregroundStyle(DeviceFinish.screenInk)
+                } else if !disks.contains(where: { $0.problem == nil }) {
+                    // Say why no connected disk can take the file, in the disk's own words.
+                    ForEach(disks) { disk in
+                        Text(disk.problem ?? "")
+                            .font(.caption)
+                            .foregroundStyle(DeviceFinish.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("destinationProblem")
+                    }
+                }
             }
         }
         button("List Again", identifier: "reviewFiles") { request(.scan) }
@@ -157,20 +169,29 @@ struct StorageCard: View {
         return result.outcome != .revealed && result.outcome != .moved
     }
 
+    /// What the Mac said while it could not settle the move yet, such as a disk to connect.
+    /// Withheld while disk space is not shared, because it names files and disks.
+    private var checkDetail: String {
+        guard !flow.withheld, let detail = flow.pendingCheck?.detail else { return "" }
+        return " " + detail
+    }
+
     private var resultText: String? {
         if case let .unconfirmed(request) = flow.step {
             if case .move = request.kind {
-                return "Could not confirm the move yet. MacLounge asks your Mac for the result and never moves the file again."
+                return "Could not confirm the move yet. MacLounge asks your Mac for the result and never moves the file again." + checkDetail
             }
             return "Could not confirm the result."
         }
         if let lost = flow.unresolvedMove, !flow.isWaiting || flow.lostMove != nil {
-            return "Could not confirm moving \(lost.file.name) yet. MacLounge asks your Mac for the result."
+            // While disk space is not shared, the move's general state shows without the file's name.
+            let name = flow.withheld ? "the file" : lost.file.name
+            return "Could not confirm moving \(name) yet. MacLounge asks your Mac for the result." + checkDetail
         }
         guard let result = flow.result else { return nil }
         let record = flow.move.flatMap { $0.request.id == result.request ? $0 : nil }
-        let name = result.file?.name ?? record?.file.name ?? "The file"
-        let disk = result.destination ?? record?.destination ?? "the other disk"
+        let name = flow.withheld ? "The file" : result.file?.name ?? record?.file.name ?? "The file"
+        let disk = flow.withheld ? "the other disk" : result.destination ?? record?.destination ?? "the other disk"
         switch result.outcome {
         case .revealed: return "\(name) is selected in Finder on your Mac."
         case .selectionDiffers: return "Finder shows a different selection. Nothing was moved."
@@ -189,13 +210,18 @@ struct StorageCard: View {
         case .sourceChanged: return "\(name) changed after it was listed. Nothing was moved."
         case .noRoom: return "\(disk) does not have room for \(name). Nothing was moved."
         case .needsAttention:
+            if flow.withheld { return "Needs attention. Check the file on your Mac." }
             return "Needs attention: \(result.detail ?? "\(name) is now on both disks.") Check it on your Mac."
-        case .interrupted: return "Your Mac stopped before moving \(name). \(result.detail ?? "Nothing was moved.")"
-        case .unsupportedDisk: return result.detail ?? "\(disk) cannot keep \(name) safely. Nothing was moved."
-        case .unknown: return "Your Mac has no record of moving \(name), so nothing was moved."
+        case .interrupted:
+            return "Your Mac stopped before moving \(name). \(flow.withheld ? "Nothing was moved." : result.detail ?? "Nothing was moved.")"
+        case .unsupportedDisk:
+            if flow.withheld { return "The other disk cannot keep the file safely. Nothing was moved." }
+            return result.detail ?? "\(disk) cannot keep \(name) safely. Nothing was moved."
+        case .unknown:
+            return "Could not confirm what happened to \(flow.withheld ? "the file" : name) yet. MacLounge asks your Mac again and never moves the file twice."
         case .notShared: return "Your Mac is not sharing disk space now, so nothing was started."
         case .busy: return "Your Mac is still working on the previous step."
-        case .failed: return result.detail ?? "The step failed. Nothing was moved."
+        case .failed: return flow.withheld ? "The step failed. Nothing was moved." : result.detail ?? "The step failed. Nothing was moved."
         case .listed: return nil
         }
     }
@@ -216,11 +242,14 @@ struct StorageMoveApproval: View {
 
     private var usable: [StorageDestination] { destinations.filter { $0.problem == nil } }
 
-    /// Format and free space, so two disks with the same name can be told apart.
-    static func detail(of disk: StorageDestination) -> String {
+    /// Format, size and free space, and the mount point when another disk has the same name, so the person
+    /// can tell which disk this is on the Mac before approving.
+    static func detail(of disk: StorageDestination, among disks: [StorageDestination]) -> String {
+        let size = disk.totalBytes.map { "\(StorageCard.capacity($0)) disk" }
         let free = disk.freeBytes.map { "\(StorageCard.capacity($0)) free" } ?? "Free space unknown"
-        let parts = [disk.format, free] + (disk.problem == nil ? [] : ["Cannot keep files safely"])
-        return parts.compactMap { $0 }.joined(separator: " · ")
+        let shared = disks.contains { $0.id != disk.id && $0.name == disk.name }
+        let mount = shared ? disk.mountName.map { "Mounted as \($0)" } : nil
+        return [disk.format, size, free, mount].compactMap { $0 }.joined(separator: " · ")
     }
 
     var body: some View {
@@ -239,9 +268,15 @@ struct StorageMoveApproval: View {
                         ForEach(destinations) { disk in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(disk.name) › \(StorageDestination.folderName)")
-                                Text(Self.detail(of: disk))
+                                Text(Self.detail(of: disk, among: destinations))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                if let problem = disk.problem {
+                                    Text(problem)
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                             .accessibilityElement(children: .combine)
                             .tag(Optional(disk.id))
@@ -254,11 +289,6 @@ struct StorageMoveApproval: View {
                     Text("Destination")
                 } footer: {
                     Text("MacLounge copies the file with its permissions and attributes, checks the copy on the disk, and only then removes the original. It never replaces a file that is already there.")
-                }
-                ForEach(destinations.filter { $0.problem != nil }) { disk in
-                    Text(disk.problem ?? "")
-                        .font(.caption)
-                        .accessibilityIdentifier("destinationProblem")
                 }
             }
             .navigationTitle("Move File?")

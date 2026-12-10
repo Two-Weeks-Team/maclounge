@@ -49,7 +49,7 @@ final class MoveIntegrityTests: XCTestCase {
     }
 
     private func move(_ source: URL, to disk: URL, volume: StorageVolume? = nil, tag: String = "testtag1",
-                      record: (MovePhase, String?) -> Bool = { _, _ in true }) throws -> MoveResult {
+                      record: (MovePhase, MoveProgress) -> Bool = { _, _ in true }) throws -> MoveResult {
         FileMove.move(source, identity: try XCTUnwrap(FileIdentity(source)), into: disk, volume: volume,
                       draft: ".\(source.lastPathComponent).\(tag).maclounge-partial", tag: tag, record: record)
     }
@@ -224,7 +224,7 @@ final class MoveIntegrityTests: XCTestCase {
             phases.append(phase)
             if phase == .started { XCTAssertFalse(FileManager.default.fileExists(atPath: target.path)) }
             if phase == .named {
-                digest = value
+                digest = value.digest
                 XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "the original stays until the copy is recorded")
             }
             return true
@@ -241,7 +241,15 @@ final class MoveIntegrityTests: XCTestCase {
                           identity: try XCTUnwrap(FileIdentity(source)), volumeUUID: nil, volumePath: disk.path,
                           volumeName: "Backup", draft: ".\(source.lastPathComponent).abcd1234.maclounge-partial",
                           tag: "abcd1234", file: StorageFile(id: "f", name: source.lastPathComponent, bytes: 0),
-                          folder: "Downloads", freeBefore: 100, phase: phase, digest: digest)
+                          folder: "Downloads", freeBefore: 100, phase: phase, digest: digest,
+                          movedFolder: movedFolder(on: disk))
+    }
+
+    /// The disk's "MacLounge Moved" folder as a move records it, or nil when there is none.
+    private func movedFolder(on disk: URL) -> FolderIdentity? {
+        var folder = stat()
+        guard lstat(disk.appendingPathComponent(StorageDestination.folderName).path, &folder) == 0 else { return nil }
+        return FolderIdentity(device: folder.st_dev, inode: folder.st_ino)
     }
 
     func testRestartedMacSettlesUnfinishedMovesFromTheFiles() throws {

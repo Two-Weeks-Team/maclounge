@@ -377,6 +377,14 @@ public struct MacVisit: Equatable, Sendable {
         update(visit, to: .failed)
     }
 
+    /// The Mac decided not to draw a visit it had accepted, for example because the file the visit would
+    /// point at is no longer selected in Finder. Nothing was drawn, as when the Mac is busy.
+    public mutating func drawingSkipped(_ visit: UUID) {
+        guard showing == visit, record(for: visit)?.state == .drawing else { return }
+        showing = nil
+        update(visit, to: .declined)
+    }
+
     /// The overlay finished its visit or the user dismissed it.
     public mutating func overlayEnded(_ visit: UUID) {
         guard showing == visit else { return }
@@ -503,6 +511,11 @@ public struct MacVisitLedger: Sendable {
         save()
     }
 
+    public mutating func drawingSkipped(_ id: UUID) {
+        visit.drawingSkipped(id)
+        save()
+    }
+
     public mutating func overlayEnded(_ id: UUID) {
         visit.overlayEnded(id)
         save()
@@ -572,5 +585,14 @@ public struct PhoneVisitFile: Sendable {
         }
         stored = visit
         return true
+    }
+}
+
+/// When the Mac keeps cat visits away. A visit the Mac keeps away is answered as declined, so the cat
+/// comes home on the phone and nothing is drawn.
+public enum VisitQuiet {
+    /// `focused` is the system's Focus status, or nil when MacLounge may not read it.
+    public static func holds(quietVisits: Bool, quietDuringFocus: Bool, focused: Bool?) -> Bool {
+        quietVisits || (quietDuringFocus && focused == true)
     }
 }

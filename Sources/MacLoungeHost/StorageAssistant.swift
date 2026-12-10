@@ -42,7 +42,8 @@ public struct StorageVolume: Sendable, Equatable {
 /// What the Mac knows about a request the phone asks about by id.
 public enum StorageLookup: Equatable, Sendable {
     case reply(StorageReply)
-    /// No record: the request never started.
+    /// No record from this registration. Whether the request ran is not known here, so this never
+    /// means that nothing moved.
     case unknown
     /// The request is still running.
     case running
@@ -86,8 +87,14 @@ public final class StorageAssistant {
     private var destinations: [String: StorageVolume] = [:]
     private var confirmed: Set<String> = []
     private var lastRevealed: Revealed?
+    /// The file a visit is about to point at, checked against Finder once more before drawing.
+    private var pointed: Revealed?
     /// The move running right now.
     public private(set) var activeMove: UUID?
+    /// Unfinished moves from an earlier run being checked now, away from the main actor.
+    private var checking: Set<UUID> = []
+    /// Checks that could not settle a move yet, answered once and then checked again on the next lookup.
+    private var unsettled: [UUID: StorageReply] = [:]
 
     public init(folder: @escaping @MainActor () -> URL, finder: FinderSelection = SystemFinder(),
                 volumes: @escaping @Sendable () -> [StorageVolume] = { StorageAssistant.externalVolumes() },
@@ -119,15 +126,21 @@ public final class StorageAssistant {
     public func fileToPointAt(reveal: UUID, now: Date = Date()) -> URL? {
         guard let revealed = lastRevealed, revealed.request == reveal else { return nil }
         lastRevealed = nil
+        pointed = nil
         guard now.timeIntervalSince(revealed.at) < StorageLimits.pointWindow,
               FileIdentity(revealed.url) == revealed.identity else { return nil }
+        pointed = revealed
         return revealed.url
     }
 
-    /// Whether Finder still shows exactly this file selected. Asked once, with Finder's short limit.
+    /// Whether Finder still shows exactly the file `fileToPointAt` returned selected: the same path and the
+    /// same file, not another file that took its name. Asked once, with Finder's short limit.
     public func finderStillSelects(_ url: URL) async -> Bool {
+        guard let pointed, Self.sameFile(pointed.url, url) else { return false }
+        self.pointed = nil
         guard let selected = try? await finder.selectedFile() else { return false }
-        return Self.sameFile(selected, url)
+        return Self.sameFile(selected, url) && FileIdentity(selected) == pointed.identity
+            && FileIdentity(url) == pointed.identity
     }
 
     // MARK: Listing
@@ -151,7 +164,8 @@ public final class StorageAssistant {
         destinations = Dictionary(disks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let offered = disks.map {
             StorageDestination(id: $0.id, name: $0.name, freeBytes: freeSpace($0.url),
-                               format: FileMove.displayFormat($0.format), problem: $0.problem)
+                               format: FileMove.displayFormat($0.format), problem: $0.problem,
+                               totalBytes: Self.totalSpace($0.url), mountName: $0.url.lastPathComponent)
         }
         return StorageReply(request: request, outcome: .listed, folder: folder.lastPathComponent,
                             files: files, destinations: Array(offered))
@@ -188,7 +202,8 @@ public final class StorageAssistant {
         for _ in 0..<6 where ContinuousClock.now < deadline {
             try? await Task.sleep(for: settle)
             do {
-                if let selected = try await finder.selectedFile(), Self.sameFile(selected, item.url) {
+                if let selected = try await finder.selectedFile(), Self.sameFile(selected, item.url),
+                   FileIdentity(selected) == item.identity {
                     outcome = .revealed
                     detail = nil
                     break
@@ -220,28 +235,55 @@ public final class StorageAssistant {
 
     // MARK: Moving
 
-    /// What the Mac recorded about a move. An unfinished record from an earlier run is settled from the files.
+    /// What the Mac recorded about a move. An unfinished record from an earlier run is checked against the
+    /// files away from the main actor: the lookup answers `running` until that check ends. A check that
+    /// cannot settle the move, for example while its disk is not connected, is answered and not saved, so
+    /// the next lookup checks again.
     public func lookup(_ request: UUID) -> StorageLookup {
-        if activeMove == request { return .running }
+        if activeMove == request || checking.contains(request) { return .running }
         switch journal.find(request) {
         case .unreadable: return .unavailable
         case .none: return .unknown
         case let .entry(entry):
             guard entry.registration == registration else { return .unknown }
             if let reply = entry.reply { return .reply(reply) }
-            let result = FileMove.reconcile(entry)
-            let reply = Self.reply(for: entry, result: result, freeAfter: nil)
-            journal.finish(entry, reply: reply)
-            return .reply(reply)
+            if let reply = unsettled.removeValue(forKey: request) { return .reply(reply) }
+            checking.insert(request)
+            let journal = journal
+            Task { [weak self] in
+                let result = await Task.detached(priority: .utility) { FileMove.reconcile(entry) }.value
+                let reply = Self.reply(for: entry, result: result, freeAfter: nil)
+                if result.settled { journal.finish(entry, reply: reply) }
+                guard let self else { return }
+                checking.remove(request)
+                if !result.settled { unsettled[request] = reply }
+            }
+            return .running
+        }
+    }
+
+    /// Waits until a lookup has an answer other than `running`, for callers that need one.
+    public func settledLookup(_ request: UUID) async -> StorageLookup {
+        while true {
+            let found = lookup(request)
+            guard found == .running else { return found }
+            try? await Task.sleep(for: .milliseconds(50))
         }
     }
 
     private func move(_ id: String, to destinationID: String, request: UUID) async -> StorageReply {
-        // A move runs once. A request the Mac already has a record of gets that record's answer.
-        if case let .reply(earlier) = lookup(request) { return earlier }
-        if case .unavailable = lookup(request) {
+        // A move runs once. A request the Mac has any record of, from this registration or another, is never
+        // run again: it gets that record's answer, or an unknown result until the record can be checked.
+        switch journal.find(request) {
+        case .unreadable:
             return StorageReply(request: request, outcome: .failed,
                                 detail: "MacLounge could not read its record of earlier moves. Nothing was moved.")
+        case let .entry(entry):
+            if entry.registration == registration, case let .reply(earlier) = lookup(request) { return earlier }
+            return StorageReply(request: request, outcome: .unknown,
+                                detail: "MacLounge is still checking what happened to this move. It never moves a file twice.")
+        case .none:
+            break
         }
         guard let item = listed[id], confirmed.contains(id), let volume = destinations[destinationID] else {
             return StorageReply(request: request, outcome: .failed,
@@ -271,11 +313,14 @@ public final class StorageAssistant {
         let freeSpace = freeSpace
         let result = await Task.detached(priority: .userInitiated) {
             FileMove.move(item.url, identity: item.identity, into: volume.url, volume: volume, draft: entry.draft,
-                          tag: tag, freeOnDestination: freeSpace(volume.url)) { phase, digest in
+                          tag: tag, freeOnDestination: freeSpace(volume.url)) { phase, progress in
                 switch phase {
-                case .started: journal.begin(entry)
-                case .named: journal.named(request, digest: digest ?? "")
-                case .finished: true
+                case .started:
+                    var started = entry
+                    started.movedFolder = progress.folder
+                    return journal.begin(started)
+                case .named: return journal.named(request, digest: progress.digest ?? "")
+                case .finished: return true
                 }
             }
         }.value
@@ -314,6 +359,11 @@ public final class StorageAssistant {
     /// Free space as the dashboard reports it, for the volume that holds `url`.
     public nonisolated static func freeSpace(_ url: URL) -> UInt64? {
         (try? FileManager.default.attributesOfFileSystem(forPath: url.path)[.systemFreeSize] as? NSNumber)?.uint64Value
+    }
+
+    /// The size of the disk that holds `url`.
+    public nonisolated static func totalSpace(_ url: URL) -> UInt64? {
+        (try? FileManager.default.attributesOfFileSystem(forPath: url.path)[.systemSize] as? NSNumber)?.uint64Value
     }
 
     nonisolated static func volumeID(of url: URL) -> String? {
@@ -440,6 +490,9 @@ public final class StorageSession {
     public private(set) var active: StorageRequest?
     /// The visit the phone wants to point at a file, while disk space is shared.
     public private(set) var pointer: StoragePointer?
+    /// Visits the phone started to point at a file, remembered even while disk space is not shared, so such
+    /// a visit never appears elsewhere as if it had found the file.
+    private var pointingVisits: [UUID] = []
     /// Whether disk space is shared. Without it no new step starts, files stay on the Mac,
     /// and only what happened to moves already accepted reaches the phone.
     public var sharing = true
@@ -454,6 +507,9 @@ public final class StorageSession {
 
     public var pendingReply: StorageReply? { replies.first }
 
+    /// True for a visit the phone started to point at a file.
+    public func pointsAtFile(visit: UUID) -> Bool { pointingVisits.contains(visit) }
+
     /// The storage part of the next poll.
     public func outbound(notice: StorageNotice?, noticeAge: TimeInterval?) -> MacStorage {
         guard sharing else {
@@ -465,6 +521,10 @@ public final class StorageSession {
     public func receive(_ storage: PhoneStorage?) {
         guard let storage else { return }
         if let acknowledged = storage.acknowledged { replies.removeAll { $0.request == acknowledged } }
+        if let visit = storage.pointAt?.visit, !pointingVisits.contains(visit) {
+            pointingVisits.append(visit)
+            if pointingVisits.count > 8 { pointingVisits.removeFirst() }
+        }
         pointer = sharing ? storage.pointAt : nil
         if let id = storage.lookup, active?.id != id, !replies.contains(where: { $0.request == id }) {
             switch lookup(id) {
@@ -491,8 +551,14 @@ public final class StorageSession {
         }
         active = request
         Task { [weak self, perform] in
-            let reply = await perform(request)
             guard let self else { return }
+            // Sharing can stop between receiving the request and starting it.
+            guard sharing else {
+                active = nil
+                keep(StorageReply(request: request.id, outcome: .notShared))
+                return
+            }
+            let reply = await perform(request)
             active = nil
             keep(reply)
             onReply?(request, reply)

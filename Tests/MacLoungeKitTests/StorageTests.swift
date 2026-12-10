@@ -294,10 +294,12 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertNil(asked.request, "the move is never sent again")
         XCTAssertEqual(asked.lookup, move.id)
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: move.id, outcome: .unknown)), now: 19)
-        XCTAssertEqual(flow.step, .idle)
+        // No record is not a result: the move stays unconfirmed and is asked about again later.
+        XCTAssertEqual(flow.step, .unconfirmed(move))
         XCTAssertEqual(flow.result?.outcome, .unknown)
-        XCTAssertEqual(flow.move?.reply?.outcome, .unknown)
+        XCTAssertNil(flow.move?.reply)
         XCTAssertEqual(flow.outbound(now: 20), PhoneStorage(request: nil, acknowledged: move.id))
+        XCTAssertEqual(flow.outbound(now: 19 + StorageFlow.recheckDelay)?.lookup, move.id)
     }
 
     func testMoveTheMacStopsReportingIsNoLongerAwaited() throws {
