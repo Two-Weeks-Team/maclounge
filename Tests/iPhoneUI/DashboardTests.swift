@@ -688,6 +688,166 @@ final class DashboardTests: XCTestCase {
         return XCTWaiter.wait(for: [shown], timeout: timeout) == .completed
     }
 
+    func testLowSpaceSuggestionVisitsOnceAndMovesOnlyTheFileFinderConfirmed() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                             diskFree: 9_000_000_000, memoryPressure: .normal, diskTotal: 500_000_000_000),
+            receipt: nil
+        )
+        let notice = StorageNotice(id: UUID(), threshold: 15_000_000_000, resolved: false)
+        let movie = StorageFile(id: "movie", name: "Holiday Movie.mov", bytes: 8_000_000_000)
+        let archive = StorageFile(id: "archive", name: "Old Projects.zip", bytes: 3_000_000_000)
+        let host = VisitHost(overlayLength: 2, storageNotice: notice) { request in
+            switch request.kind {
+            case .scan:
+                StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [movie, archive],
+                             destinations: [StorageDestination(id: "backup", name: "Backup", freeBytes: 900_000_000_000)])
+            case .reveal:
+                StorageReply(request: request.id, outcome: .revealed, file: movie)
+            case .move:
+                StorageReply(request: request.id, outcome: .moved, file: movie, destination: "Backup",
+                             freeBefore: 9_000_000_000, freeAfter: 17_000_000_000)
+            }
+        }
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        let cat = app.buttons["loungeCat"]
+        let signal = app.buttons["storageSignal"]
+        let history = app.descendants(matching: .any)["metricsHistory"]
+        let result = app.staticTexts["storageResult"]
+        try withVisitHost(host, update: update, key: key) {
+            // A new suggestion sends the cat to the Mac once, then the cat tells the user at home.
+            XCTAssertTrue(signal.waitForExistence(timeout: 10), "An open suggestion shows the LCD signal.")
+            XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15), "The cat visits the Mac for the new suggestion.")
+            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(app.staticTexts["Your Mac is low on disk space. Review files above."].waitForExistence(timeout: 5))
+            XCTAssertEqual(host.offeredVisits.count, 1)
+            saveScreenshot(app, named: "Storage - Signal")
+
+            let lcd = signal.frame
+            let room = cat.frame
+            XCTAssertEqual(signal.label, "Show Storage Suggestion")
+            signal.tap()
+            let review = app.buttons["reviewFiles"]
+            XCTAssertTrue(review.waitForExistence(timeout: 5))
+            XCTAssertFalse(history.exists, "The suggestion replaces the readings card for VoiceOver too.")
+            XCTAssertEqual(signal.label, "Show Readings")
+            XCTAssertEqual(signal.frame, lcd)
+            XCTAssertEqual(cat.frame, room, "Opening the suggestion never moves the lounge.")
+            XCTAssertTrue(app.staticTexts["storageSummary"].label.contains("below 15 GB"))
+
+            // A horizontal swipe in the LCD switches pages in the same place.
+            app.descendants(matching: .any)["storageCard"].swipeRight()
+            XCTAssertTrue(history.waitForExistence(timeout: 5))
+            XCTAssertEqual(cat.frame, room)
+            history.firstMatch.swipeLeft()
+            XCTAssertTrue(review.waitForExistence(timeout: 5))
+            XCTAssertEqual(cat.frame, room)
+
+            review.tap()
+            let files = app.descendants(matching: .any).matching(identifier: "storageFile")
+            XCTAssertTrue(files.firstMatch.waitForExistence(timeout: 10))
+            XCTAssertEqual(files.count, 2)
+            XCTAssertEqual(files.element(boundBy: 0).label, "Holiday Movie.mov")
+            XCTAssertEqual(files.element(boundBy: 0).value as? String, "8 GB")
+            files.element(boundBy: 0).tap()
+            XCTAssertFalse(app.buttons["reviewMove"].exists, "Moving waits for Finder to confirm the file.")
+            app.buttons["showInFinder"].tap()
+            XCTAssertTrue(waitFor(result, label: "Holiday Movie.mov is selected in Finder on your Mac.", timeout: 10))
+            // Finder confirmed the file, so the cat visits again to point at it.
+            XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
+            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertEqual(host.offeredVisits.count, 2)
+
+            let move = app.buttons["reviewMove"]
+            XCTAssertTrue(move.waitForExistence(timeout: 5))
+            move.tap()
+            XCTAssertTrue(app.staticTexts["Holiday Movie.mov"].waitForExistence(timeout: 5))
+            let approval = app.descendants(matching: .any)
+            XCTAssertTrue(approval.matching(NSPredicate(format: "label CONTAINS %@", "Downloads on your Mac")).firstMatch.exists,
+                          "The approval names the source folder.")
+            XCTAssertTrue(approval.matching(NSPredicate(format: "label CONTAINS %@", "Backup › MacLounge Moved")).firstMatch.exists,
+                          "The approval names the external disk and folder.")
+            saveScreenshot(app, named: "Storage - Approve Move")
+            app.buttons["cancelMove"].tap()
+            XCTAssertTrue(move.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 2.5)
+            XCTAssertFalse(host.state.withLock { $0.storageRequests.contains { if case .move = $0.kind { true } else { false } } },
+                           "Cancel sends no move.")
+
+            move.tap()
+            let approve = app.buttons["approveMove"]
+            XCTAssertTrue(approve.waitForExistence(timeout: 5))
+            approve.tap()
+            XCTAssertTrue(waitFor(result, label: "Done. Moved Holiday Movie.mov to Backup. Free space grew by 8 GB (9 GB → 17 GB).",
+                                  timeout: 10))
+            XCTAssertEqual(files.count, 1, "The moved file leaves the list.")
+            saveScreenshot(app, named: "Storage - Moved")
+        }
+        // Without Mac answers the readings go stale, and the storage steps wait instead of queueing.
+        let listAgain = app.buttons["reviewFiles"]
+        let disabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"), object: listAgain)
+        XCTAssertEqual(XCTWaiter.wait(for: [disabled], timeout: 10), .completed)
+        let kinds = host.state.withLock { $0.storageRequests.map(\.kind) }
+        XCTAssertEqual(kinds, [.scan, .reveal(file: "movie"), .move(file: "movie", destination: "backup")],
+                       "Each step reaches the Mac once.")
+        XCTAssertNil(host.state.withLock { $0.failure })
+    }
+
+    func testStorageSuggestionIsAnnouncedOnceAcrossRelaunchAndLargestTextKeepsItReachable() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                             diskFree: 9_000_000_000, memoryPressure: .normal, diskTotal: 500_000_000_000),
+            receipt: nil
+        )
+        let notice = StorageNotice(id: UUID(), threshold: 15_000_000_000, resolved: false)
+        let host = VisitHost(overlayLength: 1, storageNotice: notice) { request in
+            StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [], destinations: [])
+        }
+        let cat = app.buttons["loungeCat"]
+        let signal = app.buttons["storageSignal"]
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        try withVisitHost(host, update: update, key: key) {
+            XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
+            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+        }
+        XCTAssertEqual(host.offeredVisits.count, 1)
+
+        app.terminate()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        try withVisitHost(host, update: update, key: key) {
+            reveal(signal, in: app)
+            XCTAssertTrue(signal.isHittable)
+            // The same suggestion after a relaunch is not announced again and the cat stays home.
+            Thread.sleep(forTimeInterval: 4)
+            XCTAssertEqual(host.offeredVisits.count, 1)
+            XCTAssertEqual(cat.label, "Sleeping cat")
+            signal.tap()
+            let review = app.buttons["reviewFiles"]
+            reveal(review, in: app)
+            review.tap()
+            XCTAssertTrue(app.staticTexts["No files to review in Downloads."].waitForExistence(timeout: 10))
+            saveScreenshot(app, named: "Storage - Largest Text")
+
+            host.setStorageNotice(StorageNotice(id: notice.id, threshold: notice.threshold, resolved: true))
+            XCTAssertTrue(app.staticTexts["Disk Space Recovered"].waitForExistence(timeout: 10))
+            signal.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["metricsHistory"].waitForExistence(timeout: 5))
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: signal)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "A resolved suggestion hides the signal.")
+        }
+        XCTAssertNil(host.state.withLock { $0.failure })
+    }
+
     /// A mock Mac that runs the product's `MacVisit` state. Its overlay is a record instead of a window.
     private final class VisitHost: Sendable {
         struct Log {
@@ -704,6 +864,12 @@ final class DashboardTests: XCTestCase {
             var signalTimes: [Date] = []
             /// A paused Mac keeps answering with its current visit field but does not act on the phone's.
             var paused = false
+            /// The storage suggestion the Mac sends, if any.
+            var storageNotice: StorageNotice?
+            /// Storage requests in the order the phone sent them, repeats included.
+            var storageRequests: [StorageRequest] = []
+            /// Replies the Mac sends until the phone acknowledges them.
+            var storageReplies: [StorageReply] = []
         }
 
         let state = OSAllocatedUnfairLock(initialState: Log())
@@ -713,14 +879,42 @@ final class DashboardTests: XCTestCase {
         let holdsClock: Bool
         /// Keeps a visit drawing: the overlay appears only when the test calls `showOverlay()`.
         let holdsOverlay: Bool
+        /// Answers each new storage request on the next poll, as the Mac app does.
+        let storageReply: (@Sendable (StorageRequest) -> StorageReply)?
 
         init(overlayLength: TimeInterval?, canShow: Bool = true, holdsClock: Bool = false, holdsOverlay: Bool = false,
-             startsPaused: Bool = false) {
+             startsPaused: Bool = false, storageNotice: StorageNotice? = nil,
+             storageReply: (@Sendable (StorageRequest) -> StorageReply)? = nil) {
             self.overlayLength = overlayLength
             self.canShow = canShow
             self.holdsClock = holdsClock
             self.holdsOverlay = holdsOverlay
-            state.withLock { $0.paused = startsPaused }
+            self.storageReply = storageReply
+            state.withLock {
+                $0.paused = startsPaused
+                $0.storageNotice = storageNotice
+            }
+        }
+
+        /// The visits the phone has offered, each counted once.
+        var offeredVisits: [UUID] {
+            state.withLock { log in
+                log.signals.filter { $0.phase == .arrive }.map(\.id).reduce(into: []) { ids, id in
+                    if !ids.contains(id) { ids.append(id) }
+                }
+            }
+        }
+
+        func setStorageNotice(_ notice: StorageNotice?) { state.withLock { $0.storageNotice = notice } }
+
+        /// Waits until the cat is home again on the Mac side: nothing is drawing or showing.
+        func waitUntilNoVisit(timeout: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if state.withLock({ $0.mac.showing == nil }) { return true }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            return false
         }
 
         /// Stops acting on the phone's visit field, so the Mac neither answers an offer nor ends a visit.
@@ -789,7 +983,7 @@ final class DashboardTests: XCTestCase {
         let pollOnce = { [self] in
             guard !updates.holdsNextUpdate else { return }
             let time = ProcessInfo.processInfo.systemUptime - start
-            let outbound = host.state.withLock { log -> VisitSignal? in
+            let (outbound, storage) = host.state.withLock { log -> (VisitSignal?, MacStorage?) in
                 if let length = host.overlayLength, let shownAt = log.shownAt, log.endedAt == nil,
                    Date().timeIntervalSince(shownAt) >= length, let id = log.mac.showing {
                     log.mac.overlayEnded(id)
@@ -799,11 +993,11 @@ final class DashboardTests: XCTestCase {
                     log.commands.append(command)
                     log.endedAt = Date()
                 }
-                return log.mac.outbound
+                return (log.mac.outbound, log.storageNotice.map { MacStorage(notice: $0, reply: log.storageReplies.first) })
             }
             let status: PhoneStatus
             do {
-                status = try poll(MacPoll(metrics: update.metrics, receipt: nil, visit: outbound), key: key)
+                status = try poll(MacPoll(metrics: update.metrics, receipt: nil, visit: outbound, storage: storage), key: key)
                 updates.updated()
             } catch {
                 host.state.withLock { $0.transportErrors += 1 }
@@ -818,6 +1012,14 @@ final class DashboardTests: XCTestCase {
                     if signal.phase == .arrive, log.firstOfferAt == nil { log.firstOfferAt = Date() }
                 }
                 log.lastReply = time
+                if let phoneStorage = status.storage {
+                    if let done = phoneStorage.acknowledged { log.storageReplies.removeAll { $0.request == done } }
+                    if let request = phoneStorage.request {
+                        let repeated = log.storageRequests.contains { $0.id == request.id }
+                        log.storageRequests.append(request)
+                        if !repeated, let answer = host.storageReply?(request) { log.storageReplies.append(answer) }
+                    }
+                }
                 guard !log.paused else { return }
                 let commands = log.mac.receive(status.visit, now: time, canShow: host.canShow)
                 for command in commands {

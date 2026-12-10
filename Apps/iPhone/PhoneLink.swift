@@ -14,7 +14,11 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var isPaired = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var visit = PhoneVisit()
+    @Published private(set) var storage = StorageFlow()
+    /// A reason for the cat to visit the Mac by itself. Each cue appears once.
+    @Published private(set) var catCue: CatCue?
     private var visitFile = PhoneVisitFile(file: PhoneLink.visitLocation)
+    private var seenSuggestions = SeenSuggestions(file: .applicationSupport("StorageSuggestions.json"))
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false
@@ -57,6 +61,22 @@ final class PhoneLink: ObservableObject {
 
     var canInviteCat: Bool { status == .live && visit.stage == .home }
 
+    struct CatCue: Equatable {
+        enum Reason: Equatable {
+            /// A new low disk space suggestion: one short visit per suggestion.
+            case lowSpace
+            /// Finder confirmed the chosen file: the cat points at it on the Mac.
+            case pointAtFile
+        }
+
+        let id: UUID
+        let reason: Reason
+    }
+
+    func requestStorage(_ kind: StorageRequest.Kind) {
+        guard status == .live else { return }
+        storage.submit(kind, now: now())
+    }
     func inviteCat(reduceMotion: Bool) {
         guard canInviteCat else { return }
         let time = visitNow()
@@ -130,6 +150,7 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
+            storage.disconnected()
             let time = visitNow()
             visit.interrupted(now: time)
             keepVisitSaved()
@@ -155,10 +176,12 @@ final class PhoneLink: ObservableObject {
             if next == .stale {
                 activeRoute = nil
                 actionQueue.disconnected()
+                storage.disconnected()
                 metricsHistory.endSegment()
             }
         }
         if actionQueue.isPending { actionQueue.expire(now: time) }
+        if storage.isWaiting { storage.expire(now: time) }
         if visit.stage != .home {
             let visitTime = visitNow()
             visit.tick(now: visitTime)
@@ -184,6 +207,7 @@ final class PhoneLink: ObservableObject {
             pairingCode = nil
             resetReadings()
             visitFile.keep(nil)
+            seenSuggestions.forget()
             errorMessage = nil
         } catch {
             errorMessage = "MacLounge could not remove the saved registration."
@@ -197,8 +221,24 @@ final class PhoneLink: ObservableObject {
         status = .waiting
         activeRoute = nil
         actionQueue = ActionQueue()
+        storage = StorageFlow()
+        catCue = nil
         // The saved visit stays: a new PhoneLink reloads the same registration and recalls it.
         visit = PhoneVisit()
+    }
+
+    private func receiveStorage(_ update: MacStorage?, now time: TimeInterval, key: Data) {
+        let before = storage
+        storage.receive(update, now: time)
+        if let notice = storage.openSuggestion,
+           seenSuggestions.markSeen(notice.id, registration: VisitRegistration.tag(for: key)) {
+            logger.notice("Low disk space suggestion: \(notice.id.uuidString, privacy: .public)")
+            catCue = CatCue(id: notice.id, reason: .lowSpace)
+        }
+        // Each confirmed Finder selection gets one visit that points at the file.
+        if let result = storage.result, result.outcome == .revealed, result.request != before.result?.request {
+            catCue = CatCue(id: result.request, reason: .pointAtFile)
+        }
     }
 
     func request(_ action: MacAction) {
@@ -392,7 +432,9 @@ final class PhoneLink: ObservableObject {
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
                 actionQueue.disconnected()
+                storage.disconnected()
             }
+            receiveStorage(poll.storage, now: time, key: key)
             self.metrics = poll.metrics
             metricsHistory.record(poll.metrics, at: time)
             lastReceivedAt = time
@@ -408,7 +450,7 @@ final class PhoneLink: ObservableObject {
             keepVisitSaved()
             let offerTime = visitNow()
             let visitSignal = visit.outbound(now: offerTime)
-            let status = PhoneStatus(action: action, visit: visitSignal)
+            let status = PhoneStatus(action: action, visit: visitSignal, storage: storage.outbound())
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {
