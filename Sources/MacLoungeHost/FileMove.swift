@@ -276,8 +276,18 @@ public enum FileMove {
               now.st_ino == original.st_ino, now.st_dev == original.st_dev else {
             return MoveResult(.needsAttention, originalChanged)
         }
+        // Where a save that lands as the original is removed can go when the original's disk cannot keep it:
+        // beside the copy, while that folder is still the checked one on the approved disk.
+        let beside = LateSavePlace(folder: folder, label: "\(moved) on \(diskName)") {
+            var folderAgain = stat()
+            var openFolder = stat()
+            return fstatat(again, moved, &folderAgain, AT_SYMLINK_NOFOLLOW) == 0
+                && FolderIdentity(folderAgain) == FolderIdentity(folderInfo)
+                && fstat(folder, &openFolder) == 0 && openFolder.st_dev == diskRoot.st_dev
+                && FolderIdentity(openFolder) == FolderIdentity(folderInfo)
+        }
         return removeOriginal(name, in: sourceFolder, folderName: folderName, original: original, identity: identity,
-                              copy: output, tag: tag, both: both, changed: originalChanged,
+                              copy: output, tag: tag, both: both, changed: originalChanged, beside: beside,
                               copyStays: copyStays, copyChanged: copyChanged,
                               removedUnconfirmed: "The copy is in \(moved) on \(diskName). MacLounge removed the original from \(folderName) but could not confirm that change was saved.",
                               copyLostAfterRemoval: "MacLounge removed \(name) from \(folderName) after checking the copy, but the copy in \(moved) on \(diskName) changed at the same moment. Check \(moved) on \(diskName).",
@@ -297,7 +307,7 @@ public enum FileMove {
     /// save that still lands in that last instant is found on the open file afterwards and written back.
     private static func removeOriginal(_ name: String, in folder: Int32, folderName: String, original: stat,
                                        identity: FileIdentity, copy: Int32, tag: String, both: String,
-                                       changed: String, copyStays: () -> Bool, copyChanged: String,
+                                       changed: String, beside: LateSavePlace, copyStays: () -> Bool, copyChanged: String,
                                        removedUnconfirmed: String, copyLostAfterRemoval: String,
                                        afterSettingAside: (() -> Void)?, afterCheckingOriginal: (() -> Void)?,
                                        afterRemovingOriginal: (() -> Void)?) -> MoveResult {
@@ -334,7 +344,7 @@ public enum FileMove {
             var after = stat()
             if fstat(descriptor, &after) != 0 || after.st_size != held.st_size
                 || !sameTime(after.st_mtimespec, held.st_mtimespec) {
-                return keepLateSave(descriptor, name: name, aside: aside, in: folder, folderName: folderName)
+                return keepLateSave(descriptor, name: name, tag: tag, in: folder, folderName: folderName, beside: beside)
             }
             guard fcntl(folder, F_FULLFSYNC) == 0 else { return MoveResult(.needsAttention, removedUnconfirmed) }
             // Reported as moved only if the copy is still the checked one after the removal.
@@ -352,26 +362,88 @@ public enum FileMove {
         return MoveResult(.needsAttention, keptAside(name, aside: aside, folder: folderName), settled: false)
     }
 
-    /// The original was saved again in the instant its name was removed. Its open file still holds that save, so it
-    /// is written back under its name, or under the aside name when another file has taken the name, with its
-    /// attributes. Only this move's names are used, and never over an existing file.
-    private static func keepLateSave(_ descriptor: Int32, name: String, aside: String, in folder: Int32,
-                                     folderName: String) -> MoveResult {
-        for target in [name, aside] {
-            let output = openat(folder, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-            guard output >= 0 else { continue }
-            let written = lseek(descriptor, 0, SEEK_SET) == 0
-                && fcopyfile(descriptor, output, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 && fcntl(output, F_FULLFSYNC) == 0
-            close(output)
-            guard written else {
-                _ = unlinkat(folder, target, 0)
-                break
+    /// The approved disk's "MacLounge Moved" folder, open, with a check that it is still the folder the move
+    /// checked on that disk.
+    struct LateSavePlace {
+        let folder: Int32
+        let label: String
+        let stays: () -> Bool
+    }
+
+    /// What became of writing the open original to a new file.
+    private enum Written { case kept(durable: Bool), partial, none }
+
+    /// The original was saved again in the instant its name was removed, and its open file holds that save.
+    /// On the original's disk it is cloned, which shares the file's blocks and so needs no new space, or copied
+    /// on disks without clones, under a name only this move uses; then it takes back the original's name if
+    /// that is free. If the original's disk cannot keep it, it is copied beside the copy on the approved disk
+    /// under a name of its own. Files are only ever created, never over another file, and nothing is removed:
+    /// a file that took either name stays, and so does a partial copy.
+    private static func keepLateSave(_ descriptor: Int32, name: String, tag: String, in folder: Int32,
+                                     folderName: String, beside: LateSavePlace) -> MoveResult {
+        let lead = "\(name) was saved again at the moment MacLounge removed it."
+        let before = "The copy in \(beside.label) is from before that save."
+        let unconfirmed = " MacLounge could not confirm the disk saved it."
+        let saved = savedName(name, tag: tag)
+        var written = Written.none
+        if fclonefileat(descriptor, folder, saved, 0) == 0 {
+            let clone = openat(folder, saved, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            var cloned = stat()
+            var held = stat()
+            let whole = clone >= 0 && fstat(clone, &cloned) == 0 && fstat(descriptor, &held) == 0
+                && cloned.st_size == held.st_size
+            written = whole ? .kept(durable: fcntl(clone, F_FULLFSYNC) == 0) : .partial
+            if clone >= 0 { close(clone) }
+        } else if errno != EEXIST {
+            // Disks without clones: a full copy, which needs the space.
+            written = copyOpenFile(descriptor, to: saved, in: folder)
+        }
+        if case let .kept(durable) = written {
+            let note = durable ? "" : unconfirmed
+            if renameatx_np(folder, saved, folder, name, UInt32(RENAME_EXCL)) == 0 {
+                _ = fcntl(folder, F_FULLFSYNC)
+                return MoveResult(.needsAttention, "\(lead) The saved version is back in \(folderName).\(note) \(before)")
             }
             _ = fcntl(folder, F_FULLFSYNC)
-            let place = target == name ? "is back in \(folderName)" : "is kept as \(aside) in \(folderName). It is a hidden file: press Command-Shift-Period in Finder to see it"
-            return MoveResult(.needsAttention, "\(name) was saved again at the moment MacLounge removed it. The saved version \(place). The copy in \(StorageDestination.folderName) is from before that save.")
+            return MoveResult(.needsAttention, "\(lead) Another file now has the name \(name), so the saved version is kept as \(saved) in \(folderName). It is a hidden file: press Command-Shift-Period in Finder to see it.\(note) \(before)")
         }
-        return MoveResult(.needsAttention, "\(name) was saved again at the moment MacLounge removed it, and MacLounge could not write that version back to \(folderName). The copy in \(StorageDestination.folderName) is from before that save.")
+        let partialHere = if case .partial = written {
+            " A partial copy of it is kept as \(saved) in \(folderName)."
+        } else { "" }
+        let other = laterName(name)
+        if beside.stays() {
+            switch copyOpenFile(descriptor, to: other, in: beside.folder) {
+            case let .kept(durable):
+                _ = fcntl(beside.folder, F_FULLFSYNC)
+                return MoveResult(.needsAttention, "\(lead) \(folderName) could not keep that version, so it is saved as \(other) in \(beside.label).\(durable ? "" : unconfirmed) The copy named \(name) there is from before that save.\(partialHere)")
+            case .partial:
+                return MoveResult(.needsAttention, "\(lead) Neither disk could keep that version whole, so the changes from that save are lost. A partial copy is kept as \(other) in \(beside.label).\(partialHere) \(before)")
+            case .none:
+                break
+            }
+        }
+        return MoveResult(.needsAttention, "\(lead) Neither disk could keep that version, so the changes from that save are lost.\(partialHere) \(before)")
+    }
+
+    /// Writes the open original to a new file in `folder`, created only if nothing has that name. A failed copy
+    /// stays where it is: it is partial, and it is this move's own file.
+    private static func copyOpenFile(_ descriptor: Int32, to target: String, in folder: Int32) -> Written {
+        let output = openat(folder, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard output >= 0 else { return .none }
+        defer { close(output) }
+        guard lseek(descriptor, 0, SEEK_SET) == 0,
+              fcopyfile(descriptor, output, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 else { return .partial }
+        return .kept(durable: fcntl(output, F_FULLFSYNC) == 0)
+    }
+
+    static func savedName(_ name: String, tag: String) -> String { ".\(name).\(tag).maclounge-saved" }
+
+    /// The name a late save gets beside the copy, such as "Report (saved during move).pages".
+    static func laterName(_ name: String) -> String {
+        let file = name as NSString
+        let ext = file.pathExtension
+        let stem = file.deletingPathExtension
+        return ext.isEmpty ? "\(stem) (saved during move)" : "\(stem) (saved during move).\(ext)"
     }
 
     static func keptAside(_ name: String, aside: String, folder: String) -> String {
