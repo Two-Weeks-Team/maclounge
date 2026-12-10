@@ -33,7 +33,7 @@ struct StorageCard: View {
                 }
                 if let listing = flow.listing {
                     files(listing)
-                } else if !flow.isWaiting {
+                } else if !flow.isWaiting, !flow.withheld {
                     button("Review Files", identifier: "reviewFiles") { request(.scan) }
                 }
             }
@@ -46,7 +46,7 @@ struct StorageCard: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(flow.openSuggestion == nil ? "Disk Space Recovered" : "Low Disk Space")
+            Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(flow.openSuggestion == nil ? DeviceFinish.signal : DeviceFinish.warning)
                 .accessibilityAddTraits(.isHeader)
@@ -59,12 +59,24 @@ struct StorageCard: View {
         .accessibilityIdentifier("storageSummary")
     }
 
+    private var title: String {
+        if flow.withheld { return "Disk Space Not Shared" }
+        guard let notice = flow.notice else { return "Moving a File" }
+        if notice.resolved { return "Disk Space Recovered" }
+        if let diskFree, diskFree >= notice.threshold { return "Disk Space Recovering" }
+        return "Low Disk Space"
+    }
+
     private var summary: String {
-        let free = diskFree.map(Self.capacity) ?? "Unknown"
-        guard let notice = flow.notice else { return "\(free) free on your Mac." }
-        return notice.resolved
-            ? "\(free) free on your Mac."
-            : "\(free) free on your Mac, below \(Self.capacity(notice.threshold))."
+        if flow.withheld { return "Your Mac stopped sharing disk space, so its files are not shown here." }
+        guard let diskFree else { return "Free space on your Mac is not available right now." }
+        let free = Self.capacity(diskFree)
+        guard let notice = flow.notice, !notice.resolved else { return "\(free) free on your Mac." }
+        // Between the alert level and the recovery level the suggestion stays open on purpose.
+        if diskFree >= notice.threshold {
+            return "\(free) free on your Mac. This suggestion closes at \(Self.capacity(notice.recoveryLevel)) free."
+        }
+        return "\(free) free on your Mac, below \(Self.capacity(notice.threshold))."
     }
 
     @ViewBuilder
@@ -140,6 +152,7 @@ struct StorageCard: View {
 
     private var resultIsProblem: Bool {
         if case .unconfirmed = flow.step { return true }
+        if flow.unresolvedMove != nil, !flow.isWaiting || flow.lostMove != nil { return true }
         guard let result = flow.result else { return false }
         return result.outcome != .revealed && result.outcome != .moved
     }
@@ -147,31 +160,42 @@ struct StorageCard: View {
     private var resultText: String? {
         if case let .unconfirmed(request) = flow.step {
             if case .move = request.kind {
-                return "MacLounge could not confirm the move yet. It shows the result when your Mac answers."
+                return "Could not confirm the move yet. MacLounge asks your Mac for the result and never moves the file again."
             }
-            return "MacLounge could not confirm the result."
+            return "Could not confirm the result."
+        }
+        if let lost = flow.unresolvedMove, !flow.isWaiting || flow.lostMove != nil {
+            return "Could not confirm moving \(lost.file.name) yet. MacLounge asks your Mac for the result."
         }
         guard let result = flow.result else { return nil }
-        let name = result.file?.name ?? "The file"
-        let disk = result.destination ?? "the other disk"
+        let record = flow.move.flatMap { $0.request.id == result.request ? $0 : nil }
+        let name = result.file?.name ?? record?.file.name ?? "The file"
+        let disk = result.destination ?? record?.destination ?? "the other disk"
         switch result.outcome {
         case .revealed: return "\(name) is selected in Finder on your Mac."
         case .selectionDiffers: return "Finder shows a different selection. Nothing was moved."
         case .finderNotAllowed: return "Allow MacLounge to control Finder on your Mac, then try again."
         case .moved:
-            let measured = result.freeBefore.flatMap { before in
-                result.freeAfter.map { "\(Self.capacity(before)) → \(Self.capacity($0))" }
-            } ?? "not measured"
-            if let freed = result.freedBytes {
-                return "Done. Moved \(name) to \(disk). Free space grew by \(Self.capacity(freed)) (\(measured))."
+            let done = "Done. Moved \(name) to \(disk)."
+            guard result.isMeasured, let before = result.freeBefore, let after = result.freeAfter else {
+                return flow.withheld ? "\(done) Free space is not shared." : "\(done) Free space was not measured."
             }
-            return "Done. Moved \(name) to \(disk). Free space on your Mac did not grow (\(measured))."
+            let measured = "\(Self.capacity(before)) → \(Self.capacity(after))"
+            if let freed = result.freedBytes {
+                return "\(done) Free space grew by \(Self.capacity(freed)) (\(measured))."
+            }
+            return "\(done) Free space on your Mac has not grown yet (\(measured))."
         case .conflict: return "\(disk) already has a file named \(name). Nothing was moved."
         case .sourceChanged: return "\(name) changed after it was listed. Nothing was moved."
         case .noRoom: return "\(disk) does not have room for \(name). Nothing was moved."
-        case .needsAttention: return "Needs attention: \(name) is now on both disks. Check it on your Mac."
+        case .needsAttention:
+            return "Needs attention: \(result.detail ?? "\(name) is now on both disks.") Check it on your Mac."
+        case .interrupted: return "Your Mac stopped before moving \(name). \(result.detail ?? "Nothing was moved.")"
+        case .unsupportedDisk: return result.detail ?? "\(disk) cannot keep \(name) safely. Nothing was moved."
+        case .unknown: return "Your Mac has no record of moving \(name), so nothing was moved."
+        case .notShared: return "Your Mac is not sharing disk space now, so nothing was started."
         case .busy: return "Your Mac is still working on the previous step."
-        case .failed: return "The step failed. Nothing was moved."
+        case .failed: return result.detail ?? "The step failed. Nothing was moved."
         case .listed: return nil
         }
     }
@@ -190,18 +214,38 @@ struct StorageMoveApproval: View {
     @Environment(\.dismiss) private var dismiss
     @State private var destination: String?
 
+    private var usable: [StorageDestination] { destinations.filter { $0.problem == nil } }
+
+    /// Format and free space, so two disks with the same name can be told apart.
+    static func detail(of disk: StorageDestination) -> String {
+        let free = disk.freeBytes.map { "\(StorageCard.capacity($0)) free" } ?? "Free space unknown"
+        let parts = [disk.format, free] + (disk.problem == nil ? [] : ["Cannot keep files safely"])
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("File") {
                     LabeledContent("Name", value: file.name)
                     LabeledContent("Size", value: StorageCard.capacity(file.bytes))
+                    if let modified = file.modified {
+                        LabeledContent("Modified", value: modified.formatted(date: .abbreviated, time: .shortened))
+                    }
                     LabeledContent("From", value: "\(folder) on your Mac")
                 }
                 Section {
                     Picker("To", selection: $destination) {
                         ForEach(destinations) { disk in
-                            Text("\(disk.name) › \(StorageDestination.folderName)").tag(Optional(disk.id))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(disk.name) › \(StorageDestination.folderName)")
+                                Text(Self.detail(of: disk))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .combine)
+                            .tag(Optional(disk.id))
+                            .disabled(disk.problem != nil)
                         }
                     }
                     .pickerStyle(.inline)
@@ -209,7 +253,12 @@ struct StorageMoveApproval: View {
                 } header: {
                     Text("Destination")
                 } footer: {
-                    Text("MacLounge copies the file, checks the copy, and only then removes the original. It never replaces a file that is already there.")
+                    Text("MacLounge copies the file with its permissions and attributes, checks the copy on the disk, and only then removes the original. It never replaces a file that is already there.")
+                }
+                ForEach(destinations.filter { $0.problem != nil }) { disk in
+                    Text(disk.problem ?? "")
+                        .font(.caption)
+                        .accessibilityIdentifier("destinationProblem")
                 }
             }
             .navigationTitle("Move File?")
@@ -221,15 +270,15 @@ struct StorageMoveApproval: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Move") {
-                        guard let disk = destinations.first(where: { $0.id == destination }) else { return }
+                        guard let disk = usable.first(where: { $0.id == destination }) else { return }
                         move(disk)
                         dismiss()
                     }
-                    .disabled(destination == nil)
+                    .disabled(!usable.contains { $0.id == destination })
                     .accessibilityIdentifier("approveMove")
                 }
             }
-            .onAppear { if destinations.count == 1 { destination = destinations[0].id } }
+            .onAppear { if usable.count == 1 { destination = usable[0].id } }
         }
     }
 }

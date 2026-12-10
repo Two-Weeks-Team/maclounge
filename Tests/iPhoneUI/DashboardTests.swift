@@ -706,8 +706,8 @@ final class DashboardTests: XCTestCase {
             case .scan:
                 StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [movie, archive],
                              destinations: [StorageDestination(id: "backup", name: "Backup", freeBytes: 900_000_000_000)])
-            case .reveal:
-                StorageReply(request: request.id, outcome: .revealed, file: movie)
+            case let .reveal(file):
+                StorageReply(request: request.id, outcome: .revealed, file: file == archive.id ? archive : movie)
             case .move:
                 StorageReply(request: request.id, outcome: .moved, file: movie, destination: "Backup",
                              freeBefore: 9_000_000_000, freeAfter: 17_000_000_000)
@@ -761,6 +761,9 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
             XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
             XCTAssertEqual(host.offeredVisits.count, 2)
+            let reveal = try XCTUnwrap(host.state.withLock { $0.storageRequests.last })
+            XCTAssertEqual(host.state.withLock { $0.pointers }, [StoragePointer(visit: host.offeredVisits[1], reveal: reveal.id)],
+                           "Only the visit started for the confirmed file points at it.")
 
             let move = app.buttons["reviewMove"]
             XCTAssertTrue(move.waitForExistence(timeout: 5))
@@ -786,13 +789,32 @@ final class DashboardTests: XCTestCase {
                                   timeout: 10))
             XCTAssertEqual(files.count, 1, "The moved file leaves the list.")
             saveScreenshot(app, named: "Storage - Moved")
+
+            // The Mac stops sharing disk space while the approval for another file is open.
+            files.element(boundBy: 0).tap()
+            app.buttons["showInFinder"].tap()
+            XCTAssertTrue(waitFor(result, label: "Old Projects.zip is selected in Finder on your Mac.", timeout: 10))
+            move.tap()
+            XCTAssertTrue(approve.waitForExistence(timeout: 5))
+            host.setSharesDiskSpace(false)
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: approve)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed, "The approval closes with the file list.")
+            XCTAssertTrue(history.waitForExistence(timeout: 5), "The suggestion leaves the LCD.")
+            XCTAssertEqual(files.count, 0, "The Mac's file names leave the iPhone.")
+            XCTAssertFalse(signal.exists)
+            host.setSharesDiskSpace(true)
+            XCTAssertTrue(signal.waitForExistence(timeout: 5))
+            signal.tap()
+            XCTAssertTrue(app.buttons["reviewFiles"].waitForExistence(timeout: 5), "Files are listed again only on request.")
+            XCTAssertEqual(files.count, 0)
         }
         // Without Mac answers the readings go stale, and the storage steps wait instead of queueing.
         let listAgain = app.buttons["reviewFiles"]
         let disabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"), object: listAgain)
         XCTAssertEqual(XCTWaiter.wait(for: [disabled], timeout: 10), .completed)
         let kinds = host.state.withLock { $0.storageRequests.map(\.kind) }
-        XCTAssertEqual(kinds, [.scan, .reveal(file: "movie"), .move(file: "movie", destination: "backup")],
+        XCTAssertEqual(kinds, [.scan, .reveal(file: "movie"), .move(file: "movie", destination: "backup"),
+                               .reveal(file: "archive")],
                        "Each step reaches the Mac once.")
         XCTAssertNil(host.state.withLock { $0.failure })
     }
@@ -870,6 +892,10 @@ final class DashboardTests: XCTestCase {
             var storageRequests: [StorageRequest] = []
             /// Replies the Mac sends until the phone acknowledges them.
             var storageReplies: [StorageReply] = []
+            /// False after the Mac stops sharing disk space: it then sends only what happened to moves.
+            var sharesDiskSpace = true
+            /// The visits the phone asked to point at a file Finder confirmed.
+            var pointers: [StoragePointer] = []
         }
 
         let state = OSAllocatedUnfairLock(initialState: Log())
@@ -906,6 +932,17 @@ final class DashboardTests: XCTestCase {
         }
 
         func setStorageNotice(_ notice: StorageNotice?) { state.withLock { $0.storageNotice = notice } }
+
+        func setSharesDiskSpace(_ shares: Bool) { state.withLock { $0.sharesDiskSpace = shares } }
+
+        /// What the Mac app's storage session sends: the suggestion while disk space is shared, otherwise
+        /// only the outcome of a move.
+        static func storage(_ log: Log) -> MacStorage? {
+            guard log.sharesDiskSpace else {
+                return MacStorage(notice: nil, reply: log.storageReplies.first?.withheld, withheld: true)
+            }
+            return log.storageNotice.map { MacStorage(notice: $0, reply: log.storageReplies.first, noticeAge: 5) }
+        }
 
         /// Waits until the cat is home again on the Mac side: nothing is drawing or showing.
         func waitUntilNoVisit(timeout: TimeInterval) -> Bool {
@@ -993,7 +1030,7 @@ final class DashboardTests: XCTestCase {
                     log.commands.append(command)
                     log.endedAt = Date()
                 }
-                return (log.mac.outbound, log.storageNotice.map { MacStorage(notice: $0, reply: log.storageReplies.first) })
+                return (log.mac.outbound, VisitHost.storage(log))
             }
             let status: PhoneStatus
             do {
@@ -1014,7 +1051,8 @@ final class DashboardTests: XCTestCase {
                 log.lastReply = time
                 if let phoneStorage = status.storage {
                     if let done = phoneStorage.acknowledged { log.storageReplies.removeAll { $0.request == done } }
-                    if let request = phoneStorage.request {
+                    if let pointer = phoneStorage.pointAt, !log.pointers.contains(pointer) { log.pointers.append(pointer) }
+                    if let request = phoneStorage.request, log.sharesDiskSpace {
                         let repeated = log.storageRequests.contains { $0.id == request.id }
                         log.storageRequests.append(request)
                         if !repeated, let answer = host.storageReply?(request) { log.storageReplies.append(answer) }

@@ -11,6 +11,10 @@ public enum StorageLimits {
     public static let lowDuration: TimeInterval = 120
     /// Readings further apart than this, or a missing reading, start the count again.
     public static let longestSampleGap: TimeInterval = 5
+    /// A suggestion older than this when the phone first sees it brings no cat visit, only the card.
+    public static let freshSuggestion: TimeInterval = 600
+    /// The cat points at a file only this long after Finder confirmed it.
+    public static let pointWindow: TimeInterval = 60
 
     /// An open suggestion resolves only once free space is this high, so a disk that hovers
     /// around the alert level does not open and close suggestions over and over.
@@ -53,7 +57,8 @@ public struct StorageWatch: Codable, Equatable, Sendable {
     public var openSuggestion: UUID? { notice.flatMap { $0.resolved ? nil : $0.id } }
 
     /// Handles one reading of free space. Nil means the reading failed.
-    public mutating func observe(free: UInt64?, now: TimeInterval) -> Change? {
+    /// `date` is the wall-clock time, saved with a new suggestion so its age survives a restart.
+    public mutating func observe(free: UInt64?, now: TimeInterval, date: Date = Date()) -> Change? {
         defer { lastSampleAt = free == nil ? nil : now }
         guard let free else {
             lowSince = nil
@@ -62,7 +67,7 @@ public struct StorageWatch: Codable, Equatable, Sendable {
         if let last = lastSampleAt, now - last > StorageLimits.longestSampleGap { lowSince = nil }
         if let id = openSuggestion {
             guard free >= StorageLimits.recoveryLevel(for: threshold) else { return nil }
-            notice = StorageNotice(id: id, threshold: threshold, resolved: true)
+            notice = StorageNotice(id: id, threshold: threshold, resolved: true, openedAt: notice?.openedAt)
             lowSince = nil
             return .resolved(id)
         }
@@ -74,7 +79,7 @@ public struct StorageWatch: Codable, Equatable, Sendable {
         lowSince = since
         guard now - since >= StorageLimits.lowDuration else { return nil }
         let id = UUID()
-        notice = StorageNotice(id: id, threshold: threshold, resolved: false)
+        notice = StorageNotice(id: id, threshold: threshold, resolved: false, openedAt: date)
         lowSince = nil
         return .opened(id)
     }
@@ -86,7 +91,7 @@ public struct StorageWatch: Codable, Equatable, Sendable {
         threshold = clamped
         lowSince = nil
         if let notice, !notice.resolved {
-            self.notice = StorageNotice(id: notice.id, threshold: clamped, resolved: false)
+            self.notice = StorageNotice(id: notice.id, threshold: clamped, resolved: false, openedAt: notice.openedAt)
         }
     }
 }
@@ -96,12 +101,18 @@ public struct StorageNotice: Codable, Equatable, Sendable {
     public let id: UUID
     public let threshold: UInt64
     public let resolved: Bool
+    /// When the Mac opened the suggestion, by the Mac's clock. Older saved suggestions have none.
+    public let openedAt: Date?
 
-    public init(id: UUID, threshold: UInt64, resolved: Bool) {
+    public init(id: UUID, threshold: UInt64, resolved: Bool, openedAt: Date? = nil) {
         self.id = id
         self.threshold = threshold
         self.resolved = resolved
+        self.openedAt = openedAt
     }
+
+    /// The free space at which an open suggestion closes.
+    public var recoveryLevel: UInt64 { StorageLimits.recoveryLevel(for: threshold) }
 }
 
 /// A file found in the chosen folder. The id stands for the file on the Mac; the path is never sent.
@@ -111,11 +122,14 @@ public struct StorageFile: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let bytes: UInt64
+    /// When the file last changed, so files with similar names can be told apart.
+    public let modified: Date?
 
-    public init(id: String, name: String, bytes: UInt64) {
+    public init(id: String, name: String, bytes: UInt64, modified: Date? = nil) {
         self.id = id
         self.name = name.count > Self.longestName ? String(name.prefix(Self.longestName - 1)) + "…" : name
         self.bytes = bytes
+        self.modified = modified
     }
 }
 
@@ -126,11 +140,28 @@ public struct StorageDestination: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let freeBytes: UInt64?
+    /// The disk's format as people know it, such as "APFS" or "ExFAT".
+    public let format: String?
+    /// Why files cannot move to this disk, or nil when they can.
+    public let problem: String?
 
-    public init(id: String, name: String, freeBytes: UInt64?) {
+    public init(id: String, name: String, freeBytes: UInt64?, format: String? = nil, problem: String? = nil) {
         self.id = id
         self.name = name.count > StorageFile.longestName ? String(name.prefix(StorageFile.longestName - 1)) + "…" : name
         self.freeBytes = freeBytes
+        self.format = format
+        self.problem = problem
+    }
+}
+
+/// Phone to Mac: the visit the phone started for a file Finder confirmed, so only that visit points at it.
+public struct StoragePointer: Codable, Equatable, Sendable {
+    public let visit: UUID
+    public let reveal: UUID
+
+    public init(visit: UUID, reveal: UUID) {
+        self.visit = visit
+        self.reveal = reveal
     }
 }
 
@@ -175,6 +206,14 @@ public struct StorageReply: Codable, Equatable, Sendable {
         case noRoom
         /// The file was copied but the original could not be removed, so it is on both disks.
         case needsAttention
+        /// A restart or a disconnected disk stopped the move before the copy took its name. The original stays.
+        case interrupted
+        /// The destination cannot keep the file safely, for the reason in `detail`. Nothing was moved.
+        case unsupportedDisk
+        /// The Mac has no record of the request, so it never started. Nothing was moved.
+        case unknown
+        /// The Mac does not share disk space, so it did not start the request. Nothing was moved.
+        case notShared
         /// Another storage request is still running.
         case busy
         case failed
@@ -190,10 +229,12 @@ public struct StorageReply: Codable, Equatable, Sendable {
     /// Free space on the file's own disk, measured just before and after the move.
     public let freeBefore: UInt64?
     public let freeAfter: UInt64?
+    /// A specific reason, in plain words, when the outcome alone does not say what happened.
+    public let detail: String?
 
     public init(request: UUID, outcome: Outcome, folder: String? = nil, files: [StorageFile]? = nil,
                 destinations: [StorageDestination]? = nil, file: StorageFile? = nil, destination: String? = nil,
-                freeBefore: UInt64? = nil, freeAfter: UInt64? = nil) {
+                freeBefore: UInt64? = nil, freeAfter: UInt64? = nil, detail: String? = nil) {
         self.request = request
         self.outcome = outcome
         self.folder = folder
@@ -203,12 +244,30 @@ public struct StorageReply: Codable, Equatable, Sendable {
         self.destination = destination
         self.freeBefore = freeBefore
         self.freeAfter = freeAfter
+        self.detail = detail
     }
 
     /// Space the move actually gave back, measured on the file's disk. Nil when free space did not grow.
     public var freedBytes: UInt64? {
         guard outcome == .moved, let freeBefore, let freeAfter, freeAfter > freeBefore else { return nil }
         return freeAfter - freeBefore
+    }
+
+    /// True when free space was measured both before and after.
+    public var isMeasured: Bool { freeBefore != nil && freeAfter != nil }
+
+    /// The reply as it may go to a phone that no longer sees disk space: a move keeps only what happened,
+    /// and any other step becomes `notShared`.
+    public var withheld: StorageReply {
+        switch outcome {
+        case .moved, .needsAttention, .interrupted, .unsupportedDisk, .conflict, .sourceChanged, .noRoom, .unknown:
+            StorageReply(request: request, outcome: outcome)
+        case .failed:
+            files == nil && folder == nil ? StorageReply(request: request, outcome: .failed)
+                : StorageReply(request: request, outcome: .notShared)
+        case .listed, .revealed, .selectionDiffers, .finderNotAllowed, .busy, .notShared:
+            StorageReply(request: request, outcome: .notShared)
+        }
     }
 }
 
@@ -217,10 +276,20 @@ public struct MacStorage: Codable, Equatable, Sendable {
     public let notice: StorageNotice?
     /// Sent again in every poll until the phone acknowledges it.
     public let reply: StorageReply?
+    /// The request the Mac is working on right now.
+    public let working: UUID?
+    /// How long ago the Mac opened `notice`, by the Mac's own clock.
+    public let noticeAge: TimeInterval?
+    /// True while the Mac does not share disk space: no suggestion, files or selection, only move results.
+    public let withheld: Bool?
 
-    public init(notice: StorageNotice?, reply: StorageReply?) {
+    public init(notice: StorageNotice?, reply: StorageReply?, working: UUID? = nil, noticeAge: TimeInterval? = nil,
+                withheld: Bool? = nil) {
         self.notice = notice
         self.reply = reply
+        self.working = working
+        self.noticeAge = noticeAge
+        self.withheld = withheld
     }
 }
 
@@ -229,9 +298,15 @@ public struct PhoneStorage: Codable, Equatable, Sendable {
     public let request: StorageRequest?
     /// The reply the phone has handled, so the Mac stops sending it.
     public let acknowledged: UUID?
+    /// A move whose result the phone never received. The Mac answers from its record and never runs it again.
+    public let lookup: UUID?
+    /// The visit that should point at the file Finder confirmed.
+    public let pointAt: StoragePointer?
 
-    public init(request: StorageRequest?, acknowledged: UUID?) {
+    public init(request: StorageRequest?, acknowledged: UUID?, lookup: UUID? = nil, pointAt: StoragePointer? = nil) {
         self.request = request
         self.acknowledged = acknowledged
+        self.lookup = lookup
+        self.pointAt = pointAt
     }
 }

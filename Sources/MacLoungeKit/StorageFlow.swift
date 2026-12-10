@@ -1,10 +1,35 @@
 import Foundation
 
+/// The move the phone asked for most recently, kept until it has a result the Mac vouches for.
+/// The phone saves it, so a relaunch asks the Mac about the same move instead of moving again.
+public struct StorageMoveRecord: Codable, Equatable, Sendable {
+    public let request: StorageRequest
+    public let file: StorageFile
+    public let destination: String
+    public let folder: String?
+    /// The Mac's answer. Nil while the result is not confirmed.
+    public var reply: StorageReply?
+
+    public init(request: StorageRequest, file: StorageFile, destination: String, folder: String?,
+                reply: StorageReply? = nil) {
+        self.request = request
+        self.file = file
+        self.destination = destination
+        self.folder = folder
+        self.reply = reply
+    }
+}
+
 /// The phone side of storage requests: one request at a time, each settled by the Mac's reply.
 /// A reply that arrives after the phone gave up on its request still settles it.
 public struct StorageFlow: Equatable, Sendable {
-    /// Listing and selecting answer within this long. Moving a large file has no limit while the link stays up.
+    /// Listing and selecting answer within this long.
     public static let quickLimit: TimeInterval = 15
+    /// The Mac reports that it started a move within this long after the move was sent.
+    public static let acceptLimit: TimeInterval = 15
+    /// A move the Mac stops reporting for this long, without a reply, is no longer awaited.
+    /// Moving a large file has no other limit while the Mac keeps reporting it.
+    public static let quietLimit: TimeInterval = 10
 
     public enum Step: Equatable, Sendable {
         case idle
@@ -14,6 +39,8 @@ public struct StorageFlow: Equatable, Sendable {
     }
 
     public private(set) var notice: StorageNotice?
+    /// How old `notice` was when the Mac last sent it.
+    public private(set) var noticeAge: TimeInterval?
     public private(set) var step: Step = .idle
     /// The latest folder listing.
     public private(set) var listing: StorageReply?
@@ -21,13 +48,28 @@ public struct StorageFlow: Equatable, Sendable {
     public private(set) var revealed: StorageFile?
     /// The latest reply other than a listing, shown as the result of the last step.
     public private(set) var result: StorageReply?
-    /// A move the phone stopped waiting for before starting another step. Its late reply still settles it.
-    public private(set) var lostMove: StorageRequest?
+    /// The latest move, with its result once the Mac confirms it.
+    public private(set) var move: StorageMoveRecord?
+    /// True while the Mac does not share disk space. Files, the selection and the suggestion are withdrawn.
+    public private(set) var withheld = false
     private var delivered = false
+    private var deliveredAt: TimeInterval?
     private var expiresAt: TimeInterval?
+    private var workingAt: TimeInterval?
     private var acknowledge: UUID?
 
     public init() {}
+
+    /// Picks up a saved move after a relaunch: a confirmed result shows again, and an unconfirmed move is
+    /// looked up on the Mac by its id. It is never sent again.
+    public init(restoring record: StorageMoveRecord) {
+        move = record
+        if let reply = record.reply {
+            result = reply
+        } else {
+            step = .unconfirmed(record.request)
+        }
+    }
 
     public var isWaiting: Bool {
         if case .waiting = step { return true }
@@ -36,14 +78,34 @@ public struct StorageFlow: Equatable, Sendable {
 
     public var openSuggestion: StorageNotice? { notice.flatMap { $0.resolved ? nil : $0 } }
 
+    /// A move without a confirmed result. Only one may be unresolved at a time.
+    public var unresolvedMove: StorageMoveRecord? { move.flatMap { $0.reply == nil ? $0 : nil } }
+
+    /// The unresolved move the phone is no longer waiting on directly. Its late reply still settles it.
+    public var lostMove: StorageRequest? {
+        guard let unresolved = unresolvedMove else { return nil }
+        if case let .waiting(request) = step, request.id == unresolved.request.id { return nil }
+        return unresolved.request
+    }
+
     @discardableResult
     public mutating func submit(_ kind: StorageRequest.Kind, now: TimeInterval) -> StorageRequest? {
-        guard !isWaiting else { return nil }
-        if case let .move(file, _) = kind, revealed?.id != file { return nil }
-        if case let .unconfirmed(lost) = step, case .move = lost.kind { lostMove = lost }
-        let request = StorageRequest(kind: kind)
+        guard !isWaiting, !withheld else { return nil }
+        var record: StorageMoveRecord?
+        if case let .move(fileID, destinationID) = kind {
+            // A move names only the file Finder confirmed, and waits until an earlier move is settled.
+            guard let file = revealed, file.id == fileID, unresolvedMove == nil,
+                  let destination = listing?.destinations?.first(where: { $0.id == destinationID }),
+                  destination.problem == nil else { return nil }
+            record = StorageMoveRecord(request: StorageRequest(kind: kind), file: file, destination: destination.name,
+                                       folder: listing?.folder)
+        }
+        let request = record?.request ?? StorageRequest(kind: kind)
+        if let record { move = record }
         step = .waiting(request)
         delivered = false
+        deliveredAt = nil
+        workingAt = nil
         if case .move = kind { expiresAt = nil } else { expiresAt = now + Self.quickLimit }
         // A selection confirmed in Finder is good for one move, or until the next listing.
         switch kind {
@@ -54,20 +116,39 @@ public struct StorageFlow: Equatable, Sendable {
         return request
     }
 
-    /// The storage field of the next status to the Mac. A request is sent once.
-    public mutating func outbound() -> PhoneStorage? {
+    /// Takes back a move that never left the phone, for example because it could not be saved first.
+    public mutating func withdraw(_ request: StorageRequest, because reply: StorageReply) {
+        guard case let .waiting(waiting) = step, waiting.id == request.id, !delivered else { return }
+        step = .idle
+        expiresAt = nil
+        if move?.request.id == request.id { move = nil }
+        result = reply
+    }
+
+    /// The storage field of the next status to the Mac. A request is sent once; an unresolved move is
+    /// asked about by its id until the Mac answers.
+    public mutating func outbound(now: TimeInterval, pointAt: StoragePointer? = nil) -> PhoneStorage? {
         var request: StorageRequest?
         if case let .waiting(waiting) = step, !delivered {
             delivered = true
+            deliveredAt = now
             request = waiting
         }
-        guard request != nil || acknowledge != nil else { return nil }
-        return PhoneStorage(request: request, acknowledged: acknowledge)
+        let lookup = lostMove?.id
+        guard request != nil || acknowledge != nil || lookup != nil || pointAt != nil else { return nil }
+        return PhoneStorage(request: request, acknowledged: acknowledge, lookup: lookup, pointAt: pointAt)
     }
 
     public mutating func receive(_ storage: MacStorage?, now: TimeInterval) {
-        expire(now: now)
-        guard let storage else { return }
+        defer { expire(now: now) }
+        // A Mac without the storage field, or one that stopped sharing disk space, shows no files.
+        guard let storage, storage.withheld != true else {
+            withdrawFiles()
+            if let storage { settle(storage.reply) }
+            if case let .waiting(request) = step, storage?.working == request.id { workingAt = now }
+            return
+        }
+        withheld = false
         if let notice = storage.notice {
             // A new stretch of low space starts over. A request in flight still gets its reply.
             if let earlier = self.notice, earlier.id != notice.id {
@@ -76,8 +157,23 @@ public struct StorageFlow: Equatable, Sendable {
                 result = nil
             }
             self.notice = notice
+            noticeAge = storage.noticeAge
         }
-        guard let reply = storage.reply else { return }
+        if case let .waiting(request) = step, storage.working == request.id { workingAt = now }
+        settle(storage.reply)
+    }
+
+    private mutating func withdrawFiles() {
+        withheld = true
+        notice = nil
+        noticeAge = nil
+        listing = nil
+        revealed = nil
+        if let result, move?.request.id != result.request { self.result = nil }
+    }
+
+    private mutating func settle(_ reply: StorageReply?) {
+        guard let reply else { return }
         acknowledge = reply.request
         let request: StorageRequest
         switch step {
@@ -89,9 +185,11 @@ public struct StorageFlow: Equatable, Sendable {
             request = lost
             step = .idle
         default:
-            guard let lostMove, lostMove.id == reply.request else { return }
-            request = lostMove
-            self.lostMove = nil
+            guard let lost = lostMove, lost.id == reply.request else { return }
+            request = lost
+        }
+        if case .move = request.kind, move?.request.id == request.id, move?.reply == nil {
+            move?.reply = reply
         }
         switch (request.kind, reply.outcome) {
         case (.scan, .listed):
@@ -102,7 +200,7 @@ public struct StorageFlow: Equatable, Sendable {
             result = reply
         case (.move, .moved), (.move, .needsAttention):
             revealed = nil
-            if let listing, let moved = reply.file {
+            if let listing, let moved = move?.file, move?.request.id == request.id {
                 self.listing = StorageReply(request: listing.request, outcome: listing.outcome, folder: listing.folder,
                                             files: listing.files?.filter { $0.id != moved.id },
                                             destinations: listing.destinations)
@@ -115,9 +213,17 @@ public struct StorageFlow: Equatable, Sendable {
     }
 
     public mutating func expire(now: TimeInterval) {
-        guard case let .waiting(request) = step, let expiresAt, now >= expiresAt else { return }
+        guard case let .waiting(request) = step, delivered || expiresAt != nil else { return }
+        if case .move = request.kind {
+            guard delivered, let deliveredAt else { return }
+            // The Mac must say it started the move, and keep saying so until it answers.
+            let quiet = workingAt.map { now - $0 >= Self.quietLimit } ?? (now - deliveredAt >= Self.acceptLimit)
+            guard quiet else { return }
+        } else {
+            guard let expiresAt, now >= expiresAt else { return }
+        }
         step = .unconfirmed(request)
-        self.expiresAt = nil
+        expiresAt = nil
     }
 
     /// The link went stale or the app left the foreground. A late reply can still settle the request.
@@ -125,4 +231,5 @@ public struct StorageFlow: Equatable, Sendable {
         guard case let .waiting(request) = step else { return }
         step = .unconfirmed(request)
         expiresAt = nil
-    }}
+    }
+}

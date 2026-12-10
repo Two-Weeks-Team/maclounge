@@ -66,11 +66,19 @@ struct DashboardView: View {
             if cue.reason == .lowSpace {
                 announcement = CatAnnouncement(id: cue.id, text: "Your Mac is low on disk space. Review files above.")
             }
-            // One short visit per cue. A busy Mac or a cat that is already away leaves the cue on the iPhone.
-            if link.canInviteCat { link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction) }
+            // One short visit per cue, now or once the cat is home again while the cue is still current.
+            link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction)
+        }
+        .onChange(of: link.canInviteCat) { _, canInvite in
+            if canInvite { link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction) }
         }
         .onChange(of: link.storage.notice == nil) { _, gone in
             if gone { lcdPage = .readings }
+        }
+        .onChange(of: listedFiles) { _, files in
+            // When the Mac withdraws its files (sharing turned off, a new suggestion, another registration),
+            // an open approval for one of them closes.
+            if let shown = approval, !files.contains(shown.id) { approval = nil }
         }
         .sheet(item: $approval) { file in
             StorageMoveApproval(file: file, folder: link.storage.listing?.folder ?? "the folder",
@@ -235,6 +243,8 @@ struct DashboardView: View {
             }
         )
     }
+
+    private var listedFiles: [String] { (link.storage.listing?.files ?? []).map { $0.id } }
 
     private var showsStorageSignal: Bool { link.storage.openSuggestion != nil || lcdPage == .storage }
 

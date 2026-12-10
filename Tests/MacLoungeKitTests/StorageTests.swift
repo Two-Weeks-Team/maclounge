@@ -49,11 +49,13 @@ final class StorageWatchTests: XCTestCase {
         for second in stride(from: 0.0, through: 120, by: 1) { _ = watch.observe(free: low, now: second) }
         let id = watch.openSuggestion
         XCTAssertNotNil(id)
+        let opened = watch.notice?.openedAt
+        XCTAssertNotNil(opened, "the suggestion keeps when it opened, for its age after a restart")
         XCTAssertEqual(StorageLimits.recoveryLevel(for: 15_000_000_000), 17_000_000_000)
         XCTAssertNil(watch.observe(free: 15_500_000_000, now: 121), "just above the level is not recovery")
         XCTAssertNil(watch.observe(free: 16_999_999_999, now: 122))
         XCTAssertEqual(watch.observe(free: 17_000_000_000, now: 123), .resolved(id!))
-        XCTAssertEqual(watch.notice, StorageNotice(id: id!, threshold: 15_000_000_000, resolved: true))
+        XCTAssertEqual(watch.notice, StorageNotice(id: id!, threshold: 15_000_000_000, resolved: true, openedAt: opened))
         XCTAssertNil(watch.observe(free: 30_000_000_000, now: 124))
 
         for second in stride(from: 125.0, through: 244, by: 1) { XCTAssertNil(watch.observe(free: low, now: second)) }
@@ -69,9 +71,18 @@ final class StorageWatchTests: XCTestCase {
         XCTAssertEqual(watch.threshold, 50_000_000_000)
         for second in stride(from: 0.0, through: 120, by: 1) { _ = watch.observe(free: 40_000_000_000, now: second) }
         let id = try? XCTUnwrap(watch.openSuggestion)
+        let opened = watch.notice?.openedAt
         watch.setThreshold(30_000_000_000)
-        XCTAssertEqual(watch.notice, StorageNotice(id: id!, threshold: 30_000_000_000, resolved: false))
+        XCTAssertEqual(watch.notice, StorageNotice(id: id!, threshold: 30_000_000_000, resolved: false, openedAt: opened))
         XCTAssertEqual(watch.observe(free: 40_000_000_000, now: 121), .resolved(id!))
+    }
+
+    func testSuggestionSavedBeforeItHadAnOpeningTimeStillLoads() throws {
+        let id = UUID()
+        let saved = Data(#"{"threshold":20000000000,"notice":{"id":"\#(id.uuidString)","threshold":20000000000,"resolved":false}}"#.utf8)
+        let watch = try JSONDecoder().decode(StorageWatch.self, from: saved)
+        XCTAssertEqual(watch.openSuggestion, id)
+        XCTAssertNil(watch.notice?.openedAt)
     }
 
     func testRestartKeepsTheLevelAndTheOpenSuggestion() throws {
@@ -150,31 +161,31 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertEqual(flow.openSuggestion, notice)
         let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
         XCTAssertNil(flow.submit(.scan, now: 0), "one request at a time")
-        XCTAssertEqual(flow.outbound(), PhoneStorage(request: scan, acknowledged: nil))
-        XCTAssertNil(flow.outbound())
+        XCTAssertEqual(flow.outbound(now: 0), PhoneStorage(request: scan, acknowledged: nil))
+        XCTAssertNil(flow.outbound(now: 0))
         flow.receive(listing(for: scan), now: 1)
         XCTAssertEqual(flow.step, .idle)
         XCTAssertEqual(flow.listing?.files, [file])
-        XCTAssertEqual(flow.outbound(), PhoneStorage(request: nil, acknowledged: scan.id))
+        XCTAssertEqual(flow.outbound(now: 0), PhoneStorage(request: nil, acknowledged: scan.id))
     }
 
     func testMoveNeedsTheFileFinderConfirmed() throws {
         var flow = StorageFlow()
         let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(listing(for: scan), now: 1)
         XCTAssertNil(flow.submit(.move(file: "a", destination: "d"), now: 2), "not selected in Finder yet")
         let reveal = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 2))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: reveal.id, outcome: .selectionDiffers, file: file)), now: 3)
         XCTAssertNil(flow.revealed)
         XCTAssertNil(flow.submit(.move(file: "a", destination: "d"), now: 3))
         let again = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 4))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: again.id, outcome: .revealed, file: file)), now: 5)
         XCTAssertEqual(flow.revealed, file)
         let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 6))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: move.id, outcome: .moved, file: file,
                                                                    destination: "Backup", freeBefore: 1, freeAfter: 5_000_000_001)), now: 400)
         XCTAssertEqual(flow.result?.freedBytes, 5_000_000_000)
@@ -185,7 +196,7 @@ final class StorageFlowTests: XCTestCase {
     func testQuickRequestsExpireAndALateReplyStillSettlesThem() throws {
         var flow = StorageFlow()
         let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.expire(now: 14.9)
         XCTAssertEqual(flow.step, .waiting(scan))
         flow.expire(now: 15)
@@ -198,15 +209,18 @@ final class StorageFlowTests: XCTestCase {
     func testMoveWaitsWhileConnectedAndIsUnconfirmedAfterADisconnectUntilTheMacAnswers() throws {
         var flow = StorageFlow()
         let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(listing(for: scan), now: 1)
         let reveal = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 1))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
         let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
-        _ = flow.outbound()
-        flow.expire(now: 1000)
-        XCTAssertEqual(flow.step, .waiting(move), "large copies have no time limit while connected")
+        _ = flow.outbound(now: 2)
+        for second in stride(from: 3.0, through: 1000, by: 5) {
+            flow.receive(MacStorage(notice: notice, reply: nil, working: move.id), now: second)
+        }
+        flow.expire(now: 1004)
+        XCTAssertEqual(flow.step, .waiting(move), "a large copy has no time limit while the Mac reports it")
         flow.disconnected()
         XCTAssertEqual(flow.step, .unconfirmed(move))
         XCTAssertNil(flow.submit(.move(file: "a", destination: "d"), now: 1001), "a second move needs a new Finder check")
@@ -218,18 +232,18 @@ final class StorageFlowTests: XCTestCase {
     func testLateMoveReplyStillSettlesTheMoveAfterTheNextStepStarted() throws {
         var flow = StorageFlow()
         let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(listing(for: scan), now: 1)
         let reveal = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 1))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
         let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.disconnected()
         // The link comes back and the user lists the folder again before the Mac's move reply arrives.
         let rescan = try XCTUnwrap(flow.submit(.scan, now: 10))
         XCTAssertEqual(flow.lostMove, move)
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(listing(for: rescan), now: 11)
         XCTAssertEqual(flow.listing?.files, [file])
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: move.id, outcome: .moved, file: file,
@@ -237,7 +251,7 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertEqual(flow.result?.outcome, .moved)
         XCTAssertEqual(flow.listing?.files, [], "the moved file leaves the newer listing too")
         XCTAssertNil(flow.lostMove)
-        XCTAssertEqual(flow.outbound(), PhoneStorage(request: nil, acknowledged: move.id))
+        XCTAssertEqual(flow.outbound(now: 0), PhoneStorage(request: nil, acknowledged: move.id))
     }
 
     func testRepliesForOtherRequestsAndANewSuggestionDoNotMixWithTheCurrentOne() throws {
@@ -245,12 +259,122 @@ final class StorageFlowTests: XCTestCase {
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: UUID(), outcome: .moved, file: file)), now: 0)
         XCTAssertNil(flow.result, "a reply nobody is waiting for is only acknowledged")
         let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
-        _ = flow.outbound()
+        _ = flow.outbound(now: 0)
         flow.receive(listing(for: scan), now: 1)
         let next = StorageNotice(id: UUID(), threshold: notice.threshold, resolved: false)
         flow.receive(MacStorage(notice: next, reply: nil), now: 2)
         XCTAssertNil(flow.listing)
         flow.receive(MacStorage(notice: StorageNotice(id: next.id, threshold: next.threshold, resolved: true), reply: nil), now: 3)
         XCTAssertNil(flow.openSuggestion)
+    }
+
+    private func revealedFlow() throws -> StorageFlow {
+        var flow = StorageFlow()
+        let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
+        _ = flow.outbound(now: 0)
+        flow.receive(listing(for: scan), now: 1)
+        let reveal = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 1))
+        _ = flow.outbound(now: 1)
+        flow.receive(MacStorage(notice: notice, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
+        return flow
+    }
+
+    func testMoveTheMacNeverStartsEndsAndIsLookedUpNotSentAgain() throws {
+        var flow = try revealedFlow()
+        let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+        XCTAssertEqual(flow.move?.file, file)
+        XCTAssertEqual(flow.move?.destination, "Backup")
+        XCTAssertEqual(flow.outbound(now: 2)?.request, move)
+        // The link stays live but the Mac never says it started the move.
+        for second in stride(from: 3.0, to: 17, by: 1) { flow.receive(MacStorage(notice: notice, reply: nil), now: second) }
+        XCTAssertEqual(flow.step, .waiting(move))
+        flow.receive(MacStorage(notice: notice, reply: nil), now: 17)
+        XCTAssertEqual(flow.step, .unconfirmed(move), "Moving does not last forever when the Mac ignores the move")
+        let asked = try XCTUnwrap(flow.outbound(now: 18))
+        XCTAssertNil(asked.request, "the move is never sent again")
+        XCTAssertEqual(asked.lookup, move.id)
+        flow.receive(MacStorage(notice: notice, reply: StorageReply(request: move.id, outcome: .unknown)), now: 19)
+        XCTAssertEqual(flow.step, .idle)
+        XCTAssertEqual(flow.result?.outcome, .unknown)
+        XCTAssertEqual(flow.move?.reply?.outcome, .unknown)
+        XCTAssertEqual(flow.outbound(now: 20), PhoneStorage(request: nil, acknowledged: move.id))
+    }
+
+    func testMoveTheMacStopsReportingIsNoLongerAwaited() throws {
+        var flow = try revealedFlow()
+        let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+        _ = flow.outbound(now: 2)
+        flow.receive(MacStorage(notice: notice, reply: nil, working: move.id), now: 3)
+        flow.receive(MacStorage(notice: notice, reply: nil), now: 12.9)
+        XCTAssertEqual(flow.step, .waiting(move))
+        flow.receive(MacStorage(notice: notice, reply: nil), now: 13)
+        XCTAssertEqual(flow.step, .unconfirmed(move))
+        XCTAssertEqual(flow.outbound(now: 14)?.lookup, move.id)
+    }
+
+    func testOnlyOneMoveIsUnresolvedAtATimeAndADiskWithAProblemCannotBeChosen() throws {
+        var flow = StorageFlow()
+        let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
+        _ = flow.outbound(now: 0)
+        flow.receive(MacStorage(notice: notice, reply: StorageReply(
+            request: scan.id, outcome: .listed, folder: "Downloads", files: [file],
+            destinations: [StorageDestination(id: "d", name: "Backup", freeBytes: 1),
+                           StorageDestination(id: "x", name: "Stick", freeBytes: 1, format: "ExFAT", problem: "No.")])), now: 1)
+        let reveal = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 1))
+        _ = flow.outbound(now: 1)
+        flow.receive(MacStorage(notice: notice, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
+        XCTAssertNil(flow.submit(.move(file: "a", destination: "x"), now: 2), "a disk that cannot keep the file is refused")
+        let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+        _ = flow.outbound(now: 2)
+        flow.disconnected()
+        let again = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 3))
+        _ = flow.outbound(now: 3)
+        flow.receive(MacStorage(notice: notice, reply: StorageReply(request: again.id, outcome: .revealed, file: file)), now: 4)
+        XCTAssertNil(flow.submit(.move(file: "a", destination: "d"), now: 4), "the earlier move is still unresolved")
+        XCTAssertEqual(flow.lostMove, move)
+    }
+
+    func testDiskSpaceThatStopsBeingSharedWithdrawsFilesButKeepsTheMove() throws {
+        var flow = try revealedFlow()
+        let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+        _ = flow.outbound(now: 2)
+        flow.receive(MacStorage(notice: notice, reply: nil, working: move.id), now: 3)
+        flow.receive(MacStorage(notice: nil, reply: nil, working: move.id, withheld: true), now: 4)
+        XCTAssertTrue(flow.withheld)
+        XCTAssertNil(flow.notice)
+        XCTAssertNil(flow.listing, "the file list leaves the iPhone")
+        XCTAssertNil(flow.submit(.scan, now: 4), "nothing new starts while disk space is not shared")
+        XCTAssertEqual(flow.step, .waiting(move), "the accepted move is still followed")
+        flow.receive(MacStorage(notice: nil, reply: StorageReply(request: move.id, outcome: .moved), withheld: true), now: 5)
+        XCTAssertEqual(flow.result?.outcome, .moved)
+        XCTAssertEqual(flow.move?.file, file, "the phone still knows which file it was")
+        XCTAssertNil(flow.result?.freeBefore)
+        flow.receive(MacStorage(notice: notice, reply: nil), now: 6)
+        XCTAssertFalse(flow.withheld)
+        XCTAssertNotNil(flow.submit(.scan, now: 6))
+    }
+
+    func testRestoredMoveIsLookedUpAndARestoredResultShowsAgain() throws {
+        let request = StorageRequest(kind: .move(file: "a", destination: "d"))
+        var flow = StorageFlow(restoring: StorageMoveRecord(request: request, file: file, destination: "Backup", folder: "Downloads"))
+        XCTAssertEqual(flow.step, .unconfirmed(request))
+        XCTAssertEqual(flow.outbound(now: 0), PhoneStorage(request: nil, acknowledged: nil, lookup: request.id))
+        XCTAssertNil(flow.submit(.move(file: "a", destination: "d"), now: 0))
+        let reply = StorageReply(request: request.id, outcome: .moved, file: file, destination: "Backup", freeBefore: 1, freeAfter: 9)
+        flow.receive(MacStorage(notice: nil, reply: reply), now: 1)
+        XCTAssertEqual(flow.move?.reply, reply)
+        let again = StorageFlow(restoring: try XCTUnwrap(flow.move))
+        XCTAssertEqual(again.step, .idle)
+        XCTAssertEqual(again.result, reply, "the measured result survives a relaunch")
+    }
+
+    func testWithheldReplyKeepsOnlyWhatHappenedToAMove() {
+        let id = UUID()
+        let moved = StorageReply(request: id, outcome: .moved, file: file, destination: "Backup", freeBefore: 1, freeAfter: 2)
+        XCTAssertEqual(moved.withheld, StorageReply(request: id, outcome: .moved))
+        let listed = StorageReply(request: id, outcome: .listed, folder: "Downloads", files: [file])
+        XCTAssertEqual(listed.withheld, StorageReply(request: id, outcome: .notShared))
+        XCTAssertEqual(StorageReply(request: id, outcome: .revealed, file: file).withheld.outcome, .notShared)
+        XCTAssertEqual(StorageReply(request: id, outcome: .failed, file: file).withheld.file, nil)
     }
 }

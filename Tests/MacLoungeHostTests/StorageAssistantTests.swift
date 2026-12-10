@@ -29,10 +29,13 @@ final class StorageAssistantTests: XCTestCase {
         return url
     }
 
-    private func assistant(finder: FakeFinder = FakeFinder(), free: FreeSpace = FreeSpace()) -> StorageAssistant {
+    private func assistant(finder: FakeFinder = FakeFinder(), free: FreeSpace = FreeSpace(),
+                           journal: MoveJournal? = nil) -> StorageAssistant {
         StorageAssistant(folder: { [folder] in folder! }, finder: finder,
                          volumes: { [disk] in [StorageVolume(id: "backup", name: "Backup", url: disk!)] },
-                         freeSpace: { url in free.value(for: url) }, settle: .milliseconds(1))
+                         freeSpace: { url in free.value(for: url) }, settle: .milliseconds(1),
+                         journal: journal ?? MoveJournal(file: DurableFile(url: root.appendingPathComponent("Moves.json"))),
+                         registration: "test")
     }
 
     func testListsVisibleRegularFilesLargestFirstAndOffersOtherDisks() async throws {
@@ -60,11 +63,14 @@ final class StorageAssistantTests: XCTestCase {
         let file = try XCTUnwrap(scan1.files?.first)
 
         finder.answer = .success([movie])
-        let shown = await helper.perform(StorageRequest(kind: .reveal(file: file.id)))
+        let reveal = StorageRequest(kind: .reveal(file: file.id))
+        let shown = await helper.perform(reveal)
         XCTAssertEqual(shown.outcome, .revealed)
         XCTAssertEqual(finder.selected.count, 1)
         XCTAssertTrue(StorageAssistant.sameFile(try XCTUnwrap(finder.selected.first), movie))
-        XCTAssertTrue(StorageAssistant.sameFile(try XCTUnwrap(helper.lastRevealed?.url), movie))
+        XCTAssertNil(helper.fileToPointAt(reveal: UUID()), "another visit does not take the file")
+        XCTAssertTrue(StorageAssistant.sameFile(try XCTUnwrap(helper.fileToPointAt(reveal: reveal.id)), movie))
+        XCTAssertNil(helper.fileToPointAt(reveal: reveal.id), "the file is pointed at once")
 
         finder.answer = .success([folder.appendingPathComponent("other.mov")])
         let outcome17 = await helper.perform(StorageRequest(kind: .reveal(file: file.id))).outcome
@@ -185,11 +191,11 @@ final class StorageAssistantTests: XCTestCase {
     func testSessionRunsOneRequestAtATimeIgnoresRepeatsAndKeepsRepliesUntilAcknowledged() async throws {
         let gate = AsyncStream<Void>.makeStream()
         var runs = 0
-        let session = StorageSession { request in
+        let session = StorageSession(perform: { request in
             runs += 1
             for await _ in gate.stream { break }
             return StorageReply(request: request.id, outcome: .listed, files: [])
-        }
+        })
         let first = StorageRequest(kind: .scan)
         let second = StorageRequest(kind: .scan)
         session.receive(PhoneStorage(request: first, acknowledged: nil))
@@ -229,7 +235,10 @@ private final class FakeFinder: FinderSelection, @unchecked Sendable {
 
     @MainActor func select(_ url: URL) { lock.withLock { _selected = [url] } }
 
-    func selection() async throws -> [URL] { try answer.get() }
+    func selectedFile() async throws -> URL? {
+        let picked = try answer.get()
+        return picked.count == 1 ? picked[0] : nil
+    }
 }
 
 /// Free space for the source folder steps through `source`; the destination has plenty unless set.

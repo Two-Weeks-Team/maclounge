@@ -41,6 +41,8 @@ final class MacLink: ObservableObject {
     private var storageSession: StorageSession
     private var storageAvailable = true
     private var loadingDevices = false
+    /// Visits waiting for Finder to confirm the file they point at before they are drawn.
+    private var pendingShows: Set<UUID> = []
 
     private struct UpdateRun {
         let startedAt: TimeInterval
@@ -60,7 +62,7 @@ final class MacLink: ObservableObject {
         folder = actions.folder
         let assistant = StorageAssistant(folder: { actions.folder })
         storageAssistant = assistant
-        storageSession = StorageSession(perform: assistant.perform)
+        storageSession = StorageSession(perform: assistant.perform, lookup: assistant.lookup)
         if let saved = try? storageWatchFile.read(), let watch = try? JSONDecoder().decode(StorageWatch.self, from: saved) {
             storageWatch = watch
         }
@@ -82,6 +84,7 @@ final class MacLink: ObservableObject {
             registration = try store.load()
             if registration != nil { status = .paired }
             visits.load(registration: registration.map { VisitRegistration.tag(for: $0.key) })
+            storageAssistant.registration = registration.map { VisitRegistration.tag(for: $0.key) }
         } catch {
             storageAvailable = false
             message = "MacLounge could not read the registration from Keychain."
@@ -125,6 +128,7 @@ final class MacLink: ObservableObject {
             }
             try store.save(candidate)
             registration = candidate
+            storageAssistant.registration = VisitRegistration.tag(for: candidate.key)
             if let command = visits.use(registration: VisitRegistration.tag(for: candidate.key)) { apply([command]) }
             draft = nil
             status = .paired
@@ -146,8 +150,10 @@ final class MacLink: ObservableObject {
             updateRun = nil
             pollCount = 0
             actionSession = ActionSession(execute: actions.execute)
-            storageSession = StorageSession(perform: storageAssistant.perform)
+            storageAssistant.registration = nil
+            storageSession = StorageSession(perform: storageAssistant.perform, lookup: storageAssistant.lookup)
             storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
+            pendingShows = []
             if let command = visits.use(registration: nil) { apply([command]) }
             status = .waiting
             activeRoute = nil
@@ -221,7 +227,10 @@ final class MacLink: ObservableObject {
         let receipt = actionSession.pendingReceipt
         let outboundMetrics = sharesDiskSpace ? metrics : metrics.withoutDiskSpace()
         // The suggestion and the files are part of disk space, so they go to the phone only while it is shared.
-        let storage = sharesDiskSpace ? MacStorage(notice: storageWatch.notice, reply: storageSession.pendingReply) : nil
+        // Without sharing, only what happened to a move the phone already started is sent.
+        storageSession.sharing = sharesDiskSpace
+        let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
+        let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage)
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -271,11 +280,10 @@ final class MacLink: ObservableObject {
             activeRoute = route
         }
         recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
-        if sharesDiskSpace {
-            storageSession.receive(phoneStatus.storage)
-        } else if phoneStatus.storage?.request != nil {
-            logger.notice("Storage request ignored because disk space is not shared.")
+        if !sharesDiskSpace, phoneStatus.storage?.request != nil {
+            logger.notice("Storage request not started because disk space is not shared.")
         }
+        storageSession.receive(phoneStatus.storage)
         // Checking for full screen and display sleep is needed only when the phone offers a visit.
         let canShow = phoneStatus.visit?.phase == .arrive && VisitOverlay.canShowVisit()
         // The ledger saves a visit before it may be drawn, so a restarted Mac never draws it again.
@@ -295,15 +303,27 @@ final class MacLink: ObservableObject {
         for command in commands {
             switch command {
             case let .show(id):
-                // Right after Finder confirmed a file, the cat appears beside it instead of in the corner.
-                let pointing = storageAssistant.takeFileToPointAt()
-                logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)\(pointing == nil ? "" : " beside the file selected in Finder", privacy: .public)")
-                overlay.show(id, pointingAt: pointing)
-                if pointing != nil {
-                    logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
+                // Only the visit the phone started for a file Finder confirmed points at it, once, while
+                // Finder still shows that file selected. Any other visit appears in the corner.
+                guard let pointer = storageSession.pointer, pointer.visit == id,
+                      let file = storageAssistant.fileToPointAt(reveal: pointer.reveal) else {
+                    logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)")
+                    overlay.show(id)
+                    continue
+                }
+                pendingShows.insert(id)
+                Task { [weak self] in
+                    guard let self else { return }
+                    let selected = await storageAssistant.finderStillSelects(file)
+                    // A visit ended while Finder was asked is not drawn.
+                    guard pendingShows.remove(id) != nil else { return }
+                    logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)\(selected ? " beside the file selected in Finder" : ", Finder no longer shows the file selected", privacy: .public)")
+                    overlay.show(id, pointingAt: selected ? file : nil)
+                    if selected { logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)") }
                 }
             case let .dismiss(id):
                 logger.notice("Cat visit dismissed: \(id.uuidString, privacy: .public)")
+                pendingShows.remove(id)
                 overlay.dismiss(id)
             }
         }
