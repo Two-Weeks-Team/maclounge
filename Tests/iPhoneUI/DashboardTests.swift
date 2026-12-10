@@ -1136,8 +1136,10 @@ final class DashboardTests: XCTestCase {
 
     /// Taps a menu row once XCUITest reports it hittable, which also waits out the menu's opening animation. On a slow
     /// simulator a dashboard update can still land inside every hit point check once the quiet window has passed,
-    /// while the row's frame stays put; the row is then tapped at its center anyway. Callers check what the tap did,
-    /// such as the request the mock Mac receives or the page that opens.
+    /// while the row's frame stays put; the row is then tapped at its center anyway. The center is read once from a
+    /// finite frame inside the app, and the tap goes to that screen point: a tap on the row's own coordinate looks the
+    /// row up again while it synthesizes the touch, and a menu laid out again at that moment can report an infinite
+    /// frame. Callers check what the tap did, such as the request the mock Mac receives or the page that opens.
     private func tapMenuItem(_ title: String, in app: XCUIApplication) {
         let item = app.buttons[title]
         quietly {
@@ -1147,8 +1149,30 @@ final class DashboardTests: XCTestCase {
                 XCTAssertTrue(item.exists, "\(title) should be listed.")
                 XCTContext.runActivity(named: "\(title) showed no hit point; tapping its center") { _ in }
             }
-            item.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            guard let center = visibleCenter(of: item, in: app) else {
+                XCTFail("\(title) has no finite frame on screen.")
+                return
+            }
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: center.x, dy: center.y)).tap()
         }
+    }
+
+    /// The center of the element's frame once it is finite, not empty and inside the app, read for up to three seconds.
+    private func visibleCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
+        let screen = app.frame
+        let deadline = Date.now.addingTimeInterval(3)
+        repeat {
+            if element.exists {
+                let frame = element.frame
+                let values = [frame.origin.x, frame.origin.y, frame.width, frame.height]
+                if values.allSatisfy(\.isFinite), !frame.isEmpty, screen.contains(CGPoint(x: frame.midX, y: frame.midY)) {
+                    return CGPoint(x: frame.midX, y: frame.midY)
+                }
+                XCTContext.runActivity(named: "Frame not usable yet: \(frame)") { _ in }
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date.now < deadline
+        return nil
     }
 
     private func assertMacActions(enabled: Bool, in app: XCUIApplication, because reason: String) {
@@ -1252,6 +1276,10 @@ final class DashboardTests: XCTestCase {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let stopped = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock<Result<ActionRequest?, Error>>(initialState: .success(nil))
+        // The phone can be slow to accept a connection while XCUITest waits for it to settle. Nothing was sent then,
+        // so the next poll simply tries again, a few times at most. Any other failure ends the test, including a reply
+        // that did not arrive after the poll was sent: the phone delivers an action only once, so polls never repeat it.
+        let missedConnections = OSAllocatedUnfairLock(initialState: 0)
         let pollUpdate = { [self] in
             guard !updates.holdsNextUpdate else { return }
             guard case let .success(received) = result.withLock({ $0 }) else { return }
@@ -1260,10 +1288,16 @@ final class DashboardTests: XCTestCase {
             do {
                 let status = try poll(answer ?? update, key: key)
                 updates.updated()
+                missedConnections.withLock { $0 = 0 }
                 if let request = status.action {
                     guard expectedAction != nil, received == nil else { throw TransportError.unexpectedAction }
                     result.withLock { $0 = .success(request) }
                 }
+            } catch TransportError.readTimedOut(Self.challengeStage) where missedConnections.withLock({
+                $0 += 1
+                return $0 <= 3
+            }) {
+                XCTContext.runActivity(named: "The phone did not open the connection in time; polling again") { _ in }
             } catch {
                 result.withLock { $0 = .failure(error) }
             }
@@ -1304,7 +1338,7 @@ final class DashboardTests: XCTestCase {
         connection.start(queue: DispatchQueue(label: "org.maclounge.uitest"))
         defer { connection.cancel() }
 
-        let nonce = try receive(SessionCipher.challengeLength, stage: "USB challenge", on: connection)
+        let nonce = try receive(SessionCipher.challengeLength, stage: Self.challengeStage, on: connection)
         let sent = XCTestExpectation(description: "request sent")
         let sendError = OSAllocatedUnfairLock<NWError?>(initialState: nil)
         let frame = try Wire.encode(makeRequest(nonce))
@@ -1315,11 +1349,18 @@ final class DashboardTests: XCTestCase {
         guard XCTWaiter.wait(for: [sent], timeout: 3) == .completed else { throw TransportError.sendTimedOut }
         if let error = sendError.withLock({ $0 }) { throw error }
 
-        let header = try receive(Wire.headerLength, stage: "response header", on: connection)
+        // The phone answers a poll on its main actor, which XCUITest can keep busy for a few seconds after a menu tap.
+        // The wait stays inside the ten seconds an action may wait for its reply.
+        let header = try receive(Wire.headerLength, stage: "response header", timeout: Self.responseTimeout, on: connection)
         let size = try Wire.bodyLength(header)
         let body = try receive(size, stage: "response body", on: connection)
         return (try Wire.decode(PhoneReply.self, body: body), nonce)
     }
+
+    /// The stage before anything is sent, which a poll may therefore try again.
+    private static let challengeStage = "USB challenge"
+    /// How long a poll waits for the phone to start its reply.
+    private static let responseTimeout: TimeInterval = 6
 
     private enum TransportError: Error {
         case invalidResponse
@@ -1329,8 +1370,10 @@ final class DashboardTests: XCTestCase {
         case readTimedOut(String)
     }
 
-    private func receive(_ count: Int, stage: String, on connection: NWConnection) throws -> Data {
+    private func receive(_ count: Int, stage: String, timeout: TimeInterval = 3,
+                         on connection: NWConnection) throws -> Data {
         let ready = XCTestExpectation(description: "read \(stage)")
+        let started = Date.now
         let output = OSAllocatedUnfairLock<Result<Data, Error>>(initialState: .failure(TransportError.invalidResponse))
         connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
             output.withLock {
@@ -1342,8 +1385,13 @@ final class DashboardTests: XCTestCase {
             }
             ready.fulfill()
         }
-        guard XCTWaiter.wait(for: [ready], timeout: 3) == .completed else {
+        guard XCTWaiter.wait(for: [ready], timeout: timeout) == .completed else {
             throw TransportError.readTimedOut(stage)
+        }
+        // Slow stages are recorded so a failure shows where the time went.
+        let waited = Date.now.timeIntervalSince(started)
+        if waited > 1 {
+            XCTContext.runActivity(named: String(format: "Read %@ after %.1f s", stage, waited)) { _ in }
         }
         return try output.withLock { try $0.get() }
     }
