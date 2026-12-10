@@ -848,6 +848,7 @@ final class DashboardTests: XCTestCase {
         let history = app.descendants(matching: .any)["metricsHistory"]
         let full = "Done. Moved Holiday Movie.mov to Backup. Free space grew by 8 GB (9 GB → 17 GB)."
         let general = "Done. The file was moved. Your Mac is not sharing its name or free space now."
+        let offline = "Done. The file was moved. Its name and free space show once your Mac answers and shares disk space."
         /// Nothing on screen, VoiceOver labels and values included, names the file or disk or a measurement.
         func assertNothingNamed(_ message: String) {
             for word in ["Holiday", "Backup", "Downloads", "GB"] {
@@ -895,6 +896,16 @@ final class DashboardTests: XCTestCase {
         // After a relaunch, still without sharing, the general state is still there and still says no names.
         app.terminate()
         app.launch()
+        // Before the Mac's first poll the phone cannot know whether disk space is shared: the saved move
+        // shows without its file, disks or measurements.
+        XCTAssertTrue(signal.waitForExistence(timeout: 10))
+        XCTAssertEqual(signal.label, "Show Move Result")
+        XCTAssertEqual(signal.value as? String, "File moved")
+        signal.tap()
+        XCTAssertTrue(waitFor(result, label: offline, timeout: 5))
+        assertNothingNamed("after a relaunch, before the Mac's first poll")
+        signal.tap()
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             XCTAssertTrue(signal.waitForExistence(timeout: 10))

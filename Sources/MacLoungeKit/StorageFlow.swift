@@ -60,6 +60,14 @@ public struct StorageFlow: Equatable, Sendable {
     public private(set) var move: StorageMoveRecord?
     /// True while the Mac does not share disk space. Files, the selection and the suggestion are withdrawn.
     public private(set) var withheld = false
+    /// A move picked up after a relaunch shows without its file and disks until the Mac's first answer says
+    /// disk space is shared: it may have been withdrawn before the relaunch, or saved by an earlier version.
+    private var awaitingSharing = false
+    /// File, folder and disk names and free space measurements stay off screen while this is true.
+    public var hidesNames: Bool { withheld || awaitingSharing }
+    /// Disk space is shared again and the full result of the latest move, which the phone holds only in
+    /// general terms, has been asked for but has not come yet.
+    public var awaitingFullResult: Bool { refreshWhenShared && !hidesNames }
     private var delivered = false
     private var deliveredAt: TimeInterval?
     private var expiresAt: TimeInterval?
@@ -80,6 +88,7 @@ public struct StorageFlow: Equatable, Sendable {
     /// looked up on the Mac by its id. It is never sent again.
     public init(restoring record: StorageMoveRecord) {
         move = record
+        awaitingSharing = true
         if let reply = record.reply {
             result = reply
         } else {
@@ -224,6 +233,7 @@ public struct StorageFlow: Equatable, Sendable {
             lookupAfter = nil
         }
         withheld = false
+        awaitingSharing = false
         if let notice = storage.notice {
             // A new stretch of low space starts over. A request in flight still gets its reply.
             if let earlier = self.notice, earlier.id != notice.id {

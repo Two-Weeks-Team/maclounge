@@ -146,4 +146,74 @@ final class MoveFollowUpTests: XCTestCase {
         XCTAssertNotNil(flow.unresolvedMove, "an unconfirmed move stays unconfirmed")
         XCTAssertEqual(flow.outbound(now: 2)?.lookup, request.id, "and is still looked up by its id")
     }
+
+    func testARestoredMoveHidesItsNamesUntilTheMacSaysDiskSpaceIsShared() throws {
+        var (flow, request) = unresolvedMove()
+        _ = flow.outbound(now: 0)
+        let full = StorageReply(request: request.id, outcome: .moved, file: StorageFile(id: "f", name: "Movie.mov", bytes: 10),
+                                destination: "Backup", freeBefore: 1, freeAfter: 11)
+        flow.receive(MacStorage(notice: nil, reply: full), now: 1)
+        XCTAssertFalse(flow.hidesNames)
+
+        // A relaunch before any poll: names stay hidden, also for a record that was never withdrawn.
+        var restored = try relaunched(flow)
+        XCTAssertTrue(restored.hidesNames, "nothing has said disk space is shared since the relaunch")
+        XCTAssertFalse(restored.awaitingFullResult)
+        restored.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 0)
+        XCTAssertTrue(restored.hidesNames)
+        restored.receive(nil, now: 1)
+        XCTAssertTrue(restored.hidesNames, "a Mac without the storage field shares nothing")
+        restored.receive(MacStorage(notice: nil, reply: nil), now: 2)
+        XCTAssertFalse(restored.hidesNames, "the first answer that shares disk space shows them again")
+        XCTAssertTrue(restored.awaitingFullResult, "it was withdrawn meanwhile, so the same move is asked for again")
+        XCTAssertEqual(restored.outbound(now: 3)?.lookup, request.id)
+        restored.receive(MacStorage(notice: nil, reply: full), now: 4)
+        XCTAssertEqual(restored.result, full)
+
+        // A relaunch whose first answer shares disk space shows the saved record again at once.
+        var shared = try relaunched(flow)
+        shared.receive(MacStorage(notice: nil, reply: nil), now: 0)
+        XCTAssertFalse(shared.hidesNames)
+        XCTAssertEqual(shared.result, full)
+    }
+
+    func testRecordsFromEarlierVersionsAndStoppedChecksAreHiddenAfterARelaunchToo() throws {
+        let request = StorageRequest(kind: .move(file: "f", destination: "d"))
+        let earlier = try JSONEncoder().encode(StorageMoveRecord(request: request, file: StorageFile(id: "f", name: "Movie.mov", bytes: 10),
+                                                                 destination: "Backup", folder: "Downloads",
+                                                                 reply: StorageReply(request: request.id, outcome: .moved)))
+        var old = try JSONSerialization.jsonObject(with: earlier) as! [String: Any]
+        old.removeValue(forKey: "fullResultPending")
+        old.removeValue(forKey: "stoppedChecking")
+        let record = try JSONDecoder().decode(StorageMoveRecord.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertTrue(StorageFlow(restoring: record).hidesNames)
+
+        var (flow, _) = unresolvedMove()
+        _ = flow.outbound(now: 0)
+        flow.stopChecking()
+        var stopped = try relaunched(flow)
+        XCTAssertTrue(stopped.hidesNames)
+        XCTAssertNil(stopped.outbound(now: 1)?.lookup, "a stopped move is still never asked about")
+    }
+
+    func testWaitingForTheFullResultIsNotTheSameAsNotMeasured() throws {
+        var (flow, request) = unresolvedMove()
+        _ = flow.outbound(now: 0)
+        let full = StorageReply(request: request.id, outcome: .moved, file: StorageFile(id: "f", name: "Movie.mov", bytes: 10),
+                                destination: "Backup", freeBefore: 1, freeAfter: 11)
+        flow.receive(MacStorage(notice: nil, reply: full), now: 1)
+        flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 2)
+        XCTAssertFalse(flow.awaitingFullResult, "while sharing is off nothing is being asked for")
+        flow.receive(MacStorage(notice: nil, reply: nil), now: 3)
+        XCTAssertTrue(flow.awaitingFullResult)
+        XCTAssertFalse(flow.result?.isMeasured ?? true)
+        flow.receive(MacStorage(notice: nil, reply: full), now: 4)
+        XCTAssertFalse(flow.awaitingFullResult)
+
+        // A move the Mac really did not measure is not waiting for anything.
+        var (plain, other) = unresolvedMove()
+        _ = plain.outbound(now: 0)
+        plain.receive(MacStorage(notice: nil, reply: StorageReply(request: other.id, outcome: .moved)), now: 1)
+        XCTAssertFalse(plain.awaitingFullResult)
+    }
 }

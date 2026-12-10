@@ -188,14 +188,14 @@ struct StorageCard: View {
     /// What the Mac said while it could not settle the move yet, such as a disk to connect.
     /// Withheld while disk space is not shared, because it names files and disks.
     private var checkDetail: String {
-        guard !flow.withheld, let detail = flow.pendingCheck?.detail else { return "" }
+        guard !flow.hidesNames, let detail = flow.pendingCheck?.detail else { return "" }
         return " " + detail
     }
 
     private var resultText: String? {
         if flow.checkingStopped, let result = flow.result {
-            let name = flow.withheld ? "the file" : flow.move?.file.name ?? "the file"
-            let detail = flow.withheld ? "" : result.detail.map { " " + $0 } ?? ""
+            let name = flow.hidesNames ? "the file" : flow.move?.file.name ?? "the file"
+            let detail = flow.hidesNames ? "" : result.detail.map { " " + $0 } ?? ""
             return "Not confirmed. MacLounge stopped asking your Mac about moving \(name) and never moves it again.\(detail) Check the file on your Mac."
         }
         if case let .unconfirmed(request) = flow.step {
@@ -206,23 +206,28 @@ struct StorageCard: View {
         }
         if let lost = flow.unresolvedMove, !flow.isWaiting || flow.lostMove != nil {
             // While disk space is not shared, the move's general state shows without the file's name.
-            let name = flow.withheld ? "the file" : lost.file.name
+            let name = flow.hidesNames ? "the file" : lost.file.name
             return "Could not confirm moving \(name) yet. MacLounge asks your Mac for the result." + checkDetail
         }
         guard let result = flow.result else { return nil }
         let record = flow.move.flatMap { $0.request.id == result.request ? $0 : nil }
-        let name = flow.withheld ? "The file" : result.file?.name ?? record?.file.name ?? "The file"
-        let disk = flow.withheld ? "the other disk" : result.destination ?? record?.destination ?? "the other disk"
+        let hidden = flow.hidesNames
+        let name = hidden ? "The file" : result.file?.name ?? record?.file.name ?? "The file"
+        let disk = hidden ? "the other disk" : result.destination ?? record?.destination ?? "the other disk"
+        // Sharing resumed and the full result was asked for: what the phone holds is general, not unmeasured.
+        let detailsDue = flow.awaitingFullResult && record != nil
+        let hiddenWhy = flow.withheld ? "Your Mac is not sharing its name or free space now."
+            : "Its name and free space show once your Mac answers and shares disk space."
         switch result.outcome {
         case .revealed: return "\(name) is selected in Finder on your Mac."
         case .selectionDiffers: return "Finder shows a different selection. Nothing was moved."
         case .finderNotAllowed: return "Allow MacLounge to control Finder on your Mac, then try again."
         case .moved:
             // While disk space is not shared only the general state shows: no file, disk or free space.
-            if flow.withheld { return "Done. The file was moved. Your Mac is not sharing its name or free space now." }
+            if hidden { return "Done. The file was moved. \(hiddenWhy)" }
             let done = "Done. Moved \(name) to \(disk)."
             guard result.isMeasured, let before = result.freeBefore, let after = result.freeAfter else {
-                return "\(done) Free space was not measured."
+                return detailsDue ? "\(done) Getting the free space it measured from your Mac…" : "\(done) Free space was not measured."
             }
             let measured = "\(Self.capacity(before)) → \(Self.capacity(after))"
             if let freed = result.freedBytes {
@@ -230,25 +235,26 @@ struct StorageCard: View {
             }
             return "\(done) Free space on your Mac has not grown yet (\(measured))."
         case .conflict:
-            if flow.withheld { return "The other disk already has a file with that name. Nothing was moved." }
+            if hidden { return "The other disk already has a file with that name. Nothing was moved." }
             return "\(disk) already has a file named \(name). Nothing was moved."
         case .sourceChanged: return "\(name) changed after it was listed. Nothing was moved."
         case .noRoom:
-            if flow.withheld { return "The other disk does not have room for the file. Nothing was moved." }
+            if hidden { return "The other disk does not have room for the file. Nothing was moved." }
             return "\(disk) does not have room for \(name). Nothing was moved."
         case .needsAttention:
-            if flow.withheld { return "Needs attention. Check the file on your Mac." }
+            if hidden { return "Needs attention. Check the file on your Mac." }
+            if result.detail == nil, detailsDue { return "Needs attention with \(name). Getting the details from your Mac…" }
             return "Needs attention: \(result.detail ?? "\(name) is now on both disks.") Check it on your Mac."
         case .interrupted:
-            return "Your Mac stopped before moving \(name). \(flow.withheld ? "Nothing was moved." : result.detail ?? "Nothing was moved.")"
+            return "Your Mac stopped before moving \(name). \(hidden ? "Nothing was moved." : result.detail ?? "Nothing was moved.")"
         case .unsupportedDisk:
-            if flow.withheld { return "The other disk cannot keep the file safely. Nothing was moved." }
+            if hidden { return "The other disk cannot keep the file safely. Nothing was moved." }
             return result.detail ?? "\(disk) cannot keep \(name) safely. Nothing was moved."
         case .unknown:
-            return "Could not confirm what happened to \(flow.withheld ? "the file" : name) yet. MacLounge asks your Mac again and never moves the file twice."
+            return "Could not confirm what happened to \(hidden ? "the file" : name) yet. MacLounge asks your Mac again and never moves the file twice."
         case .notShared: return "Your Mac is not sharing disk space now, so nothing was started."
         case .busy: return "Your Mac is still working on the previous step."
-        case .failed: return flow.withheld ? "The step failed. Nothing was moved." : result.detail ?? "The step failed. Nothing was moved."
+        case .failed: return hidden ? "The step failed. Nothing was moved." : result.detail ?? "The step failed. Nothing was moved."
         case .listed: return nil
         }
     }
