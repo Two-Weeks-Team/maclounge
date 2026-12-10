@@ -121,6 +121,21 @@ final class MoveLateWriteTests: XCTestCase {
         XCTAssertTrue(result.detail?.contains("note (saved during move).bin") == true, result.detail ?? "")
     }
 
+    func testALateSaveTakesTheNextFreeNameBesideTheCopyWhenItsNameIsTaken() throws {
+        let existing = moved.appendingPathComponent("note (saved during move).bin")
+        let previous = Data([91, 92])
+        let (result, _, _, edit) = try moveWhileSaving(at: .removed) {
+            do { try previous.write(to: existing) } catch { XCTFail("Could not write the earlier file: \(error)") }
+            self.readOnly(self.root)
+        }
+        XCTAssertEqual(result.outcome, .needsAttention)
+        XCTAssertEqual(try? Data(contentsOf: existing), previous, "The file that had the name is left as it was.")
+        XCTAssertEqual(copy, Data([11, 22, 33]), "The checked copy keeps its name and contents.")
+        let next = moved.appendingPathComponent("note (saved during move 2).bin")
+        XCTAssertEqual(try? Data(contentsOf: next), edit, "The late save is under the next free name.")
+        XCTAssertTrue(result.detail?.contains("saved as note (saved during move 2).bin") == true, result.detail ?? "")
+    }
+
     func testALateSaveNeitherDiskCanKeepIsReportedAsLost() throws {
         let (result, _, _, _) = try moveWhileSaving(at: .removed) {
             self.readOnly(self.root)

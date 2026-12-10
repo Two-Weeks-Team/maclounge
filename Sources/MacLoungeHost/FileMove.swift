@@ -371,7 +371,7 @@ public enum FileMove {
     }
 
     /// What became of writing the open original to a new file.
-    private enum Written { case kept(durable: Bool), partial, none }
+    private enum Written { case kept(durable: Bool), partial, taken, none }
 
     /// The original was saved again in the instant its name was removed, and its open file holds that save.
     /// On the original's disk it is cloned, which shares the file's blocks and so needs no new space, or copied
@@ -410,15 +410,23 @@ public enum FileMove {
         let partialHere = if case .partial = written {
             " A partial copy of it is kept as \(saved) in \(folderName)."
         } else { "" }
-        let other = laterName(name)
+        var other = laterName(name)
         if beside.stays() {
-            switch copyOpenFile(descriptor, to: other, in: beside.folder) {
+            // Another file already has the name: it stays, and the save takes the next free name in that folder.
+            var placed = copyOpenFile(descriptor, to: other, in: beside.folder)
+            var attempt = 2
+            while case .taken = placed, attempt <= 99, beside.stays() {
+                other = laterName(name, attempt)
+                placed = copyOpenFile(descriptor, to: other, in: beside.folder)
+                attempt += 1
+            }
+            switch placed {
             case let .kept(durable):
                 _ = fcntl(beside.folder, F_FULLFSYNC)
                 return MoveResult(.needsAttention, "\(lead) \(folderName) could not keep that version, so it is saved as \(other) in \(beside.label).\(durable ? "" : unconfirmed) The copy named \(name) there is from before that save.\(partialHere)")
             case .partial:
                 return MoveResult(.needsAttention, "\(lead) Neither disk could keep that version whole, so the changes from that save are lost. A partial copy is kept as \(other) in \(beside.label).\(partialHere) \(before)")
-            case .none:
+            case .taken, .none:
                 break
             }
         }
@@ -429,7 +437,7 @@ public enum FileMove {
     /// stays where it is: it is partial, and it is this move's own file.
     private static func copyOpenFile(_ descriptor: Int32, to target: String, in folder: Int32) -> Written {
         let output = openat(folder, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard output >= 0 else { return .none }
+        guard output >= 0 else { return errno == EEXIST ? .taken : .none }
         defer { close(output) }
         guard lseek(descriptor, 0, SEEK_SET) == 0,
               fcopyfile(descriptor, output, nil, copyfile_flags_t(COPYFILE_ALL)) == 0 else { return .partial }
@@ -438,12 +446,14 @@ public enum FileMove {
 
     static func savedName(_ name: String, tag: String) -> String { ".\(name).\(tag).maclounge-saved" }
 
-    /// The name a late save gets beside the copy, such as "Report (saved during move).pages".
-    static func laterName(_ name: String) -> String {
+    /// The name a late save gets beside the copy, such as "Report (saved during move).pages", or
+    /// "Report (saved during move 2).pages" when that name is taken.
+    static func laterName(_ name: String, _ attempt: Int = 1) -> String {
         let file = name as NSString
         let ext = file.pathExtension
         let stem = file.deletingPathExtension
-        return ext.isEmpty ? "\(stem) (saved during move)" : "\(stem) (saved during move).\(ext)"
+        let label = attempt > 1 ? "saved during move \(attempt)" : "saved during move"
+        return ext.isEmpty ? "\(stem) (\(label))" : "\(stem) (\(label)).\(ext)"
     }
 
     static func keptAside(_ name: String, aside: String, folder: String) -> String {
