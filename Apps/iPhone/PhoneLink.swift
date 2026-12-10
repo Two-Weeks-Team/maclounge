@@ -13,6 +13,8 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var pairingCode: String?
     @Published private(set) var isPaired = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var visit = PhoneVisit()
+    private var visitFile = PhoneVisitFile(file: PhoneLink.visitLocation)
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false
@@ -29,9 +31,81 @@ final class PhoneLink: ObservableObject {
     private let now: () -> TimeInterval = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestFrozenClock")
         ? { [start = ProcessInfo.processInfo.systemUptime] in start }
         : { ProcessInfo.processInfo.systemUptime }
+    // UI tests can hold the visit clock while the cat is away, so slow XCUITest steps cannot outlast a visit.
+    // Leaving, coming home and every other clock run normally.
+    private let holdsVisitClock = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestHeldVisitClock")
+    private var heldVisitTime: TimeInterval?
     #else
     private let now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     #endif
+
+    /// The clock for the visit's own limits.
+    private func visitNow() -> TimeInterval {
+        let time = now()
+        #if DEBUG
+        if holdsVisitClock {
+            guard visit.awayFromCushion else {
+                heldVisitTime = nil
+                return time
+            }
+            if heldVisitTime == nil { heldVisitTime = time }
+            return heldVisitTime ?? time
+        }
+        #endif
+        return time
+    }
+
+    var canInviteCat: Bool { status == .live && visit.stage == .home }
+
+    func inviteCat(reduceMotion: Bool) {
+        guard canInviteCat else { return }
+        let time = visitNow()
+        visit.invite(now: time, departure: reduceMotion ? CatChoreography.still : CatChoreography.departure,
+                     homecoming: reduceMotion ? CatChoreography.still : CatChoreography.homecoming)
+        logger.notice("Cat visit invited: \(self.visit.id?.uuidString ?? "", privacy: .public)")
+    }
+
+    func callCatHome() {
+        let time = visitNow()
+        visit.recall(now: time)
+        keepVisitSaved()
+    }
+
+    /// Keeps an away visit in storage so a relaunch recalls it from the Mac before the cat is drawn again.
+    /// The saved visit names its registration, and only removing or replacing that registration clears it.
+    /// The file is written only when the away visit changes, and a visit is offered only after it is saved.
+    private func keepVisitSaved() {
+        let wanted = key.flatMap { key in
+            visit.mustSurviveRestart.map { SavedPhoneVisit(registration: VisitRegistration.tag(for: key), id: $0) }
+        }
+        guard !visitFile.keep(wanted) else { return }
+        guard let wanted else {
+            logger.error("Could not clear the saved cat visit.")
+            return
+        }
+        logger.error("Could not save cat visit \(wanted.id.uuidString, privacy: .public), so it is not offered.")
+        let time = visitNow()
+        visit.couldNotSave(now: time)
+    }
+
+    private func restoreVisit() {
+        // Earlier test builds kept the visit in UserDefaults.
+        UserDefaults.standard.removeObject(forKey: "catVisitAway")
+        UserDefaults.standard.removeObject(forKey: "catVisitInProgress")
+        guard visit.id == nil, let key, let id = visitFile.visit(for: VisitRegistration.tag(for: key)) else { return }
+        visit = PhoneVisit(restoring: id, now: visitNow(), homecoming: CatChoreography.homecoming)
+        logger.notice("Recalling an earlier cat visit: \(id.uuidString, privacy: .public)")
+    }
+
+    private static var visitLocation: DurableFile {
+        #if DEBUG
+        // UI tests check that a visit that cannot be saved is never offered.
+        if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestVisitStorageFails") {
+            return DurableFile(url: URL(fileURLWithPath: "/dev/null/CatVisit.json"))
+        }
+        #endif
+        return .applicationSupport("CatVisit.json")
+    }
 
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }
@@ -48,6 +122,7 @@ final class PhoneLink: ObservableObject {
                 storageAvailable = false
                 errorMessage = "MacLounge could not read the saved registration."
             }
+            if isPaired { restoreVisit() }
             startListeners()
         } else {
             stopListener(on: .usb)
@@ -55,6 +130,9 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
+            let time = visitNow()
+            visit.interrupted(now: time)
+            keepVisitSaved()
             metricsHistory.endSegment()
             status = metrics == nil ? .waiting : .stale
             activeRoute = nil
@@ -81,6 +159,11 @@ final class PhoneLink: ObservableObject {
             }
         }
         if actionQueue.isPending { actionQueue.expire(now: time) }
+        if visit.stage != .home {
+            let visitTime = visitNow()
+            visit.tick(now: visitTime)
+            keepVisitSaved()
+        }
     }
 
     func beginPairing() {
@@ -100,6 +183,7 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             resetReadings()
+            visitFile.keep(nil)
             errorMessage = nil
         } catch {
             errorMessage = "MacLounge could not remove the saved registration."
@@ -113,6 +197,8 @@ final class PhoneLink: ObservableObject {
         status = .waiting
         activeRoute = nil
         actionQueue = ActionQueue()
+        // The saved visit stays: a new PhoneLink reloads the same registration and recalls it.
+        visit = PhoneVisit()
     }
 
     func request(_ action: MacAction) {
@@ -218,24 +304,25 @@ final class PhoneLink: ObservableObject {
             self?.finish(connection)
         }
         connection.start(queue: .main)
+        let openedAt = now()
         let nonce = SessionCipher.makeChallenge()
         connection.send(content: nonce, completion: .contentProcessed { [weak self, weak connection] error in
             Task { @MainActor in
                 guard let self, let connection, self.connections[id] != nil else { return }
                 guard error == nil else { self.finish(connection); return }
                 if route == .usb {
-                    self.receiveRequest(connection, context: .usb(nonce))
+                    self.receiveRequest(connection, context: .usb(nonce), openedAt: openedAt)
                 } else {
                     self.read(connection, count: SessionCipher.challengeLength) { [weak self, weak connection] macChallenge in
                         guard let connection else { return }
-                        self?.receiveRequest(connection, context: .wifi(mac: macChallenge, phone: nonce))
+                        self?.receiveRequest(connection, context: .wifi(mac: macChallenge, phone: nonce), openedAt: openedAt)
                     }
                 }
             }
         })
     }
 
-    private func receiveRequest(_ connection: NWConnection, context: SessionCipher.Context) {
+    private func receiveRequest(_ connection: NWConnection, context: SessionCipher.Context, openedAt: TimeInterval) {
         read(connection, count: Wire.headerLength) { [weak self, weak connection] header in
             guard let self, let connection else { return }
             guard let size = try? Wire.bodyLength(header) else {
@@ -245,7 +332,7 @@ final class PhoneLink: ObservableObject {
             self.read(connection, count: size) { [weak self, weak connection] body in
                 guard let self, let connection else { return }
                 guard let request = try? Wire.decode(MacRequest.self, body: body),
-                      let reply = try? Wire.encode(self.reply(to: request, context: context)) else {
+                      let reply = try? Wire.encode(self.reply(to: request, context: context, openedAt: openedAt)) else {
                     self.finish(connection)
                     return
                 }
@@ -277,7 +364,7 @@ final class PhoneLink: ObservableObject {
         connection.cancel()
     }
 
-    private func reply(to request: MacRequest, context: SessionCipher.Context) -> PhoneReply {
+    private func reply(to request: MacRequest, context: SessionCipher.Context, openedAt: TimeInterval) -> PhoneReply {
         let route = context.route
         switch request {
         case let .pair(code, offeredKey):
@@ -315,11 +402,20 @@ final class PhoneLink: ObservableObject {
             }
             status = .live
             let action = actionQueue.takeForDelivery()
-            let status = PhoneStatus(action: action)
+            let visitTime = visitNow()
+            visit.receive(poll.visit, exchangeOpenedAt: openedAt, now: visitTime)
+            // The away visit is in storage before it is first offered.
+            keepVisitSaved()
+            let offerTime = visitNow()
+            let visitSignal = visit.outbound(now: offerTime)
+            let status = PhoneStatus(action: action, visit: visitSignal)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {
                 logger.notice("Action in reply: \(action.id.uuidString, privacy: .public) via \(route.displayName, privacy: .public)")
+            }
+            if let visitSignal, visitSignal.phase != .stay {
+                logger.notice("Visit \(visitSignal.phase.rawValue, privacy: .public): \(visitSignal.id.uuidString, privacy: .public) via \(route.displayName, privacy: .public)")
             }
             return .status(encrypted)
         }

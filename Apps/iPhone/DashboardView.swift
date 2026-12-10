@@ -37,7 +37,9 @@ struct DashboardView: View {
                     if link.isPaired {
                         display
                         Spacer(minLength: 16)
-                        LoungeScene(theme: theme)
+                        LoungeScene(theme: theme, visit: link.visit, canInvite: link.canInviteCat,
+                                    invite: { link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction) },
+                                    callHome: { link.callCatHome() })
                             .frame(height: min(viewport.size.height * 0.42, loungeWidth * 0.85))
                     } else {
                         pairing
@@ -57,7 +59,7 @@ struct DashboardView: View {
             NavigationStack {
                 Group {
                     switch current {
-                    case .decorate: DecorateLoungeView(theme: $theme)
+                    case .decorate: DecorateLoungeView(theme: $theme, catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
                     }
                 }
@@ -98,6 +100,11 @@ struct DashboardView: View {
                 }
             }
             .disabled(link.status != .live || link.actionQueue.isPending)
+
+            Button("Invite to Your Mac", systemImage: "pawprint") {
+                link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction)
+            }
+            .disabled(!link.canInviteCat)
 
             Button("Decorate Lounge", systemImage: "paintbrush") { page = .decorate }
             Button("Settings", systemImage: "gearshape") { page = .settings }
