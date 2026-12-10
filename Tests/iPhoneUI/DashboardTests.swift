@@ -393,7 +393,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(waitFor(cat, value: "\(theme), resting", timeout: 5))
             XCTAssertEqual(cat.frame, restingFrame, "Petting keeps the room still.")
             app.buttons["managementMenu"].tap()
-            app.buttons["Invite to Your Mac"].tap()
+            tapMenuItem("Invite to Your Mac", in: app)
             invitedAt = Date()
             XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 15))
             XCTAssertEqual(cat.label, "Empty cushion")
@@ -424,7 +424,10 @@ final class DashboardTests: XCTestCase {
 
     func testRelaunchedPhoneKeepsTheCushionEmptyUntilTheMacEndsTheVisit() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        // Both sides hold their visit clocks while the cat is away, so a slow XCUITest step cannot let the
+        // visit time out before the relaunch. The relaunched app keeps the same arguments.
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                               "-MacLoungeUITestHeldVisitClock"]
         app.launch()
         let key = try registerTestMac(in: app)
         let update = visitUpdate
@@ -433,26 +436,32 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(cat.waitForExistence(timeout: 5))
         let status = app.staticTexts["visitStatus"]
 
-        // This mock Mac keeps showing the visit until the phone recalls it or goes silent.
-        let host = VisitHost(overlayLength: nil)
+        // This mock Mac keeps showing the visit until the phone recalls it.
+        let host = VisitHost(overlayLength: nil, holdsClock: true)
         var relaunchedAt = Date.distantFuture
         var homeAt = Date.distantPast
         try withVisitHost(host, update: update, key: key) {
             app.buttons["managementMenu"].tap()
-            app.buttons["Invite to Your Mac"].tap()
+            tapMenuItem("Invite to Your Mac", in: app)
             XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 15))
             openManagementPage("Decorate Lounge", in: app)
             saveScreenshot(app, named: "Decorate Lounge - while visiting")
             closeManagementPage("Decorate Lounge", in: app)
 
-            // Quit the app completely and open it again with the same registration.
+            // Quit the app completely and open it again with the same registration. The Mac keeps showing the
+            // visit and holds the recall until the relaunched cushion is checked, however long the relaunch takes.
+            host.pause()
             app.terminate()
             app.launch()
             relaunchedAt = Date()
             XCTAssertTrue(cat.waitForExistence(timeout: 10))
-            XCTAssertNotEqual(cat.label, "Sleeping cat", "The Mac may still show the cat, so the cushion stays empty.")
-            XCTAssertTrue(["Empty cushion", "Cat coming home"].contains(cat.label), cat.label)
+            XCTAssertTrue(host.waitForSignal(.recall, after: relaunchedAt, timeout: 15),
+                          "The relaunched phone should ask the Mac to end the visit.")
+            XCTAssertNotEqual(cat.label, "Sleeping cat", "The Mac still shows the cat, so the cushion stays empty.")
+            XCTAssertEqual(cat.label, "Empty cushion")
+            XCTAssertNil(host.state.withLock { $0.endedAt }, "The Mac has not ended the visit yet.")
             saveScreenshot(app, named: "Relaunch - recalling")
+            host.resume()
             XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
             homeAt = Date()
         }
@@ -487,7 +496,7 @@ final class DashboardTests: XCTestCase {
         try withVisitHost(host, update: update, key: key) {
             reveal(app.buttons["managementMenu"], in: app)
             app.buttons["managementMenu"].tap()
-            app.buttons["Invite to Your Mac"].tap()
+            tapMenuItem("Invite to Your Mac", in: app)
             reveal(cat, in: app)
             XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 15))
             reveal(callHome, in: app)
@@ -528,7 +537,7 @@ final class DashboardTests: XCTestCase {
         try withVisitHost(host, update: update, key: key) {
             // The Mac takes the visit but its overlay has not appeared: the cushion is empty and the cat is on its way.
             app.buttons["managementMenu"].tap()
-            app.buttons["Invite to Your Mac"].tap()
+            tapMenuItem("Invite to Your Mac", in: app)
             calledBack = host.waitForDrawingReplies(3, timeout: 30)
             XCTAssertNotNil(calledBack, "The Mac should keep naming the visit as drawing.")
             XCTAssertEqual(cat.label, "Empty cushion")
@@ -539,7 +548,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
 
             app.buttons["managementMenu"].tap()
-            app.buttons["Invite to Your Mac"].tap()
+            tapMenuItem("Invite to Your Mac", in: app)
             shown = host.waitForDrawingReplies(1, timeout: 30)
             XCTAssertNotNil(shown)
             XCTAssertEqual(status.label, "Heading to your Mac…")
@@ -580,7 +589,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertEqual(cat.value as? String, "\(theme), purring")
             XCTAssertTrue(waitFor(cat, value: "\(theme), resting", timeout: 5))
             app.buttons["managementMenu"].tap()
-            app.buttons["Invite to Your Mac"].tap()
+            tapMenuItem("Invite to Your Mac", in: app)
             invitedAt = Date()
             XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 10))
             XCTAssertEqual(cat.label, "Empty cushion")
@@ -597,7 +606,9 @@ final class DashboardTests: XCTestCase {
 
     func testBusyMacDeclinesTheVisitAndTheCatStaysHome() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        // The phone holds its offer while the cushion is empty, so the Mac can answer after a slow tap.
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                               "-MacLoungeUITestHeldVisitClock"]
         app.launch()
         let key = try registerTestMac(in: app)
         let update = visitUpdate
@@ -605,10 +616,16 @@ final class DashboardTests: XCTestCase {
         let cat = app.buttons["loungeCat"]
         let status = app.staticTexts["visitStatus"]
 
-        let host = VisitHost(overlayLength: 4.7, canShow: false)
+        // The busy notice shows for eight seconds. The mock Mac answers the offer only after XCUITest has
+        // returned from the tap, so a slow tap cannot hide the notice before the test reads it.
+        let host = VisitHost(overlayLength: 4.7, canShow: false, holdsClock: true, startsPaused: true)
         try withVisitHost(host, update: update, key: key) {
             app.buttons["managementMenu"].tap()
-            app.buttons["Invite to Your Mac"].tap()
+            tapMenuItem("Invite to Your Mac", in: app)
+            XCTAssertTrue(host.waitForSignal(.arrive, after: .distantPast, timeout: 15),
+                          "The phone should offer the visit to the Mac.")
+            XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 5))
+            host.resume()
             XCTAssertTrue(waitFor(status, label: "Your Mac is busy, so the cat came home.", timeout: 15))
             XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 10))
         }
@@ -632,7 +649,7 @@ final class DashboardTests: XCTestCase {
         let host = VisitHost(overlayLength: 4.7)
         try withVisitHost(host, update: update, key: key) {
             app.buttons["managementMenu"].tap()
-            app.buttons["Invite to Your Mac"].tap()
+            tapMenuItem("Invite to Your Mac", in: app)
             XCTAssertTrue(waitFor(status, label: "MacLounge could not save the visit, so the cat stayed home.", timeout: 15))
             XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 10))
         }
@@ -670,6 +687,10 @@ final class DashboardTests: XCTestCase {
             var lastReply: TimeInterval?
             var transportErrors = 0
             var failure: Error?
+            /// When each visit signal from the phone arrived.
+            var signalTimes: [Date] = []
+            /// A paused Mac keeps answering with its current visit field but does not act on the phone's.
+            var paused = false
         }
 
         let state = OSAllocatedUnfairLock(initialState: Log())
@@ -680,11 +701,32 @@ final class DashboardTests: XCTestCase {
         /// Keeps a visit drawing: the overlay appears only when the test calls `showOverlay()`.
         let holdsOverlay: Bool
 
-        init(overlayLength: TimeInterval?, canShow: Bool = true, holdsClock: Bool = false, holdsOverlay: Bool = false) {
+        init(overlayLength: TimeInterval?, canShow: Bool = true, holdsClock: Bool = false, holdsOverlay: Bool = false,
+             startsPaused: Bool = false) {
             self.overlayLength = overlayLength
             self.canShow = canShow
             self.holdsClock = holdsClock
             self.holdsOverlay = holdsOverlay
+            state.withLock { $0.paused = startsPaused }
+        }
+
+        /// Stops acting on the phone's visit field, so the Mac neither answers an offer nor ends a visit.
+        func pause() { state.withLock { $0.paused = true } }
+
+        /// Acts on the phone's visit field again from the next poll.
+        func resume() { state.withLock { $0.paused = false } }
+
+        /// Waits until the phone has sent a signal of this phase that arrived after `date`.
+        func waitForSignal(_ phase: VisitSignal.Phase, after date: Date, timeout: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                let seen = state.withLock { log in
+                    zip(log.signals, log.signalTimes).contains { $0.phase == phase && $1 > date }
+                }
+                if seen { return true }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            return false
         }
 
         /// The held overlay of the visit being drawn reports that it is on screen.
@@ -726,7 +768,7 @@ final class DashboardTests: XCTestCase {
                     log.mac.overlayEnded(id)
                     log.endedAt = Date()
                 }
-                if !host.holdsClock, let command = log.mac.tick(now: time, lastReply: log.lastReply) {
+                if !host.holdsClock, !log.paused, let command = log.mac.tick(now: time, lastReply: log.lastReply) {
                     log.commands.append(command)
                     log.endedAt = Date()
                 }
@@ -744,9 +786,11 @@ final class DashboardTests: XCTestCase {
                 if status.action != nil { log.failure = TransportError.unexpectedAction }
                 if let signal = status.visit {
                     log.signals.append(signal)
+                    log.signalTimes.append(Date())
                     if signal.phase == .arrive, log.firstOfferAt == nil { log.firstOfferAt = Date() }
                 }
                 log.lastReply = time
+                guard !log.paused else { return }
                 let commands = log.mac.receive(status.visit, now: time, canShow: host.canShow)
                 for command in commands {
                     switch command {
@@ -774,15 +818,25 @@ final class DashboardTests: XCTestCase {
 
     private func tapMacAction(_ title: String, in app: XCUIApplication) {
         app.buttons["managementMenu"].tap()
-        app.buttons["Mac Actions"].tap()
-        app.buttons[title].tap()
+        tapMenuItem("Mac Actions", in: app)
+        tapMenuItem(title, in: app)
+    }
+
+    /// Each poll that updates the dashboard lays the open menu out again, and XCUITest can read a row between
+    /// layouts with no activation point. The test waits until the row is hittable and taps its center. Callers
+    /// still check what the tap did, such as the request the mock Mac receives.
+    private func tapMenuItem(_ title: String, in app: XCUIApplication) {
+        let item = app.buttons[title]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"),
+                                              object: item)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, "\(title) should be ready to tap.")
+        item.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
 
     private func assertMacActions(enabled: Bool, in app: XCUIApplication, because reason: String) {
         app.buttons["managementMenu"].tap()
-        let submenu = app.buttons["Mac Actions"]
-        XCTAssertTrue(submenu.waitForExistence(timeout: 5))
-        submenu.tap()
+        XCTAssertTrue(app.buttons["Mac Actions"].waitForExistence(timeout: 5))
+        tapMenuItem("Mac Actions", in: app)
         for title in ["Open Folder", "Show All Windows", "Capture Screen"] {
             let item = app.buttons[title]
             XCTAssertTrue(item.waitForExistence(timeout: 5), "\(title) should stay listed while \(reason).")
@@ -804,7 +858,7 @@ final class DashboardTests: XCTestCase {
 
     private func openManagementPage(_ title: String, in app: XCUIApplication) {
         app.buttons["managementMenu"].tap()
-        app.buttons[title].tap()
+        tapMenuItem(title, in: app)
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
     }
 
