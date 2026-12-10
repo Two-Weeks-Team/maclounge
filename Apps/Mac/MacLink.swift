@@ -18,6 +18,9 @@ final class MacLink: ObservableObject {
     @Published var sharesDiskSpace = UserDefaults.standard.bool(forKey: "sharesDiskSpace") {
         didSet { UserDefaults.standard.set(sharesDiskSpace, forKey: "sharesDiskSpace") }
     }
+    /// The open or last resolved low-space suggestion.
+    @Published private(set) var storageNotice: StorageNotice?
+    @Published private(set) var lowSpaceThreshold: UInt64 = StorageLimits.defaultThreshold
     private let actions: MacActions
     private let store = RegistrationStore<Registration>(service: "org.maclounge.mac.usb")
     private let logger = Logger(subsystem: "org.maclounge.mac", category: "Connection")
@@ -32,6 +35,10 @@ final class MacLink: ObservableObject {
     private var actionSession: ActionSession
     private var visits = MacVisitLedger(file: .applicationSupport("CatVisitHistory.json", folder: "org.maclounge.mac"))
     private let overlay = VisitOverlay()
+    private var storageWatch = StorageWatch()
+    private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
+    private var storageAssistant: StorageAssistant
+    private var storageSession: StorageSession
     private var storageAvailable = true
     private var loadingDevices = false
 
@@ -51,6 +58,15 @@ final class MacLink: ObservableObject {
         self.actions = actions
         actionSession = ActionSession(execute: actions.execute)
         folder = actions.folder
+        let assistant = StorageAssistant(folder: { actions.folder })
+        storageAssistant = assistant
+        storageSession = StorageSession(perform: assistant.perform)
+        if let saved = try? storageWatchFile.read(), let watch = try? JSONDecoder().decode(StorageWatch.self, from: saved) {
+            storageWatch = watch
+        }
+        storageNotice = storageWatch.notice
+        lowSpaceThreshold = storageWatch.threshold
+        storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
         overlay.onShown = { [weak self] id in
             self?.logger.notice("Cat visit on screen: \(id.uuidString, privacy: .public)")
             self?.visits.overlayShown(id)
@@ -130,6 +146,8 @@ final class MacLink: ObservableObject {
             updateRun = nil
             pollCount = 0
             actionSession = ActionSession(execute: actions.execute)
+            storageSession = StorageSession(perform: storageAssistant.perform)
+            storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
             if let command = visits.use(registration: nil) { apply([command]) }
             status = .waiting
             activeRoute = nil
@@ -150,6 +168,46 @@ final class MacLink: ObservableObject {
         folder = actions.useDownloads()
     }
 
+    func setLowSpaceThreshold(_ value: UInt64) {
+        storageWatch.setThreshold(value)
+        lowSpaceThreshold = storageWatch.threshold
+        storageNotice = storageWatch.notice
+        saveStorageWatch()
+    }
+
+    /// Checks the disk reading once a second, whether or not an iPhone is connected.
+    private func watchStorage(_ metrics: Metrics) {
+        guard let change = storageWatch.observe(free: metrics.diskFree, now: ProcessInfo.processInfo.systemUptime) else { return }
+        storageNotice = storageWatch.notice
+        saveStorageWatch()
+        switch change {
+        case let .opened(id):
+            logger.notice("Low disk space suggestion opened: \(id.uuidString, privacy: .public), level \(self.storageWatch.threshold, privacy: .public) bytes")
+        case let .resolved(id):
+            logger.notice("Low disk space suggestion resolved: \(id.uuidString, privacy: .public)")
+        }
+    }
+
+    private func saveStorageWatch() {
+        do {
+            try storageWatchFile.write(JSONEncoder().encode(storageWatch))
+        } catch {
+            logger.error("Could not save the low disk space state.")
+        }
+    }
+
+    private func logStorage(_ request: StorageRequest, _ reply: StorageReply) {
+        let kind: String
+        switch request.kind {
+        case .scan: kind = "list"
+        case .reveal: kind = "reveal"
+        case .move: kind = "move"
+        }
+        let freed = reply.freedBytes.map { " freed \($0) bytes" } ?? ""
+        let measured = reply.freeBefore.map { " free \($0) -> \(reply.freeAfter.map(String.init) ?? "unknown")" } ?? ""
+        logger.notice("Storage \(kind, privacy: .public): \(reply.outcome.rawValue, privacy: .public)\(measured, privacy: .public)\(freed, privacy: .public) \(request.id.uuidString, privacy: .public)")
+    }
+
     private func poll() async {
         guard !loadingDevices else { return }
         loadingDevices = true
@@ -159,9 +217,12 @@ final class MacLink: ObservableObject {
         wifiPeer.discover(key: current?.key)
         let metrics = sampler.snapshot(pressure: pressure.current())
         self.metrics = metrics
+        watchStorage(metrics)
         let receipt = actionSession.pendingReceipt
         let outboundMetrics = sharesDiskSpace ? metrics : metrics.withoutDiskSpace()
-        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound)
+        // The suggestion and the files are part of disk space, so they go to the phone only while it is shared.
+        let storage = sharesDiskSpace ? MacStorage(notice: storageWatch.notice, reply: storageSession.pendingReply) : nil
+        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage)
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -210,6 +271,11 @@ final class MacLink: ObservableObject {
             activeRoute = route
         }
         recordUpdate(metrics: outboundMetrics, at: time, gap: gap)
+        if sharesDiskSpace {
+            storageSession.receive(phoneStatus.storage)
+        } else if phoneStatus.storage?.request != nil {
+            logger.notice("Storage request ignored because disk space is not shared.")
+        }
         // Checking for full screen and display sleep is needed only when the phone offers a visit.
         let canShow = phoneStatus.visit?.phase == .arrive && VisitOverlay.canShowVisit()
         // The ledger saves a visit before it may be drawn, so a restarted Mac never draws it again.
@@ -229,8 +295,13 @@ final class MacLink: ObservableObject {
         for command in commands {
             switch command {
             case let .show(id):
-                logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)")
-                overlay.show(id)
+                // Right after Finder confirmed a file, the cat appears beside it instead of in the corner.
+                let pointing = storageAssistant.takeFileToPointAt()
+                logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)\(pointing == nil ? "" : " beside the file selected in Finder", privacy: .public)")
+                overlay.show(id, pointingAt: pointing)
+                if pointing != nil {
+                    logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
+                }
             case let .dismiss(id):
                 logger.notice("Cat visit dismissed: \(id.uuidString, privacy: .public)")
                 overlay.dismiss(id)

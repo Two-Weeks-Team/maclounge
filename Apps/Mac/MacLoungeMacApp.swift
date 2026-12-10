@@ -62,6 +62,7 @@ private struct MacMenu: View {
         Divider()
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
+        if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
         Divider()
         Button("Open MacLounge") {
             openWindow(id: "dashboard")
@@ -142,6 +143,7 @@ private struct MacView: View {
                 Button("Remove Registered iPhone", role: .destructive) { confirmReset = true }
             }
             Toggle("Show Disk Space on iPhone", isOn: $link.sharesDiskSpace)
+            LowSpaceSettings(link: link)
             if let free = link.metrics?.diskFree {
                 Text("Mac disk free: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: free), countStyle: .decimal))")
                     .font(.footnote)
