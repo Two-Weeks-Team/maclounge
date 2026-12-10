@@ -903,12 +903,15 @@ final class DashboardTests: XCTestCase {
             signal.tap()
             XCTAssertTrue(waitFor(result, label: general, timeout: 10))
             assertNothingNamed("after a relaunch while sharing is off")
-            Thread.sleep(forTimeInterval: 2)
+            // The phone and the Mac really talk while sharing is off, and the phone asks about nothing.
+            XCTAssertTrue(host.waitForExchanges(2, timeout: 15), "The relaunched phone answers the Mac's polls.")
             XCTAssertTrue(host.state.withLock { $0.lookups.isEmpty }, "Nothing is asked while sharing is off.")
+            XCTAssertEqual(result.label, general)
 
             // Sharing resumes: the phone asks for the same move's record and shows it in full again.
             host.setSharesDiskSpace(true)
-            XCTAssertTrue(waitFor(result, label: full, timeout: 10))
+            XCTAssertTrue(waitFor(result, label: full, timeout: 10),
+                          "Shown: \(result.label). " + host.state.withLock { "Exchanges: \($0.exchanges), lookups: \($0.lookups.count), queued replies: \($0.storageReplies.map(\.outcome)), transport errors: \($0.transportErrors)" })
             let moves = host.state.withLock { $0.storageRequests.filter { if case .move = $0.kind { true } else { false } } }
             XCTAssertEqual(moves.count, 1, "The move itself is never sent again.")
             XCTAssertEqual(Set(host.state.withLock { $0.lookups }), [moves[0].id], "Only that move is looked up.")
@@ -997,6 +1000,8 @@ final class DashboardTests: XCTestCase {
             var answered: [UUID: StorageReply] = [:]
             /// The moves the phone asked about by id, repeats included.
             var lookups: [UUID] = []
+            /// Polls the phone answered, counted so a test can tell that the Mac and phone really talked.
+            var exchanges = 0
         }
 
         let state = OSAllocatedUnfairLock(initialState: Log())
@@ -1035,6 +1040,17 @@ final class DashboardTests: XCTestCase {
         func setStorageNotice(_ notice: StorageNotice?) { state.withLock { $0.storageNotice = notice } }
 
         func setSharesDiskSpace(_ shares: Bool) { state.withLock { $0.sharesDiskSpace = shares } }
+
+        /// Waits until the phone has answered this many more polls.
+        func waitForExchanges(_ count: Int, timeout: TimeInterval) -> Bool {
+            let start = state.withLock { $0.exchanges }
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if state.withLock({ $0.exchanges }) >= start + count { return true }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            return false
+        }
 
         /// What the Mac app's storage session sends: the suggestion while disk space is shared, otherwise
         /// only the outcome of a move.
@@ -1154,6 +1170,7 @@ final class DashboardTests: XCTestCase {
                     if signal.phase == .arrive, log.firstOfferAt == nil { log.firstOfferAt = Date() }
                 }
                 log.lastReply = time
+                log.exchanges += 1
                 if let phoneStorage = status.storage {
                     if let done = phoneStorage.acknowledged { log.storageReplies.removeAll { $0.request == done } }
                     if let pointer = phoneStorage.pointAt, !log.pointers.contains(pointer) { log.pointers.append(pointer) }
