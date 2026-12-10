@@ -819,6 +819,103 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(host.state.withLock { $0.failure })
     }
 
+    func testFinishedMoveStaysReachableWithoutItsNamesWhileSharingIsOff() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                             diskFree: 9_000_000_000, memoryPressure: .normal, diskTotal: 500_000_000_000),
+            receipt: nil
+        )
+        let notice = StorageNotice(id: UUID(), threshold: 15_000_000_000, resolved: false)
+        let movie = StorageFile(id: "movie", name: "Holiday Movie.mov", bytes: 8_000_000_000)
+        let host = VisitHost(overlayLength: 1, storageNotice: notice) { request in
+            switch request.kind {
+            case .scan:
+                StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [movie],
+                             destinations: [StorageDestination(id: "backup", name: "Backup", freeBytes: 900_000_000_000)])
+            case .reveal:
+                StorageReply(request: request.id, outcome: .revealed, file: movie)
+            case .move:
+                StorageReply(request: request.id, outcome: .moved, file: movie, destination: "Backup",
+                             freeBefore: 9_000_000_000, freeAfter: 17_000_000_000)
+            }
+        }
+        let signal = app.buttons["storageSignal"]
+        let result = app.staticTexts["storageResult"]
+        let history = app.descendants(matching: .any)["metricsHistory"]
+        let full = "Done. Moved Holiday Movie.mov to Backup. Free space grew by 8 GB (9 GB → 17 GB)."
+        let general = "Done. The file was moved. Your Mac is not sharing its name or free space now."
+        /// Nothing on screen, VoiceOver labels and values included, names the file or disk or a measurement.
+        func assertNothingNamed(_ message: String) {
+            for word in ["Holiday", "Backup", "Downloads", "GB"] {
+                let named = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", word, word)
+                XCTAssertEqual(app.descendants(matching: .any).matching(named).count, 0, "\(word) is shown: \(message)")
+            }
+        }
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        var lcd = CGRect.zero
+        try withVisitHost(host, update: update, key: key) {
+            XCTAssertTrue(signal.waitForExistence(timeout: 10))
+            lcd = signal.frame
+            signal.tap()
+            app.buttons["reviewFiles"].tap()
+            let file = app.buttons["storageFile"]
+            XCTAssertTrue(file.waitForExistence(timeout: 10))
+            file.tap()
+            app.buttons["showInFinder"].tap()
+            XCTAssertTrue(waitFor(result, label: "Holiday Movie.mov is selected in Finder on your Mac.", timeout: 10))
+            let move = app.buttons["reviewMove"]
+            XCTAssertTrue(move.waitForExistence(timeout: 5))
+            move.tap()
+            let approve = app.buttons["approveMove"]
+            XCTAssertTrue(approve.waitForExistence(timeout: 5))
+            approve.tap()
+            XCTAssertTrue(waitFor(result, label: full, timeout: 10))
+            // The low space suggestion resolves, so only the move's result keeps the storage page.
+            host.setStorageNotice(nil)
+
+            // The Mac stops sharing disk space while the result is on screen.
+            host.setSharesDiskSpace(false)
+            XCTAssertTrue(waitFor(result, label: general, timeout: 10))
+            assertNothingNamed("the storage page while sharing is off")
+            signal.tap()
+            XCTAssertTrue(history.waitForExistence(timeout: 5))
+            XCTAssertEqual(signal.label, "Show Move Result", "The result stays reachable by a button, not only a swipe.")
+            XCTAssertEqual(signal.value as? String, "File moved")
+            XCTAssertEqual(signal.frame, lcd, "The signal keeps the apple's place in the LCD.")
+            signal.tap()
+            XCTAssertTrue(waitFor(result, label: general, timeout: 5))
+            signal.tap()
+            XCTAssertTrue(history.waitForExistence(timeout: 5))
+        }
+
+        // After a relaunch, still without sharing, the general state is still there and still says no names.
+        app.terminate()
+        app.launch()
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        try withVisitHost(host, update: update, key: key) {
+            XCTAssertTrue(signal.waitForExistence(timeout: 10))
+            XCTAssertEqual(signal.label, "Show Move Result")
+            XCTAssertEqual(signal.frame, lcd)
+            signal.tap()
+            XCTAssertTrue(waitFor(result, label: general, timeout: 10))
+            assertNothingNamed("after a relaunch while sharing is off")
+            Thread.sleep(forTimeInterval: 2)
+            XCTAssertTrue(host.state.withLock { $0.lookups.isEmpty }, "Nothing is asked while sharing is off.")
+
+            // Sharing resumes: the phone asks for the same move's record and shows it in full again.
+            host.setSharesDiskSpace(true)
+            XCTAssertTrue(waitFor(result, label: full, timeout: 10))
+            let moves = host.state.withLock { $0.storageRequests.filter { if case .move = $0.kind { true } else { false } } }
+            XCTAssertEqual(moves.count, 1, "The move itself is never sent again.")
+            XCTAssertEqual(Set(host.state.withLock { $0.lookups }), [moves[0].id], "Only that move is looked up.")
+        }
+        XCTAssertNil(host.state.withLock { $0.failure })
+    }
+
     func testStorageSuggestionIsAnnouncedOnceAcrossRelaunchAndLargestTextKeepsItReachable() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -896,6 +993,10 @@ final class DashboardTests: XCTestCase {
             var sharesDiskSpace = true
             /// The visits the phone asked to point at a file Finder confirmed.
             var pointers: [StoragePointer] = []
+            /// Every reply the Mac recorded, by request, which a lookup answers from as the Mac app's record does.
+            var answered: [UUID: StorageReply] = [:]
+            /// The moves the phone asked about by id, repeats included.
+            var lookups: [UUID] = []
         }
 
         let state = OSAllocatedUnfairLock(initialState: Log())
@@ -941,7 +1042,11 @@ final class DashboardTests: XCTestCase {
             guard log.sharesDiskSpace else {
                 return MacStorage(notice: nil, reply: log.storageReplies.first?.withheld, withheld: true)
             }
-            return log.storageNotice.map { MacStorage(notice: $0, reply: log.storageReplies.first, noticeAge: 5) }
+            // Like the Mac app, a Mac that has answered storage requests keeps sending the storage field after
+            // its suggestion closes. One that never had storage to share sends none, as earlier Macs did.
+            guard log.storageNotice != nil || !log.answered.isEmpty else { return nil }
+            return MacStorage(notice: log.storageNotice, reply: log.storageReplies.first,
+                              noticeAge: log.storageNotice == nil ? nil : 5)
         }
 
         /// Waits until the cat is home again on the Mac side: nothing is drawing or showing.
@@ -1055,7 +1160,18 @@ final class DashboardTests: XCTestCase {
                     if let request = phoneStorage.request, log.sharesDiskSpace {
                         let repeated = log.storageRequests.contains { $0.id == request.id }
                         log.storageRequests.append(request)
-                        if !repeated, let answer = host.storageReply?(request) { log.storageReplies.append(answer) }
+                        if !repeated, let answer = host.storageReply?(request) {
+                            log.storageReplies.append(answer)
+                            log.answered[request.id] = answer
+                        }
+                    }
+                    if let lookup = phoneStorage.lookup {
+                        log.lookups.append(lookup)
+                        // Answered while disk space is shared, from the record and only once until acknowledged.
+                        if log.sharesDiskSpace, let answer = log.answered[lookup],
+                           !log.storageReplies.contains(where: { $0.request == lookup }) {
+                            log.storageReplies.append(answer)
+                        }
                     }
                 }
                 guard !log.paused else { return }

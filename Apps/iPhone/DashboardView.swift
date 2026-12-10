@@ -248,7 +248,26 @@ struct DashboardView: View {
     private var listedFiles: [String] { (link.storage.listing?.files ?? []).map { $0.id } }
 
     private var showsStorageSignal: Bool {
-        link.storage.openSuggestion != nil || lcdPage == .storage || link.storage.unresolvedMove != nil
+        lcdPage == .storage || signalReason != nil
+    }
+
+    /// Why the LCD offers the storage page from the readings, if it does. The signal is the only button to the
+    /// page besides the swipe, so a finished move's result stays reachable with VoiceOver and Switch Control.
+    private enum SignalReason { case suggestion, unconfirmedMove, moveResult(StorageReply.Outcome) }
+
+    private var signalReason: SignalReason? {
+        let storage = link.storage
+        if storage.openSuggestion != nil { return .suggestion }
+        if storage.unresolvedMove != nil { return .unconfirmedMove }
+        if let result = latestMoveResult { return .moveResult(result.outcome) }
+        return nil
+    }
+
+    /// The result of the latest move while it is what the storage page shows.
+    private var latestMoveResult: StorageReply? {
+        let storage = link.storage
+        guard let move = storage.move, let result = storage.result, result.request == move.request.id else { return nil }
+        return result
     }
 
     /// The storage page stays while there is a suggestion, and while a move is unresolved or its result is
@@ -256,8 +275,7 @@ struct DashboardView: View {
     private var keepsStoragePage: Bool {
         let storage = link.storage
         if storage.notice != nil || storage.unresolvedMove != nil { return true }
-        guard let move = storage.move, let result = storage.result else { return false }
-        return result.request == move.request.id
+        return latestMoveResult != nil
     }
 
     /// Switches the LCD between the readings and the storage suggestion, in the status apple's frame.
@@ -265,18 +283,52 @@ struct DashboardView: View {
         Button {
             lcdPage = lcdPage == .readings ? .storage : .readings
         } label: {
-            Image(systemName: lcdPage == .readings ? "externaldrive.badge.exclamationmark" : "chart.xyaxis.line")
+            Image(systemName: lcdPage == .readings ? signalSymbol : "chart.xyaxis.line")
                 .font(.body.weight(.semibold))
-                .foregroundStyle(lcdPage == .readings ? DeviceFinish.warning : DeviceFinish.signal)
+                .foregroundStyle(lcdPage == .readings && !signalIsCalm ? DeviceFinish.warning : DeviceFinish.signal)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         // A 44-point target that takes the apple's 42-point slot in the layout.
         .padding(.vertical, -1)
-        .accessibilityLabel(lcdPage == .readings ? "Show Storage Suggestion" : "Show Readings")
-        .accessibilityValue(lcdPage == .readings ? "Low disk space on your Mac" : "")
+        .accessibilityLabel(lcdPage == .readings ? signalLabel : "Show Readings")
+        .accessibilityValue(lcdPage == .readings ? signalValue : "")
         .accessibilityIdentifier("storageSignal")
+    }
+
+    /// A finished move is a result, not a warning: its signal is calm, unlike a suggestion or a move that needs a look.
+    private var signalIsCalm: Bool {
+        if case .moveResult(.moved) = signalReason { return true }
+        return false
+    }
+
+    private var signalSymbol: String {
+        if case .moveResult(.moved) = signalReason { return "externaldrive.badge.checkmark" }
+        return "externaldrive.badge.exclamationmark"
+    }
+
+    private var signalLabel: String {
+        switch signalReason {
+        case .suggestion, nil: "Show Storage Suggestion"
+        case .unconfirmedMove: "Show Move Status"
+        case .moveResult: "Show Move Result"
+        }
+    }
+
+    /// The general state only, so it never names a file or disk, also while disk space is not shared.
+    private var signalValue: String {
+        switch signalReason {
+        case .suggestion, nil: "Low disk space on your Mac"
+        case .unconfirmedMove: "Not confirmed yet"
+        case let .moveResult(outcome):
+            switch outcome {
+            case .moved: "File moved"
+            case .needsAttention: "Needs attention"
+            case .unknown: "Not confirmed yet"
+            default: "Nothing was moved"
+            }
+        }
     }
 
     private var statusTitle: String {

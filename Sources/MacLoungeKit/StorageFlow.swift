@@ -245,6 +245,17 @@ public struct StorageFlow: Equatable, Sendable {
         listing = nil
         revealed = nil
         if let result, move?.request.id != result.request { self.result = nil }
+        // The latest move keeps only what happened: its file, disks and free space measurements leave the phone,
+        // also from the saved record. Once sharing resumes the full result is asked for again by the same id.
+        // A move the person stopped checking is never asked about again, so its last answer stays as it is
+        // and the card hides its names while sharing is off.
+        guard let reply = move?.reply, move?.stoppedChecking != true else { return }
+        let general = reply.withheld
+        if reply != general {
+            move?.reply = general
+            refreshWhenShared = true
+        }
+        if result?.request == reply.request { result = general }
     }
 
     private mutating func settle(_ reply: StorageReply?, now: TimeInterval) {

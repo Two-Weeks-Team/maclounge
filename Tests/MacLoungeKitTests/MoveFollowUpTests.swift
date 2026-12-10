@@ -110,4 +110,40 @@ final class MoveFollowUpTests: XCTestCase {
         restored.receive(MacStorage(notice: nil, reply: nil), now: 2)
         XCTAssertEqual(restored.outbound(now: 3)?.lookup, request.id, "the full result is asked for")
     }
+
+    func testAFinishedMoveKeepsOnlyWhatHappenedWhileSharingIsOffAndIsAskedForAgainOnceItResumes() throws {
+        var (flow, request) = unresolvedMove()
+        _ = flow.outbound(now: 0)
+        let full = StorageReply(request: request.id, outcome: .moved, file: StorageFile(id: "f", name: "Movie.mov", bytes: 10),
+                                destination: "Backup", freeBefore: 9_000_000_000, freeAfter: 17_000_000_000)
+        flow.receive(MacStorage(notice: nil, reply: full), now: 1)
+        XCTAssertEqual(flow.result, full)
+        XCTAssertNil(flow.outbound(now: 2)?.lookup)
+
+        flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 3)
+        let general = StorageReply(request: request.id, outcome: .moved)
+        XCTAssertEqual(flow.result, general, "only the outcome stays on the phone")
+        XCTAssertEqual(flow.move?.reply, general, "the saved record drops the names and measurements too")
+        XCTAssertNil(flow.outbound(now: 4)?.lookup, "nothing is asked while sharing is off")
+
+        var restored = try relaunched(flow)
+        XCTAssertEqual(restored.result, general, "a relaunch shows the general state only")
+        restored.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 0)
+        XCTAssertNil(restored.outbound(now: 1)?.lookup)
+        restored.receive(MacStorage(notice: nil, reply: nil), now: 2)
+        XCTAssertEqual(restored.outbound(now: 3)?.lookup, request.id, "sharing resumed: the same move is looked up")
+        restored.receive(MacStorage(notice: nil, reply: full), now: 4)
+        XCTAssertEqual(restored.result, full, "the Mac's record shows in full again")
+        XCTAssertEqual(restored.move?.reply, full)
+        XCTAssertNil(restored.outbound(now: 40)?.lookup)
+    }
+
+    func testAMoveTheMacStillChecksIsNotChangedWhenSharingStops() {
+        var (flow, request) = unresolvedMove()
+        _ = flow.outbound(now: 0)
+        flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 1)
+        XCTAssertNil(flow.move?.reply)
+        XCTAssertNotNil(flow.unresolvedMove, "an unconfirmed move stays unconfirmed")
+        XCTAssertEqual(flow.outbound(now: 2)?.lookup, request.id, "and is still looked up by its id")
+    }
 }

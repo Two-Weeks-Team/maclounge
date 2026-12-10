@@ -218,18 +218,24 @@ struct StorageCard: View {
         case .selectionDiffers: return "Finder shows a different selection. Nothing was moved."
         case .finderNotAllowed: return "Allow MacLounge to control Finder on your Mac, then try again."
         case .moved:
+            // While disk space is not shared only the general state shows: no file, disk or free space.
+            if flow.withheld { return "Done. The file was moved. Your Mac is not sharing its name or free space now." }
             let done = "Done. Moved \(name) to \(disk)."
             guard result.isMeasured, let before = result.freeBefore, let after = result.freeAfter else {
-                return flow.withheld ? "\(done) Free space is not shared." : "\(done) Free space was not measured."
+                return "\(done) Free space was not measured."
             }
             let measured = "\(Self.capacity(before)) → \(Self.capacity(after))"
             if let freed = result.freedBytes {
                 return "\(done) Free space grew by \(Self.capacity(freed)) (\(measured))."
             }
             return "\(done) Free space on your Mac has not grown yet (\(measured))."
-        case .conflict: return "\(disk) already has a file named \(name). Nothing was moved."
+        case .conflict:
+            if flow.withheld { return "The other disk already has a file with that name. Nothing was moved." }
+            return "\(disk) already has a file named \(name). Nothing was moved."
         case .sourceChanged: return "\(name) changed after it was listed. Nothing was moved."
-        case .noRoom: return "\(disk) does not have room for \(name). Nothing was moved."
+        case .noRoom:
+            if flow.withheld { return "The other disk does not have room for the file. Nothing was moved." }
+            return "\(disk) does not have room for \(name). Nothing was moved."
         case .needsAttention:
             if flow.withheld { return "Needs attention. Check the file on your Mac." }
             return "Needs attention: \(result.detail ?? "\(name) is now on both disks.") Check it on your Mac."
