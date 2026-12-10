@@ -9,6 +9,12 @@ public struct StorageMoveRecord: Codable, Equatable, Sendable {
     public let folder: String?
     /// The Mac's answer. Nil while the result is not confirmed.
     public var reply: StorageReply?
+    /// The result came while disk space was not shared, without its file and measurements. The phone asks
+    /// for the full result once sharing resumes, also after a relaunch.
+    public var fullResultPending: Bool?
+    /// The person stopped asking the Mac about a move it could not confirm. `reply` then holds the last
+    /// answer, which the Mac did not vouch for.
+    public var stoppedChecking: Bool?
 
     public init(request: StorageRequest, file: StorageFile, destination: String, folder: String?,
                 reply: StorageReply? = nil) {
@@ -62,8 +68,11 @@ public struct StorageFlow: Equatable, Sendable {
     /// The next lookup waits until then, after an answer that could not settle the move.
     private var lookupAfter: TimeInterval?
     /// The move's result came while disk space was not shared, without its file and measurements.
-    /// Once sharing resumes the phone asks for the full result.
-    private var refreshWhenShared = false
+    /// Once sharing resumes the phone asks for the full result. Saved with the move.
+    private var refreshWhenShared: Bool {
+        get { move?.fullResultPending == true }
+        set { move?.fullResultPending = newValue ? true : nil }
+    }
 
     public init() {}
 
@@ -96,11 +105,47 @@ public struct StorageFlow: Equatable, Sendable {
     }
 
     /// The Mac's latest answer about the unresolved move when that answer could not settle it, such as a
-    /// disk that is not connected or a record from another registration.
+    /// disk that is not connected, another file under the original's name, or no record on the Mac.
     public var pendingCheck: StorageReply? {
         guard let unresolved = unresolvedMove, let result, result.request == unresolved.request.id,
-              result.outcome == .unknown else { return nil }
+              !result.isFinal else { return nil }
         return result
+    }
+
+    /// True when the person stopped asking the Mac about the move whose last answer is shown.
+    public var checkingStopped: Bool {
+        guard let move, move.stoppedChecking == true, let result else { return false }
+        return result.request == move.request.id
+    }
+
+    /// True when the person may ask the Mac about a move it could not confirm, now or again after stopping.
+    public var canCheckAgain: Bool { !isWaiting && (lostMove != nil || move?.stoppedChecking == true) }
+
+    /// True when the person may stop asking the Mac about a move it could not confirm.
+    public var canStopChecking: Bool { !isWaiting && lostMove != nil }
+
+    /// Asks the Mac about the move it could not confirm with the next status, without waiting for the usual
+    /// delay. After the person stopped checking, it starts asking again. The move itself is never sent again.
+    public mutating func checkAgain() {
+        guard canCheckAgain else { return }
+        if move?.stoppedChecking == true {
+            move?.stoppedChecking = nil
+            move?.reply = nil
+        }
+        lookupAfter = nil
+    }
+
+    /// The person stops asking the Mac about a move it could not confirm. The move is never sent again;
+    /// its last answer stays, marked as not confirmed, so the person can check the files on the Mac and
+    /// choose what to do next, including asking again.
+    public mutating func stopChecking() {
+        guard canStopChecking, let unresolved = unresolvedMove else { return }
+        let last = pendingCheck ?? StorageReply(request: unresolved.request.id, outcome: .unknown)
+        move?.reply = last
+        move?.stoppedChecking = true
+        if case let .unconfirmed(request) = step, request.id == unresolved.request.id { step = .idle }
+        lookupAfter = nil
+        result = last
     }
 
     @discardableResult
@@ -207,7 +252,7 @@ public struct StorageFlow: Equatable, Sendable {
         acknowledge = reply.request
         // The full result of a move settled while disk space was not shared.
         if refreshWhenShared, !withheld, let move, move.request.id == reply.request, move.reply != nil {
-            if reply.outcome == .unknown {
+            if !reply.isFinal {
                 lookupAfter = now + Self.recheckDelay
             } else {
                 self.move?.reply = reply
@@ -217,6 +262,9 @@ public struct StorageFlow: Equatable, Sendable {
             return
         }
         let request: StorageRequest
+        // True when the reply answers the step the phone is on. An answer about an earlier move that comes
+        // while a listing or a Finder selection is pending updates that move only.
+        var current = true
         switch step {
         case let .waiting(waiting) where waiting.id == reply.request && delivered:
             request = waiting
@@ -226,20 +274,41 @@ public struct StorageFlow: Equatable, Sendable {
             request = lost
             step = .idle
         default:
+            // A final answer that comes after the person stopped checking still settles the move.
+            if lostMove == nil, reply.isFinal, let move, move.stoppedChecking == true, move.request.id == reply.request {
+                self.move?.reply = reply
+                self.move?.stoppedChecking = nil
+                if result == nil || result?.request == reply.request { result = reply }
+                return
+            }
             guard let lost = lostMove, lost.id == reply.request else { return }
             request = lost
+            current = false
         }
-        // "Unknown" is not a result: the Mac has no record it can vouch for yet. The move stays unresolved,
-        // and the phone asks again later instead of concluding that nothing moved.
-        if case .move = request.kind, reply.outcome == .unknown {
-            step = .unconfirmed(request)
-            result = reply
+        let shows = current || result == nil || result?.request == reply.request
+        // "Unknown", or a result the Mac will check again, is not a result yet: the move stays unresolved,
+        // and the phone asks again later instead of concluding what happened.
+        if case .move = request.kind, !reply.isFinal {
+            if current { step = .unconfirmed(request) }
+            if shows { result = reply }
             lookupAfter = now + Self.recheckDelay
             return
         }
         lookupAfter = nil
         if case .move = request.kind, move?.request.id == request.id, move?.reply == nil {
             move?.reply = reply
+        }
+        guard current else {
+            // The earlier move's file is no longer listed once it moved; the current selection stays.
+            if reply.outcome == .moved || reply.outcome == .needsAttention, let listing, let moved = move?.file,
+               move?.request.id == request.id {
+                self.listing = StorageReply(request: listing.request, outcome: listing.outcome, folder: listing.folder,
+                                            files: listing.files?.filter { $0.id != moved.id },
+                                            destinations: listing.destinations)
+                if revealed?.id == moved.id { revealed = nil }
+            }
+            if shows { result = reply }
+            return
         }
         switch (request.kind, reply.outcome) {
         case (.scan, .listed):

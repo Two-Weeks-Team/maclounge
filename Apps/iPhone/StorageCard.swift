@@ -9,6 +9,8 @@ struct StorageCard: View {
     @Binding var selected: String?
     let request: (StorageRequest.Kind) -> Void
     let reviewMove: (StorageFile) -> Void
+    var checkAgain: () -> Void = {}
+    var stopChecking: () -> Void = {}
 
     var body: some View {
         ScrollView {
@@ -30,6 +32,19 @@ struct StorageCard: View {
                         .foregroundStyle(resultIsProblem ? DeviceFinish.warning : DeviceFinish.screenInk)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageResult")
+                }
+                if flow.canCheckAgain || flow.canStopChecking {
+                    // A move the Mac could not confirm: ask again now, or stop asking and check on the Mac.
+                    // Neither sends the move again.
+                    HStack(spacing: 8) {
+                        if flow.canCheckAgain {
+                            button("Check Again", identifier: "checkMoveAgain", action: checkAgain)
+                        }
+                        if flow.canStopChecking {
+                            button("Stop Checking", identifier: "stopCheckingMove", action: stopChecking)
+                                .accessibilityHint("Keeps the move unconfirmed. MacLounge never moves the file again.")
+                        }
+                    }
                 }
                 if let listing = flow.listing {
                     files(listing)
@@ -163,6 +178,7 @@ struct StorageCard: View {
     }
 
     private var resultIsProblem: Bool {
+        if flow.checkingStopped { return true }
         if case .unconfirmed = flow.step { return true }
         if flow.unresolvedMove != nil, !flow.isWaiting || flow.lostMove != nil { return true }
         guard let result = flow.result else { return false }
@@ -177,6 +193,11 @@ struct StorageCard: View {
     }
 
     private var resultText: String? {
+        if flow.checkingStopped, let result = flow.result {
+            let name = flow.withheld ? "the file" : flow.move?.file.name ?? "the file"
+            let detail = flow.withheld ? "" : result.detail.map { " " + $0 } ?? ""
+            return "Not confirmed. MacLounge stopped asking your Mac about moving \(name) and never moves it again.\(detail) Check the file on your Mac."
+        }
         if case let .unconfirmed(request) = flow.step {
             if case .move = request.kind {
                 return "Could not confirm the move yet. MacLounge asks your Mac for the result and never moves the file again." + checkDetail

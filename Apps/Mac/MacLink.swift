@@ -340,6 +340,17 @@ final class MacLink: ObservableObject {
                     let selected = await storageAssistant.finderStillSelects(file)
                     // A visit ended while Finder was asked is not drawn.
                     guard pendingShows.remove(id) != nil else { return }
+                    // Sharing, quiet visits and the screen can change while Finder answers: they are checked again.
+                    guard storageSession.sharing, let still = storageSession.pointer, still == pointer else {
+                        skipDrawing(id, because: "disk space is no longer shared or the visit no longer points at the file")
+                        return
+                    }
+                    guard !VisitQuiet.holds(quietVisits: quietVisits, quietDuringFocus: quietDuringFocus,
+                                            focused: focus.isFocused),
+                          VisitOverlay.canShowVisit() else {
+                        skipDrawing(id, because: "visits are quiet or the screen cannot show one now")
+                        return
+                    }
                     guard selected else {
                         skipDrawing(id, because: "Finder no longer shows the file selected")
                         return

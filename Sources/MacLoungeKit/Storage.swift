@@ -238,10 +238,13 @@ public struct StorageReply: Codable, Equatable, Sendable {
     public let freeAfter: UInt64?
     /// A specific reason, in plain words, when the outcome alone does not say what happened.
     public let detail: String?
+    /// False when the Mac could not settle a move yet, for example while its disk is not connected or another
+    /// file has the original's name, and will check again. Nil, as from earlier Macs, means settled.
+    public let settled: Bool?
 
     public init(request: UUID, outcome: Outcome, folder: String? = nil, files: [StorageFile]? = nil,
                 destinations: [StorageDestination]? = nil, file: StorageFile? = nil, destination: String? = nil,
-                freeBefore: UInt64? = nil, freeAfter: UInt64? = nil, detail: String? = nil) {
+                freeBefore: UInt64? = nil, freeAfter: UInt64? = nil, detail: String? = nil, settled: Bool? = nil) {
         self.request = request
         self.outcome = outcome
         self.folder = folder
@@ -252,7 +255,11 @@ public struct StorageReply: Codable, Equatable, Sendable {
         self.freeBefore = freeBefore
         self.freeAfter = freeAfter
         self.detail = detail
+        self.settled = settled
     }
+
+    /// A result the Mac vouches for. "Unknown" and results the Mac will check again are not final.
+    public var isFinal: Bool { outcome != .unknown && settled != false }
 
     /// Space the move actually gave back, measured on the file's disk. Nil when free space did not grow.
     public var freedBytes: UInt64? {
@@ -268,7 +275,7 @@ public struct StorageReply: Codable, Equatable, Sendable {
     public var withheld: StorageReply {
         switch outcome {
         case .moved, .needsAttention, .interrupted, .unsupportedDisk, .conflict, .sourceChanged, .noRoom, .unknown:
-            StorageReply(request: request, outcome: outcome)
+            StorageReply(request: request, outcome: outcome, settled: settled)
         case .failed:
             files == nil && folder == nil ? StorageReply(request: request, outcome: .failed)
                 : StorageReply(request: request, outcome: .notShared)

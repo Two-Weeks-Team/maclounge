@@ -83,6 +83,25 @@ final class PhoneLink: ObservableObject {
         let expiresAt: TimeInterval
     }
 
+    /// Asks the Mac about a move it could not confirm right away. The move is never sent again.
+    func checkMoveAgain() {
+        storage.checkAgain()
+        saveMove()
+    }
+
+    /// Stops asking the Mac about a move it could not confirm. Its last answer stays, marked unconfirmed.
+    func stopCheckingMove() {
+        storage.stopChecking()
+        saveMove()
+    }
+
+    private func saveMove() {
+        guard let key, let record = storage.move else { return }
+        if !savedMove.keep(record, registration: VisitRegistration.tag(for: key)) {
+            logger.error("Could not save storage move \(record.request.id.uuidString, privacy: .public).")
+        }
+    }
+
     func requestStorage(_ kind: StorageRequest.Kind) {
         guard status == .live else { return }
         guard let request = storage.submit(kind, now: now()) else { return }
@@ -319,8 +338,9 @@ final class PhoneLink: ObservableObject {
             pendingCue = cue
         }
         if storage.withheld {
+            // No new visit starts for a file. A visit already started for one keeps saying so, so the Mac,
+            // which no longer points at files, ends it instead of drawing it in a corner as if it found it.
             if pendingCue?.reason == .pointAtFile { pendingCue = nil }
-            pointing = nil
         }
     }
 

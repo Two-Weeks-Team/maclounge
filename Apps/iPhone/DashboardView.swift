@@ -227,7 +227,8 @@ struct DashboardView: View {
                 if lcdPage == .storage {
                     StorageCard(flow: link.storage, diskFree: link.metrics?.diskFree, isLive: link.status == .live,
                                 selected: $selectedFile, request: { link.requestStorage($0) },
-                                reviewMove: { approval = $0 })
+                                reviewMove: { approval = $0 }, checkAgain: { link.checkMoveAgain() },
+                                stopChecking: { link.stopCheckingMove() })
                         .transition(.opacity)
                 }
             }

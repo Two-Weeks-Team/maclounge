@@ -1,0 +1,113 @@
+import Foundation
+import XCTest
+@testable import MacLoungeKit
+
+/// A move the Mac could not settle yet, and what the person can do about it on the phone.
+final class MoveFollowUpTests: XCTestCase {
+    private func unresolvedMove() -> (StorageFlow, StorageRequest) {
+        let request = StorageRequest(kind: .move(file: "f", destination: "d"))
+        let record = StorageMoveRecord(request: request, file: StorageFile(id: "f", name: "Movie.mov", bytes: 10),
+                                       destination: "Backup", folder: "Downloads")
+        return (StorageFlow(restoring: record), request)
+    }
+
+    private func relaunched(_ flow: StorageFlow) throws -> StorageFlow {
+        let saved = try XCTUnwrap(flow.move)
+        return StorageFlow(restoring: try JSONDecoder().decode(StorageMoveRecord.self, from: JSONEncoder().encode(saved)))
+    }
+
+    func testAResultTheMacWillCheckAgainIsNotRecordedAsFinal() {
+        var (flow, request) = unresolvedMove()
+        XCTAssertEqual(flow.outbound(now: 0)?.lookup, request.id)
+        let kept = StorageReply(request: request.id, outcome: .needsAttention,
+                                detail: "Movie.mov is kept as a hidden file in Downloads.", settled: false)
+        flow.receive(MacStorage(notice: nil, reply: kept), now: 1)
+        XCTAssertNil(flow.move?.reply, "not settled on the Mac, so not finished on the phone")
+        XCTAssertNotNil(flow.unresolvedMove)
+        XCTAssertEqual(flow.pendingCheck, kept, "what the Mac said shows meanwhile")
+        XCTAssertNil(flow.outbound(now: 2)?.lookup)
+        XCTAssertEqual(flow.outbound(now: 40)?.lookup, request.id, "the same request is asked about again")
+        let settled = StorageReply(request: request.id, outcome: .needsAttention, detail: "Both are on the Mac.")
+        flow.receive(MacStorage(notice: nil, reply: settled), now: 41)
+        XCTAssertEqual(flow.move?.reply, settled)
+        XCTAssertNil(flow.outbound(now: 80)?.lookup)
+    }
+
+    func testRepliesFromEarlierMacsAreSettledAndWithheldRepliesKeepThatTheyAreNot() throws {
+        let id = UUID()
+        let earlier = Data(#"{"request":"\#(id.uuidString)","outcome":"moved"}"#.utf8)
+        let reply = try JSONDecoder().decode(StorageReply.self, from: earlier)
+        XCTAssertNil(reply.settled)
+        XCTAssertTrue(reply.isFinal)
+        XCTAssertFalse(StorageReply(request: id, outcome: .unknown).isFinal)
+        let open = StorageReply(request: id, outcome: .needsAttention, file: StorageFile(id: "f", name: "Movie.mov", bytes: 1),
+                                detail: "Movie.mov is kept as a hidden file.", settled: false)
+        XCTAssertEqual(open.withheld.settled, false)
+        XCTAssertNil(open.withheld.detail, "the file's name stays on the Mac")
+    }
+
+    func testAnAnswerAboutAnEarlierMoveDoesNotReplaceAListingInProgress() throws {
+        var (flow, request) = unresolvedMove()
+        flow.receive(MacStorage(notice: nil, reply: nil), now: 0)
+        let scan = try XCTUnwrap(flow.submit(.scan, now: 1))
+        let out = flow.outbound(now: 1)
+        XCTAssertEqual(out?.request?.id, scan.id)
+        XCTAssertEqual(out?.lookup, request.id)
+        flow.receive(MacStorage(notice: nil, reply: StorageReply(request: request.id, outcome: .unknown)), now: 2)
+        XCTAssertTrue(flow.isWaiting, "the listing is still awaited")
+        let listed = StorageReply(request: scan.id, outcome: .listed, folder: "Downloads",
+                                  files: [StorageFile(id: "a", name: "A.mov", bytes: 5)])
+        flow.receive(MacStorage(notice: nil, reply: listed), now: 3)
+        XCTAssertEqual(flow.listing?.files?.count, 1)
+        XCTAssertNotNil(flow.unresolvedMove, "the earlier move is still being asked about")
+    }
+
+    func testStoppingChecksKeepsTheMoveUnconfirmedAcrossARelaunchAndNeverSendsItAgain() throws {
+        var (flow, request) = unresolvedMove()
+        _ = flow.outbound(now: 0)
+        flow.receive(MacStorage(notice: nil, reply: StorageReply(request: request.id, outcome: .unknown)), now: 1)
+        XCTAssertTrue(flow.canStopChecking)
+        flow.stopChecking()
+        XCTAssertTrue(flow.checkingStopped)
+        XCTAssertNil(flow.unresolvedMove)
+        XCTAssertNil(flow.outbound(now: 100)?.lookup, "no more lookups")
+
+        var restored = try relaunched(flow)
+        XCTAssertTrue(restored.checkingStopped, "still shown as not confirmed after a relaunch")
+        XCTAssertEqual(restored.result?.outcome, .unknown)
+        XCTAssertNil(restored.outbound(now: 0)?.lookup)
+        XCTAssertTrue(restored.canCheckAgain)
+        restored.checkAgain()
+        let out = restored.outbound(now: 1)
+        XCTAssertEqual(out?.lookup, request.id, "checking again asks about the same request")
+        XCTAssertNil(out?.request, "the move itself is never sent again")
+        restored.receive(MacStorage(notice: nil, reply: StorageReply(request: request.id, outcome: .moved)), now: 2)
+        XCTAssertEqual(restored.move?.reply?.outcome, .moved)
+        XCTAssertFalse(restored.checkingStopped)
+    }
+
+    func testAFinalAnswerAfterStoppingStillSettlesTheMove() {
+        var (flow, request) = unresolvedMove()
+        _ = flow.outbound(now: 0)
+        flow.receive(MacStorage(notice: nil, reply: StorageReply(request: request.id, outcome: .unknown)), now: 1)
+        flow.checkAgain()
+        XCTAssertEqual(flow.outbound(now: 2)?.lookup, request.id, "asked again at once")
+        flow.stopChecking()
+        flow.receive(MacStorage(notice: nil, reply: StorageReply(request: request.id, outcome: .interrupted)), now: 3)
+        XCTAssertEqual(flow.move?.reply?.outcome, .interrupted)
+        XCTAssertFalse(flow.checkingStopped)
+    }
+
+    func testAFullResultStillDueWhenSharingResumesIsAskedForAfterARelaunch() throws {
+        var (flow, request) = unresolvedMove()
+        _ = flow.outbound(now: 0)
+        flow.receive(MacStorage(notice: nil, reply: StorageReply(request: request.id, outcome: .moved), withheld: true), now: 1)
+        XCTAssertEqual(flow.move?.reply?.outcome, .moved)
+        var restored = try relaunched(flow)
+        restored.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 0)
+        XCTAssertNil(restored.outbound(now: 1)?.lookup, "nothing is asked while sharing is off")
+        XCTAssertEqual(restored.result?.outcome, .moved, "the general state still shows")
+        restored.receive(MacStorage(notice: nil, reply: nil), now: 2)
+        XCTAssertEqual(restored.outbound(now: 3)?.lookup, request.id, "the full result is asked for")
+    }
+}

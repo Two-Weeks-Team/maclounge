@@ -30,6 +30,12 @@ final class MoveRecoveryTests: XCTestCase {
         return FolderIdentity(device: info.st_dev, inode: info.st_ino)
     }
 
+    private func mark(of url: URL) -> FileMark? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return FileMark(info)
+    }
+
     private func move(_ source: URL, to disk: URL, tag: String, afterSettingAside: @escaping () -> Void) throws -> MoveResult {
         FileMove.move(source, identity: try XCTUnwrap(FileIdentity(source)), into: disk, volume: nil,
                       draft: ".\(source.lastPathComponent).\(tag).maclounge-partial", tag: tag,
@@ -87,9 +93,10 @@ final class MoveRecoveryTests: XCTestCase {
         let downloads = try folder("Downloads")
         let source = downloads.appendingPathComponent("note.bin")
         try Data(repeating: 4, count: 64).write(to: source)
-        let started = try entry(source, disk: disk, tag: "part0001", movedFolder: try identity(of: moved))
+        var started = try entry(source, disk: disk, tag: "part0001", movedFolder: try identity(of: moved))
         let partial = moved.appendingPathComponent(started.draft)
         try Data(repeating: 4, count: 10).write(to: partial)
+        started.draftFile = mark(of: partial)
         let result = FileMove.reconcile(started)
         XCTAssertEqual(result.outcome, .interrupted)
         XCTAssertTrue(result.settled)
@@ -130,9 +137,10 @@ final class MoveRecoveryTests: XCTestCase {
         let source = downloads.appendingPathComponent("note.bin")
         try Data(repeating: 6, count: 64).write(to: source)
         let journal = MoveJournal(file: DurableFile(url: root.appendingPathComponent("Moves.json")))
-        let started = try entry(source, disk: disk, tag: "plug0001", movedFolder: try identity(of: moved))
-        XCTAssertTrue(journal.begin(started))
+        var started = try entry(source, disk: disk, tag: "plug0001", movedFolder: try identity(of: moved))
         try Data(repeating: 6, count: 10).write(to: moved.appendingPathComponent(started.draft))
+        started.draftFile = mark(of: moved.appendingPathComponent(started.draft))
+        XCTAssertTrue(journal.begin(started))
         let unplugged = root.appendingPathComponent("unplugged")
         try files.moveItem(at: disk, to: unplugged)
         let assistant = StorageAssistant(folder: { downloads }, volumes: { [] }, freeSpace: { _ in nil },

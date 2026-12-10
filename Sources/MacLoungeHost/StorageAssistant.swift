@@ -319,6 +319,9 @@ public final class StorageAssistant {
                     var started = entry
                     started.movedFolder = progress.folder
                     return journal.begin(started)
+                case .drafted:
+                    guard let mark = progress.draft else { return false }
+                    return journal.drafted(request, mark: mark)
                 case .named: return journal.named(request, digest: progress.digest ?? "")
                 case .finished: return true
                 }
@@ -334,7 +337,9 @@ public final class StorageAssistant {
             }
         }
         let reply = Self.reply(for: entry, result: result, freeAfter: after)
-        journal.finish(entry, reply: reply)
+        // A result a later check could change, such as an original kept aside because another file took its
+        // name, is not saved as final: the next lookup checks the files again.
+        if result.settled { journal.finish(entry, reply: reply) }
         return reply
     }
 
@@ -342,7 +347,8 @@ public final class StorageAssistant {
         let measured = result.outcome == .moved || result.outcome == .needsAttention
         return StorageReply(request: entry.request, outcome: result.outcome, file: entry.file,
                             destination: entry.volumeName, freeBefore: measured ? entry.freeBefore : nil,
-                            freeAfter: measured ? freeAfter : nil, detail: result.detail)
+                            freeAfter: measured ? freeAfter : nil, detail: result.detail,
+                            settled: result.settled ? nil : false)
     }
 
     /// Moves a file into `root`'s "MacLounge Moved" folder without a journal, as the checks in tests do.

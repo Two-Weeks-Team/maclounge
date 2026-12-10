@@ -230,7 +230,7 @@ final class MoveIntegrityTests: XCTestCase {
             return true
         }
         XCTAssertEqual(result.outcome, .moved)
-        XCTAssertEqual(phases, [.started, .named])
+        XCTAssertEqual(phases, [.started, .drafted, .named])
         XCTAssertEqual(digest, FileMove.fileDigest(target).map(FileMove.hex))
     }
 
@@ -243,6 +243,13 @@ final class MoveIntegrityTests: XCTestCase {
                           tag: "abcd1234", file: StorageFile(id: "f", name: source.lastPathComponent, bytes: 0),
                           folder: "Downloads", freeBefore: 100, phase: phase, digest: digest,
                           movedFolder: movedFolder(on: disk))
+    }
+
+    /// A file as a move records its hidden copy.
+    private func mark(of url: URL) -> FileMark? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return FileMark(info)
     }
 
     /// The disk's "MacLounge Moved" folder as a move records it, or nil when there is none.
@@ -258,8 +265,9 @@ final class MoveIntegrityTests: XCTestCase {
         // Stopped while copying: the original stays and the hidden partial copy goes.
         let a = root.appendingPathComponent("a.bin")
         try Data(repeating: 1, count: 1000).write(to: a)
-        let started = try entry(a, disk: disk, phase: .started)
+        var started = try entry(a, disk: disk, phase: .started)
         try Data(repeating: 1, count: 10).write(to: moved.appendingPathComponent(started.draft))
+        started.draftFile = mark(of: moved.appendingPathComponent(started.draft))
         XCTAssertEqual(FileMove.reconcile(started).outcome, .interrupted)
         XCTAssertFalse(manager.fileExists(atPath: moved.appendingPathComponent(started.draft).path))
         XCTAssertTrue(manager.fileExists(atPath: a.path))

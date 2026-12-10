@@ -20,6 +20,9 @@ public final class MoveJournal: @unchecked Sendable {
         public let freeBefore: UInt64?
         /// The "MacLounge Moved" folder the move wrote into, saved when it started.
         public var movedFolder: FolderIdentity?
+        /// The hidden copy the move created, saved right after creating it. Records from before this
+        /// field have none, and their hidden copy is never removed by a later check.
+        public var draftFile: FileMark?
         public var phase: MovePhase
         /// The copy's SHA-256, saved once the copy has the file's name.
         public var digest: String?
@@ -29,7 +32,8 @@ public final class MoveJournal: @unchecked Sendable {
         public init(request: UUID, registration: String, source: String, identity: FileIdentity, volumeUUID: String?,
                     volumePath: String, volumeName: String, draft: String, tag: String, file: StorageFile,
                     folder: String, freeBefore: UInt64?, phase: MovePhase = .started, digest: String? = nil,
-                    reply: StorageReply? = nil, startedAt: Date = Date(), movedFolder: FolderIdentity? = nil) {
+                    reply: StorageReply? = nil, startedAt: Date = Date(), movedFolder: FolderIdentity? = nil,
+                    draftFile: FileMark? = nil) {
             self.request = request
             self.registration = registration
             self.source = source
@@ -47,6 +51,7 @@ public final class MoveJournal: @unchecked Sendable {
             self.reply = reply
             self.startedAt = startedAt
             self.movedFolder = movedFolder
+            self.draftFile = draftFile
         }
     }
 
@@ -82,6 +87,15 @@ public final class MoveJournal: @unchecked Sendable {
         change { entries in
             entries.removeAll { $0.request == entry.request }
             entries.append(entry)
+            return true
+        }
+    }
+
+    /// Saves which file the move's hidden copy is. The move stays `started`.
+    public func drafted(_ request: UUID, mark: FileMark) -> Bool {
+        change { entries in
+            guard let index = entries.lastIndex(where: { $0.request == request }) else { return false }
+            entries[index].draftFile = mark
             return true
         }
     }
