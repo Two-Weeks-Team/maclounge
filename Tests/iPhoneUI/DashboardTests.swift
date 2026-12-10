@@ -1134,42 +1134,37 @@ final class DashboardTests: XCTestCase {
         quietly { app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.87)).tap() }
     }
 
-    /// Taps a menu row once XCUITest reports it hittable, which also waits out the menu's opening animation. On a slow
-    /// simulator a dashboard update can still land inside every hit point check once the quiet window has passed,
-    /// while the row's frame stays put; the row is then tapped at its center anyway. The center is read once from a
-    /// finite frame inside the app, and the tap goes to that screen point: a tap on the row's own coordinate looks the
-    /// row up again while it synthesizes the touch, and a menu laid out again at that moment can report an infinite
-    /// frame. Callers check what the tap did, such as the request the mock Mac receives or the page that opens.
+    /// Taps a menu row at the center of its frame, read once the frame is usable. Each poll that updates the dashboard
+    /// lays an open menu out again, and on a slow simulator XCUITest's own hit point queries then fail in two ways: asking
+    /// whether the row is hittable can fail the test outright ("Activation point invalid"), and a tap on the row's own
+    /// coordinate looks the row up again while it synthesizes the touch and can meet an infinite frame. So the row's
+    /// frame is read without asking for a hit point, and the tap goes to that screen point. Callers check what the tap
+    /// did, such as the request the mock Mac receives or the page that opens.
     private func tapMenuItem(_ title: String, in app: XCUIApplication) {
         let item = app.buttons[title]
         quietly {
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"),
-                                                  object: item)
-            if XCTWaiter.wait(for: [ready], timeout: 10) != .completed {
-                XCTAssertTrue(item.exists, "\(title) should be listed.")
-                XCTContext.runActivity(named: "\(title) showed no hit point; tapping its center") { _ in }
-            }
-            guard let center = visibleCenter(of: item, in: app) else {
-                XCTFail("\(title) has no finite frame on screen.")
+            XCTAssertTrue(item.waitForExistence(timeout: 10), "\(title) should be listed.")
+            guard let center = settledCenter(of: item, in: app) else {
+                XCTFail("\(title) has no settled, finite frame on screen.")
                 return
             }
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: center.x, dy: center.y)).tap()
         }
     }
 
-    /// The center of the element's frame once it is finite, not empty and inside the app, read for up to three seconds.
-    private func visibleCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
+    /// The center of the element's frame once the frame is finite, not empty, inside the app and the same on two reads
+    /// a quarter second apart, which waits out the menu's opening animation. Read for up to ten seconds.
+    private func settledCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
         let screen = app.frame
-        let deadline = Date.now.addingTimeInterval(3)
+        let deadline = Date.now.addingTimeInterval(10)
+        var previous: CGRect?
         repeat {
-            if element.exists {
-                let frame = element.frame
-                let values = [frame.origin.x, frame.origin.y, frame.width, frame.height]
-                if values.allSatisfy(\.isFinite), !frame.isEmpty, screen.contains(CGPoint(x: frame.midX, y: frame.midY)) {
-                    return CGPoint(x: frame.midX, y: frame.midY)
-                }
-                XCTContext.runActivity(named: "Frame not usable yet: \(frame)") { _ in }
-            }
+            let frame = element.exists ? element.frame : .null
+            let values = [frame.origin.x, frame.origin.y, frame.width, frame.height]
+            let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
+                && screen.contains(CGPoint(x: frame.midX, y: frame.midY))
+            if usable, frame == previous { return CGPoint(x: frame.midX, y: frame.midY) }
+            previous = usable ? frame : nil
             Thread.sleep(forTimeInterval: 0.25)
         } while Date.now < deadline
         return nil
@@ -1297,7 +1292,8 @@ final class DashboardTests: XCTestCase {
                 $0 += 1
                 return $0 <= 3
             }) {
-                XCTContext.runActivity(named: "The phone did not open the connection in time; polling again") { _ in }
+                // This runs on the poll queue, where XCTContext is not available.
+                print("Mock Mac: the phone did not open the connection in time; polling again")
             } catch {
                 result.withLock { $0 = .failure(error) }
             }
@@ -1388,10 +1384,11 @@ final class DashboardTests: XCTestCase {
         guard XCTWaiter.wait(for: [ready], timeout: timeout) == .completed else {
             throw TransportError.readTimedOut(stage)
         }
-        // Slow stages are recorded so a failure shows where the time went.
+        // Slow stages are printed so a failure shows where the time went. Polls also run off the main thread, where
+        // XCTContext is not available.
         let waited = Date.now.timeIntervalSince(started)
         if waited > 1 {
-            XCTContext.runActivity(named: String(format: "Read %@ after %.1f s", stage, waited)) { _ in }
+            print(String(format: "Mock Mac: read %@ after %.1f s", stage, waited))
         }
         return try output.withLock { try $0.get() }
     }
