@@ -1,0 +1,493 @@
+import Foundation
+
+/// Where the props stand and how the rendered cat clips move, in room widths. Read from the art's manifest.
+public struct LoungeStage: Sendable {
+    public struct Clip: Sendable {
+        public let frames: Int
+        public let cyclic: Bool
+        /// Where the cat stands at the first and last frame, relative to the clip's spot.
+        public let start: Double
+        public let end: Double
+        /// Frames where a paw touches the yarn ball.
+        public let contacts: [Int]
+
+        public init(frames: Int, cyclic: Bool, start: Double, end: Double, contacts: [Int] = []) {
+            self.frames = frames
+            self.cyclic = cyclic
+            self.start = start
+            self.end = end
+            self.contacts = contacts
+        }
+    }
+
+    public let spots: [Double]
+    public let clips: [String: Clip]
+    public let fps: Double
+    /// Room widths per second.
+    public let walkSpeed: Double
+
+    public init(spots: [Double], clips: [String: Clip], fps: Double, walkSpeed: Double) {
+        self.spots = spots
+        self.clips = clips
+        self.fps = fps
+        self.walkSpeed = walkSpeed
+    }
+
+    func x(of item: LoungeItem, in layout: LoungeLayout) -> Double { spots[layout.spot(of: item).rawValue] }
+
+    func duration(_ clip: String) -> TimeInterval { Double(clips[clip]?.frames ?? 1) / fps }
+}
+
+/// One cat picture: the clip, its frame and where the clip's anchor sits, in room widths from the left edge.
+public struct CatFrame: Equatable, Sendable {
+    public var clip: String
+    public var frame: Int
+    public var x: Double
+    public var opacity: Double
+    /// Horizontal scale around the anchor; a turn narrows the cat and widens it again facing the other way.
+    public var squeeze: Double
+
+    public init(clip: String, frame: Int, x: Double, opacity: Double = 1, squeeze: Double = 1) {
+        self.clip = clip
+        self.frame = frame
+        self.x = x
+        self.opacity = opacity
+        self.squeeze = squeeze
+    }
+}
+
+public enum CatActivity: String, Sendable {
+    case resting, inBox = "in the paper box", walking, playing = "playing with the yarn ball"
+}
+
+/// A cat plan: clips and walks one after another, with an optional part that repeats. Every frame follows from
+/// the layout and the time since the plan started, so the same layout always gives the same routine.
+public struct CatPlan: Sendable {
+    public enum Place: Equatable, Sendable {
+        case cushion, box
+        /// Standing on the floor, facing right (1) or left (-1).
+        case floor(x: Double, facing: Int)
+    }
+
+    enum Segment: Sendable {
+        case clip(String, x: Double, duration: TimeInterval, activity: CatActivity)
+        /// A clip whose anchor slides from `x + from` to `x + to`, to close a gap too short to walk.
+        case slide(String, x: Double, from: Double, to: Double, activity: CatActivity)
+        case walk(from: Double, to: Double)
+        /// Turns around on the spot: the two walk poses cross-fade.
+        case turn(x: Double, to: Int)
+
+        func duration(speed: Double) -> TimeInterval {
+            switch self {
+            case let .clip(_, _, duration, _): duration
+            case .slide: 0
+            case let .walk(from, to): abs(to - from) / speed
+            case .turn: CatPlan.turnTime
+            }
+        }
+    }
+
+    static let turnTime: TimeInterval = 0.3
+    /// Gaps up to this many room widths are closed by sliding a clip instead of walking and turning.
+    static let slideLimit = 0.07
+    /// Outings in one pass of the routine before it repeats; each new plan draws a new pass.
+    static let episodes = 8
+
+    /// What the cat does after a rest on the cushion.
+    enum Outing: CaseIterable {
+        case rest, box, boxThenToy, toy
+
+        /// Quiet is the default: resting on is most likely, and the cat rarely does the same outing twice in a row.
+        static func pick(after last: Outing, using random: inout SeededRandom) -> Outing {
+            let weights: [(Outing, Int)] = [(.rest, 4), (.box, 3), (.boxThenToy, 2), (.toy, 2)]
+                .map { outing, weight in (outing, outing == last && outing != .rest ? 1 : weight) }
+            var roll = Int.random(in: 0..<weights.reduce(0) { $0 + $1.1 }, using: &random)
+            for (outing, weight) in weights {
+                if roll < weight { return outing }
+                roll -= weight
+            }
+            return .rest
+        }
+    }
+
+    let stage: LoungeStage
+    let prefix: [Segment]
+    let loop: [Segment]
+    /// Fades the cat in or out over this long at the plan's start or end, for walking into and out of the room.
+    var fadeIn: TimeInterval = 0
+    var fadeOut: TimeInterval = 0
+
+    // MARK: - Plans
+
+    /// The routine at home. Mostly the cat rests on the cushion; now and then it gets up to sit in the box, to play
+    /// with the yarn ball, or both, and comes back. `seed` picks how long it rests and where it goes next, so a
+    /// fixed seed always gives the same routine. `toyFirst` goes to the yarn ball first, after it is tapped.
+    public static func home(_ stage: LoungeStage, layout: LoungeLayout, from place: Place = .cushion,
+                            toyFirst: Bool = false, seed: UInt64 = 0) -> CatPlan {
+        let route = Route(stage: stage, layout: layout)
+        var prefix: [Segment] = []
+        if toyFirst {
+            prefix += route.toyAndBack(start: Route.Start(place))
+        } else {
+            switch place {
+            case .cushion: break
+            case .box:
+                prefix += route.boxStay(breaths: 1, peek: false)
+                prefix += route.travel(start: .box, to: .cushion)
+            case .floor:
+                prefix += route.travel(start: Route.Start(place), to: .cushion)
+            }
+        }
+        var random = SeededRandom(seed: seed)
+        var loop: [Segment] = []
+        var last = Outing.rest
+        for _ in 0..<episodes {
+            loop.append(route.cushionRest(breaths: Int.random(in: 4...7, using: &random)))
+            let outing = Outing.pick(after: last, using: &random)
+            switch outing {
+            case .rest:
+                loop.append(route.cushionRest(breaths: Int.random(in: 2...4, using: &random)))
+            case .box:
+                loop += route.travel(start: .cushion, to: .box)
+                loop += route.boxStay(breaths: Int.random(in: 1...4, using: &random), peek: Bool.random(using: &random))
+                loop += route.travel(start: .box, to: .cushion)
+            case .boxThenToy:
+                loop += route.travel(start: .cushion, to: .box)
+                loop += route.boxStay(breaths: Int.random(in: 1...3, using: &random), peek: true)
+                loop += route.toyAndBack(start: .box)
+            case .toy:
+                loop += route.toyAndBack(start: .cushion)
+            }
+            last = outing
+        }
+        return CatPlan(stage: stage, prefix: prefix, loop: loop)
+    }
+
+    /// Rests on the cushion and stays there. UI tests use it so the cat is where they expect.
+    public static func resting(_ stage: LoungeStage, layout: LoungeLayout) -> CatPlan {
+        CatPlan(stage: stage, prefix: [], loop: [Route(stage: stage, layout: layout).cushionRest(breaths: 1)])
+    }
+
+    /// Leaves the room to the right for a visit, in `duration`, from where the cat is.
+    public static func leaving(_ stage: LoungeStage, layout: LoungeLayout, from place: Place,
+                               duration: TimeInterval) -> CatPlan {
+        let route = Route(stage: stage, layout: layout)
+        var segments: [Segment] = []
+        var x: Double
+        switch place {
+        case .cushion:
+            segments.append(route.clip("cushion-leave-r", at: .cushion, activity: .walking))
+            x = route.x(.cushion) + (stage.clips["cushion-leave-r"]?.end ?? 0)
+        case .box:
+            segments.append(route.clip("box-leave-r", at: .box, activity: .walking))
+            x = route.x(.box) + (stage.clips["box-leave-r"]?.end ?? 0)
+        case let .floor(at, facing):
+            x = at
+            if facing < 0 { segments.append(.turn(x: x, to: 1)) }
+        }
+        let used = segments.reduce(0) { $0 + CatPlan.length($1, stage) }
+        let walk = max(0.4, duration - used)
+        segments.append(.walk(from: x, to: x + walk * stage.walkSpeed))
+        return CatPlan(stage: stage, prefix: segments, loop: [], fadeOut: min(0.4, walk))
+    }
+
+    /// Walks in from the right and settles on the cushion of the current layout, in `duration`.
+    public static func coming(_ stage: LoungeStage, layout: LoungeLayout, duration: TimeInterval) -> CatPlan {
+        let route = Route(stage: stage, layout: layout)
+        let settle = "cushion-settle-from-r"
+        let entry = route.x(.cushion) + (stage.clips[settle]?.start ?? 0)
+        let walk = max(0.4, duration - stage.duration(settle))
+        return CatPlan(stage: stage,
+                       prefix: [.walk(from: entry + walk * stage.walkSpeed, to: entry),
+                                route.clip(settle, at: .cushion, activity: .walking)],
+                       loop: [], fadeIn: min(0.4, walk))
+    }
+
+    // MARK: - Reading the plan
+
+    func length(_ segment: Segment) -> TimeInterval { Self.length(segment, stage) }
+
+    static func length(_ segment: Segment, _ stage: LoungeStage) -> TimeInterval {
+        if case let .slide(name, _, _, _, _) = segment { return stage.duration(name) }
+        return segment.duration(speed: stage.walkSpeed)
+    }
+
+    public var prefixDuration: TimeInterval { prefix.reduce(0) { $0 + length($1) } }
+    public var loopDuration: TimeInterval { loop.reduce(0) { $0 + length($1) } }
+    public var duration: TimeInterval { prefixDuration + loopDuration }
+
+    /// What to draw `time` seconds after the plan started.
+    public func frames(at time: TimeInterval) -> [CatFrame] {
+        let (segment, local) = locate(time)
+        var frames = draw(segment, at: local)
+        if fadeIn > 0, time < fadeIn { frames = frames.map { var f = $0; f.opacity *= max(0, time / fadeIn); return f } }
+        if fadeOut > 0, loop.isEmpty {
+            let left = duration - time
+            if left < fadeOut { frames = frames.map { var f = $0; f.opacity *= max(0, left / fadeOut); return f } }
+        }
+        return frames
+    }
+
+    /// What the cat is doing at `time`, for VoiceOver.
+    public func activity(at time: TimeInterval) -> CatActivity {
+        switch locate(time).segment {
+        case let .clip(_, _, _, activity), let .slide(_, _, _, _, activity): activity
+        case .walk, .turn: .walking
+        }
+    }
+
+    /// Where the cat is at `time`, to start another plan from there.
+    public func place(at time: TimeInterval) -> Place {
+        let (segment, local) = locate(time)
+        switch segment {
+        case let .clip(name, x, _, _):
+            if name == "rest" || name == "pet" { return .cushion }
+            if ["box-rest", "box-peek", "box-pet"].contains(name) { return .box }
+            let clip = stage.clips[name]
+            let progress = min(1, local / max(0.001, stage.duration(name)))
+            let offset = (clip?.start ?? 0) + ((clip?.end ?? 0) - (clip?.start ?? 0)) * progress
+            return .floor(x: x + offset, facing: name.hasSuffix("-l") || name.hasSuffix("from-r") ? -1 : 1)
+        case let .slide(name, x, from, to, _):
+            let clip = stage.clips[name]
+            let progress = min(1, local / max(0.001, stage.duration(name)))
+            let offset = (clip?.start ?? 0) + ((clip?.end ?? 0) - (clip?.start ?? 0)) * progress
+            if ["box-enter-from-l", "box-enter-from-r"].contains(name), progress >= 1 { return .box }
+            if name.hasPrefix("cushion-settle"), progress >= 1 { return .cushion }
+            return .floor(x: x + from + (to - from) * progress + offset,
+                          facing: name.hasSuffix("-l") || name.hasSuffix("from-r") ? -1 : 1)
+        case let .walk(from, to):
+            let x = from + (to - from) * min(1, local / max(0.001, abs(to - from) / stage.walkSpeed))
+            return .floor(x: x, facing: to >= from ? 1 : -1)
+        case let .turn(x, to):
+            return .floor(x: x, facing: to)
+        }
+    }
+
+    /// How far the yarn ball is pushed at `time`, in room widths: a paw touch rolls it a little and it settles back.
+    public func toyNudge(at time: TimeInterval) -> Double {
+        guard case let .clip(name, _, _, _) = locate(time).segment, name.hasPrefix("play-"),
+              let clip = stage.clips[name] else { return 0 }
+        let local = locate(time).local
+        let direction: Double = name == "play-r" ? 1 : -1
+        let since = clip.contacts.map { local - Double($0) / stage.fps }.filter { $0 >= 0 }.min()
+        guard let since else { return 0 }
+        // A quick push and a slower return.
+        let push = min(1, since / 0.12)
+        let settle = max(0, 1 - max(0, since - 0.12) / 0.5)
+        return direction * 0.018 * push * settle
+    }
+
+    /// The toy contact times in the plan's first pass, for checking that the paw meets the ball.
+    var contactTimes: [(time: TimeInterval, x: Double)] {
+        var start: TimeInterval = 0
+        var result: [(TimeInterval, Double)] = []
+        for segment in prefix + loop {
+            if case let .clip(name, x, _, _) = segment, name.hasPrefix("play-"), let clip = stage.clips[name] {
+                result += clip.contacts.map { (start + Double($0) / stage.fps, x) }
+            }
+            start += length(segment)
+        }
+        return result
+    }
+
+    private func locate(_ time: TimeInterval) -> (segment: Segment, local: TimeInterval) {
+        var t = max(0, time)
+        if t >= prefixDuration, !loop.isEmpty {
+            t = (t - prefixDuration).truncatingRemainder(dividingBy: max(0.001, loopDuration))
+            for segment in loop {
+                let length = length(segment)
+                if t < length { return (segment, t) }
+                t -= length
+            }
+            return (loop[loop.count - 1], 0)
+        }
+        for segment in prefix {
+            let length = length(segment)
+            if t < length { return (segment, t) }
+            t -= length
+        }
+        let last = prefix.last ?? loop.first ?? .walk(from: 0, to: 0)
+        return (last, length(last))
+    }
+
+    private func draw(_ segment: Segment, at local: TimeInterval) -> [CatFrame] {
+        switch segment {
+        case let .clip(name, x, _, _):
+            let frames = stage.clips[name]?.frames ?? 1
+            let index = Int(local * stage.fps)
+            let frame = (stage.clips[name]?.cyclic ?? false) ? index % frames : min(frames - 1, index)
+            return [CatFrame(clip: name, frame: frame, x: x)]
+        case let .slide(name, x, from, to, _):
+            let frames = stage.clips[name]?.frames ?? 1
+            let progress = min(1, local / max(0.001, stage.duration(name)))
+            return [CatFrame(clip: name, frame: min(frames - 1, Int(local * stage.fps)),
+                             x: x + from + (to - from) * progress)]
+        case let .walk(from, to):
+            let facing = to >= from ? 1 : -1
+            let length = abs(to - from) / stage.walkSpeed
+            let x = from + (to - from) * min(1, local / max(0.001, length))
+            let frames = stage.clips[Self.walkClip(facing)]?.frames ?? 1
+            return [CatFrame(clip: Self.walkClip(facing), frame: Int(local * stage.fps) % frames, x: x)]
+        case let .turn(x, to):
+            // The cat narrows facing the old way, then widens facing the new way: never two cats at once.
+            let progress = min(1, local / Self.turnTime)
+            let narrow = 0.45
+            if progress < 0.5 {
+                return [CatFrame(clip: Self.walkClip(-to), frame: 0, x: x, squeeze: 1 - (1 - narrow) * progress * 2)]
+            }
+            return [CatFrame(clip: Self.walkClip(to), frame: 0, x: x, squeeze: narrow + (1 - narrow) * (progress - 0.5) * 2)]
+        }
+    }
+
+    static func walkClip(_ facing: Int) -> String { facing > 0 ? "walk-r" : "walk-l" }
+}
+
+/// Chooses which side the cat leaves and approaches each prop from, so it walks the shortest way and turns least.
+private struct Route {
+    enum Target { case cushion, box, toy }
+    enum Start { case cushion, box, toyPlayed(String), floor(Double, Int) }
+
+    let stage: LoungeStage
+    let layout: LoungeLayout
+
+    func x(_ target: Target) -> Double {
+        switch target {
+        case .cushion: stage.x(of: .cushion, in: layout)
+        case .box: stage.x(of: .box, in: layout)
+        case .toy: stage.x(of: .toy, in: layout)
+        }
+    }
+
+    func clip(_ name: String, at target: Target, activity: CatActivity) -> CatPlan.Segment {
+        .clip(name, x: x(target), duration: stage.duration(name), activity: activity)
+    }
+
+    func cushionRest(breaths: Int) -> CatPlan.Segment {
+        .clip("rest", x: x(.cushion), duration: stage.duration("rest") * Double(breaths), activity: .resting)
+    }
+
+    func boxStay(breaths: Int, peek: Bool) -> [CatPlan.Segment] {
+        let rest = CatPlan.Segment.clip("box-rest", x: x(.box), duration: stage.duration("box-rest") * Double(breaths),
+                                        activity: .inBox)
+        guard peek else { return [rest] }
+        return [rest, clip("box-peek", at: .box, activity: .inBox),
+                .clip("box-rest", x: x(.box), duration: stage.duration("box-rest"), activity: .inBox)]
+    }
+
+    /// The ways out of where the cat is: an optional clip, then where it stands and which way it faces.
+    private func exits(_ start: Start) -> [(segment: CatPlan.Segment?, x: Double, facing: Int)] {
+        switch start {
+        case .cushion:
+            return [("cushion-leave-r", 1), ("cushion-leave-l", -1)].map { name, facing in
+                (clip(name, at: .cushion, activity: .walking), x(.cushion) + (stage.clips[name]?.end ?? 0), facing)
+            }
+        case .box:
+            return [("box-leave-r", 1), ("box-leave-l", -1)].map { name, facing in
+                (clip(name, at: .box, activity: .walking), x(.box) + (stage.clips[name]?.end ?? 0), facing)
+            }
+        case let .toyPlayed(name):
+            // Playing ends turned back the way the cat came.
+            return [(nil, x(.toy) + (stage.clips[name]?.end ?? 0), name == "play-r" ? -1 : 1)]
+        case let .floor(x, facing):
+            return [(nil, x, facing)]
+        }
+    }
+
+    /// The ways into the target: where the cat must stand, facing which way, and the clip that follows.
+    private func entries(_ target: Target) -> [(x: Double, facing: Int, segment: CatPlan.Segment)] {
+        switch target {
+        case .cushion:
+            return [("cushion-settle-from-l", 1), ("cushion-settle-from-r", -1)].map { name, facing in
+                (x(.cushion) + (stage.clips[name]?.start ?? 0), facing, clip(name, at: .cushion, activity: .walking))
+            }
+        case .box:
+            return [("box-enter-from-l", 1), ("box-enter-from-r", -1)].map { name, facing in
+                (x(.box) + (stage.clips[name]?.start ?? 0), facing, clip(name, at: .box, activity: .walking))
+            }
+        case .toy:
+            return [("play-r", 1), ("play-l", -1)].map { name, facing in
+                (x(.toy) + (stage.clips[name]?.start ?? 0), facing, clip(name, at: .toy, activity: .playing))
+            }
+        }
+    }
+
+    /// Goes to the yarn ball, plays and comes back to the cushion.
+    func toyAndBack(start: Start) -> [CatPlan.Segment] {
+        let there = travel(start: start, to: .toy)
+        var play = "play-r"
+        if case let .clip(name, _, _, _)? = there.last { play = name }
+        return there + travel(start: .toyPlayed(play), to: .cushion)
+    }
+
+    func travel(start: Start, to target: Target) -> [CatPlan.Segment] {
+        var best: (cost: Double, segments: [CatPlan.Segment])?
+        for exit in exits(start) {
+            for entry in entries(target) {
+                var segments: [CatPlan.Segment] = exit.segment.map { [$0] } ?? []
+                var entrySegment = entry.segment
+                var facing = exit.facing
+                var cost = 0.0
+                var distance = entry.x - exit.x
+                // Where the cat stands before the entry clip starts.
+                var standing = entry.x
+                // A short gap is closed while the cat gets up, or while it settles, instead of by walking.
+                if abs(distance) > 0.002, abs(distance) <= CatPlan.slideLimit {
+                    if case let .clip(name, x, _, activity)? = exit.segment {
+                        segments[segments.count - 1] = .slide(name, x: x, from: 0, to: distance, activity: activity)
+                        cost += abs(distance) * 0.5
+                        distance = 0
+                    } else if case let .clip(name, x, _, activity) = entry.segment, !name.hasPrefix("play-") {
+                        entrySegment = .slide(name, x: x, from: -distance, to: 0, activity: activity)
+                        cost += abs(distance) * 0.5
+                        standing = exit.x
+                        distance = 0
+                    }
+                }
+                if abs(distance) > 0.002 {
+                    let direction = distance > 0 ? 1 : -1
+                    if direction != facing {
+                        segments.append(.turn(x: exit.x, to: direction))
+                        cost += 0.12
+                        facing = direction
+                    }
+                    segments.append(.walk(from: exit.x, to: entry.x))
+                    cost += abs(distance)
+                }
+                if facing != entry.facing {
+                    segments.append(.turn(x: abs(entry.x - exit.x) <= 0.002 ? exit.x : standing, to: entry.facing))
+                    cost += 0.12
+                }
+                // Standing far past the room's edge hides most of the cat.
+                if entry.x < 0.06 || entry.x > 0.94 { cost += 1 }
+                segments.append(entrySegment)
+                if best == nil || cost < best!.cost { best = (cost, segments) }
+            }
+        }
+        return best?.segments ?? []
+    }
+}
+
+private extension Route.Start {
+    init(_ place: CatPlan.Place) {
+        switch place {
+        case .cushion: self = .cushion
+        case .box: self = .box
+        case let .floor(x, facing): self = .floor(x, facing)
+        }
+    }
+}
+
+/// A small, fixed random sequence (SplitMix64), so a seed always gives the same routine.
+struct SeededRandom: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
