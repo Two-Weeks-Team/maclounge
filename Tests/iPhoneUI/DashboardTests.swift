@@ -437,14 +437,16 @@ final class DashboardTests: XCTestCase {
         // Both sides hold their visit clocks only while the cat is away, so the visit lasts until the test has
         // checked the menu during it. Leaving and coming home run on the normal clock.
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-                               "-MacLoungeUITestHeldVisitClock"]
+                               "-MacLoungeUITestHeldVisitClock", "-MacLoungeUITestShowsCatPosition"]
         app.launch()
         let key = try registerTestMac(in: app)
         let update = visitUpdate
         XCTAssertNil(try poll(update, key: key).visit)
         let cat = app.buttons["loungeCat"]
+        let position = app.staticTexts["loungeCatPosition"]
         XCTAssertTrue(cat.waitForExistence(timeout: 5))
         XCTAssertEqual(cat.label, "Sleeping cat")
+        XCTAssertTrue(waitFor(position, label: "rest 18", timeout: 5), "The standard room has the cushion on the left.")
         let theme = try XCTUnwrap((cat.value as? String)?.components(separatedBy: ",").first)
         let restingFrame = cat.frame
         let status = app.staticTexts["visitStatus"]
@@ -475,9 +477,24 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(invite.isEnabled, "A second visit waits until the cat is home.")
             closeMenu(in: app)
             XCTAssertEqual(cat.label, "Empty cushion", "The cat stays away while the Mac shows it.")
+            // The Mac saves a room with the cushion on the right while the cat is away. The room changes at once,
+            // and the cat stays away until the Mac ends the visit.
+            let movedTheme = try XCTUnwrap(LoungeTheme(rawValue: theme.lowercased()))
+            let moved = LoungeRoom(revision: 1, layout: try XCTUnwrap(LoungeLayout(theme: movedTheme,
+                                                                                  items: [.toy, .box, .cushion])))
+            host.state.withLock { $0.lounge = moved }
+            let toy = app.buttons["loungeToy"]
+            let toyBefore = toy.frame.midX
+            let movedBy = Date().addingTimeInterval(10)
+            while toy.frame.midX > toyBefore - 100, Date() < movedBy { Thread.sleep(forTimeInterval: 0.25) }
+            XCTAssertLessThan(toy.frame.midX, toyBefore - 100, "The yarn ball moves to the left at once.")
+            saveScreenshot(app, named: "Visit - room saved while away")
+            XCTAssertEqual(cat.label, "Empty cushion", "Saving a room does not bring the cat back early.")
             host.endOverlay()
             XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
             homeAt = Date()
+            XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 5),
+                          "The cat comes home to the cushion of the latest room, not \(position.label).")
         }
         let log = host.state.withLock { $0 }
         XCTAssertNil(log.failure)
@@ -1057,6 +1074,8 @@ final class DashboardTests: XCTestCase {
             var signalTimes: [Date] = []
             /// A paused Mac keeps answering with its current visit field but does not act on the phone's.
             var paused = false
+            /// The room the Mac sends with each poll, such as one saved while the cat visits.
+            var lounge: LoungeRoom?
             /// The storage suggestion the Mac sends, if any.
             var storageNotice: StorageNotice?
             /// Storage requests in the order the phone sent them, repeats included.
@@ -1224,9 +1243,11 @@ final class DashboardTests: XCTestCase {
                 }
                 return (log.mac.outbound, VisitHost.storage(log))
             }
+            let lounge = host.state.withLock { $0.lounge }
             let status: PhoneStatus
             do {
-                status = try poll(MacPoll(metrics: update.metrics, receipt: nil, visit: outbound, storage: storage), key: key)
+                status = try poll(MacPoll(metrics: update.metrics, receipt: nil, visit: outbound, storage: storage,
+                                          lounge: lounge), key: key)
                 updates.updated()
             } catch {
                 host.state.withLock { $0.transportErrors += 1 }

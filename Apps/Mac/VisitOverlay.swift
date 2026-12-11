@@ -18,13 +18,23 @@ final class VisitOverlay {
     private var visit: UUID?
     private var animation: Task<Void, Never>?
     private var reportedShown: UUID?
-    private let bundle: Bundle
-    private lazy var frames: [NSImage] = (0..<4).compactMap { index in
-        bundle.url(forResource: "reach-\(index)", withExtension: "webp").flatMap(NSImage.init(contentsOf:))
+    /// The pointing clip rendered from the same cat as the iPhone room, with where its paw touches.
+    private let art: LoungeArt.MacVisit?
+    private lazy var frames: [NSImage] = (0..<(art?.frames ?? 0)).compactMap { index in
+        LoungeImages.image(LoungeArt.macFrameName(index))
+    }
+    /// About 35 points wide beside a Finder item: small enough that the file name and buttons stay readable.
+    static let catWidth: CGFloat = 35
+    private static let margin: CGFloat = 6
+
+    init(art: LoungeArt.MacVisit? = LoungeArt.shared?.mac) {
+        self.art = art
     }
 
-    init(bundle: Bundle = .main) {
-        self.bundle = bundle
+    private var panelSize: NSSize {
+        guard let art else { return .zero }
+        return NSSize(width: Self.catWidth + Self.margin * 2,
+                      height: Self.catWidth * art.height / art.width + Self.margin * 2)
     }
 
     /// A visit waits for a later invitation while the display sleeps, the session is locked,
@@ -54,20 +64,26 @@ final class VisitOverlay {
     /// Draws the visit beside `target`, or in the corner when there is none.
     func show(_ id: UUID, at target: FinderTarget? = nil) {
         dismiss(nil)
-        guard frames.count == 4, let screen = NSScreen.screens.first else {
+        guard let art, frames.count == art.frames, frames.count > 0, let screen = NSScreen.screens.first else {
             onFailed?(id)
             return
         }
-        let size = NSSize(width: 190, height: 167)
+        let size = panelSize
         let area = screen.visibleFrame
         var frame = NSRect(x: area.maxX - size.width - 28, y: area.minY + 20, width: size.width, height: size.height)
         placement = "corner"
         if let target {
-            frame = Self.frame(size: size, pointingAt: target, paw: pawPoint(in: size))
+            // A visit for a file only appears where its paw meets that file from outside.
+            guard let beside = Self.frame(size: size, pointingAt: target, paw: pawPoint(in: size)) else {
+                onFailed?(id)
+                return
+            }
+            frame = beside
             placement = target.source.rawValue
         }
         let panel = VisitPanel(contentRect: frame)
-        let view = VisitCatView(frame: NSRect(origin: .zero, size: size))
+        let view = VisitCatView(frame: NSRect(origin: .zero, size: size), margin: Self.margin,
+                                paw: NSPoint(x: art.paw[0], y: art.paw[1]))
         view.image = frames[0]
         view.onPress = { [weak self] in self?.finish(id) }
         panel.contentView = view
@@ -77,6 +93,8 @@ final class VisitOverlay {
         visit = id
 
         let reduceMotion = prefersReducedMotion()
+        let touching = Set(art.touching)
+        let fps = art.fps
         animation = Task { [weak self, frames] in
             let start = ContinuousClock.now
             func elapsed() -> Double {
@@ -85,22 +103,23 @@ final class VisitOverlay {
             }
             if reduceMotion {
                 // The same visit as a still pose: the paw already touches, then the cat leaves.
-                view.image = frames[3]
+                let still = art.touching[art.touching.count / 2]
+                view.image = frames[still]
                 view.touching = true
                 panel.alphaValue = 1
                 self?.reportIfShown(id, panel: panel)
                 try? await Task.sleep(for: .seconds(3.5))
             } else {
-                // Timing follows the approved paw-point reference.
-                let cue: [(until: Double, frame: Int)] = [(0.82, 0), (1.08, 1), (1.33, 2), (2.25, 3), (2.49, 2), (2.72, 1), (4.3, 0)]
+                // The cat fades in, plays the pointing clip once at its own frame rate, rests, and fades out.
+                let clipStart = 0.3
                 while !Task.isCancelled {
                     let time = elapsed()
                     if time >= 4.7 { break }
                     panel.alphaValue = min(1, time / 0.3, max(0, (4.7 - time) / 0.4))
                     self?.reportIfShown(id, panel: panel)
-                    let index = cue.first { time < $0.until }?.frame ?? 0
+                    let index = min(frames.count - 1, max(0, Int((time - clipStart) * fps)))
                     if view.image !== frames[index] { view.image = frames[index] }
-                    view.touching = index == 3
+                    view.touching = touching.contains(index)
                     try? await Task.sleep(for: .milliseconds(33))
                 }
             }
@@ -111,25 +130,31 @@ final class VisitOverlay {
 
     /// Where the forepaw touches, from the panel's top-left corner, as `VisitCatView` draws the reaching pose.
     private func pawPoint(in size: NSSize) -> NSPoint {
-        let image = frames[3].size
-        let inset = NSRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
-        let scale = min(inset.width / image.width, inset.height / image.height)
-        let drawn = NSSize(width: image.width * scale, height: image.height * scale)
-        return NSPoint(x: inset.maxX - drawn.width + drawn.width * 0.12, y: inset.maxY - drawn.height + drawn.height * 0.93)
+        VisitCatView.pawPoint(in: NSRect(origin: .zero, size: size), margin: Self.margin,
+                              image: frames.first?.size ?? size, paw: NSPoint(x: art?.paw[0] ?? 0, y: art?.paw[1] ?? 0))
     }
 
-    /// Puts the panel so the paw touches the target's right edge from outside, where the cat does not cover
-    /// the file name or the window. Without room on the right the paw rests just inside the edge.
-    static func frame(size: NSSize, pointingAt target: FinderTarget, paw: NSPoint) -> NSRect {
-        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: target.rect.midX, y: target.rect.midY)) }
-            ?? NSScreen.screens.first
-        let area = screen?.visibleFrame ?? target.rect
-        let touchY = target.rect.midY
-        var touchX = target.edge + 4
-        if touchX - paw.x + size.width > area.maxX { touchX = target.edge - 12 }
-        var frame = NSRect(x: touchX - paw.x, y: touchY + paw.y - size.height, width: size.width, height: size.height)
-        frame.origin.x = min(max(frame.minX, area.minX), area.maxX - size.width)
-        frame.origin.y = min(max(frame.minY, area.minY), area.maxY - size.height)
+    /// Whether a visit for this file can appear with its paw on the file's edge.
+    func canPoint(at target: FinderTarget) -> Bool {
+        guard art != nil, !frames.isEmpty else { return false }
+        return Self.frame(size: panelSize, pointingAt: target, paw: pawPoint(in: panelSize)) != nil
+    }
+
+    /// Puts the panel so the paw touches the target's right edge from outside, where the cat covers neither the
+    /// file name nor the window's buttons. Nil when the screen has no room there: the panel is never pushed
+    /// inside the window or away from the file, where it would cover it or point at something else.
+    static func frame(size: NSSize, pointingAt target: FinderTarget, paw: NSPoint,
+                      screens: [NSScreen] = NSScreen.screens) -> NSRect? {
+        let screen = screens.first { $0.frame.contains(NSPoint(x: target.rect.midX, y: target.rect.midY)) }
+        guard let area = screen?.visibleFrame else { return nil }
+        return frame(size: size, pointingAt: target, paw: paw, in: area)
+    }
+
+    static func frame(size: NSSize, pointingAt target: FinderTarget, paw: NSPoint, in area: NSRect) -> NSRect? {
+        let touch = NSPoint(x: target.edge + 4, y: target.rect.midY)
+        guard target.rect.minY < touch.y, touch.y < target.rect.maxY else { return nil }
+        let frame = NSRect(x: touch.x - paw.x, y: touch.y + paw.y - size.height, width: size.width, height: size.height)
+        guard area.contains(frame) else { return nil }
         return frame
     }
 
@@ -179,12 +204,17 @@ final class VisitPanel: NSPanel {
 
 final class VisitCatView: NSView {
     var onPress: (() -> Void)?
+    private let margin: CGFloat
+    /// The paw's tip as a fraction of a frame, from its top-left corner.
+    private let paw: NSPoint
     var image: NSImage? { didSet { needsDisplay = true } }
     var touching = false {
         didSet { if touching != oldValue { needsDisplay = true } }
     }
 
-    override init(frame: NSRect) {
+    init(frame: NSRect, margin: CGFloat, paw: NSPoint) {
+        self.margin = margin
+        self.paw = paw
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
@@ -202,25 +232,36 @@ final class VisitCatView: NSView {
         return true
     }
 
+    /// Where the picture is drawn in `bounds`: as large as fits, against the lower right.
+    static func imageRect(in bounds: NSRect, margin: CGFloat, image: NSSize) -> NSRect {
+        let inset = bounds.insetBy(dx: margin, dy: margin)
+        let scale = min(inset.width / image.width, inset.height / image.height)
+        let size = NSSize(width: image.width * scale, height: image.height * scale)
+        return NSRect(x: inset.maxX - size.width, y: inset.maxY - size.height, width: size.width, height: size.height)
+    }
+
+    /// Where the paw's tip is in `bounds`, from the top-left corner.
+    static func pawPoint(in bounds: NSRect, margin: CGFloat, image: NSSize, paw: NSPoint) -> NSPoint {
+        let rect = imageRect(in: bounds, margin: margin, image: image)
+        return NSPoint(x: rect.minX + rect.width * paw.x, y: rect.minY + rect.height * paw.y)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let image else { return }
-        let inset = bounds.insetBy(dx: 6, dy: 6)
-        let scale = min(inset.width / image.size.width, inset.height / image.size.height)
-        let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
-        let rect = NSRect(x: inset.maxX - size.width, y: inset.maxY - size.height, width: size.width, height: size.height)
+        let rect = Self.imageRect(in: bounds, margin: margin, image: image.size)
         NSGraphicsContext.saveGraphicsState()
         let shadow = NSShadow()
-        shadow.shadowColor = NSColor.black.withAlphaComponent(0.42)
-        shadow.shadowBlurRadius = 5
-        shadow.shadowOffset = NSSize(width: 0, height: -3)
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.36)
+        shadow.shadowBlurRadius = 3
+        shadow.shadowOffset = NSSize(width: 0, height: -1.5)
         shadow.set()
         image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         NSGraphicsContext.restoreGraphicsState()
         if touching {
             // A small ring where the forepaw meets the screen.
-            let paw = NSPoint(x: rect.minX + rect.width * 0.12, y: rect.minY + rect.height * 0.93)
-            let ring = NSBezierPath(ovalIn: NSRect(x: paw.x - 7, y: paw.y - 7, width: 14, height: 14))
-            ring.lineWidth = 2
+            let tip = NSPoint(x: rect.minX + rect.width * paw.x, y: rect.minY + rect.height * paw.y)
+            let ring = NSBezierPath(ovalIn: NSRect(x: tip.x - 4, y: tip.y - 4, width: 8, height: 8))
+            ring.lineWidth = 1.5
             NSColor(calibratedRed: 0.79, green: 0.94, blue: 0.82, alpha: 0.9).setStroke()
             ring.stroke()
         }

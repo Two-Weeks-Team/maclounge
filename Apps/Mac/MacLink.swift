@@ -394,6 +394,10 @@ final class MacLink: ObservableObject {
                         skipDrawing(id, because: "Finder does not show where the file is")
                         return
                     }
+                    guard overlay.canPoint(at: target) else {
+                        skipDrawing(id, because: "there is no room beside the file to point at it")
+                        return
+                    }
                     logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public) beside the file selected in Finder")
                     overlay.show(id, at: target)
                     logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
