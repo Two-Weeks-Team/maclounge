@@ -4,8 +4,9 @@ Run with the official Blender executable in background mode, on a copy of the ap
 
     Blender -b Art/Lounge/source/Terracotta-A.blend --python Art/Lounge/lounge_scene.py -- <output.blend>
 
-The approved character meshes, materials, face and the two approved actions are not changed. This script adds
-hind-leg IK controls so the same cat can stand and walk, a room set with separate props, and new actions.
+The approved rig, face and the two approved actions are not changed; correct_character.py reshapes the body meshes
+for the room. This script adds hind-leg IK controls so the same cat can stand and walk, and a room set with separate
+props.
 """
 from pathlib import Path
 import math
@@ -286,6 +287,12 @@ for side in ("L", "R"):
     keep = rig.pose.bones[f"Hind paw.{side}"].constraints.new("COPY_ROTATION")
     keep.name = "Keep hind paw level"
     keep.target, keep.subtarget = rig, f"Hind paw target.{side}"
+
+# The character corrections for the room (see correct_character.py) reshape the meshes only.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import correct_character  # noqa: E402
+
+correct_character.mesh()
 
 scene["Lounge"] = {"room_width": ROOM_WIDTH, "spots": list(SPOTS), "prop_line": PROP_LINE,
                    "walk_line": WALK_LINE, "cushion_top": CUSHION_TOP}

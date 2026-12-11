@@ -37,7 +37,9 @@ CWEBP = "/opt/homebrew/bin/cwebp"
 room_cam = bpy.data.objects["Lounge · room camera"]
 mac_cam = bpy.data.objects["Mac · pointing preview"]
 rig = M.rig
-character = [o for o in bpy.data.objects if o.users_collection and o.users_collection[0].name.startswith("01")]
+# Parts merged into the one body surface shape it and are never drawn themselves.
+character = [o for o in bpy.data.objects if o.users_collection and o.users_collection[0].name.startswith("01")
+             and not o.get("merged_into_body")]
 room = [o for o in bpy.data.objects if o.users_collection and o.users_collection[0].name.startswith("04")
         and o.type != "LIGHT" and o.type != "CAMERA"]
 props = [o for o in bpy.data.objects if o.name.startswith("Prop · ")]

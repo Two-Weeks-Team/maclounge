@@ -20,8 +20,9 @@ READY = {
     "hl": (.32, .38, .16), "hr": (-.32, .38, .16), "hind_ik": 0,
     "tail": (0, 0), "blink": 0,
 }
-LOAF = {**READY, "chest": (-.0595, .52), "pelvis": (.32, .42), "head": (24, 0, 0),
-        "fl": (.20, -.58, .145), "fr": (-.20, -.58, .145), "blink": 1}
+# Resting low and at ease, eyes open and soft, the head only a little lowered.
+LOAF = {**READY, "yaw": 34, "chest": (-.03, .18), "pelvis": (.30, .20), "head": (12, 0, 0),
+        "fl": (.15, -.50, .05), "fr": (-.15, -.50, .05), "blink": .15}
 
 # Standing on four paws. The paws reach the floor at z = 0 of the rig's space.
 STAND = {**READY, "chest": (-.30, .80), "chest_pitch": -38, "pelvis": (.42, .74), "pelvis_pitch": -12,

@@ -11,7 +11,8 @@ commands below.
 | `source/Terracotta-A.blend` | The approved A character with its rig. Only its scene data is kept (see `strip_source.py`). |
 | `source/build_rig.py`, `source/create_head.py` | The scripts that built the approved character, kept for reference. |
 | `strip_source.py` | Writes the approved file's scenes without window, file browser and recent-file state, which name local folders. |
-| `lounge_scene.py` | Adds the room, the cushion, the paper box, the yarn ball, the room camera and hind leg IK to a copy. |
+| `correct_character.py` | Corrects the character for the room on the copy: a slimmer body, open blue-gray eyes, connected forelegs and lower hind legs, and the back, chest ruff, hip and folded hind legs joined into one surface. The rig and face are unchanged. |
+| `lounge_scene.py` | Applies `correct_character.py`, then adds the room, the cushion, the paper box, the yarn ball, the room camera and hind leg IK to a copy. |
 | `lounge_motion.py` | Pose helpers: places the rig and keys its bones. |
 | `lounge_actions.py` | The lounge actions: resting, petting, leaving and settling on the cushion, walking, entering, peeking and leaving the box, and playing with the yarn ball. |
 | `render_lounge.py` | Renders the room per theme, each prop, the box front, the cat frames and the Mac visit frames, and writes `lounge-art.json`. |
@@ -55,6 +56,9 @@ actions were added this way.
   the props.
 - The `look` actions turn the head toward the yarn ball after a tap; `tap` touches it once from close by.
 - `mac-point-*.webp` are the Mac visit frames; the manifest gives the paw position.
+- The body the camera sees is one surface built each frame from the posed torso, chest ruff, hip and folded hind
+  legs (a volume of the parts, then smoothed). The parts still deform with the rig but are invisible to every ray, so
+  the outline flows from the neck over the back to the hind legs without seams.
 
 | Action | Frames | Loops | In the box | Toy contact frames |
 | --- | --- | --- | --- | --- |

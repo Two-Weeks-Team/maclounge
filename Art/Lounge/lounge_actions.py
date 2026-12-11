@@ -25,21 +25,22 @@ def stand(direction, at, **extra):
     """Standing on four paws facing screen right (1) or left (-1), the head turned toward the room."""
     s = direction
     # The rear stays low, so the folded haunch meets the hind paws and no leg gap shows.
-    pose = {**M.STAND, "at": at, "yaw": 90 * s, "chest": (-.30, .92), "chest_pitch": 10,
-            "pelvis": (.42, .58), "pelvis_pitch": -12, "hl": (.28, .36, .06), "hr": (-.28, .36, .06),
-            "head": (-10, 45 * s, 0), "neck": (10, 20 * s), "blink": 0}
+    pose = {**M.STAND, "at": at, "yaw": 90 * s, "chest": (-.30, .86), "chest_pitch": 0,
+            "pelvis": (.42, .68), "pelvis_pitch": -12, "hl": (.28, .36, .06), "hr": (-.28, .36, .06),
+            "fl": (.20, -.44, .10), "fr": (-.20, -.44, .10),
+            "head": (-6, 45 * s, 0), "neck": (-18, 20 * s), "blink": 0}
     pose.update(extra)
     return pose
 
 
 # In the box the cat folds lower than on the cushion, so the rim hides the body and the face shows.
-BOX_LOAF = {**M.LOAF, "at": (0, PROP + .05, BOX_FLOOR), "chest": (-.02, .40), "pelvis": (.32, .34), "head": (30, 0, 0),
+BOX_LOAF = {**M.LOAF, "at": (0, PROP + .05, BOX_FLOOR), "chest": (-.02, .40), "pelvis": (.32, .34), "head": (16, 0, 0),
             "fl": (.20, -.30, .14), "fr": (-.20, -.30, .14)}
 PEEK = {**BOX_LOAF, "chest": (-.10, .70), "head": (2, 0, 0), "blink": 0, "fl": (.20, -.34, .30), "fr": (-.20, -.34, .30)}
 
 
 def rest():
-    breath = lambda c: {**ON_CUSHION, "chest": (-.0595, .52 - c)}
+    breath = lambda c: {**ON_CUSHION, "chest": (-.03, .18 - c)}
     return M.action("Lounge · rest", [(1, breath(0)), (10, breath(.018)), (19, breath(0)), (28, breath(.018)),
                                        (36, breath(0))], cyclic=True)
 
@@ -93,9 +94,9 @@ def walk(s):
             t = (p - .5) / .5  # swinging forward and up
             return (x, base_y + STRIDE / 2 - STRIDE * t, z0 + .13 * math.sin(math.pi * t))
         bob = .025 * math.cos(4 * math.pi * phase)
-        pose = stand(s, (0, WALK, 0), fl=paw(-.58, 0, .20, .10), hr=paw(.36, 0, -.28, .06),
-                     fr=paw(-.58, .5, -.20, .10), hl=paw(.36, .5, .28, .06),
-                     chest=(-.30, .92 + bob), pelvis=(.42, .58 + bob),
+        pose = stand(s, (0, WALK, 0), fl=paw(-.44, 0, .20, .10), hr=paw(.36, 0, -.28, .06),
+                     fr=paw(-.44, .5, -.20, .10), hl=paw(.36, .5, .28, .06),
+                     chest=(-.30, .86 + bob), pelvis=(.42, .68 + bob),
                      tail=(-25 + 6 * math.sin(2 * math.pi * phase), 8 * math.sin(2 * math.pi * phase)))
         keys.append((f + 1, pose))
     return M.action(f"Lounge · walk {'r' if s > 0 else 'l'}", keys, cyclic=True)
@@ -174,7 +175,7 @@ def paw(s):
     near = "fr" if s > 0 else "fl"
     # Beside the ball, on its line: the forepaw tip reaches the near side of the ball.
     by = (-.86 * s, PROP - .2, 0)
-    crouch = {"chest": (-.32, .80), "pelvis": (.42, .62), "pelvis_pitch": -20, "head": (14, 30 * s, 0)}
+    crouch = {"chest": (-.32, .70), "pelvis": (.42, .60), "pelvis_pitch": -20, "head": (14, 30 * s, 0)}
     bat = lambda reach, lift: {**crouch, near: ((-.20 if s > 0 else .20), -.58 - reach, .10 + lift)}
     return M.action(f"Lounge · play {'r' if s > 0 else 'l'}", [
         (1, stand(s, start)),
@@ -193,7 +194,7 @@ def tap(s):
     start = (-1.0 * s, WALK, 0)
     near = "fr" if s > 0 else "fl"
     by = (-.86 * s, PROP - .2, 0)
-    crouch = {"chest": (-.32, .80), "pelvis": (.42, .62), "pelvis_pitch": -20, "head": (14, 30 * s, 0)}
+    crouch = {"chest": (-.32, .70), "pelvis": (.42, .60), "pelvis_pitch": -20, "head": (14, 30 * s, 0)}
     bat = lambda reach, lift: {**crouch, near: ((-.20 if s > 0 else .20), -.58 - reach, .10 + lift)}
     return M.action(f"Lounge · tap {'r' if s > 0 else 'l'}", [
         (1, stand(s, start)),
