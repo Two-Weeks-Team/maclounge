@@ -1,17 +1,17 @@
-# MacLounge cat motion review
+# MacLounge stylized cat review
 
-The Mac clip shows one forepaw pointing gesture beside a test file row at 35pt, with an enlarged view of the same pose. The iPhone clip shows the cat rise, walk in both directions, and stop.
+The round matte shapes, folded ears, teal eyes and asymmetric face marking define the character. The motions use directional looks, an ear perk, a tail follow-through and a settling blink to make the cat's intentions visible.
 
-## Mac · point and return
+## Mac · look, point and return
 
-![The cat looks toward a test file row, extends one white forepaw, then returns to rest.](./mac-finder.gif)
+![At 35pt and enlarged, the stylized cat looks toward a file row, points once and blinks on returning to rest.](./mac-finder.gif)
 
-## iPhone · rise, walk, and stop
+## iPhone · rise, walk and settle
 
-![The cat rises, walks across the lounge, and stops, first to the right and then to the left.](./iphone-walk.gif)
+![The stylized cat stands, walks to the right and left, then settles with a small head tilt and blink.](./iphone-walk.gif)
 
 ## Inspect the frames
 
 Open the [interactive HTML report](./cat-motion-review.html) on GitHub, choose **Download raw file**, and open the saved file in a browser. The report runs offline and offers normal and one-third speed, frame selection, light and dark file-row previews, a 360pt room view, and foot-contact markers.
 
-The Blender pilot was evaluated at quarter-frame intervals. AppKit loaded all 37 Mac WebP frames, and the existing placement calculation aligned the forepaw with the test row. Live Finder selection and installation of the revised assets on iPhone and Mac remain to be checked.
+The revised clips render at 15fps. The Blender rig passed quarter-frame contact and stop checks. AppKit decoded all 37 Mac frames and aligned the paw with a test row using the app's placement geometry. Live Finder selection and installation on iPhone and Mac remain to be checked.
