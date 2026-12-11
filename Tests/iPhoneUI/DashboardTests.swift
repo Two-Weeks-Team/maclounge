@@ -5,52 +5,48 @@ import os
 import XCTest
 
 final class DashboardTests: XCTestCase {
-    func testDecoratingLoungeUpdatesHomeAndSurvivesRelaunch() throws {
+    func testRoomFromTheMacShowsOnHomeAndSurvivesRelaunch() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
         let key = try registerTestMac(in: app)
-        let update = MacPoll(
-            metrics: Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000, memoryTotal: 68_720_000_000,
-                             diskFree: 112_310_000_000, memoryPressure: .warning, diskTotal: 994_660_000_000),
-            receipt: nil
-        )
+        let metrics = Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000, memoryTotal: 68_720_000_000,
+                              diskFree: 112_310_000_000, memoryPressure: .warning, diskTotal: 994_660_000_000)
         let cat = app.buttons["loungeCat"]
         guard cat.waitForExistence(timeout: 5) else {
             return XCTFail("The resting cat should appear on the paired home.")
         }
         XCTAssertEqual(cat.label, "Sleeping cat")
+        // A Mac without a saved room sends none, and a newly registered phone has applied none.
+        let before = try pollAfterActivation(MacPoll(metrics: metrics, receipt: nil), key: key)
+        XCTAssertEqual(before.loungeAcknowledgement?.applied, 0)
+
+        let room = LoungeRoom(revision: 2, layout: try XCTUnwrap(LoungeLayout(theme: .sage, items: [.toy, .cushion, .box])))
+        let update = MacPoll(metrics: metrics, receipt: nil, lounge: room)
         try withDashboardUpdates(update, key: key) {
+            XCTAssertTrue(waitFor(cat, value: "Sage, resting", timeout: 5))
+            saveScreenshot(app, named: "Home - room from the Mac")
             openManagementPage("Decorate Lounge", in: app)
-            let terracotta = app.buttons["loungeTheme-terracotta"]
-            XCTAssertTrue(terracotta.waitForExistence(timeout: 5))
-            terracotta.tap()
-            XCTAssertTrue(terracotta.isSelected)
-            closeManagementPage("Decorate Lounge", in: app)
-            XCTAssertEqual(cat.value as? String, "Terracotta, resting")
-            saveScreenshot(app, named: "Home - Terracotta")
-
-            let restingFrame = cat.frame
-            cat.tap()
-            XCTAssertEqual(cat.frame, restingFrame)
-            XCTAssertFalse(app.navigationBars["Decorate Lounge"].exists)
-            XCTAssertTrue(app.descendants(matching: .any)["metricsHistory"].isHittable)
-
-            openManagementPage("Decorate Lounge", in: app)
-            let sage = app.buttons["loungeTheme-sage"]
-            reveal(sage, in: app)
-            sage.tap()
-            XCTAssertTrue(sage.isSelected)
+            let source = app.staticTexts["loungeRoomSource"]
+            XCTAssertTrue(source.waitForExistence(timeout: 5))
+            XCTAssertEqual(source.label, "This room was saved on your Mac.")
+            XCTAssertTrue(app.descendants(matching: .any)["loungeCurrentRoom"].exists)
+            XCTAssertFalse(app.buttons["loungeTheme-terracotta"].exists, "The iPhone no longer picks the theme.")
             saveScreenshot(app, named: "Decorate Lounge")
             closeManagementPage("Decorate Lounge", in: app)
-            XCTAssertEqual(cat.value as? String, "Sage, resting")
-            saveScreenshot(app, named: "Home - Sage")
         }
+        // The phone confirms only the room it saved, and a delayed earlier room does not replace it.
+        XCTAssertEqual(try poll(update, key: key).loungeAcknowledgement, LoungeAcknowledgement(applied: 2))
+        let late = MacPoll(metrics: metrics, receipt: nil, lounge: LoungeRoom(revision: 1, layout: .standard()))
+        XCTAssertEqual(try poll(late, key: key).loungeAcknowledgement?.applied, 2)
+        XCTAssertEqual(cat.value as? String, "Sage, resting")
 
         app.terminate()
         app.launch()
-        XCTAssertNil(try pollAfterActivation(update, key: key).action)
-        XCTAssertEqual(cat.value as? String, "Sage, resting")
+        // After a relaunch the saved room shows before the Mac sends anything, and a Mac that lost its room gets it back.
+        XCTAssertTrue(waitFor(cat, value: "Sage, resting", timeout: 5))
+        let relaunched = try pollAfterActivation(MacPoll(metrics: metrics, receipt: nil), key: key)
+        XCTAssertEqual(relaunched.loungeAcknowledgement, LoungeAcknowledgement(applied: 2, candidate: room.layout))
     }
 
     private func saveScreenshot(_ app: XCUIApplication, named name: String) {

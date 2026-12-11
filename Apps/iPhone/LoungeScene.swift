@@ -418,55 +418,46 @@ struct LoungeScene: View {
     }
 }
 
+/// Decorating happens on the Mac. This page shows the room the iPhone has and where to change it.
 struct DecorateLoungeView: View {
-    @Binding var theme: LoungeTheme
-    /// While the cat visits the Mac the previews show the empty room, like the home screen.
+    let layout: LoungeLayout
+    /// Whether the room came from the Mac rather than the standard or earlier room.
+    let fromMac: Bool
+    /// While the cat visits the Mac the preview shows the room without it, like the home screen.
     var catIsHome = true
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                ForEach(LoungeTheme.allCases) { option in
-                    Button {
-                        theme = option
-                    } label: {
-                        VStack(alignment: .leading, spacing: 0) {
-                            LoungeRoom(theme: option, sprites: catIsHome ? [CatChoreography.resting] : [])
-                                .aspectRatio(4 / 3, contentMode: .fit)
-                                .overlay(alignment: .topLeading) {
-                                    Text("Preview")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DeviceFinish.caseInk)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(.regularMaterial, in: .capsule)
-                                        .padding(10)
-                                        .accessibilityHidden(true)
-                                }
-                            HStack(spacing: 12) {
-                                Text(option.title)
-                                    .font(.headline)
-                                Spacer()
-                                Image(systemName: option == theme ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(option == theme ? .primary : .secondary)
-                                    .accessibilityHidden(true)
-                            }
-                            .padding(14)
+            VStack(alignment: .leading, spacing: 16) {
+                if let art = LoungeArt.shared {
+                    LoungeRoomLayers(art: art, layout: layout) { size in
+                        if catIsHome, let rest = art.actions["rest"] {
+                            LoungeLayerImage(name: art.frameName("rest", 0),
+                                             rect: art.rect(rest.layer, at: layout.spot(of: .cushion), in: size))
                         }
-                        .foregroundStyle(DeviceFinish.caseInk)
-                        .background(Color(white: 0.96))
-                        .clipShape(.rect(cornerRadius: 16))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 16).strokeBorder(.black.opacity(0.14), lineWidth: 1)
-                        }
-                        .contentShape(.rect(cornerRadius: 16))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(option.title)
-                    .accessibilityHint("Room preview.")
-                    .accessibilityAddTraits(option == theme ? .isSelected : [])
-                    .accessibilityIdentifier("loungeTheme-\(option.rawValue)")
+                    .clipShape(.rect(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.black.opacity(0.14), lineWidth: 1) }
+                    .accessibilityElement()
+                    .accessibilityLabel("Current room")
+                    .accessibilityValue(roomDescription)
+                    .accessibilityIdentifier("loungeCurrentRoom")
                 }
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Decorate on Your Mac", systemImage: "macbook")
+                        .font(.headline)
+                    Text("On the Mac, choose Decorate Lounge… from the MacLounge menu. After you save, the room arrives here the next time the iPhone and Mac connect.")
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(fromMac ? "This room was saved on your Mac." : "Your Mac has not sent a room yet.")
+                        .font(.footnote)
+                        .foregroundStyle(DeviceFinish.caseInk.opacity(0.72))
+                        .accessibilityIdentifier("loungeRoomSource")
+                }
+                .foregroundStyle(DeviceFinish.caseInk)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(white: 0.96), in: .rect(cornerRadius: 16))
             }
             .frame(maxWidth: 460)
             .padding(16)
@@ -474,5 +465,10 @@ struct DecorateLoungeView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(SatinMetal().ignoresSafeArea())
+    }
+
+    private var roomDescription: String {
+        let items = LoungeSpot.allCases.map { "\(layout.item(at: $0).title) on the \($0.title.lowercased())" }
+        return "\(layout.theme.title). " + items.joined(separator: ", ")
     }
 }

@@ -4,7 +4,6 @@ import SwiftUI
 struct DashboardView: View {
     @ObservedObject var link: PhoneLink
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("loungeTheme") private var theme = LoungeTheme.terracotta
     @State private var historyRange = HistoryRange.defaultRange
     @State private var page: ManagementPage?
     @State private var lcdPage = LCDPage.readings
@@ -43,7 +42,7 @@ struct DashboardView: View {
                     if link.isPaired {
                         display
                         Spacer(minLength: 16)
-                        LoungeScene(theme: theme, visit: link.visit, canInvite: link.canInviteCat,
+                        LoungeScene(theme: link.loungeLayout.theme, visit: link.visit, canInvite: link.canInviteCat,
                                     invite: { link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction) },
                                     callHome: { link.callCatHome() }, announcement: announcement)
                             .frame(height: min(viewport.size.height * 0.42, loungeWidth * 0.85))
@@ -90,7 +89,8 @@ struct DashboardView: View {
             NavigationStack {
                 Group {
                     switch current {
-                    case .decorate: DecorateLoungeView(theme: $theme, catIsHome: link.visit.stage == .home)
+                    case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
+                                                       catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
                     }
                 }

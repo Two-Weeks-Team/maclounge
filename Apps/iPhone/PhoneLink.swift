@@ -193,9 +193,15 @@ final class PhoneLink: ObservableObject {
         UserDefaults.standard.string(forKey: "loungeTheme").flatMap(LoungeTheme.init(rawValue:))
     }
 
+    /// Whether the room shown came from this Mac.
+    @Published private(set) var hasMacLounge = false
+
     private func showLounge() {
-        let layout = loungeKeeper.layout(for: key.map(VisitRegistration.tag(for:)), earlierTheme: earlierTheme)
+        let registration = key.map(VisitRegistration.tag(for:))
+        let layout = loungeKeeper.layout(for: registration, earlierTheme: earlierTheme)
         if loungeLayout != layout { loungeLayout = layout }
+        let fromMac = registration.flatMap { loungeKeeper.room(for: $0) } != nil
+        if hasMacLounge != fromMac { hasMacLounge = fromMac }
     }
 
     private static var visitLocation: DurableFile {
