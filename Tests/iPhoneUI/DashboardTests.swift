@@ -106,12 +106,35 @@ final class DashboardTests: XCTestCase {
             }
             saveScreenshot(app, named: "Reduce Motion - in the box")
         }
-        // The Mac moves the box to the left: the cat is shown in the box on its new spot.
-        let moved = try XCTUnwrap(LoungeLayout(theme: .sage, items: [.box, .toy, .cushion]))
+        // Invited from the box, the still cat fades where it is shown instead of appearing at the cushion.
+        let host = VisitHost(overlayLength: nil, holdsClock: true)
+        let status = app.staticTexts["visitStatus"]
+        var before = ""
+        var leaving: [String] = []
+        try withVisitHost(host, update: MacPoll(metrics: loungeMetrics, receipt: nil,
+                                                lounge: LoungeRoom(revision: 1, layout: layout)), key: key) {
+            openManagementMenu(in: app)
+            before = position.label
+            tapMenuItem("Invite to Your Mac", in: app)
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline, status.label != "Visiting your Mac" {
+                if position.exists, leaving.last != position.label { leaving.append(position.label) }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            XCTAssertEqual(status.label, "Visiting your Mac")
+            host.endOverlay()
+            let home = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", "Visiting your Mac"), object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [home], timeout: 15), .completed, "The cat comes home after the visit.")
+        }
+        XCTAssertEqual(before, "box-rest 50", "The routine had moved on before the invitation.")
+        XCTAssertFalse(leaving.isEmpty)
+        XCTAssertTrue(leaving.allSatisfy { $0 == before }, "Shown before: \(before). Seen while leaving: \(leaving)")
+        XCTAssertNil(host.state.withLock { $0.failure })
+        // The Mac moves the cushion to the left: the cat that came home is shown resting on its new spot.
+        let moved = try XCTUnwrap(LoungeLayout(theme: .sage, items: [.cushion, .toy, .box]))
         try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, lounge: LoungeRoom(revision: 2, layout: moved)),
                                  key: key) {
-            XCTAssertTrue(waitFor(position, label: "box-rest 18", timeout: 6), position.label)
-            XCTAssertEqual(cat.value as? String, "Sage, in the paper box")
+            XCTAssertTrue(waitFor(position, label: "rest 18", timeout: 12), position.label)
         }
     }
 

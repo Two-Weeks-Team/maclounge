@@ -71,6 +71,8 @@ struct LoungeScene: View {
     @State private var plan: CatPlan?
     @State private var planStart: TimeInterval = 0
     @State private var leavePlan: CatPlan?
+    /// With Reduce Motion, the still pose the cat leaves from.
+    @State private var leaveStill: [CatFrame]?
     /// The last frames drawn before the plan changed, fading out over the new ones.
     @State private var fading: (frames: [CatFrame], at: TimeInterval)?
     @State private var petting: (at: TimeInterval, place: CatPlan.Place, held: [CatFrame])?
@@ -299,6 +301,7 @@ struct LoungeScene: View {
     private func startLeaving() {
         guard let stage else { return }
         let place = currentPlace
+        leaveStill = reduceMotion ? LoungeArt.shared.map { homeFrames($0, at: now) } : nil
         petting = nil
         leavePlan = reduceMotion ? nil
             : .leaving(stage, layout: layout, from: place, duration: CatChoreography.departure)
@@ -325,6 +328,29 @@ struct LoungeScene: View {
         let elapsed = time - visit.stageStartedAt
         switch visit.stage {
         case .home:
+            return homeFrames(art, at: time)
+        case .leaving:
+            if reduceMotion || leavePlan == nil {
+                // The still pose on screen when the visit started fades out where it is.
+                let pose = leaveStill ?? [CatFrame(clip: "rest", frame: 0, x: cushion)]
+                let left = max(0, min(1, (CatChoreography.departure - elapsed) / 0.4))
+                return pose.map { var frame = $0; frame.opacity *= left; return frame }
+            }
+            return leavePlan?.frames(at: elapsed) ?? []
+        case .away, .recalling:
+            return []
+        case .coming:
+            if reduceMotion { return [CatFrame(clip: "cushion-settle-from-r", frame: 0, x: cushion)] }
+            // Coming home always goes to the latest room.
+            return CatPlan.coming(stage, layout: layout, duration: CatChoreography.homecoming).frames(at: elapsed)
+        }
+    }
+
+    /// The cat at home: being petted, or following its plan, as still poses with Reduce Motion.
+    private func homeFrames(_ art: LoungeArt, at time: TimeInterval) -> [CatFrame] {
+        let stage = art.stage
+        let cushion = stage.spots[layout.spot(of: .cushion).rawValue]
+        do {
             if let petting {
                 let since = time - petting.at
                 switch petting.place {
@@ -343,18 +369,6 @@ struct LoungeScene: View {
                 return [plan.still(at: time - planStart)?.frame ?? CatFrame(clip: "rest", frame: 0, x: cushion)]
             }
             return plan.frames(at: time - planStart)
-        case .leaving:
-            if reduceMotion || leavePlan == nil {
-                return [CatFrame(clip: "cushion-leave-r", frame: (stage.clips["cushion-leave-r"]?.frames ?? 1) - 1,
-                                 x: cushion)]
-            }
-            return leavePlan?.frames(at: elapsed) ?? []
-        case .away, .recalling:
-            return []
-        case .coming:
-            if reduceMotion { return [CatFrame(clip: "cushion-settle-from-r", frame: 0, x: cushion)] }
-            // Coming home always goes to the latest room.
-            return CatPlan.coming(stage, layout: layout, duration: CatChoreography.homecoming).frames(at: elapsed)
         }
     }
 
