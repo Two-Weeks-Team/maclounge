@@ -1,0 +1,36 @@
+import CoreGraphics
+
+/// Where a visit for a file may touch that file: only its own selected row in Finder, and only while that row
+/// stays where it was. A Finder window without a readable row is not a target, so a visit never touches the
+/// middle of a window as if it had found the file there.
+public struct FinderPointing: Equatable, Sendable {
+    /// The selected row or icon showing the file's name, in AppKit screen coordinates.
+    public let row: CGRect
+    /// The x position the paw touches: the right end of the row, or the window's right edge when it is nearer.
+    public let edge: CGFloat
+    /// How far the row may shift and still count as the same place, in points.
+    public static let tolerance: CGFloat = 3
+
+    public init?(selectedRow: CGRect?, window: CGRect?) {
+        guard let row = selectedRow, row.width > 0, row.height > 0 else { return nil }
+        self.row = row
+        edge = window.map { min($0.maxX, row.maxX) } ?? row.maxX
+    }
+
+    /// Just outside the row's right end, at the row's middle.
+    public var touch: CGPoint { CGPoint(x: edge + 4, y: row.midY) }
+
+    /// Whether the row found now is the one the visit points at. False when the selection is gone or changed,
+    /// the window closed, or the row moved.
+    public func stillPoints(at current: FinderPointing?) -> Bool {
+        guard let current else { return false }
+        return abs(current.row.midY - row.midY) <= Self.tolerance && abs(current.edge - edge) <= Self.tolerance
+    }
+
+    /// The panel frame that puts `paw` (from the panel's top-left corner) on `touch`, or nil when it would not
+    /// fit inside `area`: the panel is never pushed inside the window or away from the file.
+    public func panelFrame(size: CGSize, paw: CGPoint, in area: CGRect) -> CGRect? {
+        let frame = CGRect(x: touch.x - paw.x, y: touch.y + paw.y - size.height, width: size.width, height: size.height)
+        return area.contains(frame) ? frame : nil
+    }
+}

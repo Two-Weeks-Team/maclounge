@@ -97,6 +97,9 @@ final class MacLink: ObservableObject {
             self?.visits.drawingFailed(id)
         }
         overlay.onEnded = { [weak self] id in self?.visits.overlayEnded(id) }
+        overlay.onSkipped = { [weak self] id in
+            self?.skipDrawing(id, because: "the file's row was gone or had moved before the visit showed")
+        }
         // Earlier test builds kept the visit history in UserDefaults.
         UserDefaults.standard.removeObject(forKey: "catVisitHistory")
         do {
@@ -390,8 +393,9 @@ final class MacLink: ObservableObject {
                         skipDrawing(id, because: "Finder no longer shows the file selected")
                         return
                     }
+                    // Only the file's own row counts: a Finder window without it is not touched instead.
                     guard let target = FinderTarget.current(file: file) else {
-                        skipDrawing(id, because: "Finder does not show where the file is")
+                        skipDrawing(id, because: "Finder does not show the file's row")
                         return
                     }
                     guard overlay.canPoint(at: target) else {
@@ -399,7 +403,7 @@ final class MacLink: ObservableObject {
                         return
                     }
                     logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public) beside the file selected in Finder")
-                    overlay.show(id, at: target)
+                    overlay.show(id, at: target, recheck: { FinderTarget.current(file: file) })
                     logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
                 }
             case let .dismiss(id):

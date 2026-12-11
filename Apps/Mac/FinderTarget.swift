@@ -1,31 +1,20 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import MacLoungeHost
 
-/// The spot on screen for the file Finder has selected, in AppKit screen coordinates.
-struct FinderTarget {
-    enum Source: String { case selectedItem, finderWindow }
-
-    /// The selected row or icon, or the front Finder window when its contents cannot be read.
-    let rect: NSRect
-    /// The x position the paw touches: the right end of the row, or the window's right edge.
-    let edge: CGFloat
-    let source: Source
-
+/// Finds the row of the file Finder has selected, in AppKit screen coordinates.
+enum FinderTarget {
     /// Reads the selected item named like `file` through the accessibility API when MacLounge may use it,
-    /// without asking. Otherwise uses the front Finder window's bounds, which need no permission.
-    @MainActor static func current(file: URL) -> FinderTarget? {
-        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
+    /// without asking. Without that permission, or when no such row is visible, there is no target: the visit
+    /// for the file is not drawn rather than touching the window somewhere else.
+    @MainActor static func current(file: URL) -> FinderPointing? {
+        guard AXIsProcessTrusted(),
+              let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
+              let item = selectedItem(named: file, of: finder.processIdentifier) else {
             return nil
         }
-        let window = frontWindow(of: finder.processIdentifier)
-        if AXIsProcessTrusted(), let item = selectedItem(named: file, of: finder.processIdentifier) {
-            let rect = appKitRect(item)
-            let edge = window.map { min($0.maxX, rect.maxX) } ?? rect.maxX
-            return FinderTarget(rect: rect, edge: edge, source: .selectedItem)
-        }
-        guard let window else { return nil }
-        return FinderTarget(rect: window, edge: window.maxX, source: .finderWindow)
+        return FinderPointing(selectedRow: appKitRect(item), window: frontWindow(of: finder.processIdentifier))
     }
 
     /// Window bounds come without Screen Recording permission. Window titles are not read.
