@@ -264,7 +264,7 @@ for side, sign in (("L", 1), ("R", -1)):
     t.parent = eb["Root"]
     t.use_deform = False
     k = eb.new(f"Knee guide.{side}")
-    k.head, k.tail = Vector((.40 * sign, -.9, .45)), Vector((.40 * sign, -1.05, .45))
+    k.head, k.tail = Vector((.19 * sign, -.9, .45)), Vector((.19 * sign, -1.05, .45))
     k.parent = eb["Root"]
     k.use_deform = False
 bpy.ops.object.mode_set(mode="OBJECT")
