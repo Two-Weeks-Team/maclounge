@@ -5,7 +5,7 @@ import MacLoungeHost
 
 /// Finds the row of the file Finder has selected, in AppKit screen coordinates.
 enum FinderTarget {
-    /// Reads the selected item named like `file` through the accessibility API when MacLounge may use it,
+    /// Reads the selected item that is `file` itself through the accessibility API when MacLounge may use it,
     /// without asking. Without that permission, or when no such row is visible, there is no target: the visit
     /// for the file is not drawn rather than touching the window somewhere else.
     ///
@@ -40,16 +40,17 @@ enum FinderTarget {
         return nil
     }
 
-    /// The selected row or icon that shows the file's name inside the focused Finder window, in screen
-    /// coordinates from the top. The sidebar and the parent columns of a column view also have selections,
-    /// so a selection counts only when it is inside the window and carries the file's name.
+    /// The selected row or icon of `file` inside the focused Finder window, in screen coordinates from the top.
+    /// The sidebar and the parent columns of a column view also have selections, and another tab can show a
+    /// file with the same name, so a selection counts only when it is inside the window and Finder gives the
+    /// file's own URL for it (`AXURL` on the item or on its name field). A selection without a URL is not used.
     private static func selectedItem(named file: URL, of pid: pid_t) -> CGRect? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
         guard let window: AXUIElement = value(app, kAXFocusedWindowAttribute), let bounds = frame(of: window) else {
             return nil
         }
-        let names: Set<String> = [file.lastPathComponent, file.deletingPathExtension().lastPathComponent]
+        let path = canonicalPath(file)
         var queue: [AXUIElement] = [window]
         var visited = 0
         while !queue.isEmpty, visited < 800 {
@@ -59,7 +60,7 @@ enum FinderTarget {
                 guard let selected: [AXUIElement] = value(element, attribute) else { continue }
                 for item in selected {
                     guard let rect = frame(of: item), bounds.contains(CGPoint(x: rect.midX, y: rect.midY)),
-                          shows(names, in: item) else { continue }
+                          shows(path, in: item) else { continue }
                     return rect.intersection(bounds)
                 }
             }
@@ -68,13 +69,17 @@ enum FinderTarget {
         return nil
     }
 
-    /// Whether the element or one of its first few descendants shows one of the names.
-    private static func shows(_ names: Set<String>, in element: AXUIElement, depth: Int = 0) -> Bool {
-        for attribute in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
-            if let text: String = value(element, attribute), names.contains(text) { return true }
-        }
-        guard depth < 3, let children: [AXUIElement] = value(element, kAXChildrenAttribute) else { return false }
-        return children.prefix(12).contains { shows(names, in: $0, depth: depth + 1) }
+    /// Whether the element or one of its first few descendants carries the file's URL. In icon view the name
+    /// field inside the selected group has it; list and column rows keep it in their cells.
+    private static func shows(_ path: String, in element: AXUIElement, depth: Int = 0) -> Bool {
+        if let url: URL = value(element, kAXURLAttribute), canonicalPath(url) == path { return true }
+        guard depth < 4, let children: [AXUIElement] = value(element, kAXChildrenAttribute) else { return false }
+        return children.prefix(16).contains { shows(path, in: $0, depth: depth + 1) }
+    }
+
+    /// The same file however its path is written: symbolic links resolved, a trailing slash or dots removed.
+    private static func canonicalPath(_ url: URL) -> String {
+        url.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     private static func value<T>(_ element: AXUIElement, _ attribute: String) -> T? {
