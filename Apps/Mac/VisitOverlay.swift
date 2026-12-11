@@ -20,6 +20,7 @@ final class VisitOverlay {
     private(set) var placement = "corner"
     private var visit: UUID?
     private var animation: Task<Void, Never>?
+    private var checking: Task<Void, Never>?
     private var reportedShown: UUID?
     /// The pointing clip rendered from the same cat as the iPhone room, with where its paw touches.
     private let art: LoungeArt.MacVisit?
@@ -65,9 +66,9 @@ final class VisitOverlay {
     }
 
     /// Draws the visit beside `target`, or in the corner when there is none. A visit beside a file asks
-    /// `recheck` for the file's row again while the cat reaches for it; when the row is gone or has moved,
-    /// the visit is withdrawn instead of touching the place where the file was.
-    func show(_ id: UUID, at target: FinderPointing? = nil, recheck: (() -> FinderPointing?)? = nil) {
+    /// `recheck` for the file's row again while the cat is on screen beside it; when the row is gone or has moved,
+    /// the visit is withdrawn instead of pointing at the place where the file was.
+    func show(_ id: UUID, at target: FinderPointing? = nil, recheck: (@Sendable () async -> FinderPointing?)? = nil) {
         dismiss(nil)
         guard let art, frames.count == art.frames, frames.count > 0, let screen = NSScreen.screens.first else {
             onFailed?(id)
@@ -100,26 +101,14 @@ final class VisitOverlay {
         let reduceMotion = prefersReducedMotion()
         let touching = Set(art.touching)
         let fps = art.fps
-        // The paw reaches for the row until its last touching frame; a still pose touches the whole time.
-        let reachEnds = reduceMotion ? 3.5 : 0.3 + Double((art.touching.max() ?? 0) + 1) / fps
+        // The row is checked for as long as the cat is on screen beside it, so a closed window or a changed
+        // selection sends the cat home at once, also after the paw has touched it.
+        let shownUntil = reduceMotion ? 3.5 : 4.7
         animation = Task { [weak self, frames] in
             let start = ContinuousClock.now
             func elapsed() -> Double {
                 let duration = ContinuousClock.now - start
                 return Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
-            }
-            var nextCheck = 0.25
-            /// False once the file's row is gone or moved, after the visit has been withdrawn.
-            @MainActor func rowStillThere() -> Bool {
-                guard let target, let recheck else { return true }
-                let time = elapsed()
-                guard time >= nextCheck, time < reachEnds else { return true }
-                nextCheck = time + 0.4
-                guard target.stillPoints(at: recheck()) else {
-                    self?.withdraw(id)
-                    return false
-                }
-                return true
             }
             if reduceMotion {
                 // The same visit as a still pose: the paw already touches, then the cat leaves.
@@ -128,10 +117,7 @@ final class VisitOverlay {
                 view.touching = true
                 panel.alphaValue = 1
                 self?.reportIfShown(id, panel: panel)
-                while !Task.isCancelled, elapsed() < 3.5 {
-                    guard rowStillThere() else { return }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
+                try? await Task.sleep(for: .seconds(3.5))
             } else {
                 // The cat fades in, plays the pointing clip once at its own frame rate, rests, and fades out.
                 let clipStart = 0.3
@@ -143,12 +129,27 @@ final class VisitOverlay {
                     let index = min(frames.count - 1, max(0, Int((time - clipStart) * fps)))
                     if view.image !== frames[index] { view.image = frames[index] }
                     view.touching = touching.contains(index)
-                    guard rowStillThere() else { return }
                     try? await Task.sleep(for: .milliseconds(33))
                 }
             }
             guard !Task.isCancelled else { return }
             self?.finish(id)
+        }
+        // Finder is asked beside the animation, off the main thread, one question at a time.
+        if let target, let recheck {
+            checking = Task { [weak self] in
+                let start = ContinuousClock.now
+                while !Task.isCancelled, ContinuousClock.now - start < .seconds(shownUntil) {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    guard !Task.isCancelled else { return }
+                    let current = await recheck()
+                    guard !Task.isCancelled else { return }
+                    guard target.stillPoints(at: current) else {
+                        self?.withdraw(id)
+                        return
+                    }
+                }
+            }
         }
     }
 
@@ -178,6 +179,8 @@ final class VisitOverlay {
         guard id == nil || id == visit else { return }
         animation?.cancel()
         animation = nil
+        checking?.cancel()
+        checking = nil
         panel?.orderOut(nil)
         panel = nil
         visit = nil

@@ -375,7 +375,7 @@ final class MacLink: ObservableObject {
                 pendingShows.insert(id)
                 Task { [weak self] in
                     guard let self else { return }
-                    let selected = await storageAssistant.finderStillSelects(file)
+                    let confirmed = await storageAssistant.confirmSelection(file)
                     // A visit ended while Finder was asked is not drawn.
                     guard pendingShows.remove(id) != nil else { return }
                     // Sharing, quiet visits and the screen can change while Finder answers: they are checked again.
@@ -389,12 +389,12 @@ final class MacLink: ObservableObject {
                         skipDrawing(id, because: "visits are quiet or the screen cannot show one now")
                         return
                     }
-                    guard selected else {
+                    guard let identity = confirmed else {
                         skipDrawing(id, because: "Finder no longer shows the file selected")
                         return
                     }
                     // Only the file's own row counts: a Finder window without it is not touched instead.
-                    guard let target = FinderTarget.current(file: file) else {
+                    guard let target = await FinderTarget.locate(file: file) else {
                         skipDrawing(id, because: "Finder does not show the file's row")
                         return
                     }
@@ -403,7 +403,13 @@ final class MacLink: ObservableObject {
                         return
                     }
                     logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public) beside the file selected in Finder")
-                    overlay.show(id, at: target, recheck: { FinderTarget.current(file: file) })
+                    // While the cat is beside the row, Finder must still select this same file, by path and identity,
+                    // not another file with its name in another tab, and show it in the same place.
+                    let assistant = storageAssistant
+                    overlay.show(id, at: target, recheck: {
+                        guard await assistant.finderStillShows(file, identity: identity) else { return nil }
+                        return await FinderTarget.locate(file: file)
+                    })
                     logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
                 }
             case let .dismiss(id):

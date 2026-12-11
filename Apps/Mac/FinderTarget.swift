@@ -8,24 +8,34 @@ enum FinderTarget {
     /// Reads the selected item named like `file` through the accessibility API when MacLounge may use it,
     /// without asking. Without that permission, or when no such row is visible, there is no target: the visit
     /// for the file is not drawn rather than touching the window somewhere else.
-    @MainActor static func current(file: URL) -> FinderPointing? {
+    ///
+    /// Accessibility calls wait on Finder for up to half a second each, so this runs off the main thread;
+    /// `screenHeight` is the main display's height, read on the main thread.
+    nonisolated static func find(file: URL, screenHeight: CGFloat) -> FinderPointing? {
         guard AXIsProcessTrusted(),
               let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first,
               let item = selectedItem(named: file, of: finder.processIdentifier) else {
             return nil
         }
-        return FinderPointing(selectedRow: appKitRect(item), window: frontWindow(of: finder.processIdentifier))
+        return FinderPointing(selectedRow: appKitRect(item, screenHeight: screenHeight),
+                              window: frontWindow(of: finder.processIdentifier, screenHeight: screenHeight))
+    }
+
+    /// Looks for the row without holding up the main thread.
+    @MainActor static func locate(file: URL) async -> FinderPointing? {
+        let height = NSScreen.screens.first?.frame.height ?? 0
+        return await Task.detached(priority: .userInitiated) { find(file: file, screenHeight: height) }.value
     }
 
     /// Window bounds come without Screen Recording permission. Window titles are not read.
-    private static func frontWindow(of pid: pid_t) -> NSRect? {
+    private static func frontWindow(of pid: pid_t, screenHeight: CGFloat) -> NSRect? {
         guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                        kCGNullWindowID) as? [[String: Any]] else { return nil }
         for info in windows where info[kCGWindowOwnerPID as String] as? pid_t == pid
             && info[kCGWindowLayer as String] as? Int == 0 {
             guard let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds), rect.width > 120, rect.height > 80 else { continue }
-            return appKitRect(rect)
+            return appKitRect(rect, screenHeight: screenHeight)
         }
         return nil
     }
@@ -84,8 +94,7 @@ enum FinderTarget {
     }
 
     /// Quartz window and accessibility coordinates start at the top of the main display; AppKit's at the bottom.
-    private static func appKitRect(_ rect: CGRect) -> NSRect {
-        let height = NSScreen.screens.first?.frame.height ?? 0
-        return NSRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
+    private static func appKitRect(_ rect: CGRect, screenHeight height: CGFloat) -> NSRect {
+        NSRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
     }
 }
