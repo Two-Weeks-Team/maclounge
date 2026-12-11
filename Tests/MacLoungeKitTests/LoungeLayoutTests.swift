@@ -263,6 +263,9 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(mac.problem, .unreadable)
         // Polls with the phone's reply, including a room it offers, and removing the phone leave the file alone.
         XCTAssertTrue(mac.receive(LoungeAcknowledgement(applied: 3, candidate: .standard(theme: .sage)), registration: "a"))
+        // The phone's earlier room is not adopted in its place, so nothing is offered to the phone.
+        XCTAssertNil(mac.room)
+        XCTAssertEqual(mac.sync(registration: "a"), .none)
         mac.forgetPhone()
         XCTAssertEqual(try Data(contentsOf: url), original)
         XCTAssertEqual(mac.problem, .unreadable)

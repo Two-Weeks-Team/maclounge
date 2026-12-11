@@ -250,8 +250,12 @@ public struct MacLoungeKeeper: Sendable {
             // again after it.
             next.room = LoungeRoom(revision: acknowledgement.applied + 1, layout: room.layout)
         }
+        // A saved room that could not be read stays on disk as it is, and nothing is offered in its place: the
+        // Mac remembers only what the phone confirmed, so an explicit Save counts past it.
+        if problem != nil {
+            next.room = stored.room
+        }
         guard next != stored else { return false }
-        // A saved room that could not be read stays on disk as it is: only an explicit Save replaces it.
         guard problem == nil else {
             stored = next
             return true
