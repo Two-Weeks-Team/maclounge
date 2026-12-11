@@ -50,6 +50,8 @@ struct LoungeArt: Decodable {
         let end: [Double]
         /// Frames where a paw touches the yarn ball.
         let contacts: [Int]?
+        /// Where the cat stands on each frame, relative to the middle spot, in room widths.
+        let ground: [[Double]]?
 
         var layer: Layer { Layer(image: nil, x: x, y: y, w: w, h: h) }
     }

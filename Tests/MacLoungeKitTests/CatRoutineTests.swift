@@ -28,6 +28,8 @@ final class CatRoutineTests: XCTestCase {
 
     private func facing(after name: String) -> Int {
         if name.hasPrefix("play-") { return name == "play-r" ? -1 : 1 }
+        // A single touch ends still facing the ball.
+        if name.hasPrefix("tap-") { return name == "tap-r" ? 1 : -1 }
         if name.hasSuffix("from-l") || name.hasSuffix("-r") { return 1 }
         return -1
     }
@@ -43,13 +45,13 @@ final class CatRoutineTests: XCTestCase {
             case let .clip(name, at, _, _):
                 let clip = stage.clips[name]!
                 XCTAssertEqual(at + clip.start, x, accuracy: 1e-9, "\(label): \(name) starts where the cat is")
-                if clip.start != clip.end || name.hasPrefix("play-"), let facing {
-                    let needed = name.hasPrefix("play-") ? (name == "play-r" ? 1 : -1)
+                if clip.start != clip.end || CatPlan.touchesToy(name), let facing {
+                    let needed = CatPlan.touchesToy(name) ? (name.hasSuffix("-r") ? 1 : -1)
                         : (name.hasSuffix("from-l") ? 1 : name.hasSuffix("from-r") ? -1 : nil)
                     if let needed { XCTAssertEqual(facing, needed, "\(label): \(name) faces its way in") }
                 }
                 x = at + clip.end
-                if clip.start != clip.end || name.hasPrefix("play-") { facing = self.facing(after: name) }
+                if clip.start != clip.end || CatPlan.touchesToy(name) { facing = self.facing(after: name) }
                 if ["rest", "box-rest", "box-peek"].contains(name) { facing = nil }
             case let .slide(name, at, from, to, _):
                 let clip = stage.clips[name]!
@@ -71,6 +73,9 @@ final class CatRoutineTests: XCTestCase {
                 XCTAssertEqual(at, x, accuracy: 1e-9)
                 XCTAssertNotEqual(facing, to)
                 facing = to
+            case let .hold(name, _, at, _, _):
+                XCTAssertEqual(at, x, accuracy: 1e-9, "\(label): the cat stops where it is")
+                XCTAssertEqual(facing, name.hasSuffix("-r") ? 1 : -1, "\(label): it holds the way it faces")
             }
         }
     }
@@ -167,6 +172,7 @@ final class CatRoutineTests: XCTestCase {
             case let .slide(name, _, from, to, _): "\(name):\(from)>\(to)"
             case let .walk(from, to): "walk:\(from)>\(to)"
             case let .turn(_, to): "turn:\(to)"
+            case let .hold(name, _, _, duration, _): "hold \(name):\(duration)"
             }
         }.joined(separator: " ")
     }
@@ -186,6 +192,116 @@ final class CatRoutineTests: XCTestCase {
             let toy = CatPlan.home(stage, layout: layout, from: .cushion, toyFirst: true)
             checkContinuity(toy.prefix, from: (stage.x(of: .cushion, in: layout), nil), label + " toy")
             XCTAssertLessThan(toy.contactTimes.first!.time, 10, "\(label): a tapped ball is played with soon")
+        }
+    }
+
+    func testATappedBallTurnsTheHeadOfACatOnTheCushionOrInTheBox() {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            let label = layout.items.map(\.rawValue).joined(separator: ",")
+            let toy = stage.x(of: .toy, in: layout)
+            for (place, item, prefix) in [(CatPlan.Place.cushion, LoungeItem.cushion, "cushion-look-"),
+                                          (.box, .box, "box-look-")] {
+                let x = stage.x(of: item, in: layout)
+                let plan = CatPlan.toyTapped(stage, layout: layout, from: place, seed: 2)
+                guard case let .clip(name, at, _, _)? = plan.prefix.first else { return XCTFail(label) }
+                XCTAssertEqual(name, prefix + (toy > x ? "r" : "l"), "\(label): the head turns toward the ball")
+                XCTAssertEqual(at, x)
+                XCTAssertEqual(plan.activity(at: 0.5), .watching)
+                XCTAssertEqual(plan.place(at: 0.5), place, "\(label): looking does not move the cat")
+                let looked = stage.duration(name)
+                XCTAssertTrue(plan.contactTimes.allSatisfy { $0.time > looked + 1 },
+                              "\(label): a cat that only looks does not run to the ball at once")
+                checkContinuity(Array(plan.prefix.dropFirst()), from: (x, nil), label)
+                let quiet = CatPlan.toyTapped(stage, layout: layout, from: place, staysOnCushion: true)
+                XCTAssertEqual(quiet.place(at: quiet.prefixDuration + 0.5), .cushion)
+            }
+        }
+    }
+
+    func testATappedBallIsTouchedOnceOnlyByACatCloseToIt() {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            let label = layout.items.map(\.rawValue).joined(separator: ",")
+            let toy = stage.x(of: .toy, in: layout)
+            for side in [1, -1] {
+                let stand = toy + stage.clips[side > 0 ? "tap-r" : "tap-l"]!.start
+                guard stand > 0.08, stand < 0.92 else { continue }
+                // Close by: a short way to where the paw reaches the ball, then one touch.
+                let near = stand - Double(side) * 0.08
+                let plan = CatPlan.toyTapped(stage, layout: layout, from: .floor(x: near, facing: side), seed: 2)
+                checkContinuity(plan.prefix, from: (near, side), "\(label) near")
+                let taps = plan.prefix.filter { if case let .clip(name, _, _, _) = $0 { name.hasPrefix("tap-") } else { false } }
+                XCTAssertEqual(taps.count, 1, "\(label): one touch")
+                let first = plan.contactTimes.first!
+                XCTAssertEqual(first.x, toy, accuracy: 1e-9, "\(label): the paw meets the ball where it lies")
+                XCTAssertLessThan(first.time, 2.5, "\(label): the touch comes at once")
+                XCTAssertGreaterThan(plan.contactTimes.dropFirst().first?.time ?? .infinity, first.time + 3,
+                                     "\(label): a single touch, not the two-touch play")
+                // Far away: the cat stops and faces the ball instead.
+                let far = toy - Double(side) * 0.45
+                guard far > 0.08, far < 0.92 else { continue }
+                let away = CatPlan.toyTapped(stage, layout: layout, from: .floor(x: far, facing: -side), seed: 2)
+                checkContinuity(away.prefix, from: (far, -side), "\(label) far")
+                XCTAssertTrue(away.prefix.contains { if case .hold = $0 { true } else { false } }, label)
+                XCTAssertEqual(away.activity(at: CatPlan.turnTime + 0.2), .watching)
+                XCTAssertTrue(away.contactTimes.allSatisfy { $0.time > CatPlan.watchTime + 2 },
+                              "\(label): a far cat does not cross the room to the ball at once")
+            }
+        }
+    }
+
+    func testReduceMotionShowsTheSameStatesAsStillPoses() {
+        let stage = Self.stage
+        let stillClips: (String) -> Bool = { name in
+            ["rest", "box-rest"].contains(name) || CatPlan.touchesToy(name) || name.contains("-look-")
+        }
+        for layout in Self.layouts {
+            let label = layout.items.map(\.rawValue).joined(separator: ",")
+            let plan = CatPlan.home(stage, layout: layout, seed: 3)
+            var states = Set<String>()
+            for step in 0..<Int(plan.duration * 4) {
+                let time = Double(step) / 4
+                let still = plan.still(at: time)!
+                XCTAssertTrue(stillClips(still.frame.clip), "\(label): \(still.frame.clip) is a still pose")
+                XCTAssertNotEqual(still.activity, .walking, label)
+                let moving = plan.activity(at: time)
+                if moving != .walking { XCTAssertEqual(still.activity, moving, "\(label) at \(time)") }
+                states.insert(still.activity.rawValue)
+            }
+            XCTAssertEqual(states, ["resting", "in the paper box", "playing with the yarn ball"],
+                           "\(label): the cat still goes to the box and the ball by itself")
+            // A tap on the ball: the head turned toward it, then back to rest on time.
+            let tapped = CatPlan.toyTapped(stage, layout: layout, from: .cushion, staysOnCushion: true)
+            XCTAssertEqual(tapped.still(at: 0.2)?.activity, .watching)
+            XCTAssertTrue(tapped.still(at: 0.2)!.frame.clip.hasPrefix("cushion-look-"))
+            let after = tapped.still(at: tapped.prefixDuration + 0.2)!
+            XCTAssertEqual(after.frame.clip, "rest")
+            XCTAssertEqual(after.frame.x, stage.x(of: .cushion, in: layout))
+        }
+    }
+
+    func testAPettedCatLeavesAndMovesFromWhereItWasShown() {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            let label = layout.items.map(\.rawValue).joined(separator: ",")
+            let plan = CatPlan.home(stage, layout: layout, seed: 3)
+            // The moment the routine gets the cat up from the cushion for the first time.
+            var getsUp = 0.0
+            while plan.place(at: getsUp) == .cushion { getsUp += 0.05 }
+            // Petted on the cushion just before: the clock runs on while the cat stays where it is shown.
+            let later = getsUp + 0.5
+            XCTAssertNotEqual(plan.place(at: later), .cushion, label)
+            let seen = plan.seenPlace(at: later, petted: .cushion, reduceMotion: false)
+            XCTAssertEqual(seen, .cushion, "\(label): a petted cat is where it was petted")
+            // Invited before the petting ends, it leaves from the cushion it was shown on.
+            let leaving = CatPlan.leaving(stage, layout: layout, from: seen, duration: 2.833)
+            XCTAssertEqual(leaving.frames(at: 0).first?.clip, "cushion-leave-r", label)
+            XCTAssertEqual(leaving.frames(at: 0).first?.x, stage.x(of: .cushion, in: layout), label)
+            // A new layout during the petting starts from the cushion too.
+            XCTAssertEqual(CatPlan.home(stage, layout: layout, from: seen).place(at: 0.5), .cushion, label)
+            // With Reduce Motion the place is the still pose's.
+            XCTAssertEqual(plan.seenPlace(at: later, petted: nil, reduceMotion: true), plan.still(at: later)?.place)
         }
     }
 

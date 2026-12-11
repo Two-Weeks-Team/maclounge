@@ -42,30 +42,82 @@ final class DashboardTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(toyFrames[2].width, 44)
     }
 
-    func testTappingTheYarnBallSendsTheCatToPlayWhereItIs() throws {
+    func testTappingTheYarnBallMakesTheCatOnTheCushionLookAtIt() throws {
         let app = XCUIApplication()
+        // Seed 11 keeps the cat resting on its cushion for the first minute, so the tap meets a resting cat.
         app.launchArguments = ["-MacLoungeUITestShowsCatPosition", "-MacLoungeUITestCatSeed", "11",
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
         let key = try registerTestMac(in: app)
-        let metrics = Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000, memoryTotal: 68_720_000_000,
-                              diskFree: 112_310_000_000, memoryPressure: .warning, diskTotal: 994_660_000_000)
         let cat = app.buttons["loungeCat"]
         let position = app.staticTexts["loungeCatPosition"]
         XCTAssertTrue(cat.waitForExistence(timeout: 5))
         let layout = try XCTUnwrap(LoungeLayout(theme: .sage, items: [.toy, .box, .cushion]))
-        let update = MacPoll(metrics: metrics, receipt: nil, lounge: LoungeRoom(revision: 1, layout: layout))
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil, lounge: LoungeRoom(revision: 1, layout: layout))
         try withDashboardUpdates(update, key: key) {
-            // The cat starts its routine on the cushion, which the Mac put on the right.
+            // The cat rests on the cushion, which the Mac put on the right; the yarn ball is on the left.
             XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 6), position.label)
             app.buttons["loungeToy"].tap()
-            // It walks over and plays where the yarn ball is, on the left, without stopping the app.
-            let playing = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "label BEGINSWITH 'play-' AND label ENDSWITH ' 18'"), object: position)
-            XCTAssertEqual(XCTWaiter.wait(for: [playing], timeout: 12), .completed, position.label)
-            XCTAssertEqual(cat.value as? String, "Sage, playing with the yarn ball")
-            saveScreenshot(app, named: "Home - playing with the yarn ball")
+            // Far from the ball, it turns its head toward it on the cushion rather than crossing the room.
+            XCTAssertTrue(waitFor(position, label: "cushion-look-l 82", timeout: 2), position.label)
+            XCTAssertEqual(cat.value as? String, "Sage, watching the yarn ball")
+            saveScreenshot(app, named: "Home - looking at the yarn ball")
+            XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 5), "Then it rests again, not \(position.label).")
+            XCTAssertEqual(cat.value as? String, "Sage, resting")
         }
+    }
+
+    func testReduceMotionKeepsTheRoutineAsStillPosesOnTheSameClock() throws {
+        let app = XCUIApplication()
+        // Seed 10 sends the cat to the box about twelve seconds after it settles.
+        app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestShowsCatPosition",
+                               "-MacLoungeUITestCatSeed", "10",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let cat = app.buttons["loungeCat"]
+        let position = app.staticTexts["loungeCatPosition"]
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+        let layout = try XCTUnwrap(LoungeLayout(theme: .sage, items: [.toy, .box, .cushion]))
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, lounge: LoungeRoom(revision: 1, layout: layout)),
+                                 key: key) {
+            XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 6), position.label)
+            XCTAssertEqual(cat.value as? String, "Sage, resting")
+            // A tap on the ball: the head turned toward it as a still pose, then back to rest on time, with no
+            // other change on screen to redraw it.
+            app.buttons["loungeToy"].tap()
+            XCTAssertTrue(waitFor(position, label: "cushion-look-l 82", timeout: 2), position.label)
+            XCTAssertEqual(cat.value as? String, "Sage, watching the yarn ball")
+            XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 4), position.label)
+            XCTAssertEqual(cat.value as? String, "Sage, resting")
+            // The routine goes on by itself: the cat is shown in the box, without walking frames on the way.
+            var seen: [String] = []
+            let deadline = Date().addingTimeInterval(22)
+            while Date() < deadline, position.label != "box-rest 50" {
+                let label = position.label
+                if seen.last != label { seen.append(label) }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            XCTAssertEqual(position.label, "box-rest 50", "Seen: \(seen)")
+            XCTAssertEqual(cat.value as? String, "Sage, in the paper box")
+            let still = ["rest", "box-rest", "cushion-look-l", "cushion-look-r", "box-look-l", "box-look-r"]
+            for label in seen {
+                XCTAssertTrue(still.contains { label.hasPrefix($0 + " ") }, "A still pose, not \(label). Seen: \(seen)")
+            }
+            saveScreenshot(app, named: "Reduce Motion - in the box")
+        }
+        // The Mac moves the box to the left: the cat is shown in the box on its new spot.
+        let moved = try XCTUnwrap(LoungeLayout(theme: .sage, items: [.box, .toy, .cushion]))
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, lounge: LoungeRoom(revision: 2, layout: moved)),
+                                 key: key) {
+            XCTAssertTrue(waitFor(position, label: "box-rest 18", timeout: 6), position.label)
+            XCTAssertEqual(cat.value as? String, "Sage, in the paper box")
+        }
+    }
+
+    private var loungeMetrics: Metrics {
+        Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000, memoryTotal: 68_720_000_000,
+                diskFree: 112_310_000_000, memoryPressure: .warning, diskTotal: 994_660_000_000)
     }
 
     func testRoomFromTheMacShowsOnHomeAndSurvivesRelaunch() throws {

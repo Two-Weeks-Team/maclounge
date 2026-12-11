@@ -79,7 +79,6 @@ struct LoungeScene: View {
     @State private var announced: UUID?
 
     private static let fadeTime: TimeInterval = 0.4
-    private static let reducedPlayTime: TimeInterval = 2
 
     var body: some View {
         Group {
@@ -139,7 +138,8 @@ struct LoungeScene: View {
             let width = max(space.size.width, space.size.height * art.aspectRatio)
             let room = CGSize(width: width, height: width / art.aspectRatio)
             let origin = CGPoint(x: (space.size.width - width) / 2, y: space.size.height - room.height)
-            TimelineView(.animation(minimumInterval: 1.0 / art.fps, paused: reduceMotion || visit.stage == .away)) { _ in
+            // Reduce Motion keeps the clock for the cat's state, a few times a second, and draws still poses.
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1.0 / art.fps, paused: visit.stage == .away)) { _ in
                 let time = now
                 let frames = catFrames(art, at: time)
                 ZStack(alignment: .topLeading) {
@@ -196,8 +196,8 @@ struct LoungeScene: View {
                         .fill(.black.opacity(0.13))
                         .frame(width: size.width * 0.17, height: size.width * 0.028)
                         .blur(radius: size.width * 0.008)
-                        .position(x: bodyX(frame, action: action) * size.width,
-                                  y: art.room.spots[1].y * size.height + art.room.walkLine * size.width)
+                        .position(x: ground(frame, action: action, art: art).x * size.width,
+                                  y: art.room.spots[1].y * size.height + ground(frame, action: action, art: art).y * size.width)
                 }
                 LoungeLayerImage(name: art.frameName(frame.clip, frame.frame), rect: rect)
             }
@@ -205,10 +205,14 @@ struct LoungeScene: View {
         }
     }
 
-    /// Where the cat's body stands in a clip that moves it, in room widths.
-    private func bodyX(_ frame: CatFrame, action: LoungeArt.Action) -> Double {
+    /// Where the cat stands on this frame, in room widths: across from the left edge, and down from the middle spot,
+    /// from the rendered rig. A cat crouching toward the ball stands deeper in the room than the walking line.
+    private func ground(_ frame: CatFrame, action: LoungeArt.Action, art: LoungeArt) -> (x: Double, y: Double) {
+        if let ground = action.ground, ground.indices.contains(frame.frame), ground[frame.frame].count == 2 {
+            return (frame.x + ground[frame.frame][0], ground[frame.frame][1])
+        }
         let progress = action.frames > 1 ? Double(frame.frame) / Double(action.frames - 1) : 0
-        return frame.x + action.start[0] + (action.end[0] - action.start[0]) * progress
+        return (frame.x + action.start[0] + (action.end[0] - action.start[0]) * progress, art.room.walkLine)
     }
 
     /// The yarn ball, a button of its own so VoiceOver reaches the cat and the toy separately.
@@ -232,10 +236,10 @@ struct LoungeScene: View {
 
     private var stage: LoungeStage? { LoungeArt.shared?.stage }
 
-    private func homePlan(from place: CatPlan.Place = .cushion, toyFirst: Bool = false) -> CatPlan? {
+    private func homePlan(from place: CatPlan.Place = .cushion) -> CatPlan? {
         guard let stage else { return nil }
-        if MotionPreference.catStaysOnCushion || reduceMotion { return .resting(stage, layout: layout) }
-        return .home(stage, layout: layout, from: place, toyFirst: toyFirst, seed: Self.nextSeed())
+        if MotionPreference.catStaysOnCushion { return .resting(stage, layout: layout) }
+        return .home(stage, layout: layout, from: place, seed: Self.nextSeed())
     }
 
     /// Each new plan draws its own routine. UI tests and recordings can fix it with -MacLoungeUITestCatSeed.
@@ -253,9 +257,11 @@ struct LoungeScene: View {
         petting = nil
     }
 
+    /// Where the cat is seen now: where it is being petted, the still pose's place with Reduce Motion, or where
+    /// the plan has taken it.
     private var currentPlace: CatPlan.Place {
-        guard let plan else { return .cushion }
-        return plan.place(at: now - planStart)
+        guard let plan else { return petting?.place ?? .cushion }
+        return plan.seenPlace(at: now - planStart, petted: petting?.place, reduceMotion: reduceMotion)
     }
 
     /// A new layout: a resting cat appears on its new cushion or in its new box, and a moving cat heads on from where
@@ -263,7 +269,7 @@ struct LoungeScene: View {
     private func rearrange(from old: LoungeLayout, to new: LoungeLayout) {
         guard visit.stage == .home, let art = LoungeArt.shared else { return }
         let time = now
-        fading = (catFrames(art, at: time), time)
+        if !reduceMotion { fading = (catFrames(art, at: time), time) }
         let place = currentPlace
         petting = nil
         // The plan reads the new layout, which the view already has.
@@ -277,12 +283,16 @@ struct LoungeScene: View {
         petting = (time, currentPlace, catFrames(art, at: time))
     }
 
+    /// The ball wobbles and the cat answers from where it is: it turns its head toward the ball, or touches it once
+    /// when it stands close to it.
     private func playWithToy() {
-        guard visit.stage == .home, petting == nil else { return }
+        guard visit.stage == .home, petting == nil, let stage else { return }
         let time = now
+        let place = currentPlace
         toyTappedAt = time
-        if let art = LoungeArt.shared, case .floor = currentPlace { fading = (catFrames(art, at: time), time) }
-        plan = homePlan(from: currentPlace, toyFirst: !reduceMotion && !MotionPreference.catStaysOnCushion)
+        // The answer starts from the pose on screen, so it needs no cross-fade.
+        plan = .toyTapped(stage, layout: layout, from: place, staysOnCushion: MotionPreference.catStaysOnCushion,
+                          seed: Self.nextSeed())
         planStart = time
     }
 
@@ -301,7 +311,7 @@ struct LoungeScene: View {
 
     private func catFrames(_ art: LoungeArt, at time: TimeInterval) -> [CatFrame] {
         var frames = currentFrames(art, at: time)
-        if let fading, time - fading.at < Self.fadeTime {
+        if !reduceMotion, let fading, time - fading.at < Self.fadeTime {
             let left = 1 - (time - fading.at) / Self.fadeTime
             frames = fading.frames.map { var f = $0; f.opacity *= left; return f }
                 + frames.map { var f = $0; f.opacity *= 1 - left; return f }
@@ -328,13 +338,11 @@ struct LoungeScene: View {
                     return petting.held
                 }
             }
-            if reduceMotion, let tapped = toyTappedAt, time - tapped < Self.reducedPlayTime {
-                let toy = stage.spots[layout.spot(of: .toy).rawValue]
-                return [CatFrame(clip: "play-r", frame: stage.clips["play-r"]?.contacts.first ?? 10,
-                                 x: toy)]
-            }
             guard let plan else { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }
-            return reduceMotion ? [CatFrame(clip: "rest", frame: 0, x: cushion)] : plan.frames(at: time - planStart)
+            if reduceMotion {
+                return [plan.still(at: time - planStart)?.frame ?? CatFrame(clip: "rest", frame: 0, x: cushion)]
+            }
+            return plan.frames(at: time - planStart)
         case .leaving:
             if reduceMotion || leavePlan == nil {
                 return [CatFrame(clip: "cushion-leave-r", frame: (stage.clips["cushion-leave-r"]?.frames ?? 1) - 1,
@@ -363,8 +371,8 @@ struct LoungeScene: View {
     // MARK: - Status and accessibility
 
     private func activity(at time: TimeInterval) -> CatActivity {
-        if reduceMotion, let tapped = toyTappedAt, time - tapped < Self.reducedPlayTime { return .playing }
-        guard let plan, !reduceMotion else { return .resting }
+        guard let plan else { return .resting }
+        if reduceMotion { return plan.still(at: time - planStart)?.activity ?? .resting }
         return plan.activity(at: time - planStart)
     }
 

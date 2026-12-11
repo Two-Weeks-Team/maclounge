@@ -57,7 +57,8 @@ public struct CatFrame: Equatable, Sendable {
 }
 
 public enum CatActivity: String, Sendable {
-    case resting, inBox = "in the paper box", walking, playing = "playing with the yarn ball"
+    case resting, inBox = "in the paper box", walking, playing = "playing with the yarn ball",
+         watching = "watching the yarn ball"
 }
 
 /// A cat plan: clips and walks one after another, with an optional part that repeats. Every frame follows from
@@ -76,6 +77,8 @@ public struct CatPlan: Sendable {
         case walk(from: Double, to: Double)
         /// Turns around on the spot: the two walk poses cross-fade.
         case turn(x: Double, to: Int)
+        /// One frame of a clip held still, as a cat that stops to look.
+        case hold(String, frame: Int, x: Double, duration: TimeInterval, activity: CatActivity)
 
         func duration(speed: Double) -> TimeInterval {
             switch self {
@@ -83,6 +86,7 @@ public struct CatPlan: Sendable {
             case .slide: 0
             case let .walk(from, to): abs(to - from) / speed
             case .turn: CatPlan.turnTime
+            case let .hold(_, _, _, duration, _): duration
             }
         }
     }
@@ -163,6 +167,54 @@ public struct CatPlan: Sendable {
         return CatPlan(stage: stage, prefix: prefix, loop: loop)
     }
 
+    /// The answer to a tap on the yarn ball, from where the cat is. On the cushion or in the box it turns its head
+    /// toward the ball for a moment. On the floor close to the ball it touches it once with a forepaw; farther away
+    /// it stops and faces the ball for a moment. Then the routine carries on from there, or, when `staysOnCushion`,
+    /// the cat goes back to rest on the cushion.
+    public static func toyTapped(_ stage: LoungeStage, layout: LoungeLayout, from place: Place,
+                                 staysOnCushion: Bool = false, seed: UInt64 = 0) -> CatPlan {
+        let route = Route(stage: stage, layout: layout)
+        let toy = route.x(.toy)
+        var reaction: [Segment] = []
+        var after = place
+        switch place {
+        case .cushion:
+            let side = toy >= route.x(.cushion) ? "r" : "l"
+            reaction.append(route.clip("cushion-look-\(side)", at: .cushion, activity: .watching))
+        case .box:
+            let side = toy >= route.x(.box) ? "r" : "l"
+            reaction.append(route.clip("box-look-\(side)", at: .box, activity: .watching))
+        case let .floor(x, facing):
+            let nearest = route.tapEntries.min { abs($0.x - x) < abs($1.x - x) }
+            if let nearest, abs(nearest.x - x) <= nearToy {
+                reaction += route.travel(start: .floor(x, facing), to: .toyTap)
+                after = .floor(x: nearest.x, facing: nearest.facing)
+            } else {
+                let toward = toy >= x ? 1 : -1
+                if toward != facing { reaction.append(.turn(x: x, to: toward)) }
+                reaction.append(.hold(walkClip(toward), frame: 0, x: x, duration: watchTime, activity: .watching))
+                after = .floor(x: x, facing: toward)
+            }
+        }
+        if staysOnCushion {
+            switch after {
+            case .cushion: break
+            case .box:
+                reaction += route.travel(start: .box, to: .cushion)
+            case let .floor(x, facing):
+                reaction += route.travel(start: .floor(x, facing), to: .cushion)
+            }
+            return CatPlan(stage: stage, prefix: reaction, loop: [route.cushionRest(breaths: 1)])
+        }
+        let home = home(stage, layout: layout, from: after, seed: seed)
+        return CatPlan(stage: stage, prefix: reaction + home.prefix, loop: home.loop)
+    }
+
+    /// How far from where it would stand to touch the ball the cat still counts as close to it, in room widths.
+    static let nearToy = 0.12
+    /// How long a cat on the floor stops to face the ball.
+    static let watchTime: TimeInterval = 1.0
+
     /// Rests on the cushion and stays there. UI tests use it so the cat is where they expect.
     public static func resting(_ stage: LoungeStage, layout: LoungeLayout) -> CatPlan {
         CatPlan(stage: stage, prefix: [], loop: [Route(stage: stage, layout: layout).cushionRest(breaths: 1)])
@@ -231,7 +283,7 @@ public struct CatPlan: Sendable {
     /// What the cat is doing at `time`, for VoiceOver.
     public func activity(at time: TimeInterval) -> CatActivity {
         switch locate(time).segment {
-        case let .clip(_, _, _, activity), let .slide(_, _, _, _, activity): activity
+        case let .clip(_, _, _, activity), let .slide(_, _, _, _, activity), let .hold(_, _, _, _, activity): activity
         case .walk, .turn: .walking
         }
     }
@@ -241,8 +293,8 @@ public struct CatPlan: Sendable {
         let (segment, local) = locate(time)
         switch segment {
         case let .clip(name, x, _, _):
-            if name == "rest" || name == "pet" { return .cushion }
-            if ["box-rest", "box-peek", "box-pet"].contains(name) { return .box }
+            if name == "rest" || name == "pet" || name.hasPrefix("cushion-look") { return .cushion }
+            if ["box-rest", "box-peek", "box-pet"].contains(name) || name.hasPrefix("box-look") { return .box }
             let clip = stage.clips[name]
             let progress = min(1, local / max(0.001, stage.duration(name)))
             let offset = (clip?.start ?? 0) + ((clip?.end ?? 0) - (clip?.start ?? 0)) * progress
@@ -260,15 +312,17 @@ public struct CatPlan: Sendable {
             return .floor(x: x, facing: to >= from ? 1 : -1)
         case let .turn(x, to):
             return .floor(x: x, facing: to)
+        case let .hold(name, _, x, _, _):
+            return .floor(x: x, facing: name.hasSuffix("-l") ? -1 : 1)
         }
     }
 
     /// How far the yarn ball is pushed at `time`, in room widths: a paw touch rolls it a little and it settles back.
     public func toyNudge(at time: TimeInterval) -> Double {
-        guard case let .clip(name, _, _, _) = locate(time).segment, name.hasPrefix("play-"),
+        guard case let .clip(name, _, _, _) = locate(time).segment, Self.touchesToy(name),
               let clip = stage.clips[name] else { return 0 }
         let local = locate(time).local
-        let direction: Double = name == "play-r" ? 1 : -1
+        let direction: Double = name.hasSuffix("-r") ? 1 : -1
         let since = clip.contacts.map { local - Double($0) / stage.fps }.filter { $0 >= 0 }.min()
         guard let since else { return 0 }
         // A quick push and a slower return.
@@ -282,7 +336,7 @@ public struct CatPlan: Sendable {
         var start: TimeInterval = 0
         var result: [(TimeInterval, Double)] = []
         for segment in prefix + loop {
-            if case let .clip(name, x, _, _) = segment, name.hasPrefix("play-"), let clip = stage.clips[name] {
+            if case let .clip(name, x, _, _) = segment, Self.touchesToy(name), let clip = stage.clips[name] {
                 result += clip.contacts.map { (start + Double($0) / stage.fps, x) }
             }
             start += length(segment)
@@ -328,6 +382,8 @@ public struct CatPlan: Sendable {
             let x = from + (to - from) * min(1, local / max(0.001, length))
             let frames = stage.clips[Self.walkClip(facing)]?.frames ?? 1
             return [CatFrame(clip: Self.walkClip(facing), frame: Int(local * stage.fps) % frames, x: x)]
+        case let .hold(name, frame, x, _, _):
+            return [CatFrame(clip: name, frame: frame, x: x)]
         case let .turn(x, to):
             // The cat narrows facing the old way, then widens facing the new way: never two cats at once.
             let progress = min(1, local / Self.turnTime)
@@ -340,11 +396,87 @@ public struct CatPlan: Sendable {
     }
 
     static func walkClip(_ facing: Int) -> String { facing > 0 ? "walk-r" : "walk-l" }
+
+    /// Clips whose paw touches the yarn ball: the autonomous play and the single touch after a tap.
+    static func touchesToy(_ name: String) -> Bool { name.hasPrefix("play-") || name.hasPrefix("tap-") }
+
+    // MARK: - Still poses
+
+    /// The same plan for Reduce Motion: what the cat is doing and where, as a still pose. Resting, the box,
+    /// looking at and touching the yarn ball keep one pose each; walking, getting up and settling show where the
+    /// cat is going instead of their frames, so the state changes on the same clock without motion.
+    public func still(at time: TimeInterval) -> (frame: CatFrame, activity: CatActivity, place: Place)? {
+        let segments = prefix + loop
+        guard !segments.isEmpty else { return nil }
+        var index = locateIndex(time)
+        for _ in 0..<segments.count {
+            if let still = stillPose(segments[index]) { return still }
+            index += 1
+            if index >= segments.count {
+                guard !loop.isEmpty else { return nil }
+                index = prefix.count
+            }
+        }
+        return nil
+    }
+
+    private func stillPose(_ segment: Segment) -> (frame: CatFrame, activity: CatActivity, place: Place)? {
+        switch segment {
+        case let .clip(name, x, _, activity):
+            if name == "rest" { return (CatFrame(clip: "rest", frame: 0, x: x), activity, .cushion) }
+            if ["box-rest", "box-peek", "box-pet"].contains(name) {
+                return (CatFrame(clip: "box-rest", frame: 0, x: x), .inBox, .box)
+            }
+            if name.hasPrefix("cushion-look") || name.hasPrefix("box-look") {
+                // The middle of a look holds the head turned toward the ball.
+                let frame = (stage.clips[name]?.frames ?? 2) / 2
+                return (CatFrame(clip: name, frame: frame, x: x), activity, name.hasPrefix("box") ? .box : .cushion)
+            }
+            if Self.touchesToy(name), let clip = stage.clips[name] {
+                return (CatFrame(clip: name, frame: clip.contacts.first ?? clip.frames / 2, x: x), activity,
+                        .floor(x: x + clip.start, facing: name.hasSuffix("-l") ? -1 : 1))
+            }
+            return nil
+        case let .hold(name, frame, x, _, activity):
+            return (CatFrame(clip: name, frame: frame, x: x), activity, .floor(x: x, facing: name.hasSuffix("-l") ? -1 : 1))
+        case .slide, .walk, .turn:
+            return nil
+        }
+    }
+
+    /// Where the cat is seen at `time`: where it is being petted, which holds it still while the plan's clock runs
+    /// on; with Reduce Motion, the place of the still pose; otherwise where the plan has taken it. Rearranging and
+    /// visits start from here, so the cat never leaves from a place it was not shown at.
+    public func seenPlace(at time: TimeInterval, petted: Place?, reduceMotion: Bool) -> Place {
+        if let petted { return petted }
+        if reduceMotion { return still(at: time)?.place ?? .cushion }
+        return place(at: time)
+    }
+
+    /// The index in `prefix + loop` of the segment at `time`.
+    private func locateIndex(_ time: TimeInterval) -> Int {
+        var t = max(0, time)
+        if t >= prefixDuration, !loop.isEmpty {
+            t = (t - prefixDuration).truncatingRemainder(dividingBy: max(0.001, loopDuration))
+            for (offset, segment) in loop.enumerated() {
+                let length = length(segment)
+                if t < length { return prefix.count + offset }
+                t -= length
+            }
+            return prefix.count + loop.count - 1
+        }
+        for (offset, segment) in prefix.enumerated() {
+            let length = length(segment)
+            if t < length { return offset }
+            t -= length
+        }
+        return max(0, prefix.count - 1)
+    }
 }
 
 /// Chooses which side the cat leaves and approaches each prop from, so it walks the shortest way and turns least.
 private struct Route {
-    enum Target { case cushion, box, toy }
+    enum Target { case cushion, box, toy, toyTap }
     enum Start { case cushion, box, toyPlayed(String), floor(Double, Int) }
 
     let stage: LoungeStage
@@ -354,8 +486,13 @@ private struct Route {
         switch target {
         case .cushion: stage.x(of: .cushion, in: layout)
         case .box: stage.x(of: .box, in: layout)
-        case .toy: stage.x(of: .toy, in: layout)
+        case .toy, .toyTap: stage.x(of: .toy, in: layout)
         }
+    }
+
+    /// Where the cat stands to touch the ball once, from either side.
+    var tapEntries: [(x: Double, facing: Int)] {
+        entries(.toyTap).map { ($0.x, $0.facing) }
     }
 
     func clip(_ name: String, at target: Target, activity: CatActivity) -> CatPlan.Segment {
@@ -408,6 +545,10 @@ private struct Route {
             return [("play-r", 1), ("play-l", -1)].map { name, facing in
                 (x(.toy) + (stage.clips[name]?.start ?? 0), facing, clip(name, at: .toy, activity: .playing))
             }
+        case .toyTap:
+            return [("tap-r", 1), ("tap-l", -1)].map { name, facing in
+                (x(.toy) + (stage.clips[name]?.start ?? 0), facing, clip(name, at: .toyTap, activity: .playing))
+            }
         }
     }
 
@@ -436,7 +577,7 @@ private struct Route {
                         segments[segments.count - 1] = .slide(name, x: x, from: 0, to: distance, activity: activity)
                         cost += abs(distance) * 0.5
                         distance = 0
-                    } else if case let .clip(name, x, _, activity) = entry.segment, !name.hasPrefix("play-") {
+                    } else if case let .clip(name, x, _, activity) = entry.segment, !CatPlan.touchesToy(name) {
                         entrySegment = .slide(name, x: x, from: -distance, to: 0, activity: activity)
                         cost += abs(distance) * 0.5
                         standing = exit.x
