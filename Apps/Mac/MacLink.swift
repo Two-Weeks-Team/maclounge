@@ -61,7 +61,7 @@ final class MacLink: ObservableObject {
     private var storageAvailable = true
     private var loadingDevices = false
     /// Visits waiting for Finder to confirm the file they point at before they are drawn.
-    private var pendingShows: Set<UUID> = []
+    private let pendingShows = PendingVisitDraws()
 
     private struct UpdateRun {
         let startedAt: TimeInterval
@@ -178,7 +178,7 @@ final class MacLink: ObservableObject {
             storageAssistant.registration = nil
             storageSession = StorageSession(perform: storageAssistant.perform, lookup: storageAssistant.lookup)
             storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
-            pendingShows = []
+            pendingShows.cancel(nil)
             if let command = visits.use(registration: nil) { apply([command]) }
             lounge.forgetPhone()
             refreshLounge()
@@ -372,12 +372,17 @@ final class MacLink: ObservableObject {
                     skipDrawing(id, because: "the file is no longer the one Finder confirmed")
                     continue
                 }
-                pendingShows.insert(id)
+                pendingShows.begin(id)
                 Task { [weak self] in
                     guard let self else { return }
-                    let confirmed = await storageAssistant.confirmSelection(file)
-                    // A visit ended while Finder was asked is not drawn.
-                    guard pendingShows.remove(id) != nil else { return }
+                    // Finder and its row are asked while the visit stays pending, so one ended, dismissed or
+                    // disconnected during either question is not drawn.
+                    let assistant = storageAssistant
+                    guard let (confirmed, found) = await pendingShows.resolve(id, {
+                        let confirmed = await assistant.confirmSelection(file)
+                        let found = confirmed == nil ? nil : await FinderTarget.locate(file: file)
+                        return (confirmed, found)
+                    }) else { return }
                     // Sharing, quiet visits and the screen can change while Finder answers: they are checked again.
                     guard storageSession.sharing, let still = storageSession.pointer, still == pointer else {
                         skipDrawing(id, because: "disk space is no longer shared or the visit no longer points at the file")
@@ -394,7 +399,7 @@ final class MacLink: ObservableObject {
                         return
                     }
                     // Only the file's own row counts: a Finder window without it is not touched instead.
-                    guard let target = await FinderTarget.locate(file: file) else {
+                    guard let target = found else {
                         skipDrawing(id, because: "Finder does not show the file's row")
                         return
                     }
@@ -405,7 +410,6 @@ final class MacLink: ObservableObject {
                     logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public) beside the file selected in Finder")
                     // While the cat is beside the row, Finder must still select this same file, by path and identity,
                     // not another file with its name in another tab, and show it in the same place.
-                    let assistant = storageAssistant
                     overlay.show(id, at: target, recheck: {
                         guard await assistant.finderStillShows(file, identity: identity) else { return nil }
                         return await FinderTarget.locate(file: file)
@@ -414,7 +418,7 @@ final class MacLink: ObservableObject {
                 }
             case let .dismiss(id):
                 logger.notice("Cat visit dismissed: \(id.uuidString, privacy: .public)")
-                pendingShows.remove(id)
+                pendingShows.cancel(id)
                 overlay.dismiss(id)
             }
         }
