@@ -41,7 +41,7 @@ struct CatSprite: Equatable {
     var name: String { "\(pose.rawValue)-\(frame)" }
 }
 
-/// Timings follow the approved rest-and-blink, standing-up and walking references.
+/// Timings for the companion’s rest, slow blink, standing up and walk.
 enum CatChoreography {
     static let departure: TimeInterval = rise + walk
     static let homecoming: TimeInterval = walk + settle
@@ -58,18 +58,12 @@ enum CatChoreography {
     private static let steps = 12
     private static let walk = stride * Double(steps + 1)
 
-    /// Ground travel, in walk-frame pixels, from each walk frame to the next. Between changes the cat
-    /// holds still, so no paw slides. At each change the paw that touches the floor in both frames keeps
-    /// its place: the front paw from frame 1 to 2 and 2 to 3, both hind paws from 4 to 5 and 5 to 0.
-    /// From 3 to 4 every planted paw lifts, so the cat does not travel. From 0 to 1 no paw touches the
-    /// floor in both frames, and the advance keeps the pace even.
-    static let advance: [CGFloat] = [14, 16, 26.5, 0, 20.5, 15.5]
-    /// Converts walk-frame pixels to fractions of the room.
-    private static let walkPixel = CatSprite.Pose.walk.width / 370
+    /// The contact forepaw moves backwards 16 pixels per drawing on the 370-pixel canvas.
+    /// Moving the sprite by the same amount keeps that paw planted during its stance.
+    private static let walkAdvance = 16 * CatSprite.Pose.walk.width / 370
 
-    /// How far the cat has walked after `count` frame changes, as a fraction of the room.
     static func travel(after count: Int) -> CGFloat {
-        (0..<count).reduce(0) { $0 + advance[$1 % advance.count] } * walkPixel
+        CGFloat(count) * walkAdvance
     }
 
     private static func frame(at time: TimeInterval, _ cue: [(until: TimeInterval, frame: Int)]) -> Int {
@@ -103,8 +97,7 @@ enum CatChoreography {
         return blend(from: CatSprite(pose: .rise, frame: 3), to: step, progress: walked / 0.12)
     }
 
-    /// Walks in from the left, still facing the way the approved art faces, sits up, turns to the
-    /// front and rests the chin on the forepaws.
+    /// Walks in from the left, then lowers the chest and settles on the cushion.
     static func coming(at time: TimeInterval) -> [CatSprite] {
         if time < walk {
             var step = walking(at: time, from: home - travel(after: steps))
@@ -206,11 +199,10 @@ private struct CatPicture: View {
                 .opacity(sprite.opacity)
                 .offset(x: photo.minX + photo.width * sprite.center - width / 2,
                         y: photo.minY + photo.height * sprite.pose.floor - height)
-                .task(id: breathing) { await flickEarNowAndThen() }
         }
     }
 
-    /// Now and then the resting cat flicks its raised ear, once or twice.
+    /// Now and then the resting cat flicks an ear, once or twice.
     private func flickEarNowAndThen() async {
         guard breathing else { return }
         while !Task.isCancelled {
@@ -225,37 +217,28 @@ private struct CatPicture: View {
     }
 
     private func picture(_ image: UIImage) -> some View {
-        Image(uiImage: image)
-            .resizable()
-            .overlay {
-                if breathing {
-                    // The flank rises and falls while the head and paws stay still.
-                    Image(uiImage: image)
-                        .resizable()
-                        .mask {
-                            LinearGradient(stops: [.init(color: .clear, location: 0.5), .init(color: .black, location: 0.78)],
-                                           startPoint: .leading, endPoint: .trailing)
-                        }
-                        .scaleEffect(x: 1, y: inhale ? 1.022 : 1, anchor: UnitPoint(x: 0.69, y: 0.89))
-                        .onAppear {
-                            withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) { inhale = true }
-                        }
-                    // The raised ear on the resting pose pricks up and turns a little, from its base.
-                    Image(uiImage: image)
-                        .resizable()
-                        .mask {
-                            GeometryReader { box in
-                                Ellipse()
-                                    .frame(width: box.size.width * 0.17, height: box.size.height * 0.19)
-                                    .position(x: box.size.width * 0.447, y: box.size.height * 0.40)
-                                    .blur(radius: 1.5)
-                            }
-                        }
-                        .scaleEffect(x: 1, y: earFlick ? 1.07 : 1, anchor: UnitPoint(x: 0.43, y: 0.47))
-                        .rotationEffect(.degrees(earFlick ? -5 : 0), anchor: UnitPoint(x: 0.43, y: 0.47))
-                        .accessibilityHidden(true)
-                }
+        ZStack {
+            if breathing, let breath = CatFrames.image("repose-breath"), let ear = CatFrames.image("repose-ear") {
+                Image(uiImage: image)
+                    .resizable()
+                    .opacity(inhale || earFlick ? 0 : 1)
+                Image(uiImage: breath)
+                    .resizable()
+                    .opacity(inhale && !earFlick ? 1 : 0)
+                Image(uiImage: ear)
+                    .resizable()
+                    .opacity(earFlick ? 1 : 0)
+            } else {
+                Image(uiImage: image).resizable()
             }
+        }
+        .task(id: breathing) {
+            inhale = false
+            earFlick = false
+            guard breathing else { return }
+            withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) { inhale = true }
+            await flickEarNowAndThen()
+        }
     }
 }
 
