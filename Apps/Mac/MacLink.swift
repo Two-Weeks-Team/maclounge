@@ -33,6 +33,9 @@ final class MacLink: ObservableObject {
     }
     let focus = FocusStatus()
     @Published private(set) var storageNotice: StorageNotice?
+    /// The room saved on this Mac, and whether the registered iPhone confirmed it.
+    @Published private(set) var loungeRoom: LoungeRoom?
+    @Published private(set) var loungeSync: MacLoungeKeeper.Sync = .none
     @Published private(set) var lowSpaceThreshold: UInt64 = StorageLimits.defaultThreshold
     private let actions: MacActions
     private let store = RegistrationStore<Registration>(service: "org.maclounge.mac.usb")
@@ -47,6 +50,7 @@ final class MacLink: ObservableObject {
     private var updateRun: UpdateRun?
     private var actionSession: ActionSession
     private var visits = MacVisitLedger(file: .applicationSupport("CatVisitHistory.json", folder: "org.maclounge.mac"))
+    private var lounge = MacLoungeKeeper(file: .applicationSupport("Lounge.json", folder: "org.maclounge.mac"))
     private let overlay = VisitOverlay()
     private var storageWatch = StorageWatch()
     private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
@@ -97,6 +101,7 @@ final class MacLink: ObservableObject {
             registration = try store.load()
             if registration != nil { status = .paired }
             visits.load(registration: registration.map { VisitRegistration.tag(for: $0.key) })
+            refreshLounge()
             storageAssistant.registration = registration.map { VisitRegistration.tag(for: $0.key) }
         } catch {
             storageAvailable = false
@@ -143,6 +148,7 @@ final class MacLink: ObservableObject {
             registration = candidate
             storageAssistant.registration = VisitRegistration.tag(for: candidate.key)
             if let command = visits.use(registration: VisitRegistration.tag(for: candidate.key)) { apply([command]) }
+            refreshLounge()
             draft = nil
             status = .paired
         } catch let error as RegistrationStore<Registration>.Failure {
@@ -168,6 +174,8 @@ final class MacLink: ObservableObject {
             storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
             pendingShows = []
             if let command = visits.use(registration: nil) { apply([command]) }
+            lounge.forgetPhone()
+            refreshLounge()
             status = .waiting
             activeRoute = nil
             wifiPeer.discover(key: nil)
@@ -244,7 +252,9 @@ final class MacLink: ObservableObject {
         storageSession.sharing = sharesDiskSpace
         let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
-        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage)
+        // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
+        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
+                              lounge: lounge.room)
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -298,6 +308,9 @@ final class MacLink: ObservableObject {
         }
         storageSession.sharing = sharesDiskSpace
         storageSession.receive(phoneStatus.storage)
+        if lounge.receive(phoneStatus.loungeAcknowledgement, registration: VisitRegistration.tag(for: current.key)) {
+            refreshLounge()
+        }
         // Checking quiet visits, Focus, full screen and display sleep is needed only when the phone offers a visit.
         let offered = phoneStatus.visit?.phase == .arrive
         let quiet = offered && VisitQuiet.holds(quietVisits: quietVisits, quietDuringFocus: quietDuringFocus,
@@ -314,6 +327,22 @@ final class MacLink: ObservableObject {
             logger.debug("\(route.displayName, privacy: .public) sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
         }
         status = .live
+    }
+
+    /// Saves the room as the next revision; the next poll offers it to the iPhone.
+    @discardableResult
+    func saveLounge(_ layout: LoungeLayout) throws -> LoungeRoom {
+        let room = try lounge.save(layout)
+        logger.notice("Lounge room saved as revision \(room.revision, privacy: .public)")
+        refreshLounge()
+        return room
+    }
+
+    private func refreshLounge() {
+        let room = lounge.room
+        let sync = lounge.sync(registration: registration.map { VisitRegistration.tag(for: $0.key) })
+        if loungeRoom != room { loungeRoom = room }
+        if loungeSync != sync { loungeSync = sync }
     }
 
     private func apply(_ commands: [MacVisit.Command]) {

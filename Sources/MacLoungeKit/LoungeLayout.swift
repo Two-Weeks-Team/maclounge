@@ -1,0 +1,301 @@
+import Foundation
+
+/// The room's wall and wainscot colors.
+public enum LoungeTheme: String, Codable, CaseIterable, Identifiable, Sendable {
+    case terracotta, sage
+
+    public var id: Self { self }
+    public var title: String { rawValue.capitalized }
+}
+
+/// The things that can be placed in the room. Each appears exactly once.
+public enum LoungeItem: String, Codable, CaseIterable, Identifiable, Sendable {
+    case cushion, box, toy
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .cushion: "Cushion"
+        case .box: "Paper Box"
+        case .toy: "Yarn Ball"
+        }
+    }
+}
+
+/// The three places on the floor, the same on the Mac and the iPhone.
+public enum LoungeSpot: Int, Codable, CaseIterable, Identifiable, Comparable, Sendable {
+    case left, middle, right
+
+    public var id: Self { self }
+
+    public var title: String {
+        switch self {
+        case .left: "Left Spot"
+        case .middle: "Middle Spot"
+        case .right: "Right Spot"
+        }
+    }
+
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// A theme and one item on each spot.
+public struct LoungeLayout: Codable, Equatable, Sendable {
+    public var theme: LoungeTheme
+    /// The item on each spot, from left to right.
+    public private(set) var items: [LoungeItem]
+
+    /// Returns nil unless every item is placed exactly once.
+    public init?(theme: LoungeTheme, items: [LoungeItem]) {
+        guard Self.isPlacement(items) else { return nil }
+        self.theme = theme
+        self.items = items
+    }
+
+    /// The cushion on the left, the box in the middle and the yarn ball on the right.
+    public static func standard(theme: LoungeTheme = .terracotta) -> LoungeLayout {
+        LoungeLayout(theme: theme, items: [.cushion, .box, .toy])!
+    }
+
+    public func spot(of item: LoungeItem) -> LoungeSpot {
+        LoungeSpot(rawValue: items.firstIndex(of: item) ?? 0) ?? .left
+    }
+
+    public func item(at spot: LoungeSpot) -> LoungeItem { items[spot.rawValue] }
+
+    /// Puts the item on the spot. The item already there takes the moved item's old spot.
+    public mutating func move(_ item: LoungeItem, to spot: LoungeSpot) {
+        let from = self.spot(of: item)
+        guard from != spot else { return }
+        items.swapAt(from.rawValue, spot.rawValue)
+    }
+
+    private static func isPlacement(_ items: [LoungeItem]) -> Bool {
+        items.count == LoungeItem.allCases.count && Set(items) == Set(LoungeItem.allCases)
+    }
+
+    private enum CodingKeys: String, CodingKey { case theme, items }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let theme = try container.decode(LoungeTheme.self, forKey: .theme)
+        let items = try container.decode([LoungeItem].self, forKey: .items)
+        guard Self.isPlacement(items) else {
+            throw DecodingError.dataCorruptedError(forKey: .items, in: container,
+                                                   debugDescription: "Each item must be placed once.")
+        }
+        self.theme = theme
+        self.items = items
+    }
+}
+
+/// A room the Mac saved, numbered so the phone applies only newer rooms.
+public struct LoungeRoom: Codable, Equatable, Sendable {
+    /// Revisions stay below 2^52, so every one survives JSON as a number and the next one never overflows.
+    public static let revisions = 1...(1 << 52)
+
+    public let revision: Int
+    public let layout: LoungeLayout
+
+    public init(revision: Int, layout: LoungeLayout) {
+        self.revision = revision
+        self.layout = layout
+    }
+
+    private enum CodingKeys: String, CodingKey { case revision, layout }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        revision = try container.decode(Int.self, forKey: .revision)
+        guard Self.revisions.contains(revision) else {
+            throw DecodingError.dataCorruptedError(forKey: .revision, in: container,
+                                                   debugDescription: "The revision is out of range.")
+        }
+        layout = try container.decode(LoungeLayout.self, forKey: .layout)
+    }
+}
+
+/// The phone's answer about the room, sent with every status.
+public struct LoungeAcknowledgement: Codable, Equatable, Sendable {
+    /// The revision the phone has saved and shows, or 0 when it has applied none from this Mac.
+    public let applied: Int
+    /// Sent only when the Mac offered no room: the room the phone shows, so a Mac without a saved room can start
+    /// from it. A phone that never received a room offers the theme chosen in an earlier app this way.
+    public let candidate: LoungeLayout?
+
+    public init(applied: Int, candidate: LoungeLayout? = nil) {
+        self.applied = applied
+        self.candidate = candidate
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        applied = try container.decode(Int.self, forKey: .applied)
+        guard applied == 0 || LoungeRoom.revisions.contains(applied) else {
+            throw DecodingError.dataCorruptedError(forKey: .applied, in: container,
+                                                   debugDescription: "The revision is out of range.")
+        }
+        candidate = try? container.decodeIfPresent(LoungeLayout.self, forKey: .candidate)
+    }
+}
+
+/// The Mac's saved room and what the phone last confirmed. The Mac keeps its own room across registrations.
+public struct MacLoungeKeeper: Sendable {
+    public enum Sync: Equatable, Sendable {
+        /// Nothing saved on this Mac yet.
+        case none
+        case waitingForPhone(revision: Int)
+        case appliedOnPhone(revision: Int)
+    }
+
+    private struct Stored: Codable, Equatable {
+        var room: LoungeRoom?
+        /// The registration the phone's confirmation belongs to.
+        var registration: String?
+        var phoneApplied: Int
+        /// The highest revision any phone reported, so a new save always counts past it.
+        var highest: Int
+    }
+
+    private let file: DurableFile
+    private var stored: Stored
+
+    public init(file: DurableFile) {
+        self.file = file
+        let saved = (try? file.read()).flatMap { $0 }.flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        stored = saved ?? Stored(room: nil, registration: nil, phoneApplied: 0, highest: 0)
+    }
+
+    public enum SaveError: Error { case noRevisionLeft }
+
+    public var room: LoungeRoom? { stored.room }
+
+    /// Applied only when the phone of the current registration confirmed exactly the saved revision. A confirmation
+    /// from an earlier registration, or of another revision, leaves the room waiting.
+    public func sync(registration: String?) -> Sync {
+        guard let room = stored.room else { return .none }
+        guard let registration, stored.registration == registration, stored.phoneApplied == room.revision else {
+            return .waitingForPhone(revision: room.revision)
+        }
+        return .appliedOnPhone(revision: room.revision)
+    }
+
+    /// Saves the layout as the next revision. The room changes only once it is in storage.
+    @discardableResult
+    public mutating func save(_ layout: LoungeLayout) throws -> LoungeRoom {
+        let revision = max(stored.room?.revision ?? 0, stored.highest) + 1
+        guard LoungeRoom.revisions.contains(revision) else { throw SaveError.noRevisionLeft }
+        let room = LoungeRoom(revision: revision, layout: layout)
+        var next = stored
+        next.room = room
+        try write(next)
+        return room
+    }
+
+    /// Takes the phone's acknowledgement from an authenticated status for the given registration.
+    /// Returns true when what the Mac shows changed.
+    @discardableResult
+    public mutating func receive(_ acknowledgement: LoungeAcknowledgement?, registration: String) -> Bool {
+        // An app from before Mac decorating sends nothing; its room stays waiting.
+        guard let acknowledgement,
+              acknowledgement.applied == 0 || LoungeRoom.revisions.contains(acknowledgement.applied) else { return false }
+        var next = stored
+        next.registration = registration
+        next.phoneApplied = acknowledgement.applied
+        // A higher revision only moves the next save past it; it never marks the saved room as applied.
+        next.highest = max(next.highest, acknowledgement.applied)
+        if next.room == nil, let candidate = acknowledgement.candidate {
+            // Only a Mac without a saved room starts from the phone's room. A room the phone already applied keeps
+            // its revision; a theme from an earlier app becomes the first revision.
+            next.room = LoungeRoom(revision: max(1, acknowledgement.applied), layout: candidate)
+        }
+        guard next != stored else { return false }
+        do {
+            try write(next)
+        } catch {
+            // The confirmation still counts for this run; only an adopted room needs storage first.
+            guard next.room == stored.room else { return false }
+            stored = next
+        }
+        return true
+    }
+
+    /// Forgets the phone's confirmation when the Mac is removed. The Mac keeps its own room.
+    public mutating func forgetPhone() {
+        var next = stored
+        next.registration = nil
+        next.phoneApplied = 0
+        guard next != stored else { return }
+        do {
+            try write(next)
+        } catch {
+            stored = next
+        }
+    }
+
+    private mutating func write(_ next: Stored) throws {
+        try file.write(JSONEncoder().encode(next))
+        stored = next
+    }
+}
+
+/// The room the phone applied, saved for the current registration, so it shows offline and after a relaunch.
+public struct PhoneLoungeKeeper: Sendable {
+    private struct Stored: Codable, Equatable {
+        let registration: String
+        let room: LoungeRoom
+    }
+
+    private let file: DurableFile
+    private var stored: Stored?
+
+    public init(file: DurableFile) {
+        self.file = file
+        stored = (try? file.read()).flatMap { $0 }.flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+    }
+
+    /// The applied room for this registration. A room applied for another registration does not count.
+    public func room(for registration: String) -> LoungeRoom? {
+        stored?.registration == registration ? stored?.room : nil
+    }
+
+    /// Saves a newer room from the Mac before it is shown. Returns the room when it was applied.
+    /// A room with the same or a lower revision, such as a delayed one, leaves the current room.
+    @discardableResult
+    public mutating func receive(_ room: LoungeRoom?, registration: String) -> LoungeRoom? {
+        guard let room, room.revision > (self.room(for: registration)?.revision ?? 0) else { return nil }
+        let next = Stored(registration: registration, room: room)
+        do {
+            try file.write(JSONEncoder().encode(next))
+        } catch {
+            return nil
+        }
+        stored = next
+        return room
+    }
+
+    /// What the phone confirms. 'offered' is whether the Mac's poll carried a room.
+    public func acknowledgement(registration: String, offered: Bool, earlierTheme: LoungeTheme?) -> LoungeAcknowledgement {
+        let applied = room(for: registration)
+        let candidate = offered ? nil : (applied?.layout ?? earlierTheme.map { LoungeLayout.standard(theme: $0) })
+        return LoungeAcknowledgement(applied: applied?.revision ?? 0, candidate: candidate)
+    }
+
+    /// The room to draw: the applied room, or the standard room in the earlier app's theme.
+    public func layout(for registration: String?, earlierTheme: LoungeTheme?) -> LoungeLayout {
+        registration.flatMap { room(for: $0)?.layout } ?? .standard(theme: earlierTheme ?? .terracotta)
+    }
+
+    /// Forgets the room when the Mac is removed.
+    @discardableResult
+    public mutating func forget() -> Bool {
+        do {
+            try file.remove()
+        } catch {
+            return false
+        }
+        stored = nil
+        return true
+    }
+}

@@ -15,9 +15,13 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var visit = PhoneVisit()
     @Published private(set) var storage = StorageFlow()
+    /// The room the Mac decorated, or the standard room in the theme an earlier app chose.
+    @Published private(set) var loungeLayout = LoungeLayout.standard(
+        theme: UserDefaults.standard.string(forKey: "loungeTheme").flatMap(LoungeTheme.init(rawValue:)) ?? .terracotta)
     /// A reason for the cat to visit the Mac by itself. Each cue appears once.
     @Published private(set) var catCue: CatCue?
     private var visitFile = PhoneVisitFile(file: PhoneLink.visitLocation)
+    private var loungeKeeper = PhoneLoungeKeeper(file: .applicationSupport("Lounge.json"))
     private var seenSuggestions = SeenSuggestions(file: .applicationSupport("StorageSuggestions.json"))
     private let savedMove = SavedStorageMove(file: PhoneLink.moveLocation)
     /// The cue still waiting for the cat to be home, until it expires.
@@ -184,6 +188,16 @@ final class PhoneLink: ObservableObject {
         logger.notice("Recalling an earlier cat visit: \(id.uuidString, privacy: .public)")
     }
 
+    /// The theme picked on the iPhone before the Mac decorated the room. A Mac without a saved room starts from it.
+    private var earlierTheme: LoungeTheme? {
+        UserDefaults.standard.string(forKey: "loungeTheme").flatMap(LoungeTheme.init(rawValue:))
+    }
+
+    private func showLounge() {
+        let layout = loungeKeeper.layout(for: key.map(VisitRegistration.tag(for:)), earlierTheme: earlierTheme)
+        if loungeLayout != layout { loungeLayout = layout }
+    }
+
     private static var visitLocation: DurableFile {
         #if DEBUG
         // UI tests check that a visit that cannot be saved is never offered.
@@ -209,6 +223,7 @@ final class PhoneLink: ObservableObject {
                 storageAvailable = false
                 errorMessage = "MacLounge could not read the saved registration."
             }
+            showLounge()
             if isPaired {
                 restoreVisit()
                 restoreStorageMove()
@@ -278,6 +293,8 @@ final class PhoneLink: ObservableObject {
             resetReadings()
             visitFile.keep(nil)
             seenSuggestions.forget()
+            if !loungeKeeper.forget() { logger.error("Could not remove the saved lounge room.") }
+            showLounge()
             if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }
             errorMessage = nil
         } catch {
@@ -554,8 +571,17 @@ final class PhoneLink: ObservableObject {
             let offerTime = visitNow()
             let visitSignal = visit.outbound(now: offerTime)
             if let pointer = pointing, pointer.visit != visit.id { pointing = nil }
+            // A newer room is saved before it is shown, and only a saved room is confirmed.
+            let registration = VisitRegistration.tag(for: key)
+            if let applied = loungeKeeper.receive(poll.lounge, registration: registration) {
+                logger.notice("Lounge room applied: revision \(applied.revision, privacy: .public)")
+                showLounge()
+            }
+            let acknowledgement = loungeKeeper.acknowledgement(registration: registration, offered: poll.lounge != nil,
+                                                               earlierTheme: earlierTheme)
             let status = PhoneStatus(action: action, visit: visitSignal,
-                                     storage: storage.outbound(now: time, pointAt: pointing))
+                                     storage: storage.outbound(now: time, pointAt: pointing),
+                                     loungeAcknowledgement: acknowledgement)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

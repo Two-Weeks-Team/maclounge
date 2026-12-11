@@ -95,12 +95,16 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let visit: VisitSignal?
     /// Sent only while the user shares disk space with the phone.
     public let storage: MacStorage?
+    /// The room the Mac saved, sent whole with every poll. Earlier apps omit it.
+    public let lounge: LoungeRoom?
 
-    public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil) {
+    public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
+                lounge: LoungeRoom? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
         self.storage = storage
+        self.lounge = lounge
     }
 
     public init(from decoder: Decoder) throws {
@@ -111,6 +115,8 @@ public struct MacPoll: Codable, Equatable, Sendable {
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
         // Storage fields from a newer app are ignored the same way.
         storage = try? container.decodeIfPresent(MacStorage.self, forKey: .storage)
+        // So is a room with a theme or item this app does not know.
+        lounge = try? container.decodeIfPresent(LoungeRoom.self, forKey: .lounge)
     }
 }
 
@@ -118,11 +124,15 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let action: ActionRequest?
     public let visit: VisitSignal?
     public let storage: PhoneStorage?
+    /// The room revision the phone saved and shows. Earlier apps omit it.
+    public let loungeAcknowledgement: LoungeAcknowledgement?
 
-    public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil) {
+    public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
+                loungeAcknowledgement: LoungeAcknowledgement? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
+        self.loungeAcknowledgement = loungeAcknowledgement
     }
 
     public init(from decoder: Decoder) throws {
@@ -130,6 +140,7 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         action = try container.decodeIfPresent(ActionRequest.self, forKey: .action)
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
         storage = try? container.decodeIfPresent(PhoneStorage.self, forKey: .storage)
+        loungeAcknowledgement = try? container.decodeIfPresent(LoungeAcknowledgement.self, forKey: .loungeAcknowledgement)
     }
 }
 

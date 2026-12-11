@@ -2,11 +2,7 @@ import MacLoungeKit
 import SwiftUI
 import UIKit
 
-enum LoungeTheme: String, CaseIterable, Identifiable {
-    case terracotta, sage
-
-    var id: Self { self }
-    var title: String { rawValue.capitalized }
+extension LoungeTheme {
     var artwork: String { "Lounge\(title)" }
 }
 
