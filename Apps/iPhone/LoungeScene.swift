@@ -15,7 +15,7 @@ struct CatSprite: Equatable {
     enum Pose: String {
         case repose, rise, walk
 
-        /// Width as a fraction of the room and the floor line under the paws.
+        /// Width as a fraction of the room.
         var width: CGFloat {
             switch self {
             case .repose: 0.519
@@ -23,15 +23,10 @@ struct CatSprite: Equatable {
             case .walk: 0.62
             }
         }
-
-        var floor: CGFloat {
-            switch self {
-            case .repose: 0.677
-            case .rise: 0.676
-            case .walk: 0.68
-            }
-        }
     }
+
+    /// Ground under the companion is shared by the registered phone cels.
+    static let floor: CGFloat = 0.679
 
     var pose: Pose
     var frame: Int
@@ -58,12 +53,13 @@ enum CatChoreography {
     private static let steps = 12
     private static let walk = stride * Double(steps + 1)
 
-    /// The contact forepaw moves backwards 16 pixels per drawing on the 370-pixel canvas.
-    /// Moving the sprite by the same amount keeps that paw planted during its stance.
-    private static let walkAdvance = 16 * CatSprite.Pose.walk.width / 370
+    /// Advance in pixels on the 370-pixel canvas. The measured contact transitions are 0→1 and
+    /// 1→2 on the far forepaw, then 3→4 and 4→5 on the near forepaw. The other steps switch support.
+    private static let advance: [CGFloat] = [18, 19, 15, 11, 18, 13]
+    private static let walkPixel = CatSprite.Pose.walk.width / 370
 
     static func travel(after count: Int) -> CGFloat {
-        CGFloat(count) * walkAdvance
+        (0..<count).reduce(0) { $0 + advance[$1 % advance.count] } * walkPixel
     }
 
     private static func frame(at time: TimeInterval, _ cue: [(until: TimeInterval, frame: Int)]) -> Int {
@@ -80,7 +76,7 @@ enum CatChoreography {
     /// The walk frame and its place on the floor. Each frame holds its place until the next one.
     static func walking(at time: TimeInterval, from start: CGFloat) -> CatSprite {
         let count = min(steps, max(0, Int(time / stride)))
-        return CatSprite(pose: .walk, frame: count % 6, center: start + travel(after: count))
+        return CatSprite(pose: .walk, frame: count % advance.count, center: start + travel(after: count))
     }
 
     /// Pushes up on the forepaws, stands, and walks out to the right.
@@ -186,7 +182,6 @@ private struct CatPicture: View {
     let sprite: CatSprite
     let photo: CGRect
     let breathing: Bool
-    @State private var inhale = false
     @State private var earFlick = false
 
     var body: some View {
@@ -198,7 +193,11 @@ private struct CatPicture: View {
                 .shadow(color: Color(red: 0.29, green: 0.15, blue: 0.12).opacity(0.42), radius: 3, y: 3)
                 .opacity(sprite.opacity)
                 .offset(x: photo.minX + photo.width * sprite.center - width / 2,
-                        y: photo.minY + photo.height * sprite.pose.floor - height)
+                        y: photo.minY + photo.height * CatSprite.floor - height)
+                .task(id: breathing) {
+                    earFlick = false
+                    await flickEarNowAndThen()
+                }
         }
     }
 
@@ -216,28 +215,43 @@ private struct CatPicture: View {
         }
     }
 
+    @ViewBuilder
     private func picture(_ image: UIImage) -> some View {
-        ZStack {
-            if breathing, let breath = CatFrames.image("repose-breath"), let ear = CatFrames.image("repose-ear") {
-                Image(uiImage: image)
-                    .resizable()
-                    .opacity(inhale || earFlick ? 0 : 1)
-                Image(uiImage: breath)
-                    .resizable()
-                    .opacity(inhale && !earFlick ? 1 : 0)
+        if breathing, let breath = CatFrames.image("repose-breath"), let ear = CatFrames.image("repose-ear") {
+            ZStack {
+                BreathingCat(resting: image, inhaling: breath)
+                    .opacity(earFlick ? 0 : 1)
                 Image(uiImage: ear)
                     .resizable()
                     .opacity(earFlick ? 1 : 0)
-            } else {
-                Image(uiImage: image).resizable()
+                    .blendMode(.plusLighter)
             }
+            .compositingGroup()
+        } else {
+            Image(uiImage: image).resizable()
         }
-        .task(id: breathing) {
-            inhale = false
-            earFlick = false
-            guard breathing else { return }
+    }
+}
+
+private struct BreathingCat: View {
+    let resting: UIImage
+    let inhaling: UIImage
+    @State private var inhale = false
+
+    var body: some View {
+        ZStack {
+            Image(uiImage: resting)
+                .resizable()
+                .opacity(inhale ? 0 : 1)
+            Image(uiImage: inhaling)
+                .resizable()
+                .opacity(inhale ? 1 : 0)
+                .blendMode(.plusLighter)
+        }
+        // Add the two weighted cels in isolation so the body stays opaque during the blend.
+        .compositingGroup()
+        .onAppear {
             withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) { inhale = true }
-            await flickEarNowAndThen()
         }
     }
 }
@@ -379,7 +393,7 @@ struct LoungeScene: View {
 
     private var accessibilityTitle: String {
         switch visit.stage {
-        case .home: "Sleeping cat"
+        case .home: "Resting cat"
         case .leaving: "Cat leaving the cushion"
         case .away, .recalling: "Empty cushion"
         case .coming: "Cat coming home"

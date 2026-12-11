@@ -19,7 +19,7 @@ final class DashboardTests: XCTestCase {
         guard cat.waitForExistence(timeout: 5) else {
             return XCTFail("The resting cat should appear on the paired home.")
         }
-        XCTAssertEqual(cat.label, "Sleeping cat")
+        XCTAssertEqual(cat.label, "Resting cat")
         try withDashboardUpdates(update, key: key) {
             openManagementPage("Decorate Lounge", in: app)
             let terracotta = app.buttons["loungeTheme-terracotta"]
@@ -384,7 +384,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(update, key: key).visit)
         let cat = app.buttons["loungeCat"]
         XCTAssertTrue(cat.waitForExistence(timeout: 5))
-        XCTAssertEqual(cat.label, "Sleeping cat")
+        XCTAssertEqual(cat.label, "Resting cat")
         let theme = try XCTUnwrap((cat.value as? String)?.components(separatedBy: ",").first)
         let restingFrame = cat.frame
         let status = app.staticTexts["visitStatus"]
@@ -416,7 +416,7 @@ final class DashboardTests: XCTestCase {
             closeMenu(in: app)
             XCTAssertEqual(cat.label, "Empty cushion", "The cat stays away while the Mac shows it.")
             host.endOverlay()
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
             homeAt = Date()
         }
         let log = host.state.withLock { $0 }
@@ -467,12 +467,12 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(cat.waitForExistence(timeout: 10))
             XCTAssertTrue(host.waitForSignal(.recall, after: relaunchedAt, timeout: 15),
                           "The relaunched phone should ask the Mac to end the visit.")
-            XCTAssertNotEqual(cat.label, "Sleeping cat", "The Mac still shows the cat, so the cushion stays empty.")
+            XCTAssertNotEqual(cat.label, "Resting cat", "The Mac still shows the cat, so the cushion stays empty.")
             XCTAssertEqual(cat.label, "Empty cushion")
             XCTAssertNil(host.state.withLock { $0.endedAt }, "The Mac has not ended the visit yet.")
             saveScreenshot(app, named: "Relaunch - recalling")
             host.resume()
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
             homeAt = Date()
         }
         let log = host.state.withLock { $0 }
@@ -513,7 +513,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(callHome.isHittable)
             saveScreenshot(app, named: "Largest text - visit")
             callHome.tap()
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
         }
         let log = host.state.withLock { $0 }
         XCTAssertNil(log.failure)
@@ -555,7 +555,7 @@ final class DashboardTests: XCTestCase {
             saveScreenshot(app, named: "Visit - Mac drawing")
             // Calling the cat home before the overlay appears removes it on the Mac and the cat walks home.
             callHome.tap()
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
 
             openManagementMenu(in: app)
             tapMenuItem("Invite to Your Mac", in: app)
@@ -567,7 +567,7 @@ final class DashboardTests: XCTestCase {
                           "The cat is visiting once the overlay is on screen.")
             XCTAssertEqual(cat.label, "Empty cushion")
             callHome.tap()
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
         }
         let log = host.state.withLock { $0 }
         XCTAssertNil(log.failure)
@@ -607,7 +607,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertEqual(cat.label, "Empty cushion")
             saveScreenshot(app, named: "Reduce Motion - away")
             host.endOverlay()
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 15))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 15))
         }
         let log = host.state.withLock { $0 }
         XCTAssertNil(log.failure)
@@ -640,7 +640,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 5))
             host.resume()
             XCTAssertTrue(waitFor(status, label: "Your Mac is busy, so the cat came home.", timeout: 15))
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 10))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 10))
         }
         let log = host.state.withLock { $0 }
         XCTAssertNil(log.failure)
@@ -664,7 +664,7 @@ final class DashboardTests: XCTestCase {
             openManagementMenu(in: app)
             tapMenuItem("Invite to Your Mac", in: app)
             XCTAssertTrue(waitFor(status, label: "MacLounge could not save the visit, so the cat stayed home.", timeout: 15))
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 10))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 10))
         }
         let log = host.state.withLock { $0 }
         XCTAssertNil(log.failure)
@@ -722,7 +722,7 @@ final class DashboardTests: XCTestCase {
             // A new suggestion sends the cat to the Mac once, then the cat tells the user at home.
             XCTAssertTrue(signal.waitForExistence(timeout: 10), "An open suggestion shows the LCD signal.")
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15), "The cat visits the Mac for the new suggestion.")
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
             XCTAssertTrue(app.staticTexts["Your Mac is low on disk space. Review files above."].waitForExistence(timeout: 5))
             XCTAssertEqual(host.offeredVisits.count, 1)
             saveScreenshot(app, named: "Storage - Signal")
@@ -759,7 +759,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(waitFor(result, label: "Holiday Movie.mov is selected in Finder on your Mac.", timeout: 10))
             // Finder confirmed the file, so the cat visits again to point at it.
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
             XCTAssertEqual(host.offeredVisits.count, 2)
             let reveal = try XCTUnwrap(host.state.withLock { $0.storageRequests.last })
             XCTAssertEqual(host.state.withLock { $0.pointers }, [StoragePointer(visit: host.offeredVisits[1], reveal: reveal.id)],
@@ -949,7 +949,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
-            XCTAssertTrue(waitFor(cat, label: "Sleeping cat", timeout: 20))
+            XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
         }
         XCTAssertEqual(host.offeredVisits.count, 1)
 
@@ -963,7 +963,7 @@ final class DashboardTests: XCTestCase {
             // The same suggestion after a relaunch is not announced again and the cat stays home.
             Thread.sleep(forTimeInterval: 4)
             XCTAssertEqual(host.offeredVisits.count, 1)
-            XCTAssertEqual(cat.label, "Sleeping cat")
+            XCTAssertEqual(cat.label, "Resting cat")
             signal.tap()
             let review = app.buttons["reviewFiles"]
             reveal(review, in: app)
