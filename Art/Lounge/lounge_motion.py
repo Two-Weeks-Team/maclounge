@@ -6,35 +6,129 @@ yaw 0 faces the room camera, +90 faces screen right, -90 faces screen left.
 import math
 
 import bpy
-from mathutils import Vector
+from mathutils import Vector, Matrix
 
 rig = bpy.data.objects["Terracotta rig"]
 P = rig.pose.bones
 HIND_IK = [P[f"Shin.{s}"].constraints["Follow hind paw target"] for s in ("L", "R")]
+TAIL_BONES = [f"Tail {i}" for i in range(1, 6)]
+
+# Desired rig-local unit tangent directions for Tail 1..5 in each tail posture.
+# Solved exactly in bone space so walking/play tails ALWAYS sweep gracefully behind (+Y) and up (+Z),
+# and box tails stay compactly curled inside the cardboard box.
+TAIL_DIRS = {
+    # None = rest pose (plush sitting wrap around cat's left/+X side, matching a-corrected.png)
+    "curl": None,
+    # Compact inner wrap inside the box (stays high z >= 0.25 and tight x <= 0.45)
+    "box": [
+        Vector((0.75,  0.55, -0.15)),
+        Vector((0.65, -0.55,  0.05)),
+        Vector((0.20, -0.95,  0.12)),
+        Vector((-0.40, -0.88, 0.15)),
+        Vector((-0.65, -0.70, 0.18)),
+    ],
+    # Low, soft, relaxed Ragdoll trailing tail: sweeps gently behind & slightly across the back,
+    # staying compact and well below head height (never stiff or overly long!)
+    "walk": [
+        Vector((0.08,  0.91, -0.38)),
+        Vector((0.18,  0.96, -0.18)),
+        Vector((0.26,  0.96,  0.08)),
+        Vector((0.28,  0.88,  0.38)),
+        Vector((0.24,  0.72,  0.64)),
+    ],
+    # Gently curved relaxed playful tail — well below head height, compact behind rump
+    "play": [
+        Vector((0.14,  0.94, -0.26)),
+        Vector((0.26,  0.96,  0.06)),
+        Vector((0.32,  0.86,  0.38)),
+        Vector((0.30,  0.66,  0.68)),
+        Vector((0.24,  0.42,  0.87)),
+    ],
+}
 
 READY = {
     "at": (0, 0, 0), "yaw": 0,
-    "chest": (-.13, .99), "chest_pitch": 0, "pelvis": (.32, .62), "pelvis_pitch": 0,
+    "chest": (-0.13, 0.99), "chest_pitch": 0, "pelvis": (0.32, 0.62), "pelvis_pitch": 0,
     "neck": (0, 0), "head": (0, 0, 0),
-    "fl": (.255, -.68, .155), "fr": (-.255, -.68, .155),
-    "hl": (.32, .38, .16), "hr": (-.32, .38, .16), "hind_ik": 0,
+    "fl": (0.24, -0.68, 0.145), "fr": (-0.24, -0.68, 0.145),
+    "hl": (0.30, 0.38, 0.15), "hr": (-0.30, 0.38, 0.15), "hind_ik": 0,
+    "elbow_r": (-0.28, 0.65, 0.78),
+    "tail_mode": "curl",
     "tail": (0, 0), "blink": 0,
 }
-# Resting low and at ease, eyes open and soft, the head only a little lowered.
-LOAF = {**READY, "yaw": 34, "chest": (-.03, .18), "pelvis": (.30, .20), "head": (12, 0, 0),
-        "fl": (.15, -.50, .05), "fr": (-.15, -.50, .05), "blink": .15}
 
-# Standing on four paws. The paws reach the floor at z = 0 of the rig's space.
-STAND = {**READY, "chest": (-.30, .80), "chest_pitch": -38, "pelvis": (.42, .74), "pelvis_pitch": -12,
-         "neck": (-8, 0), "head": (6, 0, 0),
-         "fl": (.20, -.58, .10), "fr": (-.20, -.58, .10),
-         "hl": (.24, .48, .06), "hr": (-.24, .48, .06), "hind_ik": 1, "tail": (-25, 0)}
+# Resting low and heavy with body weight settled into the cushion, eyes softly open (slate-blue),
+# both front paws nestled forward cleanly under the cream ruff.
+LOAF = {
+    **READY,
+    "yaw": 26,
+    "chest": (-0.11, 0.31), "chest_pitch": -15,
+    "pelvis": (0.33, 0.25), "pelvis_pitch": -8,
+    "neck": (13, -5), "head": (6, -12, -3),
+    "fl": (0.15, -0.65, 0.115), "fr": (-0.15, -0.65, 0.115),
+    "hind_ik": 0,
+    "tail_mode": "curl",
+    "tail": (-2, 6),
+    "blink": 0.05,
+}
+
+# Standing sleekly on all four paws with a plump unbroken horizontal feline back (matched Chest/Pelvis pitch!)
+STAND = {
+    **READY,
+    "chest": (-0.23, 0.80), "chest_pitch": -24,
+    "pelvis": (0.35, 0.67), "pelvis_pitch": -22,
+    "neck": (18, 0), "head": (6, 0, 0),
+    "fl": (0.17, -0.44, 0.105), "fr": (-0.17, -0.44, 0.105),
+    "hl": (0.17, 0.40, 0.095), "hr": (-0.17, 0.40, 0.095),
+    "hind_ik": 1,
+    "tail_mode": "walk",
+    "tail": (0, 0),
+    "blink": 0.0,
+}
 
 
 def place(name, coords):
     pb = P[name]
     rest = pb.bone.matrix_local
     pb.location = rest.to_3x3().inverted() @ (Vector(coords) - rest.translation)
+
+
+def _apply_tail(p):
+    """Orient Tail 1..5 cleanly in bone local space so each mode produces exact anatomical curves."""
+    mode = p.get("tail_mode", "curl")
+    tx, tz = p.get("tail", (0, 0))
+    dirs = TAIL_DIRS.get(mode) if isinstance(mode, str) else mode
+    if dirs is None:
+        # Rest curled wrap + subtle expressive root wave
+        for i, name in enumerate(TAIL_BONES):
+            if i == 0:
+                P[name].rotation_euler = (math.radians(tx), 0.0, math.radians(tz))
+            else:
+                P[name].rotation_euler = (0.0, 0.0, 0.0)
+        return
+
+    # Apply subtle sway/pitch to target directions in rig-local space
+    rot_sway = Matrix.Rotation(math.radians(tz), 3, "Z") @ Matrix.Rotation(math.radians(tx), 3, "X")
+    # Track cumulative parent orientation in rig-local space starting from Pelvis pose rotation
+    pelvis_pb = P["Pelvis"]
+    pelvis_rest = pelvis_pb.bone.matrix_local.to_3x3()
+    pelvis_pose = pelvis_rest @ pelvis_pb.rotation_euler.to_matrix()
+    parent_rot_delta = pelvis_pose @ pelvis_rest.inverted()
+
+    for i, (name, target_dir) in enumerate(zip(TAIL_BONES, dirs)):
+        pb = P[name]
+        desired = (rot_sway @ target_dir.normalized()).normalized()
+        # Current rest bone +Y axis in rig space, transformed by cumulative parent pose delta
+        bone_rest_m = pb.bone.matrix_local.to_3x3()
+        cur_y = (parent_rot_delta @ bone_rest_m @ Vector((0, 1, 0))).normalized()
+        # Shortest-arc rotation in rig space from cur_y to desired
+        q_delta = cur_y.rotation_difference(desired)
+        # Convert rig-space delta into bone's local rotation matrix
+        bone_cur_m = parent_rot_delta @ bone_rest_m
+        local_m = bone_cur_m.inverted() @ q_delta.to_matrix() @ bone_cur_m
+        pb.rotation_euler = local_m.to_euler("XYZ")
+        # Update cumulative pose delta for next child bone
+        parent_rot_delta = q_delta.to_matrix() @ parent_rot_delta
 
 
 def apply(p):
@@ -49,16 +143,17 @@ def apply(p):
     P["Head"].rotation_euler = tuple(math.radians(v) for v in (p["head"][0], p["head"][2], p["head"][1]))
     place("Forepaw target.L", p["fl"])
     place("Forepaw target.R", p["fr"])
+    place("Elbow guide.R", p["elbow_r"])
     place("Hind paw target.L", p["hl"])
     place("Hind paw target.R", p["hr"])
     for c in HIND_IK:
         c.influence = p["hind_ik"]
-    P["Tail 1"].rotation_euler = (math.radians(p["tail"][0]), 0, math.radians(p["tail"][1]))
+    _apply_tail(p)
     rig["Blink"] = p["blink"]
 
 
 KEYED = ["Chest", "Pelvis", "Neck", "Head", "Forepaw target.L", "Forepaw target.R",
-         "Hind paw target.L", "Hind paw target.R", "Tail 1"]
+         "Elbow guide.R", "Hind paw target.L", "Hind paw target.R"] + TAIL_BONES
 
 
 def key(frame):
@@ -73,21 +168,13 @@ def key(frame):
                             frame=frame, group="Hind legs")
 
 
-def lerp(a, b, t):
-    if isinstance(a, (int, float)):
-        return a + (b - a) * t
-    return tuple(lerp(x, y, t) for x, y in zip(a, b))
-
-
-def mix(a, b, t):
-    a, b = {**READY, **a}, {**READY, **b}
-    return {k: lerp(a[k], b[k], t) for k in READY}
-
-
 def action(name, keys, cyclic=False):
-    """keys: [(frame, pose)] at 12 fps."""
+    """keys: [(frame, pose)] at 12 fps (or custom frame indices)."""
     rig.animation_data_create()
-    act = bpy.data.actions.get(name) or bpy.data.actions.new(name)
+    act = bpy.data.actions.get(name)
+    if act is not None:
+        bpy.data.actions.remove(act)
+    act = bpy.data.actions.new(name)
     act.use_fake_user = True
     rig.animation_data.action = act
     for frame, pose in keys:

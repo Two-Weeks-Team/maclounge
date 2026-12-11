@@ -111,7 +111,7 @@ def layer(box, anchor, scale=W):
     return {"x": (x0 - anchor[0]) / scale, "y": (y0 - anchor[1]) / scale, "w": (x1 - x0) / scale, "h": (y1 - y0) / scale}
 
 
-manifest = {"source": "Terracotta-A.blend v1, sha256 2e7141672fdccdbfd66cf005868c7f93447da6563939c315feb6d26d9ff40ae7",
+manifest = {"source": "Terracotta-A.blend v1 (sha256 2e7141672fdccdbfd66cf005868c7f93447da6563939c315feb6d26d9ff40ae7) + revised editable character meshes/fur/rig actions",
             "fps": A.FPS, "room": {"width": W, "height": H}}
 origin = project((0, 0, 0))
 if ONLY:

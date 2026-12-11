@@ -1,8 +1,8 @@
 # Lounge art
 
-The room, the props and every cat frame in `Apps/Shared/LoungeArt` are rendered from the approved
-Terracotta A character in Blender. Nothing in that folder is drawn by hand, and every file can be rebuilt with the
-commands below.
+The room, props, and transparent cat frames in `Apps/Shared/LoungeArt` come from Blender. The lounge character
+keeps the Terracotta A armature and uses editable skinned meshes and keyframed actions. The commands below
+rebuild the room and the animation frames from that source.
 
 ## Sources
 
@@ -11,7 +11,7 @@ commands below.
 | `source/Terracotta-A.blend` | The approved A character with its rig. Only its scene data is kept (see `strip_source.py`). |
 | `source/build_rig.py`, `source/create_head.py` | The scripts that built the approved character, kept for reference. |
 | `strip_source.py` | Writes the approved file's scenes without window, file browser and recent-file state, which name local folders. |
-| `correct_character.py` | Corrects the character for the room on the copy: a slimmer body, open blue-gray eyes, connected forelegs and lower hind legs, and the back, chest ruff, hip and folded hind legs joined into one surface. The rig and face are unchanged. |
+| `correct_character.py` | Builds the continuous skinned body, articulated limbs, chest coat, and expressive face for the lounge on top of the existing Terracotta A armature. |
 | `lounge_scene.py` | Applies `correct_character.py`, then adds the room, the cushion, the paper box, the yarn ball, the room camera and hind leg IK to a copy. |
 | `lounge_motion.py` | Pose helpers: places the rig and keys its bones. |
 | `lounge_actions.py` | The lounge actions: resting, petting, leaving and settling on the cushion, walking, entering, peeking and leaving the box, and playing with the yarn ball. |
@@ -56,9 +56,9 @@ actions were added this way.
   the props.
 - The `look` actions turn the head toward the yarn ball after a tap; `tap` touches it once from close by.
 - `mac-point-*.webp` are the Mac visit frames; the manifest gives the paw position.
-- The body the camera sees is one surface built each frame from the posed torso, chest ruff, hip and folded hind
-  legs (a volume of the parts, then smoothed). The parts still deform with the rig but are invisible to every ray, so
-  the outline flows from the neck over the back to the hind legs without seams.
+- The torso is a continuous weighted mesh, and the legs and tail follow the armature. Tail modes define the
+  resting curl, the walking sweep, the play pose, and the compact posture inside the box. The eyelids
+  follow the rig's blink channel, so the same face acts on the iPhone and on the Mac.
 
 | Action | Frames | Loops | In the box | Toy contact frames |
 | --- | --- | --- | --- | --- |
