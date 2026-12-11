@@ -1,0 +1,160 @@
+{
+  "image": "cat-cels.webp",
+  "cell": [
+    192,
+    128
+  ],
+  "ticksPerSecond": 24,
+  "pixelCoordinates": {
+    "Rest": [
+      0,
+      0
+    ],
+    "Inhale": [
+      192,
+      0
+    ],
+    "Breathe": [
+      384,
+      0
+    ],
+    "Rest · half blink": [
+      576,
+      0
+    ],
+    "Rest · eyes closed": [
+      768,
+      0
+    ],
+    "Notice": [
+      0,
+      128
+    ],
+    "Look": [
+      192,
+      128
+    ],
+    "Load": [
+      384,
+      128
+    ],
+    "Lift": [
+      576,
+      128
+    ],
+    "Reach": [
+      768,
+      128
+    ],
+    "Point": [
+      0,
+      256
+    ],
+    "Ease": [
+      192,
+      256
+    ],
+    "Lower": [
+      384,
+      256
+    ],
+    "Settle": [
+      576,
+      256
+    ]
+  },
+  "clips": {
+    "idle": [
+      [
+        "Rest",
+        36
+      ],
+      [
+        "Inhale",
+        9
+      ],
+      [
+        "Breathe",
+        12
+      ],
+      [
+        "Inhale",
+        8
+      ],
+      [
+        "Rest",
+        9
+      ],
+      [
+        "Rest · half blink",
+        2
+      ],
+      [
+        "Rest · eyes closed",
+        4
+      ],
+      [
+        "Rest · half blink",
+        2
+      ],
+      [
+        "Rest",
+        24
+      ]
+    ],
+    "finder": [
+      [
+        "Rest",
+        10
+      ],
+      [
+        "Notice",
+        5
+      ],
+      [
+        "Look",
+        6
+      ],
+      [
+        "Load",
+        5
+      ],
+      [
+        "Lift",
+        3
+      ],
+      [
+        "Reach",
+        3
+      ],
+      [
+        "Point",
+        13
+      ],
+      [
+        "Ease",
+        4
+      ],
+      [
+        "Lower",
+        3
+      ],
+      [
+        "Settle",
+        6
+      ],
+      [
+        "Rest",
+        14
+      ]
+    ]
+  },
+  "reducedMotion": {
+    "idle": "Rest",
+    "finder": "Point"
+  },
+  "finderContactTopLeftNormalized": [
+    0.0503,
+    0.8438
+  ]
+}
