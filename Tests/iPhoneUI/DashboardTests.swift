@@ -881,6 +881,12 @@ final class DashboardTests: XCTestCase {
 
             let lcd = signal.frame
             let room = cat.frame
+            // The rainbow apple keeps its slot at the right of the status line; the signal sits beside it.
+            XCTAssertTrue(history.exists)
+            XCTAssertLessThanOrEqual(signal.frame.maxX + 44, history.frame.maxX + 1,
+                                     "The apple's 44-point slot stays right of the signal.")
+            XCTAssertGreaterThanOrEqual(signal.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(signal.frame.height, 44)
             XCTAssertEqual(signal.label, "Show Storage Suggestion")
             signal.tap()
             let review = app.buttons["reviewFiles"]

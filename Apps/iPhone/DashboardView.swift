@@ -199,15 +199,15 @@ struct DashboardView: View {
                     }
                 }
                 Spacer(minLength: 4)
-                // While a storage suggestion is open its signal takes the apple's place, so the status line
-                // keeps the same width and nothing in the LCD moves.
+                // The storage signal sits beside the apple, which keeps its slot on every page, so the status line
+                // keeps its height and the LCD below it never moves.
                 if showsStorageSignal {
                     storageSignal
-                } else {
-                    StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
-                        .frame(width: 44, height: 42)
-                        .accessibilityHidden(true)
                 }
+                StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
+                    .frame(width: 44, height: 42)
+                    .accessibilityHidden(true)
+                    .accessibilityIdentifier("statusApple")
             }
 
             // Both pages share the readings card's frame, so switching never moves the LCD or the lounge.
@@ -278,7 +278,7 @@ struct DashboardView: View {
         return latestMoveResult != nil
     }
 
-    /// Switches the LCD between the readings and the storage suggestion, in the status apple's frame.
+    /// Switches the LCD between the readings and the storage suggestion, beside the status apple.
     private var storageSignal: some View {
         Button {
             lcdPage = lcdPage == .readings ? .storage : .readings
@@ -290,7 +290,7 @@ struct DashboardView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // A 44-point target that takes the apple's 42-point slot in the layout.
+        // A 44-point target within the apple's 42-point line height.
         .padding(.vertical, -1)
         .accessibilityLabel(lcdPage == .readings ? signalLabel : "Show Readings")
         .accessibilityValue(lcdPage == .readings ? signalValue : "")
