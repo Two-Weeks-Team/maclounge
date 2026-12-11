@@ -1,0 +1,217 @@
+"""Render the lounge layers for the apps from the working copy of Terracotta A.
+
+    Blender -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_lounge.py -- <art folder> <frames folder> [quick]
+
+Writes two room backgrounds without props or cat, one transparent layer per prop, transparent cat frames for each
+lounge motion and the Mac pointing frames, plus lounge-art.json with every layer's place relative to its spot.
+Each motion is cropped once to the union of its frames, so a motion never shifts between its frames.
+"""
+from pathlib import Path
+import json
+import math
+import subprocess
+import sys
+
+import bpy
+import numpy as np
+from bpy_extras.object_utils import world_to_camera_view
+from mathutils import Vector
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import lounge_motion as M
+import lounge_actions as A
+
+args = sys.argv[sys.argv.index("--") + 1:]
+ART, FRAMES = Path(args[0]), Path(args[1])
+QUICK = "quick" in args
+ART.mkdir(parents=True, exist_ok=True)
+FRAMES.mkdir(parents=True, exist_ok=True)
+scene = bpy.context.scene
+L = scene["Lounge"]
+W, H = 1080, 900
+CWEBP = "/opt/homebrew/bin/cwebp"
+room_cam = bpy.data.objects["Lounge · room camera"]
+mac_cam = bpy.data.objects["Mac · pointing preview"]
+rig = M.rig
+character = [o for o in bpy.data.objects if o.users_collection and o.users_collection[0].name.startswith("01")]
+room = [o for o in bpy.data.objects if o.users_collection and o.users_collection[0].name.startswith("04")
+        and o.type != "LIGHT" and o.type != "CAMERA"]
+props = [o for o in bpy.data.objects if o.name.startswith("Prop · ")]
+for o in bpy.data.objects:
+    if o.users_collection and o.users_collection[0].name.startswith(("02", "03")) and o.type in ("MESH", "LIGHT"):
+        o.hide_render = True
+
+actions = A.build()
+bpy.context.preferences.filepaths.save_version = 0
+bpy.ops.wm.save_as_mainfile(filepath=bpy.data.filepath)
+
+scene.render.resolution_x, scene.render.resolution_y = W, H
+scene.render.resolution_percentage = 100
+scene.render.image_settings.file_format = "PNG"
+scene.render.image_settings.color_mode = "RGBA"
+scene.camera = room_cam
+scene.eevee.taa_render_samples = 8 if QUICK else 32
+
+
+def show(objs):
+    keep = set(o.name for o in objs)
+    for o in character + room + props:
+        o.hide_render = o.name not in keep
+        o.is_holdout = False
+
+
+def project(world):
+    v = world_to_camera_view(scene, scene.camera, Vector(world))
+    return v.x * W, (1 - v.y) * H
+
+
+def render(path):
+    scene.render.filepath = str(path)
+    bpy.ops.render.render(write_still=True)
+
+
+def load(path):
+    img = bpy.data.images.load(str(path), check_existing=False)
+    w, h = img.size
+    px = np.empty(w * h * 4, dtype=np.float32)
+    img.pixels.foreach_get(px)
+    bpy.data.images.remove(img)
+    return np.flipud(px.reshape(h, w, 4))
+
+
+def bbox(stack):
+    alpha = np.max([s[:, :, 3] for s in stack], axis=0)
+    ys, xs = np.where(alpha > .004)
+    return (int(max(0, xs.min() - 2)), int(max(0, ys.min() - 2)),
+            int(min(stack[0].shape[1], xs.max() + 3)), int(min(stack[0].shape[0], ys.max() + 3)))
+
+
+def save_crop(pixels, box, name, quality=84):
+    x0, y0, x1, y1 = box
+    crop = np.flipud(pixels[y0:y1, x0:x1]).copy()
+    img = bpy.data.images.new(name, x1 - x0, y1 - y0, alpha=True)
+    img.pixels.foreach_set(crop.ravel())
+    tmp = FRAMES / f"{name}.png"
+    img.filepath_raw = str(tmp)
+    img.file_format = "PNG"
+    img.save()
+    bpy.data.images.remove(img)
+    subprocess.run([CWEBP, "-quiet", "-q", str(quality), "-alpha_q", "95", "-m", "6", str(tmp), "-o", str(ART / f"{name}.webp")],
+                   check=True)
+
+
+def layer(box, anchor, scale=W):
+    x0, y0, x1, y1 = box
+    return {"x": (x0 - anchor[0]) / scale, "y": (y0 - anchor[1]) / scale, "w": (x1 - x0) / scale, "h": (y1 - y0) / scale}
+
+
+manifest = {"source": "Terracotta-A.blend v1, sha256 2e7141672fdccdbfd66cf005868c7f93447da6563939c315feb6d26d9ff40ae7",
+            "fps": A.FPS, "room": {"width": W, "height": H}}
+origin = project((0, 0, 0))
+manifest["room"]["spots"] = [{"x": project((x, 0, 0))[0] / W, "y": origin[1] / H} for x in L["spots"]]
+manifest["room"]["walkLine"] = (project((0, L["walk_line"], 0))[1] - origin[1]) / W
+manifest["room"]["exit"] = (L["room_width"] / 2 + .9) / L["room_width"]
+manifest["walk"] = {"speed": A.STRIDE / (A.CYCLE / 2 / A.FPS) / L["room_width"]}
+
+# Rooms: the set without props or cat.
+scene.render.film_transparent = False
+wall, skirt = bpy.data.objects["Lounge · back wall"], bpy.data.objects["Lounge · wainscot"]
+for theme in ("terracotta", "sage"):
+    wall.data.materials[0] = bpy.data.materials["Lounge · warm gray plaster" if theme == "terracotta" else "Lounge · sage plaster"]
+    skirt.data.materials[0] = bpy.data.materials["Lounge · terracotta wainscot" if theme == "terracotta" else "Lounge · linen wainscot"]
+    show(room)
+    path = FRAMES / f"room-{theme}.png"
+    render(path)
+    subprocess.run(["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "82", str(path), "--out",
+                    str(ART / f"room-{theme}.jpg")], check=True, capture_output=True)
+
+scene.render.film_transparent = True
+# Props, each rendered at spot 0 with its contact shadow.
+groups = {"cushion": ["Prop · cushion"], "box": ["Prop · box"], "yarn": ["Prop · yarn"]}
+manifest["props"] = {}
+for name, prefixes in groups.items():
+    show([o for o in props if any(o.name.startswith(p) for p in prefixes)])
+    path = FRAMES / f"prop-{name}-full.png"
+    render(path)
+    pixels = load(path)
+    box = bbox([pixels])
+    save_crop(pixels, box, f"prop-{name}", 90)
+    manifest["props"][name] = {"image": f"prop-{name}", **layer(box, origin)}
+# The box's front layer: the front and side walls with their flaps, drawn over a cat inside the box.
+front = [o for o in props if o.get("box_layer") == "front"]
+show(front)
+path = FRAMES / "prop-box-front-full.png"
+render(path)
+pixels = load(path)
+box = bbox([pixels])
+save_crop(pixels, box, "prop-box-front", 90)
+manifest["props"]["boxFront"] = {"image": "prop-box-front", **layer(box, origin)}
+
+# The cat's motions.
+manifest["actions"] = {}
+for act in actions:
+    tag = act.name.split("· ")[1].replace(" ", "-")
+    show(character)
+    # Props the cat sits on or in hide what is behind them, so each frame already shows the right overlap.
+    hiders = ([o for o in props if o.get("box_holdout")] if "box" in tag else
+              [bpy.data.objects["Prop · cushion"]] if ("cushion" in tag or tag in ("rest", "pet")) else [])
+    for o in hiders:
+        o.hide_render = False
+        o.is_holdout = True
+    rig.animation_data.action = act
+    last = int(act.frame_end) - (1 if act.use_cyclic else 0)
+    frames = list(range(1, last + 1, 4 if QUICK else 1))
+    stack = []
+    for i, f in enumerate(frames):
+        scene.frame_set(f)
+        path = FRAMES / f"cat-{tag}-full-{i:02}.png"
+        render(path)
+        stack.append(load(path))
+    box = bbox(stack)
+    for i, pixels in enumerate(stack):
+        save_crop(pixels, box, f"cat-{tag}-{i:02}")
+    scene.frame_set(1)
+    start = project(rig.matrix_world.translation)
+    scene.frame_set(int(act.frame_end))
+    end = project(rig.matrix_world.translation)
+    manifest["actions"][tag] = {
+        "frames": len(frames), "cyclic": act.use_cyclic, **layer(box, origin),
+        "start": [(start[0] - origin[0]) / W, (start[1] - origin[1]) / W],
+        "end": [(end[0] - origin[0]) / W, (end[1] - origin[1]) / W],
+        "inBox": "box" in tag,
+    }
+    if act.name in A.CONTACTS:
+        manifest["actions"][tag]["contacts"] = [frames.index(f) for f in A.CONTACTS[act.name] if f in frames]
+
+# The Mac visit: the approved Mac Point action, transparent, for a cat about 35 points wide.
+# Channels the approved action does not key (neck, tail, hind-leg IK) go back to the approved rest first.
+rig.animation_data.action = None
+M.apply(M.READY)
+rig.animation_data.action = bpy.data.actions["Mac Point"]
+scene.camera = mac_cam
+scene.render.resolution_x = scene.render.resolution_y = 360
+show(character)
+stack = []
+mac_frames = list(range(1, 66, 2))
+for i, f in enumerate(mac_frames):
+    scene.frame_set(f)
+    rig.location, rig.rotation_euler = (0, 0, 0), (0, 0, 0)
+    path = FRAMES / f"mac-full-{i:02}.png"
+    render(path)
+    stack.append(load(path))
+box = bbox(stack)
+for i, pixels in enumerate(stack):
+    save_crop(pixels, box, f"mac-point-{i:02}")
+x0, y0, x1, y1 = box
+scene.frame_set(31)
+eval_rig = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+tip = rig.matrix_world @ eval_rig.pose.bones["Front paw.R"].tail
+v = world_to_camera_view(scene, scene.camera, tip)
+px, py = v.x * 360, (1 - v.y) * 360
+body = rig.matrix_world @ eval_rig.pose.bones["Chest"].head
+manifest["mac"] = {"frames": len(stack), "fps": 12, "width": x1 - x0, "height": y1 - y0,
+                   "paw": [(px - x0) / (x1 - x0), (py - y0) / (y1 - y0)],
+                   "touching": [mac_frames.index(f) for f in mac_frames if 24 <= f <= 41]}
+(ART / "lounge-art.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+print("LOUNGE_RENDERED", len(list(ART.glob("*.webp"))))

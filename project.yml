@@ -17,7 +17,11 @@ targets:
   MacLoungeMac:
     type: application
     platform: macOS
-    sources: [Apps/Mac]
+    sources:
+      - Apps/Mac
+      - path: Apps/Shared/LoungeArt
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: MacLoungeKit
       - package: MacLoungeKit
@@ -38,7 +42,11 @@ targets:
   MacLoungePhone:
     type: application
     platform: iOS
-    sources: [Apps/iPhone]
+    sources:
+      - Apps/iPhone
+      - path: Apps/Shared/LoungeArt
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: MacLoungeKit
     settings:

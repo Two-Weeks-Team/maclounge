@@ -12,3 +12,6 @@ xcuserdata/
 
 # Generated from project.yml
 /MacLounge.xcodeproj/
+
+# Python caches from Blender scripts
+__pycache__/
