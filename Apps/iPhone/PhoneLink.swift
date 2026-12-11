@@ -14,7 +14,16 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var isPaired = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var visit = PhoneVisit()
+    @Published private(set) var storage = StorageFlow()
+    /// A reason for the cat to visit the Mac by itself. Each cue appears once.
+    @Published private(set) var catCue: CatCue?
     private var visitFile = PhoneVisitFile(file: PhoneLink.visitLocation)
+    private var seenSuggestions = SeenSuggestions(file: .applicationSupport("StorageSuggestions.json"))
+    private let savedMove = SavedStorageMove(file: PhoneLink.moveLocation)
+    /// The cue still waiting for the cat to be home, until it expires.
+    private var pendingCue: CatCue?
+    /// The visit started for a file Finder confirmed, so the Mac points only that visit at it.
+    private var pointing: StoragePointer?
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false
@@ -57,6 +66,84 @@ final class PhoneLink: ObservableObject {
 
     var canInviteCat: Bool { status == .live && visit.stage == .home }
 
+    struct CatCue: Equatable {
+        enum Reason: Equatable {
+            /// A new low disk space suggestion: one short visit per suggestion.
+            case lowSpace
+            /// Finder confirmed the chosen file: the cat points at it on the Mac.
+            case pointAtFile
+        }
+
+        let id: UUID
+        let reason: Reason
+        /// False for a suggestion that was already old when the phone first saw it: the card shows it,
+        /// but the cat stays home.
+        let visits: Bool
+        /// After this the cue no longer brings a visit.
+        let expiresAt: TimeInterval
+    }
+
+    /// Asks the Mac about a move it could not confirm right away. The move is never sent again.
+    func checkMoveAgain() {
+        storage.checkAgain()
+        saveMove()
+    }
+
+    /// Stops asking the Mac about a move it could not confirm. Its last answer stays, marked unconfirmed.
+    func stopCheckingMove() {
+        storage.stopChecking()
+        saveMove()
+    }
+
+    private func saveMove() {
+        guard let key, let record = storage.move else { return }
+        if !savedMove.keep(record, registration: VisitRegistration.tag(for: key)) {
+            logger.error("Could not save storage move \(record.request.id.uuidString, privacy: .public).")
+        }
+    }
+
+    func requestStorage(_ kind: StorageRequest.Kind) {
+        guard status == .live else { return }
+        guard let request = storage.submit(kind, now: now()) else { return }
+        guard case .move = kind, let key, let record = storage.move, record.request.id == request.id else { return }
+        // The move is saved before it is sent, so a relaunch asks about it instead of moving again.
+        if !savedMove.keep(record, registration: VisitRegistration.tag(for: key)) {
+            logger.error("Could not save storage move \(request.id.uuidString, privacy: .public), so it is not sent.")
+            storage.withdraw(request, because: StorageReply(
+                request: request.id, outcome: .failed,
+                detail: "MacLounge could not record the move on this iPhone. Nothing was moved."))
+        }
+    }
+
+    /// Starts the visit a cue asked for, once, if the cat is home and the cue has not expired.
+    /// A cue that expires while the cat is away ends without a visit.
+    func visitForCue(reduceMotion: Bool) {
+        guard let cue = pendingCue else { return }
+        let time = now()
+        guard time < cue.expiresAt else {
+            pendingCue = nil
+            return
+        }
+        if cue.reason == .lowSpace, storage.openSuggestion?.id != cue.id {
+            pendingCue = nil
+            return
+        }
+        guard canInviteCat else { return }
+        pendingCue = nil
+        inviteCat(reduceMotion: reduceMotion)
+        if cue.reason == .pointAtFile, let visit = visit.id {
+            pointing = StoragePointer(visit: visit, reveal: cue.id)
+        }
+    }
+
+    private static var moveLocation: DurableFile {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestMoveStorageFails") {
+            return DurableFile(url: URL(fileURLWithPath: "/dev/null/StorageMove.json"))
+        }
+        #endif
+        return .applicationSupport("StorageMove.json")
+    }
     func inviteCat(reduceMotion: Bool) {
         guard canInviteCat else { return }
         let time = visitNow()
@@ -122,7 +209,10 @@ final class PhoneLink: ObservableObject {
                 storageAvailable = false
                 errorMessage = "MacLounge could not read the saved registration."
             }
-            if isPaired { restoreVisit() }
+            if isPaired {
+                restoreVisit()
+                restoreStorageMove()
+            }
             startListeners()
         } else {
             stopListener(on: .usb)
@@ -130,6 +220,7 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
+            storage.disconnected()
             let time = visitNow()
             visit.interrupted(now: time)
             keepVisitSaved()
@@ -155,10 +246,12 @@ final class PhoneLink: ObservableObject {
             if next == .stale {
                 activeRoute = nil
                 actionQueue.disconnected()
+                storage.disconnected()
                 metricsHistory.endSegment()
             }
         }
         if actionQueue.isPending { actionQueue.expire(now: time) }
+        if storage.isWaiting { storage.expire(now: time) }
         if visit.stage != .home {
             let visitTime = visitNow()
             visit.tick(now: visitTime)
@@ -184,6 +277,8 @@ final class PhoneLink: ObservableObject {
             pairingCode = nil
             resetReadings()
             visitFile.keep(nil)
+            seenSuggestions.forget()
+            if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }
             errorMessage = nil
         } catch {
             errorMessage = "MacLounge could not remove the saved registration."
@@ -197,8 +292,56 @@ final class PhoneLink: ObservableObject {
         status = .waiting
         activeRoute = nil
         actionQueue = ActionQueue()
-        // The saved visit stays: a new PhoneLink reloads the same registration and recalls it.
+        storage = StorageFlow()
+        catCue = nil
+        pendingCue = nil
+        pointing = nil
+        // The saved visit and move stay: a new PhoneLink reloads the same registration and recalls them.
         visit = PhoneVisit()
+    }
+
+    /// Picks up the latest move after a relaunch. An unconfirmed one is asked about on the Mac by its id.
+    private func restoreStorageMove() {
+        guard storage.move == nil, let key,
+              let record = savedMove.load(registration: VisitRegistration.tag(for: key)) else { return }
+        storage = StorageFlow(restoring: record)
+        logger.notice("Restored storage move \(record.request.id.uuidString, privacy: .public)\(record.reply == nil ? ", asking the Mac for its result" : "", privacy: .public)")
+    }
+
+    private func receiveStorage(_ update: MacStorage?, now time: TimeInterval, key: Data) {
+        let before = storage
+        storage.receive(update, now: time)
+        if storage.move != before.move, let record = storage.move {
+            savedMove.keep(record, registration: VisitRegistration.tag(for: key))
+        }
+        if let notice = storage.openSuggestion {
+            switch seenSuggestions.markSeen(notice.id, registration: VisitRegistration.tag(for: key)) {
+            case .new:
+                // A suggestion that was already old when this phone first saw it only shows on the card.
+                let fresh = (storage.noticeAge ?? .infinity) <= StorageLimits.freshSuggestion
+                logger.notice("Low disk space suggestion: \(notice.id.uuidString, privacy: .public)\(fresh ? "" : ", too old for a visit", privacy: .public)")
+                let cue = CatCue(id: notice.id, reason: .lowSpace, visits: fresh,
+                                 expiresAt: time + StorageLimits.freshSuggestion)
+                catCue = cue
+                pendingCue = fresh ? cue : nil
+            case .unsaved:
+                logger.error("Could not save low disk space suggestion \(notice.id.uuidString, privacy: .public), so it is not announced.")
+            case .seen:
+                break
+            }
+        }
+        // Each confirmed Finder selection gets one visit that points at the file, within the pointing window.
+        if let result = storage.result, result.outcome == .revealed, result.request != before.result?.request {
+            let cue = CatCue(id: result.request, reason: .pointAtFile, visits: true,
+                             expiresAt: time + StorageLimits.pointWindow)
+            catCue = cue
+            pendingCue = cue
+        }
+        if storage.withheld {
+            // No new visit starts for a file. A visit already started for one keeps saying so, so the Mac,
+            // which no longer points at files, ends it instead of drawing it in a corner as if it found it.
+            if pendingCue?.reason == .pointAtFile { pendingCue = nil }
+        }
     }
 
     func request(_ action: MacAction) {
@@ -392,7 +535,9 @@ final class PhoneLink: ObservableObject {
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
                 actionQueue.disconnected()
+                storage.disconnected()
             }
+            receiveStorage(poll.storage, now: time, key: key)
             self.metrics = poll.metrics
             metricsHistory.record(poll.metrics, at: time)
             lastReceivedAt = time
@@ -408,7 +553,9 @@ final class PhoneLink: ObservableObject {
             keepVisitSaved()
             let offerTime = visitNow()
             let visitSignal = visit.outbound(now: offerTime)
-            let status = PhoneStatus(action: action, visit: visitSignal)
+            if let pointer = pointing, pointer.visit != visit.id { pointing = nil }
+            let status = PhoneStatus(action: action, visit: visitSignal,
+                                     storage: storage.outbound(now: time, pointAt: pointing))
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

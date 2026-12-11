@@ -259,16 +259,24 @@ private struct CatPicture: View {
     }
 }
 
+/// A message the cat shows once at home, such as a new storage suggestion.
+struct CatAnnouncement: Equatable {
+    let id: UUID
+    let text: String
+}
+
 struct LoungeScene: View {
     let theme: LoungeTheme
     let visit: PhoneVisit
     let canInvite: Bool
     let invite: () -> Void
     let callHome: () -> Void
+    var announcement: CatAnnouncement? = nil
 
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var pettedAt: Date?
     @State private var notice: String?
+    @State private var announced: UUID?
 
     var body: some View {
         Button {
@@ -314,9 +322,11 @@ struct LoungeScene: View {
             switch stage {
             case .leaving: notice = nil
             case .coming: notice = Self.notice(for: visit.outcome)
+            case .home: announceIfHome()
             default: break
             }
         }
+        .onChange(of: announcement) { _, _ in announceIfHome() }
         .task(id: notice) {
             guard notice != nil, (try? await Task.sleep(for: .seconds(8))) != nil else { return }
             notice = nil
@@ -324,6 +334,13 @@ struct LoungeScene: View {
     }
 
     private var reduceMotion: Bool { systemReduceMotion || MotionPreference.forcedReduction }
+
+    /// Shows a new announcement once the cat is on the cushion, after any visit it started.
+    private func announceIfHome() {
+        guard visit.stage == .home, let announcement, announcement.id != announced else { return }
+        announced = announcement.id
+        notice = announcement.text
+    }
 
     private var isMoving: Bool {
         guard !reduceMotion else { return false }

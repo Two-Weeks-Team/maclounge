@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 
 /// Draws a cat visit near the lower-right corner of the menu-bar display without taking focus.
+/// Right after Finder confirms a file, the visit instead appears beside that file and points at it.
 @MainActor
 final class VisitOverlay {
     /// The visit is on screen. Only after this does the Mac count it as shown.
@@ -12,6 +13,8 @@ final class VisitOverlay {
     var onEnded: ((UUID) -> Void)?
     var prefersReducedMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private(set) var panel: NSPanel?
+    /// Where the last visit appeared: beside the selected item, beside the Finder window, or in the corner.
+    private(set) var placement = "corner"
     private var visit: UUID?
     private var animation: Task<Void, Never>?
     private var reportedShown: UUID?
@@ -48,7 +51,8 @@ final class VisitOverlay {
         }
     }
 
-    func show(_ id: UUID) {
+    /// Draws the visit beside `target`, or in the corner when there is none.
+    func show(_ id: UUID, at target: FinderTarget? = nil) {
         dismiss(nil)
         guard frames.count == 4, let screen = NSScreen.screens.first else {
             onFailed?(id)
@@ -56,7 +60,12 @@ final class VisitOverlay {
         }
         let size = NSSize(width: 190, height: 167)
         let area = screen.visibleFrame
-        let frame = NSRect(x: area.maxX - size.width - 28, y: area.minY + 20, width: size.width, height: size.height)
+        var frame = NSRect(x: area.maxX - size.width - 28, y: area.minY + 20, width: size.width, height: size.height)
+        placement = "corner"
+        if let target {
+            frame = Self.frame(size: size, pointingAt: target, paw: pawPoint(in: size))
+            placement = target.source.rawValue
+        }
         let panel = VisitPanel(contentRect: frame)
         let view = VisitCatView(frame: NSRect(origin: .zero, size: size))
         view.image = frames[0]
@@ -98,6 +107,30 @@ final class VisitOverlay {
             guard !Task.isCancelled else { return }
             self?.finish(id)
         }
+    }
+
+    /// Where the forepaw touches, from the panel's top-left corner, as `VisitCatView` draws the reaching pose.
+    private func pawPoint(in size: NSSize) -> NSPoint {
+        let image = frames[3].size
+        let inset = NSRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
+        let scale = min(inset.width / image.width, inset.height / image.height)
+        let drawn = NSSize(width: image.width * scale, height: image.height * scale)
+        return NSPoint(x: inset.maxX - drawn.width + drawn.width * 0.12, y: inset.maxY - drawn.height + drawn.height * 0.93)
+    }
+
+    /// Puts the panel so the paw touches the target's right edge from outside, where the cat does not cover
+    /// the file name or the window. Without room on the right the paw rests just inside the edge.
+    static func frame(size: NSSize, pointingAt target: FinderTarget, paw: NSPoint) -> NSRect {
+        let screen = NSScreen.screens.first { $0.frame.contains(NSPoint(x: target.rect.midX, y: target.rect.midY)) }
+            ?? NSScreen.screens.first
+        let area = screen?.visibleFrame ?? target.rect
+        let touchY = target.rect.midY
+        var touchX = target.edge + 4
+        if touchX - paw.x + size.width > area.maxX { touchX = target.edge - 12 }
+        var frame = NSRect(x: touchX - paw.x, y: touchY + paw.y - size.height, width: size.width, height: size.height)
+        frame.origin.x = min(max(frame.minX, area.minX), area.maxX - size.width)
+        frame.origin.y = min(max(frame.minY, area.minY), area.maxY - size.height)
+        return frame
     }
 
     /// Removes the visit without reporting it, because the caller already ended it.

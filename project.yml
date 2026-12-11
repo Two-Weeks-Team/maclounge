@@ -27,7 +27,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.mac
         INFOPLIST_KEY_CFBundleDisplayName: MacLounge
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSAppleEventsUsageDescription: MacLounge reads which file Finder has selected, so it moves only the file you chose.
+        INFOPLIST_KEY_NSFocusStatusUsageDescription: MacLounge reads only whether a Focus is on, so the cat stays on the iPhone during it.
         INFOPLIST_FILE: Supporting/LocalNetworkInfo.plist
+        CODE_SIGN_ENTITLEMENTS: Supporting/MacLoungeMac.entitlements
         CODE_SIGN_STYLE: Automatic
       configs:
         Release:
