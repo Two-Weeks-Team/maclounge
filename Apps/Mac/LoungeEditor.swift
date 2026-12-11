@@ -18,6 +18,10 @@ final class LoungeEditorModel: ObservableObject {
     @Published private(set) var loadProblem: String?
     let undoManager = UndoManager()
     private let store: (LoungeLayout) throws -> Void
+    /// The room this window is saving, so the saved room it hears back is not mistaken for one that arrived.
+    private var savedHere: LoungeLayout?
+    /// How many rooms arrived from elsewhere while the window was open. Undo steps from before one carry over onto it.
+    private var arrivals = 0
 
     init(room: LoungeRoom?, sync: MacLoungeKeeper.Sync, save: @escaping (LoungeLayout) throws -> Void) {
         let layout = room?.layout ?? .standard()
@@ -56,9 +60,16 @@ final class LoungeEditorModel: ObservableObject {
     func update(room: LoungeRoom?, sync: MacLoungeKeeper.Sync, problem: String? = nil) {
         let layout = room?.layout ?? .standard()
         if base != layout {
-            let next = draft.rebased(from: base, onto: layout)
-            base = layout
-            if draft != next { draft = next }
+            if layout == savedHere {
+                // This window's own Save: the draft already is this room, and its undo steps stay as they were.
+                base = layout
+                savedHere = nil
+            } else {
+                let next = draft.rebased(from: base, onto: layout)
+                base = layout
+                arrivals += 1
+                if draft != next { draft = next }
+            }
         }
         if saved != room { saved = room }
         if self.sync != sync { self.sync = sync }
@@ -87,10 +98,12 @@ final class LoungeEditorModel: ObservableObject {
     @discardableResult
     func save() -> Bool {
         do {
+            savedHere = draft
             try store(draft)
             saveError = nil
             return true
         } catch {
+            savedHere = nil
             saveError = "MacLounge could not save the room. Your changes are still here."
             return false
         }
@@ -105,12 +118,14 @@ final class LoungeEditorModel: ObservableObject {
     private func change(to next: LoungeLayout, named name: String) {
         let previous = draft
         let previousBase = base
+        let arrivalsBefore = arrivals
         draft = next
         let grouped = !undoManager.isUndoing && !undoManager.isRedoing
         if grouped { undoManager.beginUndoGrouping() }
         undoManager.registerUndo(withTarget: self) { model in
-            // A room that arrived since keeps what this step did not touch.
-            model.change(to: previous.rebased(from: previousBase, onto: model.base), named: name)
+            // A room that arrived since keeps what this step did not touch. Saving here changes nothing about undo.
+            let target = model.arrivals == arrivalsBefore ? previous : previous.rebased(from: previousBase, onto: model.base)
+            model.change(to: target, named: name)
         }
         undoManager.setActionName(name)
         if grouped { undoManager.endUndoGrouping() }

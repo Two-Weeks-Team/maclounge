@@ -251,6 +251,11 @@ public struct MacLoungeKeeper: Sendable {
             next.room = LoungeRoom(revision: acknowledgement.applied + 1, layout: room.layout)
         }
         guard next != stored else { return false }
+        // A saved room that could not be read stays on disk as it is: only an explicit Save replaces it.
+        guard problem == nil else {
+            stored = next
+            return true
+        }
         do {
             try write(next)
         } catch {
@@ -269,6 +274,10 @@ public struct MacLoungeKeeper: Sendable {
         next.phoneApplied = 0
         next.phoneLayout = nil
         guard next != stored else { return }
+        guard problem == nil else {
+            stored = next
+            return
+        }
         do {
             try write(next)
         } catch {

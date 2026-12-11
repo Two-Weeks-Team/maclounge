@@ -255,6 +255,23 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertNil(MacLoungeKeeper(file: file("Saved.json")).problem)
     }
 
+    func testAnUnreadableRoomStaysOnDiskUntilAnExplicitSave() throws {
+        let url = folder.appendingPathComponent("Broken.json")
+        let original = Data("a room this version cannot read".utf8)
+        try original.write(to: url)
+        var mac = MacLoungeKeeper(file: file("Broken.json"))
+        XCTAssertEqual(mac.problem, .unreadable)
+        // Polls with the phone's reply, including a room it offers, and removing the phone leave the file alone.
+        XCTAssertTrue(mac.receive(LoungeAcknowledgement(applied: 3, candidate: .standard(theme: .sage)), registration: "a"))
+        mac.forgetPhone()
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        XCTAssertEqual(mac.problem, .unreadable)
+        // Saving replaces it, after the phone's revision.
+        XCTAssertEqual(try mac.save(.standard()).revision, 4)
+        XCTAssertNil(mac.problem)
+        XCTAssertEqual(MacLoungeKeeper(file: file("Broken.json")).room, LoungeRoom(revision: 4, layout: .standard()))
+    }
+
     func testEditsInProgressCarryOverOntoARoomThatArrives() {
         let standard = LoungeLayout.standard()
         // The cushion was moved from the standard room while the iPhone's earlier Sage theme arrived.
