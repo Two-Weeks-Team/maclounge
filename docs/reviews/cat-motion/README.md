@@ -1,5 +1,11 @@
 # MacLounge 고양이
 
+## 캐리커처 재설계
+
+[새 정면·¾ 시안과 왼쪽 눈 비교](./caricature/caricature-review.png)에서 Blender 시안과 Claude·Gemini의 독립 안을 한눈에 볼 수 있습니다. 각도를 바꿔 보려면 [HTML](./caricature/caricature-review.html)을 내려받아 브라우저에서 여세요. [Blender 원본](./caricature/caricature-study.blend)에는 정면과 ¾를 편집할 수 있는 곡선이 있습니다.
+
+이 캐리커처 시안은 정지 디자인 검수 자료입니다. 아래는 앞선 동작 시안입니다.
+
 실제 고양이의 접힌 귀, 한쪽에 치우친 얼굴 무늬, 흰 앞발을 Blender에서 작은 2D 캐릭터로 그렸습니다. Mac에서는 가만히 쉬거나, 기척을 듣고 목표를 보고 나서 한쪽 앞발을 들어 파일 옆을 한 번 짚습니다.
 
 ## Mac에서 가리키기
