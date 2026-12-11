@@ -36,6 +36,8 @@ final class MacLink: ObservableObject {
     /// The room saved on this Mac, and whether the registered iPhone confirmed it.
     @Published private(set) var loungeRoom: LoungeRoom?
     @Published private(set) var loungeSync: MacLoungeKeeper.Sync = .none
+    /// Why the saved lounge room could not be shown, when it could not.
+    @Published private(set) var loungeProblem: String?
     @Published private(set) var lowSpaceThreshold: UInt64 = StorageLimits.defaultThreshold
     private let actions: MacActions
     private let store = RegistrationStore<Registration>(service: "org.maclounge.mac.usb")
@@ -101,12 +103,13 @@ final class MacLink: ObservableObject {
             registration = try store.load()
             if registration != nil { status = .paired }
             visits.load(registration: registration.map { VisitRegistration.tag(for: $0.key) })
-            refreshLounge()
             storageAssistant.registration = registration.map { VisitRegistration.tag(for: $0.key) }
         } catch {
             storageAvailable = false
             message = "MacLounge could not read the registration from Keychain."
         }
+        // The room is kept apart from the registration: show it even when Keychain cannot be read.
+        refreshLounge()
     }
 
     var needsPairing: Bool { registration == nil }
@@ -343,6 +346,9 @@ final class MacLink: ObservableObject {
         let sync = lounge.sync(registration: registration.map { VisitRegistration.tag(for: $0.key) })
         if loungeRoom != room { loungeRoom = room }
         if loungeSync != sync { loungeSync = sync }
+        let problem = lounge.problem == .unreadable
+            ? "MacLounge could not read the saved lounge room. Saving replaces it." : nil
+        if loungeProblem != problem { loungeProblem = problem }
     }
 
     private func apply(_ commands: [MacVisit.Command]) {

@@ -14,6 +14,8 @@ final class LoungeEditorModel: ObservableObject {
     /// The spot a dragged object would land on.
     @Published var dropTarget: LoungeSpot?
     @Published private(set) var saveError: String?
+    /// Why the saved room could not be read, when it could not.
+    @Published private(set) var loadProblem: String?
     let undoManager = UndoManager()
     private let store: (LoungeLayout) throws -> Void
 
@@ -49,13 +51,18 @@ final class LoungeEditorModel: ObservableObject {
         }
     }
 
-    /// Follows the saved room. Edits in progress stay as they are.
-    func update(room: LoungeRoom?, sync: MacLoungeKeeper.Sync) {
+    /// Follows the saved room. Edits in progress carry over onto it: only what was changed here replaces it, such as
+    /// a moved cushion when the iPhone's earlier theme arrives during the first edit.
+    func update(room: LoungeRoom?, sync: MacLoungeKeeper.Sync, problem: String? = nil) {
         let layout = room?.layout ?? .standard()
-        if !hasChanges, draft != layout { draft = layout }
-        if base != layout { base = layout }
+        if base != layout {
+            let next = draft.rebased(from: base, onto: layout)
+            base = layout
+            if draft != next { draft = next }
+        }
         if saved != room { saved = room }
         if self.sync != sync { self.sync = sync }
+        if loadProblem != problem { loadProblem = problem }
     }
 
     func setTheme(_ theme: LoungeTheme) {
@@ -97,11 +104,13 @@ final class LoungeEditorModel: ObservableObject {
 
     private func change(to next: LoungeLayout, named name: String) {
         let previous = draft
+        let previousBase = base
         draft = next
         let grouped = !undoManager.isUndoing && !undoManager.isRedoing
         if grouped { undoManager.beginUndoGrouping() }
         undoManager.registerUndo(withTarget: self) { model in
-            model.change(to: previous, named: name)
+            // A room that arrived since keeps what this step did not touch.
+            model.change(to: previous.rebased(from: previousBase, onto: model.base), named: name)
         }
         undoManager.setActionName(name)
         if grouped { undoManager.endUndoGrouping() }
@@ -250,8 +259,9 @@ struct LoungeEditorView: View {
                 Label(model.statusTitle, systemImage: model.statusSymbol)
                     .foregroundStyle(model.sync.isApplied && !model.hasChanges ? .green : .secondary)
                     .accessibilityIdentifier("loungeSyncStatus")
-                if let error = model.saveError {
+                if let error = model.saveError ?? model.loadProblem {
                     Text(error).foregroundStyle(.red).lineLimit(2)
+                        .accessibilityIdentifier("loungeEditorProblem")
                 }
                 Spacer()
             }

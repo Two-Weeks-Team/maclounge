@@ -13,8 +13,9 @@ enum LoungeEditor {
             let model = LoungeEditorModel(room: link.loungeRoom, sync: link.loungeSync) { layout in
                 try link.saveLounge(layout)
             }
-            updates = link.$loungeRoom.combineLatest(link.$loungeSync)
-                .sink { [weak model] room, sync in model?.update(room: room, sync: sync) }
+            model.update(room: link.loungeRoom, sync: link.loungeSync, problem: link.loungeProblem)
+            updates = link.$loungeRoom.combineLatest(link.$loungeSync, link.$loungeProblem)
+                .sink { [weak model] room, sync, problem in model?.update(room: room, sync: sync, problem: problem) }
             editor = LoungeEditorWindow(model: model)
         }
         editor?.show()

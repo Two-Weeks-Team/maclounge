@@ -64,6 +64,15 @@ public struct LoungeLayout: Codable, Equatable, Sendable {
 
     public func item(at spot: LoungeSpot) -> LoungeItem { items[spot.rawValue] }
 
+    /// The edits made from 'base' (a theme change, a new arrangement) applied to 'other' instead. A room that arrives
+    /// while someone edits keeps what it has that they did not change.
+    public func rebased(from base: LoungeLayout, onto other: LoungeLayout) -> LoungeLayout {
+        var result = other
+        if theme != base.theme { result.theme = theme }
+        if items != base.items { result.items = items }
+        return result
+    }
+
     /// Puts the item on the spot. The item already there takes the moved item's old spot.
     public mutating func move(_ item: LoungeItem, to spot: LoungeSpot) {
         let from = self.spot(of: item)
@@ -123,10 +132,13 @@ public struct LoungeAcknowledgement: Codable, Equatable, Sendable {
     /// Sent only when the Mac offered no room: the room the phone shows, so a Mac without a saved room can start
     /// from it. A phone that never received a room offers the theme chosen in an earlier app this way.
     public let candidate: LoungeLayout?
+    /// The applied room itself, so two different rooms saved with the same revision are told apart.
+    public let layout: LoungeLayout?
 
-    public init(applied: Int, candidate: LoungeLayout? = nil) {
+    public init(applied: Int, candidate: LoungeLayout? = nil, layout: LoungeLayout? = nil) {
         self.applied = applied
         self.candidate = candidate
+        self.layout = layout
     }
 
     public init(from decoder: Decoder) throws {
@@ -137,6 +149,7 @@ public struct LoungeAcknowledgement: Codable, Equatable, Sendable {
                                                    debugDescription: "The revision is out of range.")
         }
         candidate = try? container.decodeIfPresent(LoungeLayout.self, forKey: .candidate)
+        layout = try? container.decodeIfPresent(LoungeLayout.self, forKey: .layout)
     }
 }
 
@@ -154,6 +167,8 @@ public struct MacLoungeKeeper: Sendable {
         /// The registration the phone's confirmation belongs to.
         var registration: String?
         var phoneApplied: Int
+        /// The room the phone said it applied, when it said.
+        var phoneLayout: LoungeLayout?
         /// The highest revision any phone reported, so a new save always counts past it.
         var highest: Int
     }
@@ -164,8 +179,22 @@ public struct MacLoungeKeeper: Sendable {
     public init(file: DurableFile) {
         self.file = file
         let saved = (try? file.read()).flatMap { $0 }.flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
-        stored = saved ?? Stored(room: nil, registration: nil, phoneApplied: 0, highest: 0)
+        stored = saved ?? Stored(room: nil, registration: nil, phoneApplied: 0, phoneLayout: nil, highest: 0)
+        switch Result(catching: { try file.read() }) {
+        case let .success(data?) where saved == nil:
+            problem = data.isEmpty ? nil : .unreadable
+        case .success: problem = nil
+        case .failure: problem = .unreadable
+        }
     }
+
+    public enum Problem: Equatable, Sendable {
+        /// A saved room exists but could not be read; saving replaces it.
+        case unreadable
+    }
+
+    /// Why the saved room could not be used. Nil when there is a room or none was ever saved.
+    public private(set) var problem: Problem?
 
     public enum SaveError: Error { case noRevisionLeft }
 
@@ -175,7 +204,8 @@ public struct MacLoungeKeeper: Sendable {
     /// from an earlier registration, or of another revision, leaves the room waiting.
     public func sync(registration: String?) -> Sync {
         guard let room = stored.room else { return .none }
-        guard let registration, stored.registration == registration, stored.phoneApplied == room.revision else {
+        guard let registration, stored.registration == registration, stored.phoneApplied == room.revision,
+              stored.phoneLayout == nil || stored.phoneLayout == room.layout else {
             return .waitingForPhone(revision: room.revision)
         }
         return .appliedOnPhone(revision: room.revision)
@@ -190,6 +220,7 @@ public struct MacLoungeKeeper: Sendable {
         var next = stored
         next.room = room
         try write(next)
+        problem = nil
         return room
     }
 
@@ -203,19 +234,29 @@ public struct MacLoungeKeeper: Sendable {
         var next = stored
         next.registration = registration
         next.phoneApplied = acknowledgement.applied
+        next.phoneLayout = acknowledgement.layout
         // A higher revision only moves the next save past it; it never marks the saved room as applied.
         next.highest = max(next.highest, acknowledgement.applied)
         if next.room == nil, let candidate = acknowledgement.candidate {
             // Only a Mac without a saved room starts from the phone's room. A room the phone already applied keeps
             // its revision; a theme from an earlier app becomes the first revision.
             next.room = LoungeRoom(revision: max(1, acknowledgement.applied), layout: candidate)
+        } else if let room = next.room,
+                  acknowledgement.applied > room.revision
+                    || (acknowledgement.applied == room.revision && acknowledgement.layout.map { $0 != room.layout } == true),
+                  LoungeRoom.revisions.contains(acknowledgement.applied + 1) {
+            // The phone keeps a room with this or a later revision that is not this Mac's room, such as one applied
+            // before this Mac lost its saved room. The phone ignores revisions it has passed, so offer this Mac's room
+            // again after it.
+            next.room = LoungeRoom(revision: acknowledgement.applied + 1, layout: room.layout)
         }
         guard next != stored else { return false }
         do {
             try write(next)
         } catch {
-            // The confirmation still counts for this run; only an adopted room needs storage first.
-            guard next.room == stored.room else { return false }
+            // The confirmation still counts for this run, and a renumbered room is offered for this run; a room
+            // adopted from the phone needs storage first.
+            guard stored.room != nil || next.room == nil else { return false }
             stored = next
         }
         return true
@@ -226,6 +267,7 @@ public struct MacLoungeKeeper: Sendable {
         var next = stored
         next.registration = nil
         next.phoneApplied = 0
+        next.phoneLayout = nil
         guard next != stored else { return }
         do {
             try write(next)
@@ -279,7 +321,7 @@ public struct PhoneLoungeKeeper: Sendable {
     public func acknowledgement(registration: String, offered: Bool, earlierTheme: LoungeTheme?) -> LoungeAcknowledgement {
         let applied = room(for: registration)
         let candidate = offered ? nil : (applied?.layout ?? earlierTheme.map { LoungeLayout.standard(theme: $0) })
-        return LoungeAcknowledgement(applied: applied?.revision ?? 0, candidate: candidate)
+        return LoungeAcknowledgement(applied: applied?.revision ?? 0, candidate: candidate, layout: applied?.layout)
     }
 
     /// The room to draw: the applied room, or the standard room in the earlier app's theme.

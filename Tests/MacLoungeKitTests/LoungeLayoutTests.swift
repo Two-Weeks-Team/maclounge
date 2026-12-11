@@ -122,7 +122,7 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertNil(phone.receive(LoungeRoom(revision: 1, layout: .standard()), registration: "a"))
         XCTAssertNil(phone.receive(second, registration: "a"))
         XCTAssertEqual(phone.acknowledgement(registration: "a", offered: true, earlierTheme: nil),
-                       LoungeAcknowledgement(applied: 2))
+                       LoungeAcknowledgement(applied: 2, layout: second.layout))
 
         let relaunched = PhoneLoungeKeeper(file: file("Phone.json"))
         XCTAssertEqual(relaunched.room(for: "a"), second)
@@ -152,7 +152,7 @@ final class LoungeLayoutTests: XCTestCase {
         let room = LoungeRoom(revision: 3, layout: .standard(theme: .terracotta))
         phone.receive(room, registration: "a")
         XCTAssertEqual(phone.acknowledgement(registration: "a", offered: false, earlierTheme: .sage),
-                       LoungeAcknowledgement(applied: 3, candidate: room.layout))
+                       LoungeAcknowledgement(applied: 3, candidate: room.layout, layout: room.layout))
         XCTAssertTrue(phone.forget())
         XCTAssertNil(PhoneLoungeKeeper(file: file("Phone.json")).room(for: "a"))
     }
@@ -176,18 +176,25 @@ final class LoungeLayoutTests: XCTestCase {
     func testOnlyTheExactRevisionFromTheSameRegistrationIsApplied() throws {
         var mac = MacLoungeKeeper(file: file("Mac.json"))
         try mac.save(.standard())
-        // A higher revision from a phone that kept a room this Mac no longer has is not this room.
+        // A higher revision from a phone that kept a room this Mac no longer has is not this room: the Mac offers
+        // its own room again after it.
         mac.receive(LoungeAcknowledgement(applied: 5), registration: "a")
-        XCTAssertEqual(mac.sync(registration: "a"), .waitingForPhone(revision: 1))
-        // It only moves the next save past it.
-        XCTAssertEqual(try mac.save(.standard(theme: .sage)).revision, 6)
+        XCTAssertEqual(mac.sync(registration: "a"), .waitingForPhone(revision: 6))
+        XCTAssertEqual(mac.room?.layout, .standard())
+        XCTAssertEqual(try mac.save(.standard(theme: .sage)).revision, 7)
         mac.receive(LoungeAcknowledgement(applied: 6), registration: "a")
-        XCTAssertEqual(mac.sync(registration: "a"), .appliedOnPhone(revision: 6))
-        XCTAssertEqual(mac.sync(registration: nil), .waitingForPhone(revision: 6))
+        XCTAssertEqual(mac.sync(registration: "a"), .waitingForPhone(revision: 7))
+        mac.receive(LoungeAcknowledgement(applied: 7), registration: "a")
+        XCTAssertEqual(mac.sync(registration: "a"), .appliedOnPhone(revision: 7))
+        XCTAssertEqual(try mac.save(.standard(theme: .sage)).revision, 8)
+        // A confirmation from an app that does not send the room it applied still counts by its revision.
+        mac.receive(LoungeAcknowledgement(applied: 8), registration: "a")
+        XCTAssertEqual(mac.sync(registration: "a"), .appliedOnPhone(revision: 8))
+        XCTAssertEqual(mac.sync(registration: nil), .waitingForPhone(revision: 8))
         // Removing the Mac forgets the confirmation, also after a relaunch.
         mac.forgetPhone()
-        XCTAssertEqual(mac.sync(registration: "a"), .waitingForPhone(revision: 6))
-        XCTAssertEqual(MacLoungeKeeper(file: file("Mac.json")).sync(registration: "a"), .waitingForPhone(revision: 6))
+        XCTAssertEqual(mac.sync(registration: "a"), .waitingForPhone(revision: 8))
+        XCTAssertEqual(MacLoungeKeeper(file: file("Mac.json")).sync(registration: "a"), .waitingForPhone(revision: 8))
         XCTAssertEqual(MacLoungeKeeper(file: file("Mac.json")).room?.layout.theme, .sage)
     }
 
@@ -212,5 +219,56 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(try full.save(.standard(theme: .sage)).revision, last)
         XCTAssertThrowsError(try full.save(.standard()))
         XCTAssertEqual(full.room?.revision, last)
+    }
+
+    func testARoomSavedAfterTheMacLostItsFileIsAppliedNotMistakenForTheOldOne() throws {
+        var phone = PhoneLoungeKeeper(file: file("Phone.json"))
+        // The phone applied room A as revision 1.
+        var first = MacLoungeKeeper(file: file("Mac.json"))
+        let roomA = try first.save(LoungeLayout(theme: .sage, items: [.box, .cushion, .toy])!)
+        phone.receive(roomA, registration: "a")
+        // The Mac loses its saved room, and while apart from the phone saves room B, again as revision 1.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("Mac.json"))
+        var mac = MacLoungeKeeper(file: file("Mac.json"))
+        let layoutB = LoungeLayout(theme: .terracotta, items: [.toy, .box, .cushion])!
+        XCTAssertEqual(try mac.save(layoutB).revision, 1)
+        // On reconnecting the phone ignores revision 1 and confirms room A's revision 1.
+        XCTAssertNil(phone.receive(mac.room, registration: "a"))
+        mac.receive(phone.acknowledgement(registration: "a", offered: true, earlierTheme: nil), registration: "a")
+        XCTAssertEqual(mac.sync(registration: "a"), .waitingForPhone(revision: 2), "Room A's confirmation is not room B's.")
+        XCTAssertEqual(mac.room?.layout, layoutB)
+        // The next poll offers B after A, and the phone applies it.
+        XCTAssertEqual(phone.receive(mac.room, registration: "a")?.layout, layoutB)
+        mac.receive(phone.acknowledgement(registration: "a", offered: true, earlierTheme: nil), registration: "a")
+        XCTAssertEqual(mac.sync(registration: "a"), .appliedOnPhone(revision: 2))
+        XCTAssertEqual(MacLoungeKeeper(file: file("Mac.json")).room, LoungeRoom(revision: 2, layout: layoutB))
+    }
+
+    func testAnUnreadableRoomFileIsReportedAndAMissingOneIsNot() throws {
+        XCTAssertNil(MacLoungeKeeper(file: file("Missing.json")).problem)
+        try Data("not a room".utf8).write(to: folder.appendingPathComponent("Broken.json"))
+        let broken = MacLoungeKeeper(file: file("Broken.json"))
+        XCTAssertEqual(broken.problem, .unreadable)
+        XCTAssertNil(broken.room)
+        var saved = MacLoungeKeeper(file: file("Saved.json"))
+        try saved.save(.standard())
+        XCTAssertNil(MacLoungeKeeper(file: file("Saved.json")).problem)
+    }
+
+    func testEditsInProgressCarryOverOntoARoomThatArrives() {
+        let standard = LoungeLayout.standard()
+        // The cushion was moved from the standard room while the iPhone's earlier Sage theme arrived.
+        var moved = standard
+        moved.move(.cushion, to: .right)
+        let sage = LoungeLayout.standard(theme: .sage)
+        let carried = moved.rebased(from: standard, onto: sage)
+        XCTAssertEqual(carried.theme, .sage, "The theme nobody touched follows the arrived room.")
+        XCTAssertEqual(carried.spot(of: .cushion), .right)
+        // Undoing the move to the standard room leaves exactly the arrived room: nothing unsaved.
+        XCTAssertEqual(standard.rebased(from: standard, onto: sage), sage)
+        // A changed theme stays when the arrived room has another.
+        let terracotta = LoungeLayout(theme: .terracotta, items: [.toy, .box, .cushion])!
+        XCTAssertEqual(LoungeLayout.standard(theme: .sage).rebased(from: standard, onto: terracotta),
+                       LoungeLayout(theme: .sage, items: [.toy, .box, .cushion])!)
     }
 }
