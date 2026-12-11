@@ -134,6 +134,21 @@ def box_peek():
                                            (21, look(-24)), (26, look(-24)), (30, PEEK), (36, BOX_LOAF)])
 
 
+def cushion_look(s):
+    """Awake on the cushion: lifts the head, turns it toward screen side s for a moment and lies down again."""
+    lift = {**ON_CUSHION, "head": (14, 0, -4), "blink": .3}
+    turned = {**ON_CUSHION, "head": (10, -LOOK_TURN * s, 0), "blink": 0}
+    return M.action(f"Lounge · cushion look {'r' if s > 0 else 'l'}", [
+        (1, ON_CUSHION), (5, lift), (9, turned), (18, turned), (22, {**lift, "blink": 0}), (26, ON_CUSHION)])
+
+
+def box_look(s):
+    """In the box: rises to peek, looks toward screen side s for a moment and folds down again."""
+    turned = {**PEEK, "head": (2, -LOOK_TURN * s, 0)}
+    return M.action(f"Lounge · box look {'r' if s > 0 else 'l'}", [
+        (1, BOX_LOAF), (6, PEEK), (10, turned), (18, turned), (22, PEEK), (28, BOX_LOAF)])
+
+
 def box_pet():
     up = {**PEEK, "head": (8, 0, -7)}
     return M.action("Lounge · box pet", [(1, BOX_LOAF), (6, up), (11, up), (17, {**up, "blink": 1}),
@@ -173,12 +188,35 @@ def paw(s):
     ])
 
 
+def tap(s):
+    """Facing the toy from side -s, close to it: one touch with the near forepaw, then standing again."""
+    start = (-1.0 * s, WALK, 0)
+    near = "fr" if s > 0 else "fl"
+    by = (-.86 * s, PROP - .2, 0)
+    crouch = {"chest": (-.32, .80), "pelvis": (.42, .62), "pelvis_pitch": -20, "head": (14, 30 * s, 0)}
+    bat = lambda reach, lift: {**crouch, near: ((-.20 if s > 0 else .20), -.58 - reach, .10 + lift)}
+    return M.action(f"Lounge · tap {'r' if s > 0 else 'l'}", [
+        (1, stand(s, start)),
+        (5, stand(s, by, **crouch)),
+        (8, stand(s, by, **bat(.04, .26))),
+        (10, stand(s, by, **bat(.16, .04))),   # the touch
+        (13, stand(s, by, **crouch)),
+        (18, stand(s, start)),
+    ])
+
+
+# How far the head turns toward the yarn ball when the cat only looks at it. A positive head yaw turns the face
+# toward screen left on this rig, so side s turns by -LOOK_TURN * s.
+LOOK_TURN = 38
+
+
 def build():
     made = [rest(), pet(), box_rest(), box_peek(), box_pet()]
     for s in (1, -1):
-        made += [cushion_leave(s), cushion_settle(s), walk(s), box_enter(s), box_leave(s), paw(s)]
+        made += [cushion_leave(s), cushion_settle(s), walk(s), box_enter(s), box_leave(s), paw(s),
+                 cushion_look(s), box_look(s), tap(s)]
     return made
 
 
 # What the app needs to know about each action: where the cat starts and ends, relative to the spot.
-CONTACTS = {"Lounge · play r": [11, 16], "Lounge · play l": [11, 16]}
+CONTACTS = {"Lounge · play r": [11, 16], "Lounge · play l": [11, 16], "Lounge · tap r": [10], "Lounge · tap l": [10]}

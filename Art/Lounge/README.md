@@ -38,7 +38,9 @@ $BLENDER -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_loun
 ```
 
 The first command writes a working copy and leaves the source file as it is. Adding `quick` after the frames folder
-renders a quarter of the frames for a fast check.
+renders a quarter of the frames for a fast check. Adding `only=cushion-look-r,tap-l` renders just those actions into the
+existing folder and refreshes every action's `ground` points, leaving the other files as they are; the look and tap
+actions were added this way.
 
 ## How the layers fit
 
@@ -49,6 +51,9 @@ renders a quarter of the frames for a fast check.
 - The cushion and the box hide the cat where they are in front of it. Those frames are rendered with the prop as a
   holdout, so the cat is cut exactly where the prop covers it. `prop-box-front` is the box's front as its own layer.
 - Contact frames list the frames where a paw touches the yarn ball.
+- `ground` gives where the rig stands on each frame, so the contact shadow stays under a cat that crouches toward
+  the props.
+- The `look` actions turn the head toward the yarn ball after a tap; `tap` touches it once from close by.
 - `mac-point-*.webp` are the Mac visit frames; the manifest gives the paw position.
 
 | Action | Frames | Loops | In the box | Toy contact frames |
@@ -57,16 +62,22 @@ renders a quarter of the frames for a fast check.
 | `box-enter-from-r` | 42 | no | yes | – |
 | `box-leave-l` | 24 | no | yes | – |
 | `box-leave-r` | 24 | no | yes | – |
+| `box-look-l` | 28 | no | yes | – |
+| `box-look-r` | 28 | no | yes | – |
 | `box-peek` | 36 | no | yes | – |
 | `box-pet` | 32 | no | yes | – |
 | `box-rest` | 35 | yes | yes | – |
 | `cushion-leave-l` | 18 | no | no | – |
 | `cushion-leave-r` | 18 | no | no | – |
+| `cushion-look-l` | 26 | no | no | – |
+| `cushion-look-r` | 26 | no | no | – |
 | `cushion-settle-from-l` | 28 | no | no | – |
 | `cushion-settle-from-r` | 28 | no | no | – |
 | `pet` | 32 | no | no | – |
 | `play-l` | 26 | no | no | 10, 15 |
 | `play-r` | 26 | no | no | 10, 15 |
 | `rest` | 35 | yes | no | – |
+| `tap-l` | 18 | no | no | 9 |
+| `tap-r` | 18 | no | no | 9 |
 | `walk-l` | 8 | yes | no | – |
 | `walk-r` | 8 | yes | no | – |

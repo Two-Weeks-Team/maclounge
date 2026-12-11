@@ -1,10 +1,12 @@
 """Render the lounge layers for the apps from the working copy of Terracotta A.
 
-    Blender -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_lounge.py -- <art folder> <frames folder> [quick]
+    Blender -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_lounge.py -- <art folder> <frames folder> [quick] [only=<action>,...]
 
 Writes two room backgrounds without props or cat, one transparent layer per prop, transparent cat frames for each
 lounge motion and the Mac pointing frames, plus lounge-art.json with every layer's place relative to its spot.
 Each motion is cropped once to the union of its frames, so a motion never shifts between its frames.
+`only=` renders just the named cat actions into an existing art folder and adds them to its lounge-art.json, leaving
+every other file as it is.
 """
 from pathlib import Path
 import json
@@ -25,6 +27,7 @@ import lounge_actions as A
 args = sys.argv[sys.argv.index("--") + 1:]
 ART, FRAMES = Path(args[0]), Path(args[1])
 QUICK = "quick" in args
+ONLY = next((a.split("=", 1)[1].split(",") for a in args if a.startswith("only=")), None)
 ART.mkdir(parents=True, exist_ok=True)
 FRAMES.mkdir(parents=True, exist_ok=True)
 scene = bpy.context.scene
@@ -109,6 +112,77 @@ def layer(box, anchor, scale=W):
 manifest = {"source": "Terracotta-A.blend v1, sha256 2e7141672fdccdbfd66cf005868c7f93447da6563939c315feb6d26d9ff40ae7",
             "fps": A.FPS, "room": {"width": W, "height": H}}
 origin = project((0, 0, 0))
+if ONLY:
+    existing = json.loads((ART / "lounge-art.json").read_text())
+
+
+def action_frames(act):
+    last = int(act.frame_end) - (1 if act.use_cyclic else 0)
+    return list(range(1, last + 1, 4 if QUICK else 1))
+
+
+def ground_of(act):
+    """Where the rig stands on each rendered frame, relative to the middle spot, so the app puts the contact
+    shadow under the cat even when it crouches toward the props."""
+    rig.animation_data.action = act
+    points = []
+    for f in action_frames(act):
+        scene.frame_set(f)
+        x, y = project(rig.matrix_world.translation)
+        points.append([round((x - origin[0]) / W, 5), round((y - origin[1]) / W, 5)])
+    scene.frame_set(1)
+    return points
+
+
+def render_action(act):
+    tag = act.name.split("· ")[1].replace(" ", "-")
+    show(character)
+    # Props the cat sits on or in hide what is behind them, so each frame already shows the right overlap.
+    hiders = ([o for o in props if o.get("box_holdout")] if "box" in tag else
+              [bpy.data.objects["Prop · cushion"]] if ("cushion" in tag or tag in ("rest", "pet")) else [])
+    for o in hiders:
+        o.hide_render = False
+        o.is_holdout = True
+    rig.animation_data.action = act
+    frames = action_frames(act)
+    stack = []
+    for i, f in enumerate(frames):
+        scene.frame_set(f)
+        path = FRAMES / f"cat-{tag}-full-{i:02}.png"
+        render(path)
+        stack.append(load(path))
+    box = bbox(stack)
+    for i, pixels in enumerate(stack):
+        save_crop(pixels, box, f"cat-{tag}-{i:02}")
+    scene.frame_set(1)
+    start = project(rig.matrix_world.translation)
+    scene.frame_set(int(act.frame_end))
+    end = project(rig.matrix_world.translation)
+    entry = {
+        "frames": len(frames), "cyclic": act.use_cyclic, **layer(box, origin),
+        "start": [(start[0] - origin[0]) / W, (start[1] - origin[1]) / W],
+        "end": [(end[0] - origin[0]) / W, (end[1] - origin[1]) / W],
+        "inBox": "box" in tag,
+        "ground": ground_of(act),
+    }
+    if act.name in A.CONTACTS:
+        entry["contacts"] = [frames.index(f) for f in A.CONTACTS[act.name] if f in frames]
+    return tag, entry
+
+
+if ONLY:
+    scene.render.film_transparent = True
+    for act in actions:
+        tag = act.name.split("· ")[1].replace(" ", "-")
+        if tag in ONLY:
+            existing["actions"][tag] = render_action(act)[1]
+        elif tag in existing["actions"]:
+            # Ground points need no render, so every action gets them.
+            existing["actions"][tag]["ground"] = ground_of(act)
+    (ART / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
+    print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))
+    raise SystemExit(0)
+
 manifest["room"]["spots"] = [{"x": project((x, 0, 0))[0] / W, "y": origin[1] / H} for x in L["spots"]]
 manifest["room"]["walkLine"] = (project((0, L["walk_line"], 0))[1] - origin[1]) / W
 manifest["room"]["exit"] = (L["room_width"] / 2 + .9) / L["room_width"]
@@ -151,38 +225,8 @@ manifest["props"]["boxFront"] = {"image": "prop-box-front", **layer(box, origin)
 # The cat's motions.
 manifest["actions"] = {}
 for act in actions:
-    tag = act.name.split("· ")[1].replace(" ", "-")
-    show(character)
-    # Props the cat sits on or in hide what is behind them, so each frame already shows the right overlap.
-    hiders = ([o for o in props if o.get("box_holdout")] if "box" in tag else
-              [bpy.data.objects["Prop · cushion"]] if ("cushion" in tag or tag in ("rest", "pet")) else [])
-    for o in hiders:
-        o.hide_render = False
-        o.is_holdout = True
-    rig.animation_data.action = act
-    last = int(act.frame_end) - (1 if act.use_cyclic else 0)
-    frames = list(range(1, last + 1, 4 if QUICK else 1))
-    stack = []
-    for i, f in enumerate(frames):
-        scene.frame_set(f)
-        path = FRAMES / f"cat-{tag}-full-{i:02}.png"
-        render(path)
-        stack.append(load(path))
-    box = bbox(stack)
-    for i, pixels in enumerate(stack):
-        save_crop(pixels, box, f"cat-{tag}-{i:02}")
-    scene.frame_set(1)
-    start = project(rig.matrix_world.translation)
-    scene.frame_set(int(act.frame_end))
-    end = project(rig.matrix_world.translation)
-    manifest["actions"][tag] = {
-        "frames": len(frames), "cyclic": act.use_cyclic, **layer(box, origin),
-        "start": [(start[0] - origin[0]) / W, (start[1] - origin[1]) / W],
-        "end": [(end[0] - origin[0]) / W, (end[1] - origin[1]) / W],
-        "inBox": "box" in tag,
-    }
-    if act.name in A.CONTACTS:
-        manifest["actions"][tag]["contacts"] = [frames.index(f) for f in A.CONTACTS[act.name] if f in frames]
+    tag, entry = render_action(act)
+    manifest["actions"][tag] = entry
 
 # The Mac visit: the approved Mac Point action, transparent, for a cat about 35 points wide.
 # Channels the approved action does not key (neck, tail, hind-leg IK) go back to the approved rest first.
