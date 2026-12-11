@@ -275,6 +275,46 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(MacLoungeKeeper(file: file("Broken.json")).room, LoungeRoom(revision: 4, layout: .standard()))
     }
 
+    func testUndoAfterSavingReturnsToTheRoomThatArrivedNotTheSavedOne() {
+        let standard = LoungeLayout.standard()
+        var editing = LoungeEditBase(standard)
+        // The cushion is moved, then the phone's earlier Sage room arrives during the first edit.
+        let step = editing.step(from: standard)
+        var moved = standard
+        moved.move(.cushion, to: .right)
+        let sage = LoungeLayout.standard(theme: .sage)
+        let draft = editing.follow(sage, draft: moved)
+        XCTAssertEqual(draft.theme, .sage)
+        XCTAssertEqual(draft.spot(of: .cushion), .right)
+        XCTAssertEqual(editing.base, sage)
+        // Saving here makes the moved Sage room the saved one, and hearing it back is not an arrival.
+        editing.saving(draft)
+        XCTAssertEqual(editing.follow(draft, draft: draft), draft)
+        XCTAssertEqual(editing.base, draft)
+        XCTAssertEqual(editing.arrived, sage)
+        // Undo takes the cushion back on the Sage room: a change from the saved room, ready to save again.
+        let undone = editing.undo(step)
+        XCTAssertEqual(undone, sage)
+        XCTAssertNotEqual(undone, editing.base)
+    }
+
+    func testUndoWithoutAnArrivalReturnsToTheEarlierDraft() {
+        let standard = LoungeLayout.standard()
+        var editing = LoungeEditBase(standard)
+        let step = editing.step(from: standard)
+        var moved = standard
+        moved.move(.box, to: .left)
+        editing.saving(moved)
+        _ = editing.follow(moved, draft: moved)
+        XCTAssertEqual(editing.undo(step), standard)
+        // A failed save is not mistaken for the room when it later arrives from elsewhere.
+        var other = LoungeEditBase(standard)
+        other.saving(moved)
+        other.saveFailed()
+        XCTAssertEqual(other.follow(moved, draft: standard), moved)
+        XCTAssertEqual(other.arrivals, 1)
+    }
+
     func testEditsInProgressCarryOverOntoARoomThatArrives() {
         let standard = LoungeLayout.standard()
         // The cushion was moved from the standard room while the iPhone's earlier Sage theme arrived.
