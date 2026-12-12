@@ -443,7 +443,8 @@ public struct CatPlan: Sendable {
     public func continuingStillPlay(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
                                     seed: UInt64) -> CatPlan? {
         guard time >= 0, oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue,
-              let (pose, remaining) = visibleStill(at: time), Self.touchesToy(pose.frame.clip) else { return nil }
+              let (pose, remaining) = visibleStill(at: time), case .floor = pose.place,
+              Self.touchesToy(pose.frame.clip) || pose.activity == .watching else { return nil }
         let frame = pose.frame
         let hold = Segment.hold(frame.clip, frame: frame.frame, x: frame.x, duration: remaining, activity: pose.activity)
         let home = Self.home(stage, layout: layout, from: pose.place, seed: seed)
@@ -473,12 +474,28 @@ public struct CatPlan: Sendable {
         return CatPlan(stage: stage, prefix: path, loop: loop)
     }
 
-    /// Keep a requested tap or chase and its timing, even when queued behind
+    /// A distant tap is a turn (if needed) followed by a one-second look
+    /// from the floor. Neither part depends on the furniture behind the cat.
+    private func floorLook(at time: TimeInterval) -> (index: Int, place: Place)? {
+        guard time >= 0, time < prefixDuration else { return nil }
+        let current = locate(time)
+        var index = current.index
+        if case .turn = current.segment { index += 1 }
+        guard prefix.indices.contains(index), case .hold = prefix[index],
+              let pose = stillPose(prefix[index]), pose.activity == .watching else { return nil }
+        return (index, pose.place)
+    }
+
+    /// Keep a requested look, tap or chase and its timing, even when queued behind
     /// a landing, but rebuild the route back to the cushion.
     public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
                                    seed: UInt64, landing: LoungeStage.Landing? = nil) -> (plan: CatPlan, restart: Bool)? {
-        guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue,
-              let (index, name) = pendingReach(at: time) else { return nil }
+        guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
+        if let look = floorLook(at: time) {
+            let home = Self.home(stage, layout: layout, from: look.place, seed: seed)
+            return (CatPlan(stage: stage, prefix: Array(prefix[...look.index]) + home.prefix, loop: home.loop), false)
+        }
+        guard let (index, name) = pendingReach(at: time) else { return nil }
         let route = Route(stage: stage, layout: layout)
         let routine = Self.home(stage, layout: layout, seed: seed)
         // A departure drawn on a cushion or box cannot continue on empty air.

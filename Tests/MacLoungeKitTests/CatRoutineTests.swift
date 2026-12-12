@@ -236,6 +236,38 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testEditingDuringADistantLookKeepsTheTurnAndOnlyTheRemainingWatch() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            var moved = layout
+            moved.move(.toy, to: layout.spot(of: .box))
+            let x = stage.x(of: .toy, in: layout) > 0.5 ? 0.4 : 0.9
+            let toward = x < stage.x(of: .toy, in: layout) ? 1 : -1
+            for facing in [toward, -toward] {
+                let plan = CatPlan.toyTapped(stage, layout: layout, from: .floor(x: x, facing: facing))
+                let end = CatPlan.watchTime + (facing == toward ? 0 : CatPlan.turnTime)
+                for time in [0.1, end - 0.25] {
+                    let result = try XCTUnwrap(plan.continuingApproach(at: time, from: layout.items, to: swapped, seed: 1))
+                    XCTAssertFalse(result.restart)
+                    XCTAssertEqual(result.plan.frames(at: time), plan.frames(at: time))
+                    XCTAssertEqual(result.plan.activity(at: end - 0.01), .watching)
+                    XCTAssertNotEqual(result.plan.activity(at: end + 0.01), .watching)
+                    XCTAssertEqual(result.plan.frames(at: result.plan.prefixDuration + 0.1).last?.x,
+                                   stage.x(of: .cushion, in: swapped))
+                    let still = try XCTUnwrap(plan.continuingStillPlay(at: time, from: layout.items, to: swapped, seed: 1))
+                    XCTAssertEqual(still.still(at: 0)?.frame, plan.still(at: time)?.frame)
+                    XCTAssertEqual(still.still(at: end - time - 0.01)?.activity, .watching)
+                    XCTAssertEqual(still.still(at: end - time + 0.01)?.frame.x, stage.x(of: .cushion, in: swapped))
+                    XCTAssertNil(plan.continuingApproach(at: time, from: layout.items, to: moved, seed: 1))
+                    XCTAssertNil(plan.continuingStillPlay(at: time, from: layout.items, to: moved, seed: 1))
+                }
+                XCTAssertNil(plan.continuingApproach(at: end + 0.01, from: layout.items, to: swapped, seed: 1))
+            }
+        }
+    }
+
     func testEditingOtherPropsKeepsASingleTouchQueuedOrApproaching() throws {
         let stage = Self.stage
         for layout in Self.layouts {
