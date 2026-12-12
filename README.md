@@ -17,6 +17,8 @@ The photo shows my desk during an automation run. The screenshot shows an earlie
 
 ## What it does
 
+- **Inspect disk space on your Mac.** Open **Inspect Disk Space…** from the MacLounge window or menu bar. Compare downloads, review storage categories, or estimate compression savings. [Disk Space](docs/disk-space.md) works without pairing. Live scans require Python 3.14 from python.org or Homebrew.
+
 - **See what your Mac is doing.** Every five seconds, the iPhone switches between CPU and memory cards with their current readings and history graphs. Choose a 10-, 30-, or 60-minute view. The other metric's current reading and macOS Memory Pressure (Normal, Warning, or Critical) stay visible. Gaps show periods without readings. Reduce Motion turns off the crossfade.
 - **Give the cat a place to rest.** Open **Decorate Lounge** from the menu to choose a Terracotta or Sage cushion. Tap the cat for a brief response. Choose **Invite to Your Mac** to send the cat across the desk. To keep the cat on your iPhone, open **Settings → Cat Visits** on your Mac and turn on **Keep Cat Visits Quiet**.
 - **Find large files.** Turn on **Show Disk Space on iPhone** on your Mac and choose a free space threshold. When space stays below it for two minutes, tap the storage alert on your iPhone, then **Review Files**. Select a file from your favorite folder and tap **Show in Finder**. To move it, review the selected file and destination drive before confirming.
