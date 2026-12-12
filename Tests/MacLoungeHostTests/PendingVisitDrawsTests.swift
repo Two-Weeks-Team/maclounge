@@ -3,6 +3,18 @@ import XCTest
 
 @MainActor
 final class PendingVisitDrawsTests: XCTestCase {
+    func testDisconnectionCancelsThePendingVisitAndEndsItsLedgerEntry() async {
+        let draws = PendingVisitDraws()
+        let id = UUID()
+        draws.begin(id)
+        var ended = [UUID]()
+        draws.disconnect { ended.append($0) }
+        XCTAssertEqual(ended, [id])
+        XCTAssertFalse(draws.isPending(id))
+        draws.disconnect { ended.append($0) }
+        XCTAssertEqual(ended, [id])
+    }
+
     func testAVisitEndedDuringASlowLookupIsNotDrawn() async {
         let draws = PendingVisitDraws()
         let id = UUID()

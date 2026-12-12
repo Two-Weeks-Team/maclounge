@@ -150,12 +150,14 @@ final class DashboardTests: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.1)
             }
             XCTAssertEqual(status.label, "Visiting your Mac")
+            let departure = app.staticTexts["loungeDeparturePose"]
+            XCTAssertTrue(departure.waitForExistence(timeout: 5))
+            XCTAssertEqual(departure.label, before, "The captured departure pose must match the last pose in the box.")
             host.endOverlay()
             let home = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", "Visiting your Mac"), object: status)
             XCTAssertEqual(XCTWaiter.wait(for: [home], timeout: 15), .completed, "The cat comes home after the visit.")
         }
         XCTAssertEqual(before, "box-rest 50", "The routine had moved on before the invitation.")
-        XCTAssertFalse(leaving.isEmpty)
         XCTAssertTrue(leaving.allSatisfy { $0 == before }, "Shown before: \(before). Seen while leaving: \(leaving)")
         XCTAssertNil(host.state.withLock { $0.failure })
         // The Mac moves the cushion to the left: the cat that came home is shown resting on its new spot.
@@ -594,6 +596,7 @@ final class DashboardTests: XCTestCase {
             let moved = LoungeRoom(revision: 1, layout: try XCTUnwrap(LoungeLayout(theme: movedTheme,
                                                                                   items: [.toy, .box, .cushion])))
             let toy = app.buttons["loungeToy"]
+            XCTAssertFalse(toy.isEnabled, "The yarn ball is unavailable while the cat is away.")
             let toyBefore = toy.frame.midX
             host.state.withLock { $0.lounge = moved }
             let movedBy = Date().addingTimeInterval(10)

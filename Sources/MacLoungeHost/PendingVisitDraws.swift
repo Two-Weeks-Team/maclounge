@@ -23,6 +23,14 @@ public final class PendingVisitDraws {
         }
     }
 
+    /// A lost connection ends any drawing still waiting for Finder. Record the
+    /// skipped visits immediately so reconnecting cannot revive them.
+    public func disconnect(skipped: (UUID) -> Void) {
+        let waiting = Array(pending.keys)
+        cancel(nil)
+        for id in waiting { skipped(id) }
+    }
+
     public func isPending(_ id: UUID) -> Bool { pending[id] != nil }
 
     /// Runs `lookup` while the visit stays pending, and gives its answer only when the visit was not ended

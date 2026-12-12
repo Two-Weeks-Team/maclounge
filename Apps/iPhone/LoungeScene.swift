@@ -83,6 +83,7 @@ struct LoungeScene: View {
     @State private var plan: CatPlan?
     @State private var planStart: TimeInterval = 0
     @State private var leavePlan: CatPlan?
+    @State private var landing: LoungeStage.Landing?
     /// With Reduce Motion, the still pose the cat leaves from.
     @State private var leaveStill: [CatFrame]?
     /// The last frames drawn before the plan changed, fading out over the new ones.
@@ -123,7 +124,7 @@ struct LoungeScene: View {
                 startLeaving()
             case .coming:
                 notice = isPointingVisit && visit.outcome == .declined
-                    ? "The cat couldn’t point to the file. Check Finder and MacLounge’s Accessibility access on your Mac."
+                    ? "The cat came home without pointing. Check Cat Visits in MacLounge settings on your Mac."
                     : Self.notice(for: visit.outcome)
             case .home:
                 restartAtHome()
@@ -190,6 +191,16 @@ struct LoungeScene: View {
                             .opacity(0.02)
                             .accessibilityIdentifier("loungeCatPosition")
                     }
+                    #if DEBUG
+                    // Keep the departure pose readable after a slow menu dismissal.
+                    if MotionPreference.showsCatPosition, visit.stage == .away, let frame = leaveStill?.last {
+                        Text("\(frame.clip) \(Int((frame.x * 100).rounded()))")
+                            .font(.system(size: 1))
+                            .frame(width: 2, height: 2)
+                            .opacity(0.02)
+                            .accessibilityIdentifier("loungeDeparturePose")
+                    }
+                    #endif
                 }
             }
         }
@@ -215,6 +226,8 @@ struct LoungeScene: View {
         }
     }
 
+    private var canPlay: Bool { visit.stage == .home && petting == nil }
+
     /// The yarn ball, a button of its own so VoiceOver reaches the cat and the toy separately.
     private func toyButton(_ art: LoungeArt, room: CGSize, origin: CGPoint) -> some View {
         let spot = layout.spot(of: .toy)
@@ -228,7 +241,8 @@ struct LoungeScene: View {
         .buttonStyle(.plain)
         .position(x: origin.x + rect.midX, y: origin.y + rect.midY)
         .accessibilityLabel("Yarn ball")
-        .accessibilityHint(visit.stage == .home ? "Rolls the ball. Tap again to invite the cat to play." : "")
+        .disabled(!canPlay)
+        .accessibilityHint(canPlay ? "Rolls the ball. Tap again to invite the cat to play." : "")
         .accessibilityIdentifier("loungeToy")
     }
 
@@ -253,6 +267,7 @@ struct LoungeScene: View {
     private func restartAtHome() {
         guard visit.stage == .home else { return }
         toyTappedAt = nil
+        landing = nil
         plan = homePlan()
         planStart = now
         petting = nil
@@ -275,6 +290,7 @@ struct LoungeScene: View {
         petting = nil
         // The plan reads the new layout, which the view already has.
         toyTappedAt = nil
+        landing = nil
         plan = homePlan(from: place)
         planStart = time
     }
@@ -285,29 +301,39 @@ struct LoungeScene: View {
         petting = (time, currentPlace, catFrames(art, at: time))
     }
 
+    private func finishJump(_ stage: LoungeStage, at time: TimeInterval) -> CatPlan.Place {
+        if !reduceMotion, let art = LoungeArt.shared, let frame = homeFrames(art, at: time).last,
+           let remaining = stage.landing(from: frame, layout: layout) {
+            landing = remaining
+            return remaining.place
+        }
+        landing = nil
+        return currentPlace
+    }
+
     /// The ball wobbles and the cat answers from where it is: it turns its head toward the ball, or touches it once
     /// when it stands close to it.
     private func playWithToy() {
-        guard visit.stage == .home, petting == nil, let stage else { return }
+        guard canPlay, let stage else { return }
         let time = now
-        let place = currentPlace
+        let place = finishJump(stage, at: time)
         let chase = toyTappedAt.map { time - $0 < 4 } == true
         if chase {
             toyTappedAt = nil
             plan = .home(stage, layout: layout, from: place, toyFirst: true, seed: Self.nextSeed())
-            planStart = time
+            planStart = time + (landing?.duration ?? 0)
             return
         }
         toyTappedAt = time
         // The answer starts from the pose on screen, so it needs no cross-fade.
         plan = .toyTapped(stage, layout: layout, from: place, staysOnCushion: MotionPreference.catStaysOnCushion,
                           seed: Self.nextSeed())
-        planStart = time
+        planStart = time + (landing?.duration ?? 0)
     }
 
     private func startLeaving() {
         guard let stage else { return }
-        let place = currentPlace
+        let place = finishJump(stage, at: now)
         leaveStill = reduceMotion ? LoungeArt.shared.map { homeFrames($0, at: now) } : nil
         petting = nil
         leavePlan = reduceMotion ? nil
@@ -343,7 +369,11 @@ struct LoungeScene: View {
                 let left = max(0, min(1, (visit.stageEndsAt - time) / 0.4))
                 return pose.map { var frame = $0; frame.opacity *= left; return frame }
             }
-            return leavePlan?.frames(at: elapsed) ?? []
+            if let frame = landing?.frame(at: elapsed) { return [frame] }
+            // Keep the agreed departure time even if a jump was in progress.
+            let delay = landing?.duration ?? 0
+            let duration = CatChoreography.departure
+            return leavePlan?.frames(at: (elapsed - delay) * duration / (duration - delay)) ?? []
         case .away, .recalling:
             return []
         case .coming:
@@ -375,6 +405,9 @@ struct LoungeScene: View {
             if reduceMotion {
                 return [plan.still(at: time - planStart)?.frame ?? CatFrame(clip: "rest", frame: 0, x: cushion)]
             }
+            if let landing, let frame = landing.frame(at: time - planStart + landing.duration) {
+                return [frame]
+            }
             return plan.frames(at: time - planStart)
         }
     }
@@ -394,6 +427,7 @@ struct LoungeScene: View {
     private func activity(at time: TimeInterval) -> CatActivity {
         guard let plan else { return .resting }
         if reduceMotion { return plan.still(at: time - planStart)?.activity ?? .resting }
+        if time < planStart { return .walking }
         return plan.activity(at: time - planStart)
     }
 

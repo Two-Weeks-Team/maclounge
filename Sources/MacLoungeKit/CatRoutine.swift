@@ -35,6 +35,39 @@ public struct LoungeStage: Sendable {
         self.walkSpeed = walkSpeed
     }
 
+    /// Finish an interrupted jump on its recorded path before starting a new action.
+    /// Only the anchor moves when the original clip was sliding into the box.
+    public struct Landing: Sendable {
+        let start: CatFrame
+        let last: Int
+        let anchor: Double
+        public let duration: TimeInterval
+        public let place: CatPlan.Place
+
+        public func frame(at elapsed: TimeInterval) -> CatFrame? {
+            guard elapsed < duration else { return nil }
+            let progress = max(0, elapsed / duration)
+            var frame = start
+            frame.frame = min(last, start.frame + Int(progress * Double(last - start.frame + 1)))
+            frame.x += (anchor - start.x) * progress
+            return frame
+        }
+    }
+
+    public func landing(from frame: CatFrame, layout: LoungeLayout) -> Landing? {
+        let entering = frame.clip.hasPrefix("box-enter-")
+        guard entering || frame.clip.hasPrefix("box-leave-"),
+              let clip = clips[frame.clip], clip.ground.count == clip.frames,
+              clip.ground.indices.contains(frame.frame), fps > 0 else { return nil }
+        // In the entry clip the paws land on frame 28. The remaining drawings settle into a rest.
+        let last = entering ? min(clip.frames - 1, max(28, frame.frame)) : clip.frames - 1
+        guard let dx = clip.ground[last].first else { return nil }
+        let anchor = entering ? x(of: .box, in: layout) : frame.x
+        let place: CatPlan.Place = entering ? .box : .floor(x: anchor + dx, facing: frame.clip.hasSuffix("-l") ? -1 : 1)
+        let duration = min(0.8, Double(last - frame.frame + 1) / fps)
+        return Landing(start: frame, last: last, anchor: anchor, duration: duration, place: place)
+    }
+
     func x(of item: LoungeItem, in layout: LoungeLayout) -> Double { spots[layout.spot(of: item).rawValue] }
 
     func duration(_ clip: String) -> TimeInterval { Double(clips[clip]?.frames ?? 1) / fps }

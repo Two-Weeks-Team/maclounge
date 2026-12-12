@@ -295,8 +295,7 @@ final class MacLink: ObservableObject {
         guard let phoneStatus else {
             if response.route == .wifi { logger.debug("Discarded a Wi-Fi reply that did not authenticate.") }
             if response.route == .usb, response.reply == .rejected {
-                updateRun = nil
-                activeRoute = nil
+                markDisconnected()
                 status = .rejected
             } else if ConnectionStatus.resolve(lastReceivedAt: lastSeen, now: ProcessInfo.processInfo.systemUptime) != .live {
                 markDisconnected()
@@ -441,6 +440,10 @@ final class MacLink: ObservableObject {
     }
 
     private func markDisconnected() {
+        pendingShows.disconnect { id in visits.drawingSkipped(id) }
+        if let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {
+            overlay.withdraw(id)
+        }
         updateRun = nil
         if let activeRoute {
             logger.notice("Authenticated \(activeRoute.displayName, privacy: .public) updates interrupted.")

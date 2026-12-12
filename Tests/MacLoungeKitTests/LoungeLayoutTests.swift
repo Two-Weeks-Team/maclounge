@@ -198,6 +198,28 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(MacLoungeKeeper(file: file("Mac.json")).room?.layout.theme, .sage)
     }
 
+    func testAnAuthenticatedReplyWithoutRoomSupportClearsEarlierConfirmation() throws {
+        let disk = file("Mac.json")
+        var mac = MacLoungeKeeper(file: disk)
+        try mac.save(.standard())
+        XCTAssertTrue(mac.receive(LoungeAcknowledgement(applied: 1), registration: "a"))
+        XCTAssertTrue(mac.receive(nil, registration: "a"))
+        XCTAssertFalse(mac.receive(nil, registration: "a"))
+        XCTAssertEqual(MacLoungeKeeper(file: disk).sync(registration: "a"), .waitingForPhone(revision: 1))
+        XCTAssertEqual(try mac.save(.standard()).revision, 2)
+    }
+
+    func testAnEmptyRoomIsPreservedUntilTheUserSaves() throws {
+        let disk = file("Mac.json")
+        try disk.write(Data())
+        var mac = MacLoungeKeeper(file: disk)
+        XCTAssertEqual(mac.problem, .unreadable)
+        mac.receive(LoungeAcknowledgement(applied: 4, candidate: .standard()), registration: "a")
+        XCTAssertNil(mac.room)
+        XCTAssertEqual(try disk.read(), Data())
+        XCTAssertEqual(try mac.save(.standard()).revision, 5)
+    }
+
     func testInvalidLayoutIsNotALegacyAcknowledgement() throws {
         let decoder = JSONDecoder()
         let old = try decoder.decode(LoungeAcknowledgement.self, from: Data(#"{"applied":1}"#.utf8))

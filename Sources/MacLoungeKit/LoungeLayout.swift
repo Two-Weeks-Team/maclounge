@@ -184,7 +184,7 @@ public struct MacLoungeKeeper: Sendable {
         self.file = file
         stored = Stored(room: nil, registration: nil, phoneApplied: 0, phoneLayout: nil, highest: 0)
         do {
-            guard let data = try file.read(), !data.isEmpty else { return }
+            guard let data = try file.read() else { return }
             let saved = try JSONDecoder().decode(Stored.self, from: data)
             guard (0...LoungeRoom.revisions.upperBound).contains(saved.highest),
                   (0...saved.highest).contains(saved.phoneApplied) else {
@@ -237,9 +237,15 @@ public struct MacLoungeKeeper: Sendable {
     /// Returns true when what the Mac shows changed.
     @discardableResult
     public mutating func receive(_ acknowledgement: LoungeAcknowledgement?, registration: String) -> Bool {
-        // An app from before Mac decorating sends nothing; its room stays waiting.
-        guard let acknowledgement,
-              acknowledgement.applied == 0 || LoungeRoom.revisions.contains(acknowledgement.applied) else { return false }
+        // A missing ACK in an authenticated reply means this version cannot confirm the room.
+        // Offline polls never enter this method and keep the last confirmed state.
+        guard let acknowledgement else {
+            let wasApplied = sync(registration: registration)
+            guard stored.registration == registration else { return false }
+            forgetPhone()
+            return sync(registration: registration) != wasApplied
+        }
+        guard acknowledgement.applied == 0 || LoungeRoom.revisions.contains(acknowledgement.applied) else { return false }
         var next = stored
         next.registration = registration
         next.phoneApplied = acknowledgement.applied

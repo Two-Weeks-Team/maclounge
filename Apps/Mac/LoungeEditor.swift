@@ -62,6 +62,7 @@ final class LoungeEditorModel: ObservableObject {
         if base != following.base { base = following.base }
         if draft != next { draft = next }
         if saved != room { saved = room }
+        if !hasChanges, saved != nil, saveError != nil { saveError = nil }
         if self.sync != sync { self.sync = sync }
         if loadProblem != problem { loadProblem = problem }
     }
@@ -108,6 +109,7 @@ final class LoungeEditorModel: ObservableObject {
     private func change(to next: LoungeLayout, named name: String) {
         let step = following.step(from: draft)
         draft = next
+        if !hasChanges, saved != nil { saveError = nil }
         let grouped = !undoManager.isUndoing && !undoManager.isRedoing
         if grouped { undoManager.beginUndoGrouping() }
         undoManager.registerUndo(withTarget: self) { model in

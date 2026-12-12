@@ -35,6 +35,31 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testInterruptedBoxJumpLandsBeforeRunningToTheBallOrLeaving() throws {
+        let stage = Self.stage
+        for side in ["l", "r"] {
+            for entering in [true, false] {
+                let clip = (entering ? "box-enter-from-" : "box-leave-") + side
+                let original = CatFrame(clip: clip, frame: entering ? 22 : 13, x: 0.5)
+                let landing = try XCTUnwrap(stage.landing(from: original, layout: .standard()))
+                XCTAssertEqual(landing.frame(at: 0), original)
+                XCTAssertNil(landing.frame(at: landing.duration))
+                let last = try XCTUnwrap(landing.frame(at: landing.duration - 0.0001))
+                let path = try XCTUnwrap(stage.clips[clip]?.ground)
+                let feet = path[last.frame]
+                let plans = [CatPlan.toyTapped(stage, layout: .standard(), from: landing.place),
+                             CatPlan.leaving(stage, layout: .standard(), from: landing.place, duration: 2.833)]
+                for plan in plans {
+                    let next = plan.frames(at: 0)[0]
+                    let start = try XCTUnwrap(stage.clips[next.clip]?.ground.first)
+                    XCTAssertEqual(last.x + feet[0], next.x + start[0], accuracy: 0.003)
+                    XCTAssertEqual(feet[1], start[1], accuracy: 0.003)
+                }
+            }
+        }
+        XCTAssertNil(stage.landing(from: CatFrame(clip: "walk-r", frame: 1, x: 0.2), layout: .standard()))
+    }
+
     func testEveryRoomPoseUsesTheCompanionArtAndReachesAtTheToyContacts() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Apps")
