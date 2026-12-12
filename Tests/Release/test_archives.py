@@ -13,7 +13,8 @@ from check_archives import check_archives, check_project, check_icons
 
 
 MAC = b"MH_MAGIC_64 X86_64 ALL 0x00 EXECUTE 55 6592 PIE\nMH_MAGIC_64 ARM64 ALL 0x00 EXECUTE 56 6768 PIE\n"
-MAC_TARGET = b"Load command 11\n cmd LC_BUILD_VERSION\n platform MACOS\n minos 14.0\n" * 2
+MAC_SLICE = b"Load command 11\n cmd LC_BUILD_VERSION\n platform MACOS\n minos 14.0\n"
+MAC_TARGET = MAC_SLICE * 2
 PHONE = b"MH_MAGIC_64 ARM64 ALL 0x00 EXECUTE 47 5624 PIE\n"
 IOS_TARGET = b"Load command 11\n cmd LC_BUILD_VERSION\n platform IOS\n minos 17.0\n"
 
@@ -82,7 +83,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_rejects_missing_mac_slice(self):
         with patch("check_archives.subprocess.check_output",
-                   side_effect=[PHONE, MAC_TARGET[:len(MAC_TARGET) // 2], PHONE, IOS_TARGET]), \
+                   side_effect=[PHONE, MAC_SLICE, PHONE, IOS_TARGET]), \
              patch("check_archives.check_icons"), self.assertRaisesRegex(ValueError, "Architectures"):
             check_archives(self.root, "0.1.0", "9")
 
@@ -189,6 +190,15 @@ class ArchiveTests(unittest.TestCase):
     def test_archive_rejects_failed_icon_decode(self):
         with self.assertRaises(subprocess.CalledProcessError):
             self.check(icon_error=subprocess.CalledProcessError(1, "sips"))
+
+    def test_rejects_incompatible_second_mac_slice(self):
+        for second in (MAC_SLICE.replace(b"MACOS", b"IOS"), MAC_SLICE.replace(b"14.0", b"15.0")):
+            with self.subTest(second=second), \
+                 patch("check_archives.subprocess.check_output",
+                       side_effect=[MAC, MAC_SLICE + second, PHONE, IOS_TARGET]), \
+                 patch("check_archives.check_icons"), \
+                 self.assertRaisesRegex(ValueError, r"Expected MACOS 14\.0 in every architecture"):
+                check_archives(self.root, "0.1.0", "9")
 
     def test_macho_matches_all_slices(self):
         for header, target in [(b"", b""), (MAC, MAC_TARGET),
