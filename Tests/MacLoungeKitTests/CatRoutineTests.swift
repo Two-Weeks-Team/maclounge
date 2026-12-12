@@ -521,11 +521,28 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testStillPetClosesEyesWithoutChangingTheLookDirection() throws {
+        for layout in Self.layouts {
+            for place in [CatPlan.Place.cushion, .box] {
+                let plan = CatPlan.toyTapped(Self.stage, layout: layout, from: place)
+                let look = try XCTUnwrap(plan.still(at: 0.2)).frame
+                let clip = place == .box ? "box-pet" : "pet"
+                XCTAssertLessThan(CatFrame.stillPetFrame, try XCTUnwrap(Self.stage.clips[clip]).frames)
+                var pet = CatFrame(clip: clip, frame: CatFrame.stillPetFrame, x: look.x)
+                pet.restFacesLeft = look.companion.mirrored
+                XCTAssertEqual(pet.companion.mirrored, look.companion.mirrored)
+                XCTAssertEqual(pet.companion.name, "repose-5")
+                XCTAssertNotEqual(look.companion.name, pet.companion.name)
+            }
+        }
+    }
+
     func testRestFacesTheSameWayAcrossBreathsPettingAndRoutineLoops() throws {
         let stage = Self.stage
         for left in [true, false] {
             var rest = CatPlan.resting(stage, layout: Self.layouts[0])
             rest.initialRestFacesLeft = left
+            XCTAssertEqual(rest.still(at: 1)?.frame.companion.mirrored, left)
             for tick in 0...80 {
                 let frame = try XCTUnwrap(rest.frames(at: Double(tick) / stage.fps).first)
                 XCTAssertEqual(frame.companion.mirrored, left)
@@ -544,6 +561,12 @@ final class CatRoutineTests: XCTestCase {
                 if frame.clip.contains("-from-") { expected = frame.clip.hasSuffix("-r") }
                 if ["rest", "box-rest", "box-peek"].contains(frame.clip) {
                     XCTAssertEqual(frame.companion.mirrored, expected, frame.clip)
+                    let still = try XCTUnwrap(plan.still(at: elapsed + 0.001))
+                    XCTAssertEqual(still.frame.companion.mirrored, expected, frame.clip)
+                    if elapsed > 0 {
+                        let approach = try XCTUnwrap(plan.still(at: elapsed - 0.001))
+                        XCTAssertEqual(approach.frame.companion.mirrored, expected, frame.clip)
+                    }
                 }
                 elapsed += plan.length(segment)
             }

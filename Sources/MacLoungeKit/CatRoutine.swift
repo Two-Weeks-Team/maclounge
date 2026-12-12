@@ -343,7 +343,7 @@ public struct CatPlan: Sendable {
         if let name = frames.first?.clip,
            name == "rest" || name == "box-rest" || name == "box-peek"
             || name.contains("-look-") || name.contains("-leave-") {
-            frames[0].restFacesLeft = restingLeft(before: index, at: time)
+            frames[0].restFacesLeft = restingLeft(before: index, repeated: time >= duration)
         }
         if fadeIn > 0, time < fadeIn { frames = frames.map { var f = $0; f.opacity *= max(0, time / fadeIn); return f } }
         if fadeOut > 0, loop.isEmpty {
@@ -418,7 +418,7 @@ public struct CatPlan: Sendable {
     }
 
     /// A rest can span several breathing clips, even across the end of a routine.
-    private func restingLeft(before index: Int, at time: TimeInterval) -> Bool {
+    private func restingLeft(before index: Int, repeated: Bool) -> Bool {
         func facing(in segments: ArraySlice<Segment>) -> Bool? {
             for segment in segments.reversed() {
                 switch segment {
@@ -432,7 +432,7 @@ public struct CatPlan: Sendable {
         }
         if index < prefix.count { return facing(in: prefix[..<index]) ?? initialRestFacesLeft }
         if let side = facing(in: loop[..<(index - prefix.count)]) { return side }
-        if time >= duration, let side = facing(in: loop[...]) { return side }
+        if repeated, let side = facing(in: loop[...]) { return side }
         return facing(in: prefix[...]) ?? initialRestFacesLeft
     }
 
@@ -495,12 +495,20 @@ public struct CatPlan: Sendable {
         let segments = prefix + loop
         guard !segments.isEmpty else { return nil }
         var index = locate(time).index
+        var repeated = time >= duration
         for _ in 0..<segments.count {
-            if let still = stillPose(segments[index]) { return still }
+            if var still = stillPose(segments[index]) {
+                // A walk can skip ahead to the next rest, even in the next pass.
+                if still.frame.clip == "rest" || still.frame.clip == "box-rest" {
+                    still.frame.restFacesLeft = restingLeft(before: index, repeated: repeated)
+                }
+                return still
+            }
             index += 1
             if index >= segments.count {
                 guard !loop.isEmpty else { return nil }
                 index = prefix.count
+                repeated = true
             }
         }
         return nil

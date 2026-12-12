@@ -235,7 +235,10 @@ final class DashboardTests: XCTestCase {
 
     func testFittingDashboardKeepsControlsInPlaceAfterGutterDrags() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        // As in the large-text layout test, keep the link fresh while XCUITest opens the submenu.
+        // The recovery test exercises the live clock.
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestFrozenClock",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
         try XCTSkipUnless(app.frame.width >= 390 && app.frame.height >= 820,
                           "This test needs the full-size dashboard layout.")
@@ -264,13 +267,10 @@ final class DashboardTests: XCTestCase {
 
         try withDashboardUpdates(update, key: key, during: checkGutterDrags)
         let restingLoungeFrame = cat.frame
-        // The mock Mac answers the request on the next poll, as the Mac app does, so the result does not
-        // depend on how long XCUITest takes to return from the tap.
-        let action = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .openFolder, reply: { request in
-            MacPoll(metrics: update.metrics, receipt: ActionReceipt(id: request.id, outcome: .completed))
-        }) {
-            tapMacAction("Open Folder", in: app)
-        })
+        // Keep the polls running during both sets of drags, but avoid refreshing an open submenu.
+        // Read the one-shot request once the tap finishes and acknowledge it in the next update.
+        tapMacAction("Open Folder", in: app)
+        let action = try XCTUnwrap(poll(update, key: key).action)
         XCTAssertEqual(action.action, .openFolder)
         let completed = MacPoll(metrics: update.metrics, receipt: ActionReceipt(id: action.id, outcome: .completed))
         try withDashboardUpdates(completed, key: key) {

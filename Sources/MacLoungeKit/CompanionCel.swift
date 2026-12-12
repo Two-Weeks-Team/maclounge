@@ -46,6 +46,9 @@ public struct CompanionCel: Equatable, Sendable {
 }
 
 extension CatFrame {
+    /// The fully closed blink distinguishes petting from an open-eyed look at the ball.
+    public static let stillPetFrame = 15
+
     /// Cross the rim at the top of the recorded jump. Drawing the front wall
     /// for the whole clip hides the face during the approach and after landing.
     public var behindBoxFront: Bool {

@@ -455,7 +455,8 @@ struct LoungeScene: View {
                 case .cushion, .box:
                     let clip = petting.place == .box ? "box-pet" : "pet"
                     let x = stage.spots[layout.spot(of: petting.place == .box ? .box : .cushion).rawValue]
-                    let index = reduceMotion ? 12 : min((stage.clips[clip]?.frames ?? 1) - 1, Int(since * stage.fps))
+                    let index = reduceMotion ? CatFrame.stillPetFrame
+                        : min((stage.clips[clip]?.frames ?? 1) - 1, Int(since * stage.fps))
                     var pose = CatFrame(clip: clip, frame: index, x: x)
                     pose.restFacesLeft = petting.held.last?.companion.mirrored ?? false
                     return [pose]
