@@ -94,6 +94,32 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testPawAndYarnPauseTogetherEvenDuringAnInterruptedReach() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            let plan = CatPlan.home(stage, layout: layout, toyFirst: true)
+            let pause = try XCTUnwrap(plan.contactTimes.first).time + 0.1
+            let offset = plan.toyNudge(at: pause)
+            XCTAssertNotEqual(offset, 0)
+            for elapsed in [0.0, 0.3, 2.6] {
+                XCTAssertEqual(plan.toyNudge(at: pause + elapsed, landing: nil, pausedAt: pause), offset)
+            }
+            for name in ["play-l", "play-r", "tap-l", "tap-r"] {
+                let contact = try XCTUnwrap(stage.clips[name]?.contacts.first)
+                let start = CatFrame(clip: name, frame: contact, x: 0.5)
+                let landing = try XCTUnwrap(stage.landing(from: start, layout: layout))
+                let stopped = 0.08 - landing.duration
+                let held = landing.toyNudge(at: 0.08)
+                XCTAssertNotEqual(held, 0)
+                for elapsed in [0.0, 0.3, 2.6] {
+                    XCTAssertEqual(plan.toyNudge(at: stopped + elapsed, landing: landing, pausedAt: stopped),
+                                   held, accuracy: 1e-8)
+                }
+                XCTAssertEqual(plan.toyNudge(at: stopped, landing: landing, pausedAt: nil), held, accuracy: 1e-8)
+            }
+        }
+    }
+
     func testInterruptedPlayKeepsTheBallMovingOnEachRemainingContact() throws {
         let stage = Self.stage
         for name in ["play-r", "play-l", "tap-r", "tap-l"] {

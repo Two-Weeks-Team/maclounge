@@ -415,6 +415,13 @@ public struct CatPlan: Sendable {
         return .floor(x: frame.x + offset, facing: frame.companion.facesLeft ? -1 : 1)
     }
 
+    /// Time relative to the start of the plan is negative while a previous reach finishes.
+    public func toyNudge(at time: TimeInterval, landing: LoungeStage.Landing?, pausedAt: TimeInterval?) -> Double {
+        let elapsed = min(time, pausedAt ?? time)
+        if let landing, elapsed < 0 { return landing.toyNudge(at: elapsed + landing.duration) }
+        return toyNudge(at: elapsed)
+    }
+
     /// How far the yarn ball is pushed at `time`, in room widths: a paw touch rolls it a little and it settles back.
     public func toyNudge(at time: TimeInterval) -> Double {
         guard case let .clip(name, _, _, _) = locate(time).segment, Self.touchesToy(name),

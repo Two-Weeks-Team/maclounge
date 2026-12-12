@@ -480,12 +480,9 @@ struct LoungeScene: View {
         guard !reduceMotion else { return 0 }
         if visit.stage == .leaving, case let .moving(_, landing?) = departure {
             nudge += landing.toyNudge(at: time - visit.stageStartedAt)
-        } else if visit.stage == .home {
-            if let landing, time < planStart {
-                nudge += landing.toyNudge(at: time - planStart + landing.duration)
-            } else if petting == nil, let plan {
-                nudge += plan.toyNudge(at: time - planStart)
-            }
+        } else if visit.stage == .home, let plan {
+            nudge += plan.toyNudge(at: time - planStart, landing: landing,
+                                   pausedAt: petting.map { $0.at - planStart })
         }
         if let tapped = toyTappedAt {
             let since = time - tapped
