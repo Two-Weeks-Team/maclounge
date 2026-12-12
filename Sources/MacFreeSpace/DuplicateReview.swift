@@ -237,7 +237,7 @@ struct DuplicateReview: View {
                 case .success(let url): moved = url
                 case .failure(TrashMove.Failure.inspectTrash(let path)):
                     self.pair = nil
-                    message = t("이동 결과를 확인할 수 없습니다. 원래 위치와 휴지통을 확인하세요. ", "Check the original location and Trash. The move could not be verified. ") + path.path
+                    message = t("이동 결과를 확인할 수 없습니다. 원래 위치와 그 옆의 MacLounge Recovery 폴더, 휴지통을 확인하세요. ", "Move unverified. Check the original location, the adjacent MacLounge Recovery folder and Trash. ") + path.path
                 case .failure:
                     self.pair = nil
                     message = t("재검증 또는 휴지통 이동에 실패했습니다. Finder에서 두 파일의 현재 위치를 확인하세요.", "Revalidation or the Trash operation failed. Check the current location of both files in Finder.")
@@ -278,10 +278,11 @@ struct DuplicateReview: View {
             fileRow(keeping: true)
             fileRow(keeping: false)
             if working { HStack { ProgressView().controlSize(.small); Text(t("내용과 속성을 확인하고 있습니다…", "Checking content and attributes…")) } }
-            if let message { Text(message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
-            if moved != nil {
+            if let message { Text(message).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+            if let moved {
                 Label(t("사본 한 개를 휴지통으로 옮겼습니다. 보존할 파일은 유지됩니다.", "One copy was moved to Trash. The file you chose to keep remains in place."), systemImage: "checkmark.circle").foregroundStyle(accent)
-                Text(t("Finder의 휴지통에서 사본을 우클릭한 뒤 ‘되돌려 놓기’를 선택해 복원할 수 있습니다.", "To restore the copy, open Trash in Finder, right-click it, and choose Put Back.")).foregroundStyle(.secondary)
+                Text(moved.lastPathComponent).font(.headline).textSelection(.enabled)
+                Text(t("복원하려면 휴지통에서 위 파일을 다운로드 폴더로 드래그하세요. 같은 이름의 파일이 있으면 두 파일을 모두 유지하세요.", "To restore, drag this file from Trash to Downloads. If the name is already in use, keep both files.")).foregroundStyle(.secondary)
             } else if let pair {
                 Label(t("내용과 속성이 일치합니다", "Content and attributes match"), systemImage: "checkmark.circle").foregroundStyle(accent)
                 Text(ByteCountFormatter.string(fromByteCount: pair.bytes, countStyle: .file) + t(" 사본 · 이동 직전에 두 파일을 다시 검사합니다.", " copy · Both files are checked again before the move.")).font(.caption).foregroundStyle(.secondary)

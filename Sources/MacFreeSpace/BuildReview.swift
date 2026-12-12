@@ -42,7 +42,7 @@ struct BuildReview: View {
                 case .failure(BuildCopy.Failure.busy):
                     message = t("사용 중이거나 상태를 확인하지 못했습니다. 정리를 중단했습니다.", "A file may be in use. Cleanup stopped.")
                 case .failure(TrashMove.Failure.inspectTrash(let path)):
-                    message = t("이동 결과를 확인할 수 없습니다. 원래 위치와 휴지통을 확인하세요. ", "Check the original location and Trash. The move could not be verified. ") + path.path
+                    message = t("이동 결과를 확인할 수 없습니다. 원래 위치와 그 옆의 MacLounge Recovery 폴더, 휴지통을 확인하세요. ", "Move unverified. Check the original location, the adjacent MacLounge Recovery folder and Trash. ") + path.path
                 case .failure: message = t("파일이 바뀌었거나 접근할 수 없어 중단했습니다.", "A file changed or became unavailable. Cleanup stopped.")
                 }
             }
@@ -69,15 +69,21 @@ struct BuildReview: View {
             if busy {
                 ProgressView(t("파일 상태 확인 중", "Checking files"))
             } else if let (item, before, after) = receipt {
-                Label(t("이전 사본 1개를 휴지통으로 옮겼습니다", "Moved one earlier copy to Trash"), systemImage: "checkmark.circle.fill").font(.title2).foregroundStyle(.tint)
-                location(t("보존한 파일", "Retained file"), item.keep)
-                Divider()
-                Text(t("처리한 파일 크기 ", "File size ") + amount(item.remove.size))
-                if let before, let after {
-                    Text(t("디스크 여유 공간 ", "Disk free ") + "\(before.formatted()) B  →  \(after.formatted()) B").monospacedDigit()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Label(t("이전 사본 1개를 휴지통으로 옮겼습니다", "Moved one earlier copy to Trash"), systemImage: "checkmark.circle.fill").font(.title2).foregroundStyle(.tint)
+                        location(t("보존한 파일", "Retained file"), item.keep)
+                        location(t("이동 전 위치", "Original location"), item.remove)
+                        Text(t("복원하려면 휴지통에서 원래 폴더로 드래그하세요. 기존 파일을 덮어쓰지 마세요.", "To restore, drag the file from Trash to its original folder without replacing any existing file.")).foregroundStyle(.secondary)
+                        Divider()
+                        Text(t("처리한 파일 크기 ", "File size ") + amount(item.remove.size))
+                        if let before, let after {
+                            Text(t("디스크 여유 공간 ", "Disk free ") + "\(before.formatted()) B  →  \(after.formatted()) B").monospacedDigit()
+                        }
+                        Text(t("디스크 전체의 변화에는 다른 앱의 작업도 포함됩니다.", "The change in free space includes activity from other apps.")).foregroundStyle(.secondary)
+                        Button(t("다시 확인", "Check again"), action: refresh)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Text(t("디스크 전체의 변화에는 다른 앱의 작업도 포함됩니다.", "The change in free space includes activity from other apps.")).foregroundStyle(.secondary)
-                Button(t("다시 확인", "Check again"), action: refresh)
             } else if let item = selected {
                 location(t("유지할 최신 사본", "Keep the newest copy"), item.keep)
                 location(t("휴지통으로 옮길 사본", "Move this older copy to Trash"), item.remove)
