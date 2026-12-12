@@ -19,7 +19,8 @@ enum TrashMove {
     // changes ctime, so compare identity, size and mtime again after moving.
     static func perform(_ source: URL, volume: dev_t, inode: ino_t, size: Int64,
                         changed: timespec, digest: Data, attributes: [String: Data]? = nil,
-                        keeperIntact: () -> Bool, mover: (URL) throws -> URL) throws -> URL {
+                        keeperIntact: () -> Bool, didMove: (URL) -> Void = { _ in },
+                        mover: (URL) throws -> URL) throws -> URL {
         let folder = source.deletingLastPathComponent()
         let parent = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard parent >= 0 else { throw Failure.changed }
@@ -81,6 +82,15 @@ enum TrashMove {
         guard target.path != source.path, lstat(target.path, &moved) == 0,
               moved.st_dev == volume, moved.st_ino == inode else {
             throw Failure.inspectTrash(target)
+        }
+        // Notifying file presenters can itself update access attributes. Do
+        // it after verification, including on a conflicting save, but never
+        // announce an unrelated object that replaced the Trash item.
+        defer {
+            var current = stat()
+            if lstat(target.path, &current) == 0, current.st_dev == volume, current.st_ino == inode {
+                didMove(target)
+            }
         }
         if let attributes, (try? DuplicatePair.xattrs(fd)) != attributes {
             throw Failure.inspectTrash(target)

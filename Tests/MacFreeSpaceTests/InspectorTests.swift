@@ -50,6 +50,29 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testContentScanRejectsAReplacementAtTheSamePath() async throws {
+        let root = try makeFolder()
+        let selected = root.appendingPathComponent("chosen", isDirectory: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: selected, withIntermediateDirectories: false)
+        let model = Inspector()
+        model.target(selected)
+        model.contentInspection = .duplicates
+        try fm.moveItem(at: selected, to: root.appendingPathComponent("previous"))
+        try fm.createDirectory(at: selected, withIntermediateDirectories: false)
+        model.scan()
+        for _ in 0..<500 where model.running { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertFalse(model.running)
+        XCTAssertNotNil(model.error)
+        XCTAssertNil(model.report)
+        XCTAssertNil(model.liveData)
+        model.target(selected)
+        model.contentInspection = .duplicates
+        let report = try await scan(model)
+        XCTAssertEqual(report.files, 0)
+    }
+
+    @MainActor
     func testLiveInspectionIncludesOnlyRequestedAnalyses() async throws {
         let folder = try makeFolder()
         let data = Data(repeating: 65, count: 64 * 1024)
@@ -204,6 +227,26 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: trash), bytes)
     }
 
+    func testVerifiedMoveIsReportedEvenWhenASaveRecreatesTheSource() throws {
+        let root = try makeFolder()
+        let source = root.appendingPathComponent("source")
+        let trash = root.appendingPathComponent("trash")
+        let bytes = Data("original".utf8)
+        try bytes.write(to: source)
+        var info = stat()
+        XCTAssertEqual(lstat(source.path, &info), 0)
+        var notified: [URL] = []
+        XCTAssertThrowsError(try TrashMove.perform(source, volume: info.st_dev, inode: info.st_ino,
+            size: info.st_size, changed: info.st_ctimespec, digest: Data(SHA256.hash(data: bytes)),
+            keeperIntact: { true }, didMove: { notified.append($0) }, mover: { url in
+                try FileManager.default.moveItem(at: url, to: trash)
+                try Data("new".utf8).write(to: source)
+                return trash
+            }))
+        XCTAssertEqual(notified, [trash])
+        XCTAssertEqual(try Data(contentsOf: source), Data("new".utf8))
+    }
+
     func testChangedTrashItemIsNotRestoredOrReportedAsSuccess() throws {
         let root = try makeFolder()
         let source = root.appendingPathComponent("source")
@@ -214,7 +257,8 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(lstat(source.path, &info), 0)
         XCTAssertThrowsError(try TrashMove.perform(source, volume: info.st_dev, inode: info.st_ino,
                                                    size: info.st_size, changed: info.st_ctimespec,
-                                                   digest: Data(SHA256.hash(data: bytes)), keeperIntact: { true }) { url in
+                                                   digest: Data(SHA256.hash(data: bytes)), keeperIntact: { true },
+                                                   didMove: { _ in XCTFail("Unverified move") }) { url in
             try FileManager.default.moveItem(at: url, to: trash)
             try Data("unrelated".utf8).write(to: trash, options: .atomic)
             return trash
@@ -265,6 +309,8 @@ final class InspectorTests: XCTestCase {
                                 "reclaimable": 0, "selected": 0, "matches": [["copies": 2, "size": 1]]] as [String: Any]
         XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
         report["duplicates"] = ["hashed": 1, "extraCopies": 1, "extraLogical": 1, "reclaimable": 0, "selected": 0]
+        XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
+        report["duplicates"] = ["hashed": 2, "extraCopies": 1, "extraLogical": 10, "reclaimable": 0, "selected": 0]
         XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
         report.removeValue(forKey: "duplicates")
         report["partial"] = false

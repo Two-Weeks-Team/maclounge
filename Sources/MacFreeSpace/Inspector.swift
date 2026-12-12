@@ -33,7 +33,17 @@ final class Inspector: ObservableObject {
     @Published var inspectDeveloper = false {
         didSet { if oldValue != inspectDeveloper && !fixture && !imported { report = nil; generation = UUID() } }
     }
-    @Published var folder: URL?
+    @Published var folder: URL? {
+        didSet {
+            selectedIdentity = nil
+            guard let folder else { return }
+            var info = stat()
+            if lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
+                selectedIdentity = "\(UInt32(bitPattern: info.st_dev)):\(info.st_ino)"
+            }
+        }
+    }
+    private var selectedIdentity: String?
     @Published var report: Report? {
         didSet { liveData = nil; localGroups = [] }
     }
@@ -202,11 +212,17 @@ final class Inspector: ObservableObject {
     }
 
     private func run(python: String, root: URL, folder: URL, token: UUID) {
+        guard let selectedIdentity else {
+            running = false
+            error = t("폴더를 확인할 수 없습니다. 다시 선택하세요.", "Could not verify the folder. Select it again.")
+            return
+        }
         let task = Process(); let output = Pipe()
         task.executableURL = URL(fileURLWithPath: python)
         // Only the packaged engine can supply imports. The inspected directory is data.
         let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); import report; report.main(live_window=True)"
-        task.arguments = ["-I", "-S", "-B", "-c", bootstrap, root.path, folder.path]
+        task.arguments = ["-I", "-S", "-B", "-c", bootstrap, root.path, folder.path,
+                          "--selected-identity", selectedIdentity]
         task.arguments?.append(contentsOf: contentInspection.arguments)
         if folder.path == "/System/Volumes/Data" {
             task.arguments?.append("--skip-private")

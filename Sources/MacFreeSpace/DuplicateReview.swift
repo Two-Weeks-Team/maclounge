@@ -43,6 +43,11 @@ struct DuplicatePair {
     private let digest: Data
     private let attributes: [String: Data]
 
+    func modified(keeping: Bool) -> Date {
+        let stamp = keeping ? keeperIdentity.modified : discardIdentity.modified
+        return Date(timeIntervalSince1970: Double(stamp.tv_sec) + Double(stamp.tv_nsec) / 1e9)
+    }
+
     static var downloads: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads") }
     private static let extensions: Set<String> = ["txt", "md", "log", "csv", "json", "pdf", "png", "jpg", "jpeg", "zip"]
 
@@ -187,8 +192,9 @@ struct DuplicatePair {
                 let target = try TrashMove.perform(discardURL, volume: discardIdentity.device,
                                                    inode: discardIdentity.inode, size: bytes,
                                                    changed: discardIdentity.changed, digest: digest,
-                                                   attributes: attributes, keeperIntact: keeperIntact, mover: mover)
-                coordinator.item(at: discardURL, didMoveTo: target)
+                                                   attributes: attributes, keeperIntact: keeperIntact,
+                                                   didMove: { coordinator.item(at: discardURL, didMoveTo: $0) },
+                                                   mover: mover)
                 guard keeperIntact() else { throw TrashMove.Failure.inspectTrash(target) }
                 return target
             }
@@ -268,6 +274,10 @@ struct DuplicateReview: View {
                 Text(keeping ? t("보존할 파일", "File to keep") : t("휴지통으로 옮길 사본", "Copy to move to Trash")).font(.headline)
                 Text(url?.lastPathComponent ?? t("선택하지 않음", "No file selected")).font(.system(size: 15))
                 if let url { Text(url.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                if let pair {
+                    let date = pair.modified(keeping: keeping).formatted(date: .abbreviated, time: .standard)
+                    Text(t("수정일 ", "Modified ") + date).font(.callout)
+                }
             }
             Spacer()
             Button(t("파일 선택", "Choose file")) { choose(keeping: keeping) }.disabled(working || moved != nil)
@@ -298,7 +308,7 @@ struct DuplicateReview: View {
                 Text(moved.lastPathComponent).font(.headline).textSelection(.enabled)
                 Text(t("복원하려면 휴지통에서 위 파일을 다운로드 폴더로 드래그하세요. 같은 이름의 파일이 있으면 두 파일을 모두 유지하세요.", "To restore, drag this file from Trash to Downloads. If the name is already in use, keep both files.")).foregroundStyle(.secondary)
             } else if let pair {
-                Label(t("내용과 속성이 일치합니다", "Content and attributes match"), systemImage: "checkmark.circle").foregroundStyle(accent)
+                Label(t("내용과 권한, 확장 속성이 일치합니다", "Content, permissions and extended attributes match"), systemImage: "checkmark.circle").foregroundStyle(accent)
                 Text(ByteCountFormatter.string(fromByteCount: pair.bytes, countStyle: .file) + t(" 사본 · 이동 직전에 두 파일을 다시 검사합니다.", " copy · Both files are checked again before the move.")).font(.caption).foregroundStyle(.secondary)
                 Toggle(t("보존할 파일과 다른 앱의 경로 의존성을 확인했습니다.", "I checked the file to keep and whether another app needs this copy’s path."), isOn: $confirmed).disabled(working)
             }

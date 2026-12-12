@@ -475,7 +475,10 @@ struct ContentView: View {
                             }.monospacedDigit()
                         }
                         if model.folder?.path == downloads.path {
-                            Button(t("다운로드 사본 정리…", "Review download copies…")) { reviewDownloads = true }
+                            Button(t("다운로드 사본 정리…", "Review download copies…")) {
+                                model.cancelPendingImport()
+                                reviewDownloads = true
+                            }
                         }
                     }
                     Text(t("추가 사본은 한 개를 남겼을 때의 논리 크기입니다. 휴지통으로 옮겨도 바로 늘어나는 공간은 0B입니다.", "Extra size counts all but one copy per set. Moving to Trash releases no space immediately."))

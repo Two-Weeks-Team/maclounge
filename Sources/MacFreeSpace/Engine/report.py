@@ -4,7 +4,8 @@ import os
 import stat
 import sys
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
+from time import monotonic
 from pathlib import Path
 from typing import TypedDict, cast
 
@@ -130,12 +131,14 @@ def previous(path: Path) -> dict[str, object]:
 def main(*, live_window: bool = False) -> None:
     parser = argparse.ArgumentParser(description="Inspect storage without changing files and track changes within the same scope.")
     parser.add_argument("root", type=Path)
+    parser.add_argument("--selected-identity", help=argparse.SUPPRESS)
     parser.add_argument("--compare", type=Path, help="previous JSON report from report.py")
     parser.add_argument("--developer", action="store_true", help="inspect developer tools")
     parser.add_argument("--skip-private", action="store_true", help="exclude personal folders and app libraries on the Data volume")
     parser.add_argument("--duplicates", action="store_true", help="compare local regular files directly inside the selected folder")
     parser.add_argument("--archive", choices=["logs", "documents"], help="test compression on older files in memory")
     args = parser.parse_args()
+    started = monotonic()
     try:
         if args.archive and args.duplicates:
             parser.error("Run duplicate comparison and archive analysis separately.")
@@ -146,6 +149,8 @@ def main(*, live_window: bool = False) -> None:
                                   or args.duplicates or args.archive or args.developer):
             parser.error("Excluding personal folders requires a metadata scan of the Data volume.")
         identity = args.root.lstat()
+        if args.selected_identity is not None and args.selected_identity != f"{identity.st_dev}:{identity.st_ino}":
+            raise ValueError("Scan root changed")
 
         def check_scope() -> None:
             if not os.path.samestat(identity, args.root.lstat()):
@@ -155,8 +160,6 @@ def main(*, live_window: bool = False) -> None:
                         if args.duplicates or args.archive else None)
         report = summarize(scan(args.root, skip_private=args.skip_private, observations=observations))
         check_scope()
-        if args.compare:
-            report["change"] = compare(report, previous(args.compare))
         if args.developer:
             from developer_audit import inspect_environment
             report["developer"] = inspect_environment(args.root)
@@ -179,6 +182,10 @@ def main(*, live_window: bool = False) -> None:
             check_scope()
             net = cast(dict[str, int], archive["review"]).get("archiveNet", 0)
             report["conditionalBytes"] = max(0, net)
+        report["endUTC"] = datetime.now(timezone.utc).isoformat()
+        report["durationSeconds"] = round(monotonic() - started, 3)
+        if args.compare:
+            report["change"] = compare(report, previous(args.compare))
         print(json.dumps(report, sort_keys=True))
         if local_groups is not None:
             # Second record on the live window's private pipe. Never part of a report.

@@ -166,7 +166,8 @@ struct Report: Decodable {
         if let duplicate = report.duplicates {
             var compared = duplicate.hashed ?? report.files
             var logical = report.logical
-            guard compared <= report.files, (duplicate.extraCopies == 0 || duplicate.extraCopies < compared),
+            guard duplicate.extraCopies == 0 || duplicate.matches != nil,
+                  compared <= report.files, (duplicate.extraCopies == 0 || duplicate.extraCopies < compared),
                   (duplicate.extraCopies == 0) == (duplicate.extraLogical == 0),
                   duplicate.extraLogical >= duplicate.extraCopies,
                   duplicate.extraLogical <= report.logical else { throw CocoaError(.fileReadCorruptFile) }
