@@ -140,6 +140,26 @@ def _repository(directory: Path, root: Path, device: int) -> dict[str, object]:
     return result
 
 
+def _entries(directory: Path, root: Path, identity: os.stat_result) -> list[tuple[str, bool, bool]]:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(root, flags)
+    try:
+        if not os.path.samestat(identity, os.fstat(fd)):
+            raise OSError("Scan root changed")
+        for component in directory.relative_to(root).parts:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            info = os.fstat(fd)
+            if info.st_dev != identity.st_dev or getattr(info, "st_flags", 0) & OFFLINE_FLAGS:
+                raise OSError("Directory changed")
+        with os.scandir(fd) as listing:
+            return [(entry.name, entry.is_symlink(), entry.is_dir(follow_symlinks=False))
+                    for entry in listing]
+    finally:
+        os.close(fd)
+
+
 def inspect_environment(root: Path) -> dict[str, object]:
     report: dict[str, object] = {
         "schema_version": 1, "observed_at": datetime.now(timezone.utc).isoformat(),
@@ -182,21 +202,20 @@ def inspect_environment(root: Path) -> dict[str, object]:
                 excluded += 1
                 continue
             observed += 1
-            with os.scandir(directory) as listing:
-                entries = list(listing)
-            names = {entry.name for entry in entries}
+            entries = _entries(directory, root, info)
+            names = {name for name, _, _ in entries}
             if ".git" in names:
                 repositories.append(_repository(directory, root, info.st_dev))
             orca += int(directory.name == "orca" or "workspace.json" in names or ".orca" in names)
             runners += int(bool(names & {".runner", ".credentials", "Runner.Listener"}))
             docker += int(".docker" in names or "docker.sock" in names)
-            for entry in entries:
-                if _protected(Path(entry.path)):
+            for name, symlink, is_directory in entries:
+                if _protected(directory / name):
                     protected += 1
-                elif entry.name in SKIP or entry.is_symlink():
+                elif name in SKIP or symlink:
                     excluded += 1
-                elif entry.is_dir(follow_symlinks=False):
-                    stack.append(Path(entry.path))
+                elif is_directory:
+                    stack.append(directory / name)
         except OSError:
             failures += 1
     report.update({"directories_observed": observed, "failures": failures,

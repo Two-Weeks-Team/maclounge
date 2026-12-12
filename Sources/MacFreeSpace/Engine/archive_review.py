@@ -51,6 +51,8 @@ def review(root: Path, *, logs: bool = False, days: int = 30,
 
     def walk(base: str, parent: int):
         dirs, files = [], []
+        if observations is not None:
+            observations.directory(parent)
         with os.scandir(parent) as entries:
             for entry in entries:
                 if entry.name == ".git":
@@ -85,6 +87,8 @@ def review(root: Path, *, logs: bool = False, days: int = 30,
                     os.close(child)
             except OSError as exc:
                 error(exc)
+        if observations is not None:
+            observations.directory(parent)
 
     def directories():
         parent = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)

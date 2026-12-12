@@ -4,7 +4,7 @@ import Darwin
 import SwiftUI
 
 enum DuplicateReviewError: Error {
-    case unsafe, mismatch, changed, confirmationRequired
+    case unsafe, mismatch, attributesPending, changed, confirmationRequired
 }
 
 private struct DuplicateIdentity: Equatable {
@@ -126,7 +126,7 @@ struct DuplicatePair {
             throw DuplicateReviewError.mismatch
         }
         let attrs = try xattrs(a)
-        guard attrs == (try xattrs(b)) else { throw DuplicateReviewError.mismatch }
+        guard attrs == (try xattrs(b)) else { throw DuplicateReviewError.attributesPending }
         var hasher = SHA256()
         var remaining = first.size
         var left = [UInt8](repeating: 0, count: 1024 * 1024)
@@ -152,6 +152,18 @@ struct DuplicatePair {
                              digest: Data(hasher.finalize()), attributes: attrs)
     }
 
+    // NSOpenPanel can finish recording access attributes after it returns.
+    // Only retry the initial, read-only preview on its background queue.
+    static func afterSelection(_ compare: () throws -> DuplicatePair) throws -> DuplicatePair {
+        for delay in [0.15, 0.35] {
+            do { return try compare() }
+            catch DuplicateReviewError.attributesPending, DuplicateReviewError.changed {
+                Thread.sleep(forTimeInterval: delay)
+            }
+        }
+        return try compare()
+    }
+
     func moveToTrash(confirmed: Bool, mover: (URL) throws -> URL = TrashMove.recycle) throws -> URL {
         guard confirmed else { throw DuplicateReviewError.confirmationRequired }
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -167,17 +179,17 @@ struct DuplicatePair {
                 let latest = try Self.inspect(keeper: keepURL, discard: discardURL, root: root)
                 guard latest.keeperIdentity == keeperIdentity, latest.discardIdentity == discardIdentity,
                       latest.digest == digest, latest.attributes == attributes else { throw DuplicateReviewError.changed }
+                func keeperIntact() -> Bool {
+                    guard let fd = try? Self.openFile(keepURL, root: root) else { return false }
+                    defer { close(fd) }
+                    return (try? Self.identity(fd)) == keeperIdentity
+                }
                 let target = try TrashMove.perform(discardURL, volume: discardIdentity.device,
                                                    inode: discardIdentity.inode, size: bytes,
                                                    changed: discardIdentity.changed, digest: digest,
-                                                   attributes: attributes, mover: mover)
-                guard let fd = try? Self.openFile(keepURL, root: root) else {
-                    throw TrashMove.Failure.inspectTrash(target)
-                }
-                defer { close(fd) }
-                guard (try? Self.identity(fd)) == keeperIdentity else {
-                    throw TrashMove.Failure.inspectTrash(target)
-                }
+                                                   attributes: attributes, keeperIntact: keeperIntact, mover: mover)
+                coordinator.item(at: discardURL, didMoveTo: target)
+                guard keeperIntact() else { throw TrashMove.Failure.inspectTrash(target) }
                 return target
             }
         }
@@ -213,7 +225,9 @@ struct DuplicateReview: View {
         guard let keeper, let discard else { return }
         working = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try DuplicatePair.inspect(keeper: keeper, discard: discard) }
+            let result = Result {
+                try DuplicatePair.afterSelection { try DuplicatePair.inspect(keeper: keeper, discard: discard) }
+            }
             DispatchQueue.main.async {
                 working = false
                 switch result {

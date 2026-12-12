@@ -168,9 +168,13 @@ def main(*, live_window: bool = False) -> None:
             check_scope()
         if args.archive:
             from archive_review import review
+            from compression import zstd
             logs = args.archive == "logs"
-            archive = review(args.root, logs=logs, days=90 if logs else 30, verify_paths=True,
-                             observations=observations)
+            try:
+                archive = review(args.root, logs=logs, days=90 if logs else 30, verify_paths=True,
+                                 observations=observations)
+            except zstd.ZstdError as exc:
+                raise ValueError("Compression failed") from exc
             report["archive"] = archive
             check_scope()
             net = cast(dict[str, int], archive["review"]).get("archiveNet", 0)
@@ -189,7 +193,8 @@ def main(*, live_window: bool = False) -> None:
                 sys.exit(24)
             if str(error) == "In-memory verification limit exceeded":
                 sys.exit(20)
-            if str(error) in ("Scan root changed", "Folder changed"):
+            if isinstance(error, FileNotFoundError) or str(error).startswith(
+                    ("Scan root changed", "Folder changed", "File changed", "Path was replaced")):
                 sys.exit(21)
         parser.error(f"Report generation stopped ({type(error).__name__})")
     except KeyboardInterrupt:

@@ -60,6 +60,8 @@ def content_excluded(name: str) -> bool:
 
 
 def local_root(root: Path, *, contents: bool = False) -> Path:
+    if ".." in root.parts:
+        raise ValueError("Unsupported scan scope")
     path = Path(os.path.abspath(root))
     local = path.relative_to("/System/Volumes/Data") if path.is_relative_to("/System/Volumes/Data") else path
     reject = content_excluded if contents else excluded
@@ -165,6 +167,18 @@ class Observations:
         self.root = str(root)
         self.recursive = recursive
         self.files: dict[tuple[int, int], tuple[int, int, int]] = {}
+        self.directories: dict[tuple[int, int], tuple[int, int]] = {}
+
+    def directory(self, fd: int, *, inventory: bool = False) -> None:
+        info = os.fstat(fd)
+        key = info.st_dev, info.st_ino
+        stamp = info.st_mtime_ns, info.st_ctime_ns
+        if inventory:
+            if len(self.directories) >= 250_000:
+                raise ValueError("Content inventory limit exceeded")
+            self.directories[key] = stamp
+        elif self.directories.get(key) != stamp:
+            raise ValueError("Folder changed")
 
     def record(self, base: str, info: os.stat_result) -> None:
         if info.st_nlink != 1 or (not self.recursive and base != self.root):
@@ -206,6 +220,8 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
     hardlinks: set[int] = set()
 
     def walk(parent: int, base: str) -> None:
+        if observations is not None and (observations.recursive or base == path):
+            observations.directory(parent, inventory=True)
         with os.scandir(parent) as entries:
             for entry in entries:
                 try:

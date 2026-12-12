@@ -107,6 +107,9 @@ final class Inspector: ObservableObject {
         folder = nil; imported = false; fixture = true; error = nil; finished = nil
         report = sample; generation = UUID()
     }
+    func cancelPendingImport() {
+        if !running { request = UUID() }
+    }
     func loadSnapshot() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]

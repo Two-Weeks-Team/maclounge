@@ -72,7 +72,7 @@ struct BuildCopy: Identifiable {
         let root = try directory(base)
         var groups = [String: [Entry]]()
         let folders = try FileManager.default.contentsOfDirectory(atPath: base.path)
-        for folder in folders where folder.range(of: #"^disk-space-checks\.[A-Za-z0-9]{6}$"#, options: .regularExpression) != nil {
+        for folder in folders where folder.range(of: #"^disk-space-checks\.[A-Za-z0-9]{6}\z"#, options: .regularExpression) != nil {
             let dir = base.appendingPathComponent(folder)
             guard let info = try? directory(dir), info.st_dev == root.st_dev else { continue }
             for (name, test) in markers {
@@ -111,7 +111,8 @@ struct BuildCopy: Identifiable {
         return true
     }
 
-    func execute(mover: (URL) throws -> URL = TrashMove.recycle) throws {
+    @discardableResult
+    func execute(mover: (URL) throws -> URL = TrashMove.recycle) throws -> URL {
         let name = remove.url.lastPathComponent
         guard let test = Self.markers[name] else { throw Failure.changed }
         let marker = "\(name)/\(test).swift"
@@ -135,9 +136,14 @@ struct BuildCopy: Identifiable {
         guard current == remove, saved == keep, bytes == retained else { throw Failure.changed }
         let changed = timespec(tv_sec: Int(remove.changed / 1_000_000_000),
                                tv_nsec: Int(remove.changed % 1_000_000_000))
+        func keeperIntact() -> Bool {
+            guard let (last, retained) = try? Self.read(keep.url, marker: marker) else { return false }
+            return last == keep && retained == bytes
+        }
         let destination = try TrashMove.perform(remove.url, volume: remove.volume, inode: remove.inode,
-                                                size: remove.size, changed: changed, digest: remove.hash, mover: mover)
-        guard let (last, retained) = try? Self.read(keep.url, marker: marker),
-              last == keep, retained == bytes else { throw TrashMove.Failure.inspectTrash(destination) }
+                                                size: remove.size, changed: changed, digest: remove.hash,
+                                                keeperIntact: keeperIntact, mover: mover)
+        guard keeperIntact() else { throw TrashMove.Failure.inspectTrash(destination) }
+        return destination
     }
 }

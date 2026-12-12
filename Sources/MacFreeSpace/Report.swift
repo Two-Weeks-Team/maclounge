@@ -76,8 +76,13 @@ struct Report: Decodable {
     var analysisSkipped: Int64 {
         (duplicates?.excluded ?? archive?.excluded ?? [:]).values.reduce(0, +)
     }
+    var analysisErrors: Int64 {
+        (duplicates?.excluded ?? archive?.excluded ?? [:]).filter { $0.key.hasPrefix("errno") }.values.reduce(0, +)
+    }
     var incomplete: Bool {
-        partial || analysisSkipped > 0 || developer?.truncated == true ||
+        partial || (unknownFiles ?? 0) > 0 ||
+            exclusions?.contains(where: { $0.value > 0 && !["duplicateLink", "linkOrSpecial"].contains($0.key) }) == true ||
+            analysisSkipped > 0 || developer?.truncated == true ||
             (developer?.failures ?? 0) > 0 || (developer?.totalExcluded ?? 0) > 0
     }
     let schema: Int
@@ -161,7 +166,9 @@ struct Report: Decodable {
         if let duplicate = report.duplicates {
             var compared = duplicate.hashed ?? report.files
             var logical = report.logical
-            guard compared <= report.files, duplicate.extraCopies <= compared,
+            guard compared <= report.files, (duplicate.extraCopies == 0 || duplicate.extraCopies < compared),
+                  (duplicate.extraCopies == 0) == (duplicate.extraLogical == 0),
+                  duplicate.extraLogical >= duplicate.extraCopies,
                   duplicate.extraLogical <= report.logical else { throw CocoaError(.fileReadCorruptFile) }
             if let matches = duplicate.matches {
                 var copies = duplicate.extraCopies

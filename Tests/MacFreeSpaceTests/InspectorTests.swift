@@ -117,6 +117,55 @@ final class InspectorTests: XCTestCase {
         XCTAssertNil(model.copies(at: 0))
     }
 
+    func testPanelMayFinishApplyingPermissionsAfterSelection() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keep = root.appendingPathComponent("keep.txt")
+        let copy = root.appendingPathComponent("copy.txt")
+        for url in [keep, copy] { try Data("abc".utf8).write(to: url) }
+        var calls = 0
+        let pair = try DuplicatePair.afterSelection {
+            calls += 1
+            if calls == 1 { throw DuplicateReviewError.attributesPending }
+            return try DuplicatePair.inspect(keeper: keep, discard: copy, root: root)
+        }
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(pair.bytes, 3)
+        calls = 0
+        XCTAssertThrowsError(try DuplicatePair.afterSelection {
+            calls += 1
+            throw DuplicateReviewError.attributesPending
+        })
+        XCTAssertEqual(calls, 3)
+        calls = 0
+        XCTAssertThrowsError(try DuplicatePair.afterSelection {
+            calls += 1
+            throw DuplicateReviewError.mismatch
+        })
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testMissingKeeperStopsTrashAndReturnsStagedCopy() throws {
+        let root = try makeFolder()
+        let source = root.appendingPathComponent("copy.txt")
+        let bytes = Data("fixture".utf8)
+        try bytes.write(to: source)
+        var info = stat()
+        XCTAssertEqual(lstat(source.path, &info), 0)
+        var checked = false
+        XCTAssertThrowsError(try TrashMove.perform(source, volume: info.st_dev, inode: info.st_ino,
+            size: info.st_size, changed: info.st_ctimespec, digest: Data(SHA256.hash(data: bytes)),
+            keeperIntact: {
+                checked = true
+                XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+                return false
+            }, mover: { url in XCTFail("moved despite missing keeper"); return url }))
+        XCTAssertTrue(checked)
+        XCTAssertEqual(try Data(contentsOf: source), bytes)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["copy.txt"])
+    }
+
     func testReviewCannotMoveUnconfirmedOrChangedFile() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -165,7 +214,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(lstat(source.path, &info), 0)
         XCTAssertThrowsError(try TrashMove.perform(source, volume: info.st_dev, inode: info.st_ino,
                                                    size: info.st_size, changed: info.st_ctimespec,
-                                                   digest: Data(SHA256.hash(data: bytes))) { url in
+                                                   digest: Data(SHA256.hash(data: bytes)), keeperIntact: { true }) { url in
             try FileManager.default.moveItem(at: url, to: trash)
             try Data("unrelated".utf8).write(to: trash, options: .atomic)
             return trash
@@ -215,7 +264,13 @@ final class InspectorTests: XCTestCase {
         report["duplicates"] = ["hashed": 0, "extraCopies": 1, "extraLogical": 1,
                                 "reclaimable": 0, "selected": 0, "matches": [["copies": 2, "size": 1]]] as [String: Any]
         XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
+        report["duplicates"] = ["hashed": 1, "extraCopies": 1, "extraLogical": 1, "reclaimable": 0, "selected": 0]
+        XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
         report.removeValue(forKey: "duplicates")
+        report["partial"] = false
+        report["skipped"] = 1
+        report["exclusions"] = ["errno13": 1]
+        XCTAssertTrue(try Report.read(JSONSerialization.data(withJSONObject: report)).incomplete)
         report["groups"] = groups + (0..<300).map {
             ["id": "extra-\($0)", "files": 0, "private": 0, "decision": "hold", "reason": "unknown"] as [String: Any]
         }
@@ -273,12 +328,13 @@ final class InspectorTests: XCTestCase {
         try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: older.path)
         let copy = try XCTUnwrap(BuildCopy.scan(in: root).first)
         let mockTrash = root.appendingPathComponent("trash")
-        try copy.execute { url in
+        let receipt = try copy.execute { url in
             XCTAssertNotEqual(url.path, older.path)
             XCTAssertEqual(url.lastPathComponent, older.lastPathComponent)
             try fm.moveItem(at: url, to: mockTrash)
             return mockTrash
         }
+        XCTAssertEqual(receipt, mockTrash)
         XCTAssertEqual(try Data(contentsOf: mockTrash), bytes)
         XCTAssertEqual(try Data(contentsOf: newer), bytes)
         XCTAssertFalse(fm.fileExists(atPath: older.path))

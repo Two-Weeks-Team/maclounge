@@ -159,7 +159,7 @@ struct ContentView: View {
                     .accessibilityLabel(t("시작 화면으로", "Return to start"))
                 }
                 if !model.fixture && !model.imported {
-                    Button { showTools = true } label: {
+                    Button { model.cancelPendingImport(); showTools = true } label: {
                         Label(t("정리 도구", "Cleanup tools"), systemImage: "tray.2")
                     }.buttonStyle(.plain)
                 }
@@ -631,9 +631,12 @@ struct ContentView: View {
                                 if let count = x["privateFolder"] {
                                     pair(t("개인 폴더·보관함", "Personal folders and libraries"), count.formatted())
                                 }
-                                pair(t("접근 오류", "Access errors"), failed.formatted())
+                                pair(t("목록 접근 오류", "Inventory access errors"), failed.formatted())
                                 pair(t("중복 링크", "Repeated links"), (x["duplicateLink"] ?? 0).formatted())
                                 pair(t("보호·제외 경로", "Excluded paths"), (x["excluded"] ?? 0).formatted())
+                            }
+                            if report.analysisErrors > 0 {
+                                pair(t("내용 접근 오류", "Content access errors"), report.analysisErrors.formatted())
                             }
                             Text(t("접근할 수 없는 영역과 공유 공간은 정리 예상량에 포함하지 않습니다.", "Inaccessible and shared space is excluded from estimated savings."))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -683,14 +686,20 @@ struct ContentView: View {
     }
     func returnFromCleanup() {
         showTools = false; reviewBuilds = false; reviewDownloads = false
-        model.target(dataVolume); model.folder = nil; live = DiskUsage.current()
+        live = DiskUsage.current()
+    }
+
+    func setMoving(_ moving: Bool) {
+        model.moving = moving
+        // Once a move is attempted, the previous inspection may be stale.
+        if moving { model.target(dataVolume); model.folder = nil }
     }
 
     @ViewBuilder var body: some View {
         if reviewBuilds {
-            BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: { model.moving = $0 }).tint(accent)
+            BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewDownloads {
-            DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: { model.moving = $0 }).tint(accent)
+            DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if showTools {
             cleanupTools
         } else {

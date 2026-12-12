@@ -68,6 +68,8 @@ def inspect_files(root: Path, *, local_groups: list[list[str]] | None = None,
     hashed = extra = logical = 0
     try:
         top = os.fstat(parent)
+        if observations is not None:
+            observations.directory(parent)
         if top.st_uid != os.getuid() or getattr(top, "st_flags", 0) & DATALESS:
             raise ValueError("Select a local folder you own")
         with os.scandir(parent) as entries:
@@ -98,6 +100,9 @@ def inspect_files(root: Path, *, local_groups: list[list[str]] | None = None,
                 first, *rest = candidates
                 if not all(identical(parent, first, other) for other in rest):
                     raise ValueError("File contents differ despite matching hashes")
+                for name, original in candidates:
+                    if signature(os.stat(name, dir_fd=parent, follow_symlinks=False)) != signature(original):
+                        raise ValueError("Folder changed")
                 extra += len(rest)
                 logical += len(rest) * size
                 if local_groups is not None:

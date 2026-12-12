@@ -19,7 +19,7 @@ enum TrashMove {
     // changes ctime, so compare identity, size and mtime again after moving.
     static func perform(_ source: URL, volume: dev_t, inode: ino_t, size: Int64,
                         changed: timespec, digest: Data, attributes: [String: Data]? = nil,
-                        mover: (URL) throws -> URL) throws -> URL {
+                        keeperIntact: () -> Bool, mover: (URL) throws -> URL) throws -> URL {
         let folder = source.deletingLastPathComponent()
         let parent = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
         guard parent >= 0 else { throw Failure.changed }
@@ -65,7 +65,7 @@ enum TrashMove {
                   claimed.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec,
                   try Self.digest(fd, size: size) == digest,
                   attributes == nil || (try? DuplicatePair.xattrs(fd)) == attributes,
-                  matchesClaim(), lstat(staged.path, &named) == 0,
+                  keeperIntact(), matchesClaim(), lstat(staged.path, &named) == 0,
                   named.st_dev == volume, named.st_ino == inode else { throw Failure.changed }
             target = try mover(staged)
         } catch {
