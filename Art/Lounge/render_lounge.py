@@ -207,9 +207,21 @@ def partial_actions(actions, requested, saved):
     absent = by_tag.keys() - saved.keys() - set(requested)
     if absent:
         raise ValueError(f"Missing lounge actions: {sorted(absent)}. Include them or render all actions.")
+    stale = saved.keys() - by_tag.keys()
+    if stale:
+        raise ValueError(f"Obsolete lounge actions: {sorted(stale)}. Render all actions.")
     for tag, act in by_tag.items():
-        if tag in saved and saved[tag]["frames"] != len(action_frames(act)):
+        if tag not in saved:
+            continue
+        entry = saved[tag]
+        if not isinstance(entry, dict) or type(entry.get("frames")) is not int:
+            raise ValueError(f"Invalid frame count for {tag}. Render all actions.")
+        if entry["frames"] != len(action_frames(act)):
             raise ValueError(f"Frame count changed for {tag}. Match the original quick setting or render all actions.")
+        if tag not in requested:
+            for field in ("cyclic", "inBox"):
+                if type(entry.get(field)) is not bool:
+                    raise ValueError(f"Invalid {field} for {tag}. Include it or render all actions.")
     return [act for tag, act in by_tag.items() if tag in requested]
 
 

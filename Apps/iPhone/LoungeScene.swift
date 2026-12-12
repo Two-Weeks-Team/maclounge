@@ -310,17 +310,20 @@ struct LoungeScene: View {
         toyTappedAt = nil
         // If only the other props changed, finish the current motion on its
         // original path before starting the route through the rearranged room.
+        if !reduceMotion, let landing, time < planStart, landing.keepsTarget(from: oldItems, to: layout) {
+            // Keep the original timing, including petting scheduled for touchdown.
+            plan = homePlan(from: landing.place)
+            plan?.initialRestFacesLeft = landing.restFacesLeft
+            return
+        }
         if !reduceMotion, petting == nil, let frame = homeFrames(art, at: time).last,
-           let remaining = art.stage.landing(from: frame, layout: layout) {
-            let item: LoungeItem = frame.clip.hasPrefix("box-") ? .box
-                : (frame.clip.hasPrefix("cushion-") ? .cushion : .toy)
-            if oldItems.firstIndex(of: item) == layout.spot(of: item).rawValue {
-                landing = remaining
-                plan = homePlan(from: remaining.place)
-                plan?.initialRestFacesLeft = remaining.restFacesLeft
-                planStart = time + remaining.duration
-                return
-            }
+           let remaining = art.stage.landing(from: frame, layout: layout),
+           remaining.keepsTarget(from: oldItems, to: layout) {
+            landing = remaining
+            plan = homePlan(from: remaining.place)
+            plan?.initialRestFacesLeft = remaining.restFacesLeft
+            planStart = time + remaining.duration
+            return
         }
         let facingLeft = homeFrames(art, at: time).last?.companion.mirrored ?? false
         if !reduceMotion { fading = (catFrames(art, at: time), time) }

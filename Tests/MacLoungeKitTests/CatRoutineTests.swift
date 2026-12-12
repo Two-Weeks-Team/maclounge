@@ -547,6 +547,29 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testVisitFromAPettedReachRestoresThePawAtTheNextContact() throws {
+        for name in ["play-l", "play-r"] {
+            let touching = CatFrame(clip: name, frame: 10, x: 0.5)
+            let paused = try XCTUnwrap(Self.stage.landing(from: touching.pettedOnFloor, layout: .standard()))
+            let original = try XCTUnwrap(Self.stage.landing(from: touching, layout: .standard()))
+            let next = original.duration * 5.5 / 16
+            let resumed = try XCTUnwrap(paused.frame(at: next))
+            XCTAssertEqual(resumed.frame, 15)
+            XCTAssertEqual(resumed.companion.name, "reach-3")
+            XCTAssertEqual(resumed.companion, original.frame(at: next)?.companion)
+        }
+    }
+
+    func testScheduledPetKeepsTheLandingWhenOtherPropsMove() throws {
+        let original = LoungeLayout.standard()
+        let swapped = try XCTUnwrap(LoungeLayout(theme: .terracotta, items: [.toy, .box, .cushion]))
+        let moved = try XCTUnwrap(LoungeLayout(theme: .terracotta, items: [.cushion, .toy, .box]))
+        let frame = CatFrame(clip: "box-enter-from-l", frame: 22, x: 0.5)
+        let jump = try XCTUnwrap(Self.stage.landing(from: frame, layout: original))
+        XCTAssertTrue(jump.keepsTarget(from: original.items, to: swapped))
+        XCTAssertFalse(jump.keepsTarget(from: original.items, to: moved))
+    }
+
     func testPettingInterruptsAReachButFinishesAJump() throws {
         let stage = Self.stage
         for clip in ["tap-l", "tap-r", "play-l", "play-r"] {

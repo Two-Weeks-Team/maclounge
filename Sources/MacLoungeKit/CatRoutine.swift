@@ -48,6 +48,12 @@ public struct LoungeStage: Sendable {
 
         public var restFacesLeft: Bool { start.clip.hasSuffix("-from-r") }
 
+        public func keepsTarget(from oldItems: [LoungeItem], to layout: LoungeLayout) -> Bool {
+            let item: LoungeItem = start.clip.hasPrefix("box-") ? .box
+                : (start.clip.hasPrefix("cushion-") ? .cushion : .toy)
+            return oldItems.firstIndex(of: item) == layout.spot(of: item).rawValue
+        }
+
         /// A shortened reach still pushes the yarn on the same frames as the paw.
         public func toyNudge(at elapsed: TimeInterval) -> Double {
             guard !contacts.isEmpty, elapsed >= 0, elapsed < duration else { return 0 }
@@ -59,6 +65,8 @@ public struct LoungeStage: Sendable {
             guard elapsed < duration else { return nil }
             let progress = max(0, elapsed / duration)
             var frame = start
+            // A visit can resume a reach that was held under the hand.
+            frame.isPurringOnFloor = false
             frame.frame = min(last, start.frame + Int(progress * Double(last - start.frame + 1)))
             // Compression can advance two or three drawings in a single tick. Keep a paw
             // on the ball for one display interval from the instant the push starts.
