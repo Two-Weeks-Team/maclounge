@@ -21,6 +21,11 @@ PRIVATE = 8
 NOFOLLOW_EXTENDED = 0x821
 DATALESS = 0x40000000
 PROGRESS_INTERVAL = 10_000
+MEDIA_CACHES = frozenset(name.casefold() for name in (
+    "com.apple.Music", "com.apple.TV", "com.apple.AMPLibraryAgent", "com.apple.AMPDevicesAgent",
+    "com.apple.iTunes", "com.apple.iTunesCloud", "com.apple.itunescloudd", "com.apple.itunes.swinfo",
+    "com.apple.AppleMediaServices", "com.apple.AppleMediaServicesUI",
+))
 EXCLUDED = frozenset({
     ".ssh", ".gnupg", ".aws", ".kube", ".orca", "keychains", "secrets",
     "credentials.json", "auth.json", "cloudstorage", "mobile documents",
@@ -193,6 +198,15 @@ class Observations:
             raise ValueError("Folder changed")
 
 
+def is_media_cache(parent: str, name: str) -> bool:
+    # Even opening a media cache for metadata can request Apple Music access.
+    if name.casefold() not in MEDIA_CACHES:
+        return False
+    path = parent.removeprefix("/System/Volumes/Data")
+    return (path.casefold() == str(Path.home() / "Library/Caches").casefold()
+            or (path.startswith("/private/var/folders/") and path.endswith("/C") and path.count("/") == 6))
+
+
 def scan(root: Path, *, skip_private: bool = False, observations: Observations | None = None,
          progress: Callable[[int], None] | None = None) -> dict[str, object]:
     started = datetime.now(timezone.utc)
@@ -215,12 +229,6 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
         "Library/MediaAnalysis", "Library/AppleMediaServices", "Library/com.apple.AppleMediaServices",
         "Library/UnifiedAssetFramework", "Library/Reminders", "Library/Sharing",
         "Library/Assistant", "Library/Metadata", "Library/Biome", "Library/Suggestions",
-        # Even opening a media cache for metadata can request Apple Music access.
-        "Library/Caches/com.apple.Music", "Library/Caches/com.apple.TV",
-        "Library/Caches/com.apple.AMPLibraryAgent", "Library/Caches/com.apple.AMPDevicesAgent",
-        "Library/Caches/com.apple.iTunes", "Library/Caches/com.apple.iTunesCloud",
-        "Library/Caches/com.apple.itunescloudd", "Library/Caches/com.apple.itunes.swinfo",
-        "Library/Caches/com.apple.AppleMediaServices", "Library/Caches/com.apple.AppleMediaServicesUI",
     )}
     reader = private_reader()
     groups: dict[str, Counter[str]] = defaultdict(Counter)
@@ -229,7 +237,7 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
     files = 0
 
     def walk(parent: int, base: str) -> None:
-        nonlocal files
+        nonlocal files, progress
         if observations is not None and (observations.recursive or base == path):
             observations.directory(parent, inventory=True)
         with os.scandir(parent) as entries:
@@ -242,6 +250,7 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
                         candidate = os.path.join(base, entry.name).removeprefix("/System/Volumes/Data")
                         if ((os.path.dirname(candidate) == "/Users" and candidate != home)
                                 or candidate.casefold() in private_folders
+                                or is_media_cache(base, entry.name)
                                 or entry.name.casefold().endswith((".photoslibrary", ".musiclibrary"))):
                             skipped["privateFolder"] += 1
                             continue
@@ -285,7 +294,11 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
                     if progress is not None:
                         files += 1
                         if files % PROGRESS_INTERVAL == 0:
-                            progress(files)
+                            try:
+                                progress(files)
+                            except OSError:
+                                # Losing the optional counter is not a file access failure.
+                                progress = None
                 except OSError as exc:
                     skipped[f"errno{exc.errno}"] += 1
 

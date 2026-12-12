@@ -73,6 +73,10 @@ final class InspectorTests: XCTestCase {
             import disk_audit
             root = Path(sys.argv[2])
             assert root == Path.home()
+            assert disk_audit.is_media_cache("/private/var/folders/ab/account/C", "com.apple.Music")
+            assert disk_audit.is_media_cache("/System/Volumes/Data/private/var/folders/ab/account/C", "com.apple.tv")
+            assert not disk_audit.is_media_cache("/private/var/folders/ab/account/T", "com.apple.Music")
+            assert not disk_audit.is_media_cache("/private/var/folders/ab/account/C", "com.apple.dt.Xcode")
             assert disk_audit.scan(root)["totals"]["files"] == 12
             disk_audit.PROGRESS_INTERVAL = 1
             updates = []
@@ -80,6 +84,11 @@ final class InspectorTests: XCTestCase {
             assert updates == [1, 2], updates
             assert result["totals"]["files"] == 2, result["totals"]
             assert result["skipped"] == {"privateFolder": 10}, result["skipped"]
+            def disconnected(count):
+                raise BrokenPipeError(32, "Progress reader closed")
+            retried = disk_audit.scan(root, skip_private=True, progress=disconnected)
+            assert retried["totals"] == result["totals"]
+            assert retried["skipped"] == result["skipped"], retried["skipped"]
             """, engine.path, home.path]
         try task.run()
         task.waitUntilExit()

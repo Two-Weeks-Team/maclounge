@@ -159,7 +159,7 @@ def main(*, live_window: bool = False) -> None:
         observations = (Observations(args.root, recursive=args.archive == "documents")
                         if args.duplicates or args.archive else None)
         def progress(count: int) -> None:
-            print(f"files:{count}", file=sys.stderr, flush=True)
+            os.write(2, f"files:{count}\n".encode("ascii"))
 
         report = summarize(scan(args.root, skip_private=args.skip_private, observations=observations,
                                 progress=progress if live_window and args.skip_private else None))
