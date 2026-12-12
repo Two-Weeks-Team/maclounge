@@ -20,6 +20,12 @@ MASK = 0x82000000
 PRIVATE = 8
 NOFOLLOW_EXTENDED = 0x821
 DATALESS = 0x40000000
+PROGRESS_INTERVAL = 10_000
+MEDIA_CACHES = frozenset(name.casefold() for name in (
+    "com.apple.Music", "com.apple.TV", "com.apple.AMPLibraryAgent", "com.apple.AMPDevicesAgent",
+    "com.apple.iTunes", "com.apple.iTunesCloud", "com.apple.itunescloudd", "com.apple.itunes.swinfo",
+    "com.apple.AppleMediaServices", "com.apple.AppleMediaServicesUI",
+))
 EXCLUDED = frozenset({
     ".ssh", ".gnupg", ".aws", ".kube", ".orca", "keychains", "secrets",
     "credentials.json", "auth.json", "cloudstorage", "mobile documents",
@@ -192,7 +198,17 @@ class Observations:
             raise ValueError("Folder changed")
 
 
-def scan(root: Path, *, skip_private: bool = False, observations: Observations | None = None) -> dict[str, object]:
+def is_media_cache(parent: str, name: str) -> bool:
+    # Even opening a media cache for metadata can request Apple Music access.
+    if name.casefold() not in MEDIA_CACHES:
+        return False
+    path = parent.removeprefix("/System/Volumes/Data")
+    return (path.casefold() == str(Path.home() / "Library/Caches").casefold()
+            or (path.startswith("/private/var/folders/") and path.endswith("/C") and path.count("/") == 6))
+
+
+def scan(root: Path, *, skip_private: bool = False, observations: Observations | None = None,
+         progress: Callable[[int], None] | None = None) -> dict[str, object]:
     started = datetime.now(timezone.utc)
     clock = time.monotonic()
     path = str(local_root(root))
@@ -201,7 +217,7 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
     fd = os.open(path, flags)
     identity = os.fstat(fd)
     device = identity.st_dev
-    mode = "v2-private-excluded" if skip_private else "v1"
+    mode = "v3-private-excluded" if skip_private else "v1"
     scope = hashlib.sha256(os.fsencode(f"{mode}:{device}:{identity.st_ino}:{path}")).hexdigest()
     home = str(Path.home())
     private_folders = {os.path.join(home, suffix).casefold() for suffix in (
@@ -218,8 +234,10 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
     groups: dict[str, Counter[str]] = defaultdict(Counter)
     skipped: Counter[str] = Counter()
     hardlinks: set[int] = set()
+    files = 0
 
     def walk(parent: int, base: str) -> None:
+        nonlocal files, progress
         if observations is not None and (observations.recursive or base == path):
             observations.directory(parent, inventory=True)
         with os.scandir(parent) as entries:
@@ -232,6 +250,7 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
                         candidate = os.path.join(base, entry.name).removeprefix("/System/Volumes/Data")
                         if ((os.path.dirname(candidate) == "/Users" and candidate != home)
                                 or candidate.casefold() in private_folders
+                                or is_media_cache(base, entry.name)
                                 or entry.name.casefold().endswith((".photoslibrary", ".musiclibrary"))):
                             skipped["privateFolder"] += 1
                             continue
@@ -272,6 +291,14 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
                         group["private"] += size
                         if info.st_nlink > 1:
                             group["multiLinkPrivate"] += size
+                    if progress is not None:
+                        files += 1
+                        if files % PROGRESS_INTERVAL == 0:
+                            try:
+                                progress(files)
+                            except OSError:
+                                # Losing the optional counter is not a file access failure.
+                                progress = None
                 except OSError as exc:
                     skipped[f"errno{exc.errno}"] += 1
 

@@ -158,7 +158,11 @@ def main(*, live_window: bool = False) -> None:
 
         observations = (Observations(args.root, recursive=args.archive == "documents")
                         if args.duplicates or args.archive else None)
-        report = summarize(scan(args.root, skip_private=args.skip_private, observations=observations))
+        def progress(count: int) -> None:
+            os.write(2, f"files:{count}\n".encode("ascii"))
+
+        report = summarize(scan(args.root, skip_private=args.skip_private, observations=observations,
+                                progress=progress if live_window and args.skip_private else None))
         check_scope()
         if args.developer:
             from developer_audit import inspect_environment
