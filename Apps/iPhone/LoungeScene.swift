@@ -273,7 +273,9 @@ struct LoungeScene: View {
             .contentShape(.rect)
             .onTapGesture(perform: playWithToy)
             .accessibilityRepresentation {
-                Button("Yarn ball", action: playWithToy)
+                Button(action: playWithToy) { Color.clear }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Yarn ball")
             }
             .position(x: origin.x + rect.midX, y: origin.y + rect.midY)
             .disabled(!canPlay)

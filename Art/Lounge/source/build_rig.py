@@ -7,8 +7,17 @@ import sys
 import bpy
 from mathutils import Vector
 
-OUTPUT = Path(__file__).resolve().parent
-sys.path.insert(0, str(OUTPUT))
+if not bpy.app.background or "--" not in sys.argv:
+    raise SystemExit("Run in background mode with -- <new-output-directory>")
+arguments = sys.argv[sys.argv.index("--") + 1:]
+if len(arguments) != 1 or not arguments[0].strip():
+    raise SystemExit("Specify one new output directory after --")
+
+# Reserve a fresh directory before changing the scene. This also rejects
+# existing directories and dangling symlinks without following the final link.
+OUTPUT = Path(arguments[0]).absolute()
+OUTPUT.mkdir(mode=0o700)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from create_head import build_head
 
 
@@ -505,5 +514,5 @@ for screen in bpy.data.screens:
             space.region_3d.view_perspective = "CAMERA"
             space.shading.color_type = "MATERIAL"
             space.overlay.show_floor = False
-bpy.context.preferences.filepaths.save_version = 0
-bpy.ops.wm.save_as_mainfile(filepath=str(OUTPUT / "Terracotta-A.blend"))
+if "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=str(OUTPUT / "Terracotta-A.blend")):
+    raise RuntimeError("Blender could not save the reference rig")

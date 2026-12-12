@@ -19,12 +19,17 @@ SHA-256 of the sources:
 
 ```
 004e84a7c538d973749cc4297b5b54e340e93c41d4e61ae6db619e6526883b54  Art/Lounge/source/Terracotta-A.blend
-ebcbd536f4553eea235ece5115f56f7efacc1acf976a985b109dbc0ef1b9d5cd  Art/Lounge/source/build_rig.py
+28d91f77861d28c98a08acd58f52614aa401540f7eab674879b11815fe71e0a8  Art/Lounge/source/build_rig.py
 cc22f4a46812f80689ad22c4e135aed44f0c88ada047f72639734feddce5976d  Art/Lounge/source/create_head.py
 ```
 
 The approved file before stripping has SHA-256 `2e7141672fdccdbfd66cf005868c7f93447da6563939c315feb6d26d9ff40ae7`. Rendering from the stripped copy matches
 rendering from the approved file up to sampling noise.
+
+To experiment with `source/build_rig.py`, start with an empty scene in background mode and
+pass `-- .build/art/rig-study` after the script name. Create the parent directory first.
+The script requires a new directory and saves a working `Terracotta-A.blend` there.
+Keep the approved source for the rebuild below. The experimental file includes local scene state.
 
 ## Rebuilding
 
