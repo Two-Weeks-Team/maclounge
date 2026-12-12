@@ -164,6 +164,26 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testPettingBeforeArrivalKeepsTheChaseQueuedOnEitherSeat() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            for (item, clip) in [(LoungeItem.cushion, "cushion-settle-from-"), (.box, "box-enter-from-")] {
+                for side in ["l", "r"] {
+                    let frame = CatFrame(clip: clip + side, frame: 1, x: stage.x(of: item, in: layout))
+                    let arrival = try XCTUnwrap(stage.landing(from: frame, layout: layout))
+                    let queued = CatPlan.home(stage, layout: layout, from: arrival.place, toyFirst: true)
+                    let held = try XCTUnwrap(arrival.frame(at: arrival.duration / 2))
+                    let jump = try XCTUnwrap(stage.landing(from: held, layout: layout, forPetting: true))
+                    let resumed = try XCTUnwrap(queued.afterPettingJump(at: -arrival.duration / 2, landing: jump,
+                                                                        layout: layout))
+                    XCTAssertEqual(resumed.frames(at: 0), queued.frames(at: 0))
+                    XCTAssertEqual(resumed.contactTimes.filter { $0.time < resumed.prefixDuration }.count, 2)
+                    XCTAssertEqual(resumed.frames(at: resumed.prefixDuration + 0.1).last?.x, stage.x(of: .cushion, in: layout))
+                }
+            }
+        }
+    }
+
     func testPettingDuringDepartureResumesOnlyThePendingPlayAfterLanding() throws {
         let stage = Self.stage
         for layout in Self.layouts {

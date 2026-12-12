@@ -257,6 +257,26 @@ def validate_room(data):
                 raise ValueError(f"Out-of-room {tag} crop. Render all actions.")
 
 
+def check_prop(path, prop):
+    """Only these WebP layers are copied to both apps. Decode them before publishing."""
+    with path.open("rb") as stream:
+        header = stream.read(12)
+    if (header[:4] != b"RIFF" or header[8:] != b"WEBP"
+            or int.from_bytes(header[4:8], "little") + 8 != path.stat().st_size):
+        raise ValueError(f"Invalid WebP: {path.name}. Render all actions.")
+    # Layer dimensions are in room widths on both axes.
+    expected = (round(prop["w"] * W), round(prop["h"] * W))
+    try:
+        image = bpy.data.images.load(str(path), check_existing=False)
+        try:
+            if tuple(image.size) != expected or not image.has_data or not len(image.pixels):
+                raise ValueError(f"Invalid prop image or size: {path.name}. Render all actions.")
+        finally:
+            bpy.data.images.remove(image)
+    except RuntimeError as error:
+        raise ValueError(f"Cannot decode {path.name}. Render all actions.") from error
+
+
 def check_images(data, requested, stage):
     """Check inherited files before rendering and the combined set before publication."""
     def check(name, replacing=False):
@@ -269,11 +289,12 @@ def check_images(data, requested, stage):
             path = stage / name
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Missing or empty image: {name}. Render all actions.")
+        return path
 
     for theme in ("terracotta", "sage"):
         check(f"room-{theme}.jpg")
     for prop in data["props"].values():
-        check(prop["image"] + ".webp")
+        check_prop(check(prop["image"] + ".webp"), prop)
     mac = data.get("mac")
     if not isinstance(mac, dict) or type(mac.get("frames")) is not int or mac["frames"] != len(MAC_FRAMES):
         raise ValueError("Invalid Mac visit frame count. Render all actions.")

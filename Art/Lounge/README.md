@@ -47,7 +47,8 @@ render. Before writing frames, the renderer checks the room layout, frame rate, 
 and frame counts. Include any actions whose contacts, loop settings or box layers have changed. Rebuild
 the full set when the room or timing changes. The reference folder must contain both backgrounds,
 all props, Mac frames and every unselected cat frame. Each prop crop must include its anchor and fit
-at every spot. Missing or empty selected frames can be recreated by naming their actions.
+at every spot. Each prop WebP must decode at the dimensions in the manifest. Missing or empty selected
+frames can be recreated by naming their actions.
 
 ## Runtime export
 
