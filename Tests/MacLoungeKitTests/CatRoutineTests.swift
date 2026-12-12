@@ -94,6 +94,35 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testEditingOtherPropsKeepsTheRequestedChaseExactlyOnce() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            var moved = layout
+            moved.move(.toy, to: layout.spot(of: .box))
+            let original = CatPlan.home(stage, layout: layout, toyFirst: true)
+            let first = original.contactTimes[0].time
+            let second = original.contactTimes[1].time
+            let contactFrame = try XCTUnwrap(original.frames(at: first + 0.01).last)
+            let start = first - Double(contactFrame.frame) / stage.fps
+            for edit in [-0.35, 0, start * 0.5, start - 0.01] {
+                let updated = try XCTUnwrap(original.continuingApproach(at: edit, from: layout.items, to: swapped, seed: 7))
+                XCTAssertEqual(updated.contactTimes.filter { $0.time < updated.prefixDuration }.map(\.time),
+                               [first, second])
+                for t in [max(edit, 0), first + 0.075, second + 0.075] {
+                    XCTAssertEqual(updated.frames(at: t), original.frames(at: t))
+                    XCTAssertEqual(updated.toyNudge(at: t), original.toyNudge(at: t))
+                }
+                XCTAssertEqual(updated.frames(at: updated.prefixDuration + 0.1).last?.x, stage.x(of: .cushion, in: swapped))
+                XCTAssertNil(updated.continuingApproach(at: second + 0.1, from: swapped.items, to: layout, seed: 8))
+                XCTAssertNil(original.continuingApproach(at: edit, from: layout.items, to: moved, seed: 7))
+            }
+            let idle = CatPlan.home(stage, layout: layout)
+            XCTAssertNil(idle.continuingApproach(at: 0, from: layout.items, to: swapped, seed: 7))
+        }
+    }
+
     func testChangingOtherPropsKeepsAPettedReachThroughTheSecondContact() throws {
         let stage = Self.stage
         for layout in Self.layouts {

@@ -313,17 +313,22 @@ struct LoungeScene: View {
     private func rearrange(from oldItems: [LoungeItem]) {
         guard visit.stage == .home, let art = LoungeArt.shared else { return }
         let time = now
-        toyTappedAt = nil
+        if oldItems.firstIndex(of: .toy) != layout.spot(of: .toy).rawValue { toyTappedAt = nil }
         // If only the other props changed, finish the current motion on its
         // original path before starting the route through the rearranged room.
         let motionTime = LoungeStage.Landing.motionTime(time, pausedAt: petting?.at)
+        if !reduceMotion, let approach = plan?.continuingApproach(at: motionTime - planStart, from: oldItems,
+                                                                  to: layout, seed: Self.nextSeed()) {
+            plan = approach
+            return
+        }
         if !reduceMotion, let landing, motionTime < planStart, landing.keepsTarget(from: oldItems, to: layout) {
             // Keep the original timing, including petting scheduled for touchdown.
             plan = homePlan(from: landing.place)
             plan?.initialRestFacesLeft = landing.restFacesLeft
             return
         }
-        if !reduceMotion, let petting, case .floor = petting.place,
+        if !reduceMotion,
            let resumed = plan?.continuingReach(at: motionTime - planStart, from: oldItems,
                                                to: layout, seed: Self.nextSeed()) {
             landing = nil

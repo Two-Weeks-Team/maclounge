@@ -428,6 +428,26 @@ public struct CatPlan: Sendable {
         return .floor(x: frame.x + offset, facing: frame.companion.facesLeft ? -1 : 1)
     }
 
+    /// A double tap puts a single chase in the prefix. Keep the approach and its timing,
+    /// including a chase queued behind a landing, but rebuild the route back to the cushion.
+    public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
+                                   seed: UInt64) -> CatPlan? {
+        guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
+        var start: TimeInterval = 0
+        for (index, segment) in prefix.enumerated() {
+            if case let .clip(name, _, _, _) = segment, name.hasPrefix("play-") {
+                guard time < start else { return nil }
+                let route = Route(stage: stage, layout: layout)
+                let back = route.travel(start: .toyPlayed(name), to: .cushion)
+                let routine = Self.home(stage, layout: layout, seed: seed)
+                return CatPlan(stage: stage, prefix: Array(prefix[...index]) + back, loop: routine.loop,
+                               initialRestFacesLeft: initialRestFacesLeft)
+            }
+            start += length(segment)
+        }
+        return nil
+    }
+
     /// Keep the full reach on its original clock when only the route home changed.
     /// Restarting from a single drawing would discard the ball's motion between contacts.
     public func continuingReach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
