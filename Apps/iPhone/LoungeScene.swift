@@ -103,6 +103,10 @@ struct LoungeScene: View {
     @State private var toyTappedAt: TimeInterval?
     @State private var notice: String?
     @State private var announced: UUID?
+    #if DEBUG
+    // The visit may already be away by the time XCTest returns from tapping the menu.
+    @State private var testDepartureStart: TimeInterval?
+    #endif
 
     private static let fadeTime: TimeInterval = 0.4
 
@@ -133,6 +137,12 @@ struct LoungeScene: View {
         }
         .onChange(of: layout.items) { oldItems, _ in rearrange(from: oldItems) }
         .onChange(of: visit.stage) { previous, stage in
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestHeldVisitClock") {
+                if stage == .leaving { testDepartureStart = visit.stageStartedAt }
+                if stage == .home { testDepartureStart = nil }
+            }
+            #endif
             switch stage {
             case .leaving:
                 notice = nil
@@ -583,6 +593,9 @@ struct LoungeScene: View {
                     .foregroundStyle(DeviceFinish.caseInk)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("visitStatus")
+                    #if DEBUG
+                    .accessibilityValue(Text(verbatim: testDepartureStart.map { String($0) } ?? ""))
+                    #endif
                 if visit.stage == .leaving || visit.stage == .away {
                     Button("Call Home", action: callHome)
                         .font(.footnote.weight(.semibold))

@@ -661,7 +661,7 @@ final class DashboardTests: XCTestCase {
         // The mock Mac keeps its overlay on screen until the test ends it after the menu check, as the Mac app
         // ends it when its animation finishes.
         let host = VisitHost(overlayLength: nil, holdsClock: true)
-        var invitedAt = Date.distantFuture
+        var departureStart: TimeInterval?
         var homeAt = Date.distantPast
         try withVisitHost(host, update: update, key: key) {
             // Petting first keeps the existing interaction, with live updates so the link stays fresh.
@@ -671,8 +671,8 @@ final class DashboardTests: XCTestCase {
             XCTAssertEqual(cat.frame, restingFrame, "Petting keeps the room still.")
             openManagementMenu(in: app)
             tapMenuItem("Invite to Your Mac", in: app)
-            invitedAt = Date()
             XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 15))
+            departureStart = (status.value as? String).flatMap(TimeInterval.init)
             XCTAssertEqual(cat.label, "Empty cushion")
             XCTAssertEqual(cat.value as? String, "\(theme), Visiting your Mac")
             XCTAssertNotNil(host.state.withLock { $0.mac.showing }, "The Mac shows the visit while the cushion is empty.")
@@ -716,7 +716,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(log.commands.count, 1)
         guard case let .show(id)? = log.commands.first else { return XCTFail("The Mac should show the visit once.") }
         XCTAssertEqual(log.signals.first, VisitSignal(id: id, phase: .arrive))
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(log.firstOfferAt).timeIntervalSince(invitedAt), 2.5,
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(log.firstOfferUptime) - XCTUnwrap(departureStart), 2.5,
                                     "The phone offers the visit only after the cat has left the cushion.")
         XCTAssertLessThan(try XCTUnwrap(log.endedAt), homeAt, "The cat is home only after the Mac overlay ended.")
         XCTAssertEqual(cat.value as? String, "\(theme), resting")
@@ -887,15 +887,15 @@ final class DashboardTests: XCTestCase {
 
         // The overlay stays until the away checks are done, so a slow XCUITest step cannot end the visit first.
         let host = VisitHost(overlayLength: nil, holdsClock: true)
-        var invitedAt = Date.distantFuture
+        var departureStart: TimeInterval?
         try withVisitHost(host, update: update, key: key) {
             cat.tap()
             XCTAssertEqual(cat.value as? String, "\(theme), purring")
             XCTAssertTrue(waitFor(cat, value: "\(theme), resting", timeout: 5))
             openManagementMenu(in: app)
             tapMenuItem("Invite to Your Mac", in: app)
-            invitedAt = Date()
             XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 10))
+            departureStart = (status.value as? String).flatMap(TimeInterval.init)
             XCTAssertEqual(cat.label, "Empty cushion")
             saveScreenshot(app, named: "Reduce Motion - away")
             host.endOverlay()
@@ -904,7 +904,7 @@ final class DashboardTests: XCTestCase {
         let log = host.state.withLock { $0 }
         XCTAssertNil(log.failure)
         XCTAssertEqual(log.commands.count, 1)
-        let offerDelay = try XCTUnwrap(log.firstOfferAt).timeIntervalSince(invitedAt)
+        let offerDelay = try XCTUnwrap(log.firstOfferUptime) - XCTUnwrap(departureStart)
         XCTAssertGreaterThanOrEqual(offerDelay, 0.5, "The still departure pose is shown before the offer.")
         XCTAssertEqual(cat.value as? String, "\(theme), resting")
     }
@@ -1287,7 +1287,7 @@ final class DashboardTests: XCTestCase {
             var mac = MacVisit()
             var commands: [MacVisit.Command] = []
             var signals: [VisitSignal] = []
-            var firstOfferAt: Date?
+            var firstOfferUptime: TimeInterval?
             var shownAt: Date?
             var endedAt: Date?
             var lastReply: TimeInterval?
@@ -1491,7 +1491,9 @@ final class DashboardTests: XCTestCase {
                 if let signal = status.visit {
                     log.signals.append(signal)
                     log.signalTimes.append(Date())
-                    if signal.phase == .arrive, log.firstOfferAt == nil { log.firstOfferAt = Date() }
+                    if signal.phase == .arrive, log.firstOfferUptime == nil {
+                        log.firstOfferUptime = ProcessInfo.processInfo.systemUptime
+                    }
                 }
                 log.lastReply = time
                 log.exchanges += 1
