@@ -444,9 +444,7 @@ public struct PhoneLoungeKeeper: Sendable {
             for item in RoomFile.allCases {
                 defaults.set(cleanupIdentity(for: item), forKey: item.rawValue)
             }
-            if forget() {
-                for item in RoomFile.allCases { defaults.removeObject(forKey: item.rawValue) }
-            }
+            _ = forget(recordingIn: defaults)
         }
     }
 
@@ -496,12 +494,21 @@ public struct PhoneLoungeKeeper: Sendable {
     /// Forgets the room when the Mac is removed.
     @discardableResult
     public mutating func forget() -> Bool {
+        forget(recordingIn: cleanupDefaults)
+    }
+
+    private mutating func forget(recordingIn defaults: UserDefaults?) -> Bool {
         stored = nil
         discardingRoom = true
         storageProblem = nil
         var removed = true
-        for item in [backup, file] {
-            do { try item.remove() } catch { removed = false }
+        for item in [RoomFile.backup, .room] {
+            do {
+                try (item == .room ? file : backup).remove()
+                defaults?.removeObject(forKey: item.rawValue)
+            } catch {
+                removed = false
+            }
         }
         if removed { discardingRoom = false }
         return removed

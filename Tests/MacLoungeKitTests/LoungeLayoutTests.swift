@@ -131,6 +131,36 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "a"), next)
     }
 
+    func testPartialCleanupClearsTheWarningWhenTheLastFileIsReplaced() throws {
+        let suite = "LoungeCleanupTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let disk = file("Phone.json")
+        let backup = file("Phone.json.damaged")
+        let manager = FileManager.default
+        for target in [disk, backup] {
+            try target.write(Data("previous".utf8))
+            try manager.setAttributes([.immutable: true], ofItemAtPath: target.url.path)
+        }
+        defer {
+            for target in [disk, backup] {
+                try? manager.setAttributes([.immutable: false], ofItemAtPath: target.url.path)
+            }
+        }
+        var phone = PhoneLoungeKeeper(file: disk, cleanupDefaults: { UserDefaults(suiteName: suite) })
+        phone.retryCleanup(paired: false)
+        XCTAssertTrue(phone.cleanupPending)
+        try manager.setAttributes([.immutable: false], ofItemAtPath: backup.url.path)
+        phone.retryCleanup(paired: false)
+        XCTAssertNil(try backup.read())
+        XCTAssertTrue(phone.cleanupPending)
+        try manager.setAttributes([.immutable: false], ofItemAtPath: disk.url.path)
+        let next = LoungeRoom(revision: 1, layout: .standard(theme: .sage))
+        XCTAssertEqual(phone.receive(next, registration: "new"), next)
+        XCTAssertFalse(phone.cleanupPending)
+        XCTAssertNil(try backup.read())
+    }
+
     func testFreshRoomRetiresOnlyItsOwnCleanupAndCanLaterBeRecovered() throws {
         let suite = "LoungeCleanupTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
