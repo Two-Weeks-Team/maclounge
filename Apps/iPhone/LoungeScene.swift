@@ -140,7 +140,8 @@ struct LoungeScene: View {
         .task(id: petting?.at) {
             guard let started = petting?.at else { return }
             let length = petDuration
-            guard (try? await Task.sleep(for: .seconds(length))) != nil, petting?.at == started else { return }
+            let wait = max(0, started - now) + length
+            guard (try? await Task.sleep(for: .seconds(wait))) != nil, petting?.at == started else { return }
             // The routine carries on from where the petting paused it.
             planStart += length
             petting = nil
@@ -298,7 +299,17 @@ struct LoungeScene: View {
     private func pet() {
         guard visit.stage == .home, petting == nil, let art = LoungeArt.shared else { return }
         let time = now
-        petting = (time, currentPlace, catFrames(art, at: time))
+        let pose = catFrames(art, at: time)
+        if !reduceMotion, let frame = pose.last, let jump = art.stage.landing(from: frame, layout: layout) {
+            // Finish the jump before holding a pose. The routine resumes from the landing point.
+            landing = jump
+            planStart = time + jump.duration
+            plan = homePlan(from: jump.place)
+            let landed = jump.frame(at: jump.duration - 0.0001) ?? frame
+            petting = (planStart, jump.place, [landed])
+        } else {
+            petting = (time, currentPlace, pose)
+        }
     }
 
     private func finishJump(_ stage: LoungeStage, at time: TimeInterval) -> CatPlan.Place {
@@ -388,8 +399,10 @@ struct LoungeScene: View {
         let stage = art.stage
         let cushion = stage.spots[layout.spot(of: .cushion).rawValue]
         do {
+            if !reduceMotion, let landing, time < planStart,
+               let frame = landing.frame(at: time - planStart + landing.duration) { return [frame] }
             if let petting {
-                let since = time - petting.at
+                let since = max(0, time - petting.at)
                 switch petting.place {
                 case .cushion, .box:
                     let clip = petting.place == .box ? "box-pet" : "pet"
@@ -404,9 +417,6 @@ struct LoungeScene: View {
             guard let plan else { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }
             if reduceMotion {
                 return [plan.still(at: time - planStart)?.frame ?? CatFrame(clip: "rest", frame: 0, x: cushion)]
-            }
-            if let landing, let frame = landing.frame(at: time - planStart + landing.duration) {
-                return [frame]
             }
             return plan.frames(at: time - planStart)
         }
@@ -502,6 +512,7 @@ struct DecorateLoungeView: View {
     let layout: LoungeLayout
     /// Whether the room came from the Mac rather than the standard or earlier room.
     let fromMac: Bool
+    var storageUnavailable = false
     /// While the cat visits the Mac the preview shows the room without it, like the home screen.
     var catIsHome = true
 
@@ -527,7 +538,9 @@ struct DecorateLoungeView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text("Tap the cat to pet it. Tap the yarn ball to catch its attention, then tap again to play.")
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(fromMac ? "This room was saved on your Mac." : "Your Mac has not sent a room yet.")
+                    Text(storageUnavailable
+                         ? "This iPhone couldn’t read its saved room. MacLounge will try again when connected."
+                         : (fromMac ? "This room was saved on your Mac." : "Your Mac has not sent a room yet."))
                         .font(.footnote)
                         .foregroundStyle(DeviceFinish.caseInk.opacity(0.72))
                         .accessibilityIdentifier("loungeRoomSource")

@@ -196,8 +196,12 @@ final class PhoneLink: ObservableObject {
 
     /// Whether the room shown came from this Mac.
     @Published private(set) var hasMacLounge = false
+    @Published private(set) var loungeStorageUnavailable = false
 
     private func showLounge() {
+        if loungeStorageUnavailable != loungeKeeper.waitingForStorage {
+            loungeStorageUnavailable = loungeKeeper.waitingForStorage
+        }
         let registration = key.map(VisitRegistration.tag(for:))
         let layout = loungeKeeper.layout(for: registration, earlierTheme: earlierTheme)
         if loungeLayout != layout { loungeLayout = layout }
@@ -580,9 +584,15 @@ final class PhoneLink: ObservableObject {
             if let pointer = pointing, pointer.visit != visit.id { pointing = nil }
             // A newer room is saved before it is shown, and only a saved room is confirmed.
             let registration = VisitRegistration.tag(for: key)
-            if let applied = loungeKeeper.receive(poll.lounge, registration: registration) {
-                logger.notice("Lounge room applied: revision \(applied.revision, privacy: .public)")
-                showLounge()
+            // The Mac repeats its saved room until acknowledged. Keep the props and the cat's
+            // route together during departure and return. An empty room can update immediately.
+            if visit.stage != .leaving && visit.stage != .coming {
+                let retrying = loungeKeeper.waitingForStorage
+                let applied = loungeKeeper.receive(poll.lounge, registration: registration)
+                if applied != nil || retrying { showLounge() }
+                if let applied {
+                    logger.notice("Lounge room applied: revision \(applied.revision, privacy: .public)")
+                }
             }
             let acknowledgement = loungeKeeper.acknowledgement(registration: registration, offered: poll.lounge != nil,
                                                                earlierTheme: earlierTheme)

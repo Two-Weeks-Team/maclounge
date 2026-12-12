@@ -17,8 +17,8 @@ enum FinderTarget {
               let item = selectedItem(named: file, of: finder.processIdentifier) else {
             return nil
         }
-        return FinderPointing(selectedRow: appKitRect(item, screenHeight: screenHeight),
-                              window: frontWindow(of: finder.processIdentifier, screenHeight: screenHeight))
+        return FinderPointing(selectedRow: appKitRect(item.row, screenHeight: screenHeight),
+                              window: appKitRect(item.window, screenHeight: screenHeight))
     }
 
     /// Looks for the row without holding up the main thread.
@@ -33,24 +33,11 @@ enum FinderTarget {
         }
     }
 
-    /// Window bounds come without Screen Recording permission. Window titles are not read.
-    private static func frontWindow(of pid: pid_t, screenHeight: CGFloat) -> NSRect? {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                       kCGNullWindowID) as? [[String: Any]] else { return nil }
-        for info in windows where info[kCGWindowOwnerPID as String] as? pid_t == pid
-            && info[kCGWindowLayer as String] as? Int == 0 {
-            guard let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: bounds), rect.width > 120, rect.height > 80 else { continue }
-            return appKitRect(rect, screenHeight: screenHeight)
-        }
-        return nil
-    }
-
     /// The selected row or icon of `file` inside the focused Finder window, in screen coordinates from the top.
     /// The sidebar and the parent columns of a column view also have selections, and another tab can show a
     /// file with the same name, so a selection counts only when it is inside the window and Finder gives the
     /// file's own URL for it (`AXURL` on the item or on its name field). A selection without a URL is not used.
-    private static func selectedItem(named file: URL, of pid: pid_t) -> CGRect? {
+    private static func selectedItem(named file: URL, of pid: pid_t) -> (row: CGRect, window: CGRect)? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
         guard let window: AXUIElement = value(app, kAXFocusedWindowAttribute), let bounds = frame(of: window) else {
@@ -68,7 +55,11 @@ enum FinderTarget {
                     guard !Task.isCancelled else { return nil }
                     guard let rect = frame(of: item), bounds.contains(CGPoint(x: rect.midX, y: rect.midY)),
                           shows(path, in: item) else { continue }
-                    return rect.intersection(bounds)
+                    // Use the very same AX window for the row and bounds. Discard a result
+                    // when the person moved the window or changed focus during the search.
+                    guard let current: AXUIElement = value(app, kAXFocusedWindowAttribute),
+                          CFEqual(window, current), frame(of: current) == bounds else { return nil }
+                    return (rect.intersection(bounds), bounds)
                 }
             }
             if let children: [AXUIElement] = value(element, kAXChildrenAttribute) { queue.append(contentsOf: children) }

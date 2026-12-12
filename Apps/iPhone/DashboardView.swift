@@ -92,6 +92,7 @@ struct DashboardView: View {
                 Group {
                     switch current {
                     case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
+                                                       storageUnavailable: link.loungeStorageUnavailable,
                                                        catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
                     case .connectionHelp: ConnectionHelpView(link: link)

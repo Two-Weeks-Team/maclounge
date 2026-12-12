@@ -55,15 +55,23 @@ public struct LoungeStage: Sendable {
     }
 
     public func landing(from frame: CatFrame, layout: LoungeLayout) -> Landing? {
-        let entering = frame.clip.hasPrefix("box-enter-")
-        guard entering || frame.clip.hasPrefix("box-leave-"),
+        let enteringBox = frame.clip.hasPrefix("box-enter-")
+        let settling = frame.clip.hasPrefix("cushion-settle-")
+        guard enteringBox || settling || frame.clip.hasPrefix("box-leave-") || frame.clip.hasPrefix("cushion-leave-"),
               let clip = clips[frame.clip], clip.ground.count == clip.frames,
               clip.ground.indices.contains(frame.frame), fps > 0 else { return nil }
         // In the entry clip the paws land on frame 28. The remaining drawings settle into a rest.
-        let last = entering ? min(clip.frames - 1, max(28, frame.frame)) : clip.frames - 1
+        let last = enteringBox ? min(clip.frames - 1, max(28, frame.frame)) : clip.frames - 1
         guard let dx = clip.ground[last].first else { return nil }
-        let anchor = entering ? x(of: .box, in: layout) : frame.x
-        let place: CatPlan.Place = entering ? .box : .floor(x: anchor + dx, facing: frame.clip.hasSuffix("-l") ? -1 : 1)
+        let anchor: Double
+        let place: CatPlan.Place
+        if enteringBox || settling {
+            anchor = x(of: enteringBox ? .box : .cushion, in: layout)
+            place = enteringBox ? .box : .cushion
+        } else {
+            anchor = frame.x
+            place = .floor(x: anchor + dx, facing: frame.clip.hasSuffix("-l") ? -1 : 1)
+        }
         let duration = min(0.8, Double(last - frame.frame + 1) / fps)
         return Landing(start: frame, last: last, anchor: anchor, duration: duration, place: place)
     }

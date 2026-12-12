@@ -241,7 +241,7 @@ public struct MacLoungeKeeper: Sendable {
         // Offline polls never enter this method and keep the last confirmed state.
         guard let acknowledgement else {
             let wasApplied = sync(registration: registration)
-            guard stored.registration == registration else { return false }
+            guard stored.registration == registration || (stored.registration == nil && needsWrite) else { return false }
             forgetPhone()
             return sync(registration: registration) != wasApplied
         }
@@ -323,10 +323,21 @@ public struct PhoneLoungeKeeper: Sendable {
 
     private let file: DurableFile
     private var stored: Stored?
+    public private(set) var waitingForStorage = false
 
     public init(file: DurableFile) {
         self.file = file
-        stored = (try? file.read()).flatMap { $0 }.flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        load()
+    }
+
+    private mutating func load() {
+        do {
+            stored = try file.read().map { try JSONDecoder().decode(Stored.self, from: $0) }
+            waitingForStorage = false
+        } catch {
+            // Until the file can be read the phone cannot tell which revision it already saved.
+            waitingForStorage = true
+        }
     }
 
     /// The applied room for this registration. A room applied for another registration does not count.
@@ -338,7 +349,9 @@ public struct PhoneLoungeKeeper: Sendable {
     /// A room with the same or a lower revision, such as a delayed one, leaves the current room.
     @discardableResult
     public mutating func receive(_ room: LoungeRoom?, registration: String) -> LoungeRoom? {
-        guard let room, room.revision > (self.room(for: registration)?.revision ?? 0) else { return nil }
+        if waitingForStorage { load() }
+        guard !waitingForStorage, let room,
+              room.revision > (self.room(for: registration)?.revision ?? 0) else { return nil }
         let next = Stored(registration: registration, room: room)
         do {
             try file.write(JSONEncoder().encode(next))
@@ -352,7 +365,7 @@ public struct PhoneLoungeKeeper: Sendable {
     /// What the phone confirms. 'offered' is whether the Mac's poll carried a room.
     public func acknowledgement(registration: String, offered: Bool, earlierTheme: LoungeTheme?) -> LoungeAcknowledgement {
         let applied = room(for: registration)
-        let candidate = offered ? nil : (applied?.layout ?? earlierTheme.map { LoungeLayout.standard(theme: $0) })
+        let candidate = offered || waitingForStorage ? nil : (applied?.layout ?? earlierTheme.map { LoungeLayout.standard(theme: $0) })
         return LoungeAcknowledgement(applied: applied?.revision ?? 0, candidate: candidate, layout: applied?.layout)
     }
 
@@ -370,6 +383,7 @@ public struct PhoneLoungeKeeper: Sendable {
             return false
         }
         stored = nil
+        waitingForStorage = false
         return true
     }
 }

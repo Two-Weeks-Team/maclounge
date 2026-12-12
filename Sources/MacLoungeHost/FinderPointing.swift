@@ -13,6 +13,7 @@ public struct FinderPointing: Equatable, Sendable {
 
     public init?(selectedRow: CGRect?, window: CGRect?) {
         guard let row = selectedRow, row.width > 0, row.height > 0 else { return nil }
+        if let window, !window.intersects(row) { return nil }
         self.row = row
         edge = window.map { min($0.maxX, row.maxX) } ?? row.maxX
     }

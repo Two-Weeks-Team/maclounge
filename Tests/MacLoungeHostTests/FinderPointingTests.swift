@@ -13,6 +13,7 @@ final class FinderPointingTests: XCTestCase {
         // Finder shows the window but no readable row for the file: nothing to point at.
         XCTAssertNil(FinderPointing(selectedRow: nil, window: window))
         XCTAssertNil(FinderPointing(selectedRow: .zero, window: window))
+        XCTAssertNil(FinderPointing(selectedRow: row, window: window.offsetBy(dx: -800, dy: 0)))
         let target = FinderPointing(selectedRow: row, window: window)!
         let frame = target.panelFrame(size: panel, paw: paw, in: screen)!
         // The paw tip lands just right of the row's end, at the row's middle, not the window's.

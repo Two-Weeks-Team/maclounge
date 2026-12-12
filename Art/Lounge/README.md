@@ -38,8 +38,8 @@ $BLENDER -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_loun
 
 The first command writes a working copy and leaves the source file as it is. Adding `quick` after the frames folder
 renders a quarter of the frames for a fast check. Adding `only=cushion-look-r,tap-l` renders just those actions into the
-existing folder and refreshes every action's `ground` points, leaving the other files as they are; the look and tap
-actions were added this way.
+existing folder and refreshes every action's `ground` points. Use the same frame sampling mode as the original
+render. An unknown action name or a changed frame count stops the partial render before it writes any frames.
 
 ## Runtime export
 

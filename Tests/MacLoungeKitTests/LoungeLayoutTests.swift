@@ -220,6 +220,38 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(try mac.save(.standard()).revision, 5)
     }
 
+    func testLostConfirmationIsRetriedWhenStorageRecovers() throws {
+        let disk = file("Mac.json")
+        var mac = MacLoungeKeeper(file: disk)
+        try mac.save(.standard())
+        mac.receive(LoungeAcknowledgement(applied: 1), registration: "a")
+        let old = try XCTUnwrap(disk.read())
+        try disk.remove()
+        try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
+        XCTAssertTrue(mac.receive(nil, registration: "a"))
+        try FileManager.default.removeItem(at: disk.url)
+        try disk.write(old)
+        XCTAssertFalse(mac.receive(nil, registration: "a"))
+        XCTAssertEqual(MacLoungeKeeper(file: disk).sync(registration: "a"), .waitingForPhone(revision: 1))
+    }
+
+    func testPhoneRetriesAnUnreadableRoomBeforeAcceptingAnOlderLayout() throws {
+        let disk = file("Phone.json")
+        var phone = PhoneLoungeKeeper(file: disk)
+        let room = LoungeRoom(revision: 7, layout: .standard(theme: .sage))
+        phone.receive(room, registration: "a")
+        let original = try XCTUnwrap(disk.read())
+        try disk.remove()
+        try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
+        var restarted = PhoneLoungeKeeper(file: disk)
+        XCTAssertNil(restarted.acknowledgement(registration: "a", offered: false, earlierTheme: .terracotta).candidate)
+        try FileManager.default.removeItem(at: disk.url)
+        try disk.write(original)
+        restarted.receive(LoungeRoom(revision: 1, layout: .standard()), registration: "a")
+        XCTAssertEqual(restarted.room(for: "a"), room)
+        XCTAssertEqual(try disk.read(), original)
+    }
+
     func testInvalidLayoutIsNotALegacyAcknowledgement() throws {
         let decoder = JSONDecoder()
         let old = try decoder.decode(LoungeAcknowledgement.self, from: Data(#"{"applied":1}"#.utf8))

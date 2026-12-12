@@ -60,6 +60,21 @@ final class CatRoutineTests: XCTestCase {
         XCTAssertNil(stage.landing(from: CatFrame(clip: "walk-r", frame: 1, x: 0.2), layout: .standard()))
     }
 
+    func testInterruptedCushionClipsFinishAtTheirActualHeight() throws {
+        let stage = Self.stage
+        for name in ["cushion-leave-l", "cushion-leave-r", "cushion-settle-from-l", "cushion-settle-from-r"] {
+            let original = CatFrame(clip: name, frame: 8, x: stage.spots[0])
+            let landing = try XCTUnwrap(stage.landing(from: original, layout: .standard()))
+            XCTAssertEqual(landing.frame(at: 0), original)
+            let last = try XCTUnwrap(landing.frame(at: landing.duration - 0.0001))
+            let feet = try XCTUnwrap(stage.clips[name]?.ground[last.frame])
+            let next = CatPlan.leaving(stage, layout: .standard(), from: landing.place, duration: 2.833).frames(at: 0)[0]
+            let start = try XCTUnwrap(stage.clips[next.clip]?.ground.first)
+            XCTAssertEqual(last.x + feet[0], next.x + start[0], accuracy: 0.003)
+            XCTAssertEqual(feet[1], start[1], accuracy: 0.003)
+        }
+    }
+
     func testEveryRoomPoseUsesTheCompanionArtAndReachesAtTheToyContacts() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Apps")

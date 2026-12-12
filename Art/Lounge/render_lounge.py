@@ -190,6 +190,10 @@ if ONLY:
     for act in selected:
         tag, entry = render_action(act)
         existing["actions"][tag] = entry
+    for act in actions:
+        tag = act.name.split("· ")[1].replace(" ", "-")
+        if tag not in ONLY and tag in existing["actions"]:
+            existing["actions"][tag]["ground"] = ground_of(act)
     (ART / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
     print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))
     raise SystemExit(0)
