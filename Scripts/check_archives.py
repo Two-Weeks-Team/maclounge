@@ -9,9 +9,17 @@ import tempfile
 from pathlib import Path
 
 
-def require_file(path):
+def require_file(path, archive=None):
+    if archive is not None:
+        # These Xcode products are regular files, including their plist and icon inputs.
+        current = archive
+        for component in path.relative_to(archive).parts:
+            current = current / component
+            if current.is_symlink():
+                raise ValueError(f"Unexpected symbolic link in archive product {current}")
     if not path.is_file() or path.stat().st_size == 0:
         raise ValueError(f"Missing or empty file {path}")
+    return path
 
 
 def check_icons(app):
@@ -56,6 +64,7 @@ def check_binary(binary, platform, deployment):
         fields = [line.split() for line in command.splitlines()]
         if [row for row in fields if row and row[0] in ("cmd", "platform", "minos")] != expected:
             raise ValueError(f"Expected {platform} {deployment} in every architecture of {binary}")
+    return sorted(row[1].lower() for row in slices)
 
 
 def check_archives(root, version, build):
@@ -66,7 +75,7 @@ def check_archives(root, version, build):
     ]:
         name = "MacLounge" + target
         archive = root / (name + ".xcarchive")
-        metadata = plistlib.loads((archive / "Info.plist").read_bytes())
+        metadata = plistlib.loads(require_file(archive / "Info.plist", archive).read_bytes())
         properties = metadata.get("ApplicationProperties") if isinstance(metadata, dict) else None
         if not isinstance(properties, dict):
             raise ValueError(f"Missing ApplicationProperties in {archive}")
@@ -75,7 +84,7 @@ def check_archives(root, version, build):
             raise ValueError(f"Expected {app_path} in {archive}")
         app = archive / "Products" / app_path
         bundle = app / "Contents" if target == "Mac" else app
-        info = plistlib.loads((bundle / "Info.plist").read_bytes())
+        info = plistlib.loads(require_file(bundle / "Info.plist", archive).read_bytes())
         if not isinstance(info, dict):
             raise ValueError(f"Invalid Info.plist in {name}")
         expected = {
@@ -87,24 +96,30 @@ def check_archives(root, version, build):
             if properties.get(key) != value:
                 raise ValueError(f"{name} archive {key} expected {value!r}, found {properties.get(key)!r}")
         expected.update({"CFBundleExecutable": name, "DTPlatformName": platform, minimum: deployment})
-        if not info.get("DTXcodeBuild"):
-            raise ValueError(f"{name} is missing DTXcodeBuild")
+        expected["CFBundleSupportedPlatforms"] = ["MacOSX" if target == "Mac" else "iPhoneOS"]
+        toolchain = info.get("DTXcodeBuild")
+        if not isinstance(toolchain, str) or not toolchain.strip():
+            raise ValueError(f"{name} has an invalid DTXcodeBuild")
         if xcode is None:
-            xcode = info["DTXcodeBuild"]
+            xcode = toolchain
         expected["DTXcodeBuild"] = xcode
         for key, value in expected.items():
             if info.get(key) != value:
                 raise ValueError(f"{name} {key} expected {value!r}, found {info.get(key)!r}")
         binary = bundle / "MacOS" / name if target == "Mac" else bundle / name
-        require_file(binary)
+        require_file(binary, archive)
         if not os.access(binary, os.X_OK):
             raise ValueError(f"Missing execute permission on {binary}")
-        check_binary(binary, "MACOS" if target == "Mac" else "IOS", deployment)
+        actual = check_binary(binary, "MACOS" if target == "Mac" else "IOS", deployment)
+        declared = properties.get("Architectures")
+        if (not isinstance(declared, list) or not all(isinstance(cpu, str) for cpu in declared)
+                or sorted(declared) != actual or len(set(actual)) != len(actual)):
+            raise ValueError(f"{name} archive Architectures {declared!r} do not match {actual!r}")
         if target == "Phone":
             family = info.get("UIDeviceFamily")
             if not isinstance(family, list) or not any(type(item) is int and item == 1 for item in family):
                 raise ValueError("UIDeviceFamily must include iPhone")
-            require_file(bundle / "Assets.car")
+            require_file(bundle / "Assets.car", archive)
             icons = info.get("CFBundleIcons")
             icon = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
             if not isinstance(icon, dict) or icon.get("CFBundleIconName") != "AppIcon":
@@ -112,7 +127,7 @@ def check_archives(root, version, build):
             files = icon.get("CFBundleIconFiles")
             if not isinstance(files, list) or "AppIcon60x60" not in files:
                 raise ValueError("Missing primary iPhone AppIcon")
-            require_file(bundle / "AppIcon60x60@2x.png")
+            require_file(bundle / "AppIcon60x60@2x.png", archive)
             check_icons(bundle)
     return xcode
 

@@ -33,8 +33,10 @@ class ArchiveTests(unittest.TestCase):
                         CFBundleShortVersionString="0.1.0", CFBundleVersion="9",
                         CFBundleExecutable=name, DTPlatformName=platform, DTXcodeBuild="27B52")
             info[minimum] = version
+            info["CFBundleSupportedPlatforms"] = ["MacOSX" if target == "Mac" else "iPhoneOS"]
             if target == "Mac":
                 app = app / "Contents"
+                self.mac = app
                 executable = app / "MacOS" / name
             else:
                 self.phone = app
@@ -49,6 +51,7 @@ class ArchiveTests(unittest.TestCase):
             archive = self.root / (name + ".xcarchive")
             properties = {key: info[key] for key in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString")}
             properties["ApplicationPath"] = f"Applications/{name}.app"
+            properties["Architectures"] = ["x86_64", "arm64"] if target == "Mac" else ["arm64"]
             (archive / "Info.plist").write_bytes(plistlib.dumps({"ApplicationProperties": properties}))
         (self.phone / "Assets.car").write_bytes(b"assets")
         (self.phone / "AppIcon60x60@2x.png").write_bytes(b"icon")
@@ -77,11 +80,41 @@ class ArchiveTests(unittest.TestCase):
                 self.check()
             path.write_bytes(original)
 
+    def test_rejects_missing_mac_slice(self):
+        with patch("check_archives.subprocess.check_output",
+                   side_effect=[PHONE, MAC_TARGET[:len(MAC_TARGET) // 2], PHONE, IOS_TARGET]), \
+             patch("check_archives.check_icons"), self.assertRaisesRegex(ValueError, "Architectures"):
+            check_archives(self.root, "0.1.0", "9")
+
+    def test_rejects_invalid_shared_toolchain(self):
+        for value in (True, ["27B52"], "   "):
+            with self.subTest(value=value):
+                for bundle in (self.mac, self.phone):
+                    path = bundle / "Info.plist"
+                    info = plistlib.loads(path.read_bytes())
+                    path.write_bytes(plistlib.dumps({**info, "DTXcodeBuild": value}))
+                with self.assertRaisesRegex(ValueError, "DTXcodeBuild"):
+                    self.check()
+
+    def test_rejects_external_products(self):
+        for product in (self.phone / "AppIcon60x60@2x.png", self.phone / "Assets.car",
+                        self.mac / "MacOS", self.phone / "Info.plist", self.phone):
+            with self.subTest(product=product.name):
+                moved = product.rename(self.root / product.name)
+                product.symlink_to(moved)
+                try:
+                    with self.assertRaises(ValueError):
+                        self.check()
+                finally:
+                    product.unlink()
+                    moved.rename(product)
+
     def test_rejects_wrong_phone_metadata(self):
         path = self.phone / "Info.plist"
         original = plistlib.loads(path.read_bytes())
         for key, value in [("CFBundleVersion", "10"), ("CFBundleShortVersionString", "0.2"),
                            ("MinimumOSVersion", "18.0"), ("DTPlatformName", "iphonesimulator"),
+                           ("CFBundleSupportedPlatforms", ["iPhoneSimulator"]),
                            ("DTXcodeBuild", "other"), ("CFBundleIdentifier", "org.example.app"),
                            ("CFBundleIcons", {}), ("UIDeviceFamily", [2]), ("UIDeviceFamily", [True]),
                            ("UIDeviceFamily", "1")]:
