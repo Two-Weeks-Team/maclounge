@@ -1,0 +1,141 @@
+import Foundation
+
+enum ContentInspection: String, CaseIterable {
+    case off, duplicates, logs, documents
+    var arguments: [String] {
+        switch self {
+        case .off: return []
+        case .duplicates: return ["--duplicates"]
+        case .logs: return ["--archive", "logs"]
+        case .documents: return ["--archive", "documents"]
+        }
+    }
+    static func parse(duplicates: Bool, archive: String?) throws -> ContentInspection {
+        guard !(duplicates && archive != nil), archive == nil || ["logs", "documents"].contains(archive!) else {
+            throw NSError(domain: "Options", code: 1, userInfo: [NSLocalizedDescriptionKey: "내용 검사 옵션 충돌 또는 잘못된 값 / Invalid content inspection options"])
+        }
+        return archive.flatMap(ContentInspection.init(rawValue:)) ?? (duplicates ? .duplicates : .off)
+    }
+}
+
+enum RenderOutput {
+    static func write(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: .withoutOverwriting)
+    }
+}
+
+struct ArchiveSummary: Decodable {
+    let measurements: [String: Int64]
+    let estimatedAllocation: Int64
+    let reserve: Int64
+    let eligibleToReplace: Bool
+}
+
+enum Decision: String, Decodable { case protect, hold, keep, review }
+enum Reason: String, Decodable { case protected, unknown, reuse, needsCheck = "needs-check", partial }
+struct CopyGroup: Decodable {
+    let copies: Int64
+    let size: Int64
+}
+struct DuplicateSummary: Decodable {
+    let matches: [CopyGroup]?
+    let extraCopies: Int64
+    let extraLogical: Int64
+    let reclaimable: Int64
+    let selected: Int64
+}
+struct GitObservation: Decodable { let decision: String }
+struct DeveloperSummary: Decodable {
+    let git: [GitObservation]
+    let directories_observed: Int64
+    let failures: Int64
+    let excluded: Int64
+    let complete: Bool
+}
+struct ReportGroup: Decodable, Identifiable {
+    let id: String
+    let files: Int64
+    let `private`: Int64
+    let decision: Decision
+    let reason: Reason
+}
+struct Report: Decodable {
+    let schema: Int
+    let free: Int64
+    let projectedFree: Int64
+    let conditionalBytes: Int64
+    let files: Int64
+    let `private`: Int64
+    let allocated: Int64
+    let logical: Int64
+    let partial: Bool
+    let skipped: Int64
+    let groups: [ReportGroup]
+    let duplicates: DuplicateSummary?
+    let developer: DeveloperSummary?
+    let archive: ArchiveSummary?
+    let capacity: Int64?
+    let endUTC: String?
+    let exclusions: [String: Int64]?
+    let volumeUsed: Int64?
+    let unattributed: Int64?
+    let unknownFiles: Int64?
+
+    static func read(_ data: Data) throws -> Report {
+        let report = try JSONDecoder().decode(Report.self, from: data)
+        var remainingFiles = report.files
+        var remainingBytes = report.private
+        for group in report.groups {
+            guard group.files >= 0, group.private >= 0,
+                  group.files <= remainingFiles, group.private <= remainingBytes else {
+                throw NSError(domain: "Report", code: 5)
+            }
+            remainingFiles -= group.files
+            remainingBytes -= group.private
+        }
+        guard report.schema == 1,
+              remainingFiles == 0, remainingBytes == 0, report.projectedFree == report.free,
+              [report.free, report.projectedFree, report.conditionalBytes, report.files,
+               report.private, report.allocated, report.logical, report.skipped].allSatisfy({ $0 >= 0 }),
+              report.groups.allSatisfy({ !$0.id.isEmpty && $0.files >= 0 && $0.private >= 0 }),
+              Set(report.groups.map(\.id)).count == report.groups.count,
+              !report.projectedFree.addingReportingOverflow(report.conditionalBytes).overflow
+        else { throw NSError(domain: "Report", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid report contract / 보고서 계약 오류"]) }
+        if let capacity = report.capacity, capacity < report.free || capacity <= 0 {
+            throw NSError(domain: "Report", code: 6)
+        }
+        if let exclusions = report.exclusions {
+            var remaining = report.skipped
+            for value in exclusions.values {
+                guard value >= 0, value <= remaining else { throw NSError(domain: "Report", code: 7) }
+                remaining -= value
+            }
+            guard remaining == 0 else { throw NSError(domain: "Report", code: 7) }
+        }
+        if let duplicate = report.duplicates {
+            if let matches = duplicate.matches {
+                var copies = duplicate.extraCopies
+                var bytes = duplicate.extraLogical
+                for group in matches {
+                    guard group.copies >= 2, group.size > 0, group.copies - 1 <= copies,
+                          (group.copies - 1) <= bytes / group.size else { throw NSError(domain: "Report", code: 8) }
+                    copies -= group.copies - 1
+                    bytes -= (group.copies - 1) * group.size
+                }
+                guard copies == 0, bytes == 0 else { throw NSError(domain: "Report", code: 8) }
+            }
+            guard [duplicate.extraCopies, duplicate.extraLogical, duplicate.reclaimable, duplicate.selected].allSatisfy({ $0 >= 0 }), duplicate.selected == 0, duplicate.reclaimable == 0 else {
+                throw NSError(domain: "Report", code: 2)
+            }
+        }
+        if let developer = report.developer {
+            guard [developer.directories_observed, developer.failures, developer.excluded].allSatisfy({ $0 >= 0 }) else { throw NSError(domain: "Report", code: 3) }
+        }
+        if let archive = report.archive {
+            guard report.duplicates == nil,
+                  !archive.estimatedAllocation.addingReportingOverflow(archive.reserve).overflow,
+                  archive.measurements.values.allSatisfy({ $0 >= 0 }), archive.estimatedAllocation >= 0, archive.reserve >= 0, !archive.eligibleToReplace else { throw NSError(domain: "Report", code: 4) }
+        }
+        return report
+    }
+}

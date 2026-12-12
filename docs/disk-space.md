@@ -1,0 +1,23 @@
+# Disk Space in MacLounge
+
+Open **Inspect Disk Space…** in the Mac app or menu bar. No iPhone, registration or storage sharing is required. The language selector in the top toolbar switches between English and Korean and remembers your choice.
+
+**처음 사용하기** · MacLounge의 **Inspect Disk Space…**에서 **예시로 둘러보기**로 화면을 익히세요. **폴더 선택** 후 오른쪽에서 검사 방식을 고르고 **검사 시작**을 누릅니다. 중복 묶음의 **Finder에서 보기**로 실제 위치를 확인할 수 있습니다. 검사 결과와 경로는 iPhone으로 전송되지 않습니다.
+
+## Choose a scope
+
+- **Explore a sample** and **Open saved report** work without Python. Install [Python 3.14](https://www.python.org/downloads/macos/) or run `brew install python@3.14` for live inspection and the integration tests. MacLounge checks the standard framework and Apple Silicon and Intel Homebrew locations on each scan.
+- **Inspect internal disk** reads metadata on the Data volume. The preset skips personal folders and some app libraries. Review **Partial scan** for exclusions. macOS may ask for access. Cancel or close the window to discard a scan.
+- **Choose a folder** starts with metadata only. Optional developer inspection reports tool and repository indicators. It cannot determine whether jobs are active. Duplicate comparison reads eligible files directly inside the folder. Compression estimates read logs at least 90 days old or supported documents and source files at least 30 days old. Choose local, unsynced data on the internal disk. Estimates leave originals intact and create no archive.
+- **Compare downloads** checks identical content. **Show in Finder** selects matching paths from a live comparison. Files can change after inspection. **Cleanup tools → Review download copies** requires picking the keeper and one other file directly in Downloads. Check sync and app references yourself. The tool rechecks identity, attributes and bytes before moving one confirmed copy to Trash. It never empties Trash. Restore with Finder’s Put Back.
+- **Cleanup tools → Clean test builds** permanently removes only a confirmed older duplicate of a Disk Space test binary in a private temporary test directory. The newer copy must still match. It is temporary too. This tool cannot clean arbitrary projects or caches.
+
+## Reports and maintenance
+
+In inspection settings choose **Save inspection report…** after a live scan. The JSON contains aggregate measurements and a scope identifier. The local Finder list is separate and is discarded when you change the inspection or close the window. Treat saved reports as private. Only share them deliberately. Opening a saved report or sample enables no file actions. iPhone storage sharing remains independent.
+
+The Mac-only Swift package target `Sources/MacFreeSpace` incorporates [ComBba/MacFreeSpace at 64a875c](https://github.com/ComBba/MacFreeSpace/tree/64a875c5f9fbc6eea5f834d961023b0132449e2e). MacLounge builds it from tracked source, without a separate app, checkout or runtime download.
+
+To update, compare the pinned revision with the proposed upstream commit. The Swift files except `DiskSpaceWindow.swift` come from `Desktop/`. The Engine directory holds `Desktop/example.json` and the seven root Python modules listed in upstream `Desktop/build.sh`. Preserve local changes to Dashboard, Inspector, BuildCopy, report and duplicates. Review the new revision and update the pin in the same PR. Standalone rendering, release tooling and separate experimental archive utilities stay upstream.
+
+Run `swift test`, regenerate with `xcodegen generate` and build MacLoungeMac. Check both entry points and live scans from the built app. For the original engine suite, copy upstream's test files and auxiliary modules to a private scratch checkout and overlay the packaged Python modules before running `python3.14 -B -m unittest discover`. Exercise cleanup with disposable fixtures only.
