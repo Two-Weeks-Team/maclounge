@@ -337,6 +337,8 @@ public struct PhoneLoungeKeeper: Sendable {
     private let file: DurableFile
     private var stored: Stored?
     private var discardingRoom = false
+    private let defaultsProvider: @Sendable () -> UserDefaults?
+    private var cleanupDefaults: UserDefaults? { defaultsProvider() }
     public enum StorageProblem: Sendable, Equatable {
         case unreadable, damaged, unsaved
     }
@@ -345,8 +347,9 @@ public struct PhoneLoungeKeeper: Sendable {
     public var waitingForStorage: Bool { storageProblem != nil }
     private var backup: DurableFile { DurableFile(url: file.url.appendingPathExtension("damaged")) }
 
-    public init(file: DurableFile) {
+    public init(file: DurableFile, cleanupDefaults: @escaping @Sendable () -> UserDefaults? = { nil }) {
         self.file = file
+        self.defaultsProvider = cleanupDefaults
         load()
     }
 
@@ -388,8 +391,12 @@ public struct PhoneLoungeKeeper: Sendable {
             // Preserve an undecodable file before replacing it with the registered Mac's room.
             if !discardingRoom, storageProblem == .damaged, let bytes = try file.read() {
                 try backup.write(bytes)
+                cleanupDefaults?.removeObject(forKey: RoomFile.backup.rawValue)
             }
             try file.write(JSONEncoder().encode(next))
+            // The old path has been atomically replaced, even if it was impossible
+            // to read its identity before pairing. A later backup is independent.
+            cleanupDefaults?.removeObject(forKey: RoomFile.room.rawValue)
         } catch {
             if storageProblem != .damaged { storageProblem = .unsaved }
             return nil
@@ -412,7 +419,36 @@ public struct PhoneLoungeKeeper: Sendable {
         registration.flatMap { room(for: $0)?.layout } ?? .standard(theme: earlierTheme ?? .terracotta)
     }
 
-    public enum RoomFile { case room, backup }
+    public enum RoomFile: String, CaseIterable {
+        case room = "MacLounge.forgottenRoom"
+        case backup = "MacLounge.forgottenRoomBackup"
+    }
+
+    public var cleanupPending: Bool {
+        guard let defaults = cleanupDefaults else { return false }
+        return RoomFile.allCases.contains { defaults.string(forKey: $0.rawValue) != nil }
+    }
+
+    /// When paired, only delete a positively identified file. While unpaired
+    /// both paths belong to the removed registration and can be retried together.
+    public mutating func retryCleanup(paired: Bool) {
+        guard let defaults = cleanupDefaults else { return }
+        if paired {
+            for item in RoomFile.allCases {
+                if let token = defaults.string(forKey: item.rawValue),
+                   removeForgotten(item, matching: token) {
+                    defaults.removeObject(forKey: item.rawValue)
+                }
+            }
+        } else {
+            for item in RoomFile.allCases {
+                defaults.set(cleanupIdentity(for: item), forKey: item.rawValue)
+            }
+            if forget() {
+                for item in RoomFile.allCases { defaults.removeObject(forKey: item.rawValue) }
+            }
+        }
+    }
 
     /// Both files are replaced atomically. Never follow a retry into a new registration's replacement.
     private func identity(of item: RoomFile) throws -> String? {

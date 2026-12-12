@@ -131,6 +131,41 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "a"), next)
     }
 
+    func testFreshRoomRetiresOnlyItsOwnCleanupAndCanLaterBeRecovered() throws {
+        let suite = "LoungeCleanupTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let roomKey = "MacLounge.forgottenRoom"
+        let backupKey = "MacLounge.forgottenRoomBackup"
+        let container = file("Unavailable")
+        try container.write(Data("blocked".utf8))
+        let disk = DurableFile(url: container.url.appendingPathComponent("Phone.json"))
+        let backup = DurableFile(url: disk.url.appendingPathExtension("damaged"))
+        var phone = PhoneLoungeKeeper(file: disk, cleanupDefaults: { UserDefaults(suiteName: suite) })
+        let token = try XCTUnwrap(phone.cleanupIdentity(for: .room))
+        phone.retryCleanup(paired: false)
+        XCTAssertTrue(phone.cleanupPending)
+        phone.retryCleanup(paired: true)
+        let room = LoungeRoom(revision: 1, layout: .standard())
+        XCTAssertNil(phone.receive(room, registration: "new"))
+        XCTAssertEqual(defaults.string(forKey: roomKey), token)
+        try container.remove()
+        try FileManager.default.createDirectory(at: container.url, withIntermediateDirectories: false)
+        XCTAssertEqual(phone.receive(room, registration: "new"), room)
+        XCTAssertNil(defaults.string(forKey: roomKey))
+        XCTAssertEqual(defaults.string(forKey: backupKey), token)
+        XCTAssertTrue(phone.cleanupPending)
+
+        let damaged = Data("damaged after new save".utf8)
+        try disk.write(damaged)
+        phone = PhoneLoungeKeeper(file: disk, cleanupDefaults: { UserDefaults(suiteName: suite) })
+        phone.retryCleanup(paired: true)
+        XCTAssertEqual(phone.receive(room, registration: "new"), room)
+        XCTAssertEqual(try backup.read(), damaged)
+        XCTAssertNil(defaults.string(forKey: backupKey))
+        XCTAssertFalse(phone.cleanupPending)
+    }
+
     func testPendingRemovalCannotRecreateDamagedRoomInNextRegistration() throws {
         let disk = file("Phone.json")
         let backup = file("Phone.json.damaged")

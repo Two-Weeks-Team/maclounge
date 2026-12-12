@@ -30,7 +30,7 @@ final class PhoneLink: ObservableObject {
     /// A reason for the cat to visit the Mac by itself. Each cue appears once.
     @Published private(set) var catCue: CatCue?
     private var visitFile = PhoneVisitFile(file: PhoneLink.visitLocation)
-    private var loungeKeeper = PhoneLoungeKeeper(file: .applicationSupport("Lounge.json"))
+    private var loungeKeeper = PhoneLoungeKeeper(file: .applicationSupport("Lounge.json"), cleanupDefaults: { .standard })
     private var seenSuggestions = SeenSuggestions(file: .applicationSupport("StorageSuggestions.json"))
     private let savedMove = SavedStorageMove(file: PhoneLink.moveLocation)
     /// The cue still waiting for the cat to be home, until it expires.
@@ -303,39 +303,12 @@ final class PhoneLink: ObservableObject {
         pairingCode = code
     }
 
-    private static let forgottenFiles: [(PhoneLoungeKeeper.RoomFile, String)] = [
-        (.room, "MacLounge.forgottenRoom"), (.backup, "MacLounge.forgottenRoomBackup")
-    ]
-
     // Keychain removal can outlive the process. A confirmed empty registration is
     // enough to retry cleanup, even if the app quit immediately after removal.
     private func retryRoomCleanup() {
         guard storageAvailable else { return }
-        let defaults = UserDefaults.standard
-        roomCleanupPending = false
-        if key != nil {
-            for (item, name) in Self.forgottenFiles {
-                guard let token = defaults.string(forKey: name) else { continue }
-                if loungeKeeper.removeForgotten(item, matching: token) {
-                    defaults.removeObject(forKey: name)
-                } else {
-                    roomCleanupPending = true
-                }
-            }
-            return
-        }
-        for (item, name) in Self.forgottenFiles {
-            if let token = loungeKeeper.cleanupIdentity(for: item) {
-                defaults.set(token, forKey: name)
-            }
-        }
-        if !loungeKeeper.forget() {
-            // Saved rooms are scoped to their registration. A file error should
-            // not prevent a new registration or access to Mac status.
-            roomCleanupPending = true
-        } else {
-            for (_, name) in Self.forgottenFiles { defaults.removeObject(forKey: name) }
-        }
+        loungeKeeper.retryCleanup(paired: key != nil)
+        roomCleanupPending = loungeKeeper.cleanupPending
     }
 
     func forgetMac() {
@@ -636,6 +609,7 @@ final class PhoneLink: ObservableObject {
             if visit.stage != .leaving && visit.stage != .coming {
                 let applied = loungeKeeper.receive(poll.lounge, registration: registration,
                                                    deliveringAction: action != nil, deliveringStorage: outboundStorage)
+                if roomCleanupPending && !loungeKeeper.cleanupPending { roomCleanupPending = false }
                 if applied != nil || loungeStorageProblem != loungeKeeper.storageProblem { showLounge() }
                 if let applied {
                     logger.notice("Lounge room applied: revision \(applied.revision, privacy: .public)")

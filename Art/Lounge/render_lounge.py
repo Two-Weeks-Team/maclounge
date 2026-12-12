@@ -27,9 +27,20 @@ import lounge_motion as M
 import lounge_actions as A
 
 args = sys.argv[sys.argv.index("--") + 1:]
+if len(args) < 2:
+    raise ValueError("Provide an art folder and a frames folder.")
 ART, FRAMES = Path(args[0]), Path(args[1])
-QUICK = "quick" in args[2:]
-ONLY = next((a.split("=", 1)[1].split(",") for a in args[2:] if a.startswith("only=")), None)
+QUICK = False
+ONLY = None
+for option in args[2:]:
+    if option == "quick" and not QUICK:
+        QUICK = True
+    elif option.startswith("only=") and ONLY is None:
+        ONLY = option.removeprefix("only=").split(",")
+        if not all(ONLY) or len(set(ONLY)) != len(ONLY):
+            raise ValueError("Choose each action once and omit empty names.")
+    else:
+        raise ValueError(f"Unknown or repeated render option: {option}")
 ART.mkdir(parents=True, exist_ok=True)
 FRAMES.mkdir(parents=True, exist_ok=True)
 scene = bpy.context.scene
