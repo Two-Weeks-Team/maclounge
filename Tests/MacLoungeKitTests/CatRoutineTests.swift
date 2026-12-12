@@ -150,6 +150,64 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testPettingStaysOnUnmovedFurnitureOnly() {
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .toy))
+            XCTAssertTrue(CatPlan.Place.cushion.keepsSeat(from: layout.items, to: swapped))
+            XCTAssertFalse(CatPlan.Place.box.keepsSeat(from: layout.items, to: swapped))
+            XCTAssertFalse(CatPlan.Place.floor(x: 0.5, facing: 1).keepsSeat(from: layout.items, to: swapped))
+            swapped = layout
+            swapped.move(.toy, to: layout.spot(of: .cushion))
+            XCTAssertTrue(CatPlan.Place.box.keepsSeat(from: layout.items, to: swapped))
+            XCTAssertFalse(CatPlan.Place.cushion.keepsSeat(from: layout.items, to: swapped))
+        }
+    }
+
+    func testEditingOtherPropsKeepsASingleTouchQueuedOrApproaching() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            let toy = stage.x(of: .toy, in: layout)
+            for side in [1, -1] {
+                let stand = toy + stage.clips[side > 0 ? "tap-r" : "tap-l"]!.start
+                guard stand > 0.08, stand < 0.92 else { continue }
+                let near = stand - Double(side) * 0.08
+                let plan = CatPlan.toyTapped(stage, layout: layout, from: .floor(x: near, facing: side))
+                let contact = try XCTUnwrap(plan.contactTimes.first)
+                for edit in [-0.3, 0, 0.01] {
+                    let result = try XCTUnwrap(plan.continuingApproach(at: edit, from: layout.items, to: swapped, seed: 8))
+                    XCTAssertFalse(result.restart)
+                    let updated = result.plan
+                    XCTAssertEqual(updated.contactTimes.filter { $0.time < updated.prefixDuration }.map(\.time), [contact.time])
+                    checkContinuity(updated.prefix, from: (near, side), "edited single tap")
+                    XCTAssertEqual(updated.frames(at: updated.prefixDuration + 0.1).last?.x, stage.x(of: .cushion, in: swapped))
+                }
+            }
+        }
+    }
+
+    func testEditingDuringAutonomousStillPlayKeepsTheRemainingPoseInEachLoop() throws {
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            let plan = CatPlan.home(Self.stage, layout: layout)
+            let contact = try XCTUnwrap(plan.contactTimes.first)
+            for edit in [contact.time, contact.time + 2 * plan.loopDuration] {
+                let pose = try XCTUnwrap(plan.still(at: edit))
+                let updated = try XCTUnwrap(plan.continuingStillPlay(at: edit, from: layout.items, to: swapped, seed: 7))
+                XCTAssertEqual(updated.still(at: 0)?.frame, pose.frame)
+                var elapsed = 0.05
+                while elapsed < plan.loopDuration, plan.still(at: edit + elapsed)?.frame == pose.frame {
+                    XCTAssertEqual(updated.still(at: elapsed)?.frame, pose.frame)
+                    elapsed += 0.05
+                }
+                XCTAssertEqual(updated.still(at: elapsed)?.frame.x, Self.stage.x(of: .cushion, in: swapped))
+            }
+        }
+    }
+
     func testEditingOtherPropsKeepsTheRequestedChaseExactlyOnce() throws {
         let stage = Self.stage
         for layout in Self.layouts {

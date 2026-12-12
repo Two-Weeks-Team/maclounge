@@ -361,6 +361,15 @@ struct LoungeScene: View {
             return
         }
         let facingLeft = homeFrames(art, at: time).last?.companion.mirrored ?? false
+        if let petting, time >= petting.at, petting.place.keepsSeat(from: oldItems, to: layout) {
+            // The running petting task advances planStart by the original duration.
+            // Rebuild only the routine that follows it, without restarting the purr.
+            landing = nil
+            plan = homePlan(from: petting.place)
+            plan?.initialRestFacesLeft = facingLeft
+            planStart = petting.at
+            return
+        }
         if !reduceMotion { fading = (catFrames(art, at: time), time) }
         let place = currentPlace
         petting = nil

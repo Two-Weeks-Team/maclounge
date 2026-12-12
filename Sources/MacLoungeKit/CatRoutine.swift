@@ -178,6 +178,16 @@ public struct CatPlan: Sendable {
         case cushion, box
         /// Standing on the floor, facing right (1) or left (-1).
         case floor(x: Double, facing: Int)
+
+        public func keepsSeat(from oldItems: [LoungeItem], to layout: LoungeLayout) -> Bool {
+            let item: LoungeItem
+            switch self {
+            case .cushion: item = .cushion
+            case .box: item = .box
+            case .floor: return false
+            }
+            return oldItems.firstIndex(of: item) == layout.spot(of: item).rawValue
+        }
     }
 
     enum Segment: Sendable {
@@ -432,28 +442,22 @@ public struct CatPlan: Sendable {
     /// Keep only its remaining time so repeated edits can't restart a tap or chase.
     public func continuingStillPlay(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
                                     seed: UInt64) -> CatPlan? {
-        guard time >= 0, oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
-        var end: TimeInterval = 0
-        for segment in prefix {
-            end += length(segment)
-            guard time < end, let pose = stillPose(segment) else { continue }
-            let frame = pose.frame
-            guard Self.touchesToy(frame.clip) else { return nil }
-            let hold = Segment.hold(frame.clip, frame: frame.frame, x: frame.x, duration: end - time, activity: pose.activity)
-            let home = Self.home(stage, layout: layout, from: pose.place, seed: seed)
-            return CatPlan(stage: stage, prefix: [hold] + home.prefix, loop: home.loop)
-        }
-        return nil
+        guard time >= 0, oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue,
+              let (pose, remaining) = visibleStill(at: time), Self.touchesToy(pose.frame.clip) else { return nil }
+        let frame = pose.frame
+        let hold = Segment.hold(frame.clip, frame: frame.frame, x: frame.x, duration: remaining, activity: pose.activity)
+        let home = Self.home(stage, layout: layout, from: pose.place, seed: seed)
+        return CatPlan(stage: stage, prefix: [hold] + home.prefix, loop: home.loop)
     }
 
-    /// A double tap puts a single chase in the prefix. Keep the approach and its timing,
-    /// including a chase queued behind a landing, but rebuild the route back to the cushion.
+    /// Keep a requested tap or chase and its timing, even when queued behind
+    /// a landing, but rebuild the route back to the cushion.
     public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
                                    seed: UInt64, landing: LoungeStage.Landing? = nil) -> (plan: CatPlan, restart: Bool)? {
         guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
         var start: TimeInterval = 0
         for (index, segment) in prefix.enumerated() {
-            if case let .clip(name, _, _, _) = segment, name.hasPrefix("play-") {
+            if case let .clip(name, _, _, _) = segment, Self.touchesToy(name) {
                 guard time < start else { return nil }
                 // A departure drawn on a cushion or box cannot continue on empty air.
                 // Replan from the feet on screen, retaining the user's double tap.
@@ -461,6 +465,7 @@ public struct CatPlan: Sendable {
                     stage.landing(from: $0, layout: layout)
                 }
                 if let support, !support.keepsTarget(from: oldItems, to: layout) {
+                    guard name.hasPrefix("play-") else { return nil }
                     let feet = seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
                     return (Self.home(stage, layout: layout, from: feet, toyFirst: true, seed: seed), true)
                 }
@@ -600,17 +605,27 @@ public struct CatPlan: Sendable {
     /// looking at and touching the yarn ball keep one pose each; walking, getting up and settling show where the
     /// cat is going instead of their frames, so the state changes on the same clock without motion.
     public func still(at time: TimeInterval) -> (frame: CatFrame, activity: CatActivity, place: Place)? {
+        visibleStill(at: time)?.pose
+    }
+
+    private typealias StillPose = (frame: CatFrame, activity: CatActivity, place: Place)
+
+    /// The duration of a still pose includes travel skipped on the way to it.
+    private func visibleStill(at time: TimeInterval) -> (pose: StillPose, remaining: TimeInterval)? {
         let segments = prefix + loop
         guard !segments.isEmpty else { return nil }
-        var index = locate(time).index
+        let position = locate(time)
+        var index = position.index
+        var remaining = -position.local
         var repeated = time >= duration
         for _ in 0..<segments.count {
+            remaining += length(segments[index])
             if var still = stillPose(segments[index]) {
                 // A walk can skip ahead to the next rest, even in the next pass.
                 if still.frame.clip == "rest" || still.frame.clip == "box-rest" {
                     still.frame.restFacesLeft = restingLeft(before: index, repeated: repeated)
                 }
-                return still
+                return (still, remaining)
             }
             index += 1
             if index >= segments.count {
@@ -622,7 +637,7 @@ public struct CatPlan: Sendable {
         return nil
     }
 
-    private func stillPose(_ segment: Segment) -> (frame: CatFrame, activity: CatActivity, place: Place)? {
+    private func stillPose(_ segment: Segment) -> StillPose? {
         switch segment {
         case let .clip(name, x, _, activity):
             if name == "rest" { return (CatFrame(clip: "rest", frame: 0, x: x), activity, .cushion) }
@@ -712,8 +727,9 @@ private struct Route {
                 (clip(name, at: .box, activity: .walking), x(.box) + (stage.clips[name]?.end ?? 0), facing)
             }
         case let .toyPlayed(name):
-            // Playing ends turned back the way the cat came.
-            return [(nil, x(.toy) + (stage.clips[name]?.end ?? 0), name == "play-r" ? -1 : 1)]
+            // A chase turns back, while a single tap ends facing the ball.
+            let facing = name == "play-r" || name == "tap-l" ? -1 : 1
+            return [(nil, x(.toy) + (stage.clips[name]?.end ?? 0), facing)]
         case let .floor(x, facing):
             return [(nil, x, facing)]
         }
