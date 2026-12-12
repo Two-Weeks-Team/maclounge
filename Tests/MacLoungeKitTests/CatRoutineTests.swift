@@ -164,6 +164,24 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testPettingDuringDepartureResumesOnlyThePendingPlayAfterLanding() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            for seat in [CatPlan.Place.cushion, .box] {
+                let chase = CatPlan.home(stage, layout: layout, from: seat, toyFirst: true)
+                let frame = try XCTUnwrap(chase.frames(at: 0.25).last)
+                let jump = try XCTUnwrap(stage.landing(from: frame, layout: layout, forPetting: true))
+                guard case let .floor(x, facing) = jump.place else { return XCTFail("Expected a departure") }
+                let resumed = try XCTUnwrap(chase.afterPettingJump(at: 0.25, landing: jump, layout: layout))
+                checkContinuity(resumed.prefix, from: (x, facing), frame.clip)
+                XCTAssertEqual(resumed.contactTimes.filter { $0.time < resumed.prefixDuration }.count, 2)
+                let contact = try XCTUnwrap(chase.contactTimes.first)
+                XCTAssertNil(chase.afterPettingJump(at: contact.time, landing: jump, layout: layout))
+                XCTAssertNil(CatPlan.home(stage, layout: layout).afterPettingJump(at: 0, landing: jump, layout: layout))
+            }
+        }
+    }
+
     func testEditingTheSupportDuringLandingKeepsOneQueuedTouch() throws {
         let stage = Self.stage
         for layout in Self.layouts where layout.items[1] == .toy {
@@ -176,6 +194,8 @@ final class CatRoutineTests: XCTestCase {
                 let plan = CatPlan.toyTapped(stage, layout: layout, from: landing.place)
                 XCTAssertEqual(plan.contactTimes.filter { $0.time < plan.prefixDuration }.count, 1)
                 for time in [-landing.duration, -landing.duration / 2, -0.01] {
+                    let petted = try XCTUnwrap(plan.afterPettingJump(at: time, landing: landing, layout: layout))
+                    XCTAssertEqual(petted.contactTimes.filter { $0.time < petted.prefixDuration }.count, 1)
                     let result = try XCTUnwrap(plan.continuingApproach(at: time, from: layout.items, to: swapped,
                                                                        seed: 8, landing: landing))
                     XCTAssertTrue(result.restart)

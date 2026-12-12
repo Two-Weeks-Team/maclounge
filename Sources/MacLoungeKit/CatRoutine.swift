@@ -450,37 +450,48 @@ public struct CatPlan: Sendable {
         return CatPlan(stage: stage, prefix: [hold] + home.prefix, loop: home.loop)
     }
 
-    /// Keep a requested tap or chase and its timing, even when queued behind
-    /// a landing, but rebuild the route back to the cushion.
-    public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
-                                   seed: UInt64, landing: LoungeStage.Landing? = nil) -> (plan: CatPlan, restart: Bool)? {
-        guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
+    private func pendingReach(at time: TimeInterval) -> (index: Int, name: String)? {
         var start: TimeInterval = 0
         for (index, segment) in prefix.enumerated() {
             if case let .clip(name, _, _, _) = segment, Self.touchesToy(name) {
-                guard time < start else { return nil }
-                // A departure drawn on a cushion or box cannot continue on empty air.
-                // Keep the accepted reach even if the feet are still too far
-                // from the yarn for a new single tap to trigger it.
-                let support = time < 0 ? landing : frames(at: time).last.flatMap {
-                    stage.landing(from: $0, layout: layout)
-                }
-                if let support, !support.keepsTarget(from: oldItems, to: layout) {
-                    let feet = seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
-                    let route = Route(stage: stage, layout: layout)
-                    let path = route.toyAndBack(start: Route.Start(feet), singleTouch: name.hasPrefix("tap-"))
-                    let routine = Self.home(stage, layout: layout, seed: seed)
-                    return (CatPlan(stage: stage, prefix: path, loop: routine.loop), true)
-                }
-                let route = Route(stage: stage, layout: layout)
-                let back = route.travel(start: .toyPlayed(name), to: .cushion)
-                let routine = Self.home(stage, layout: layout, seed: seed)
-                return (CatPlan(stage: stage, prefix: Array(prefix[...index]) + back, loop: routine.loop,
-                                initialRestFacesLeft: initialRestFacesLeft), false)
+                return time < start ? (index, name) : nil
             }
             start += length(segment)
         }
         return nil
+    }
+
+    /// The purr starts at touchdown. Resume an accepted tap or chase from there
+    /// without repeating the jump or starting another autonomous outing.
+    public func afterPettingJump(at time: TimeInterval, landing: LoungeStage.Landing, layout: LoungeLayout) -> CatPlan? {
+        guard case .floor = landing.place, let reach = pendingReach(at: time) else { return nil }
+        let route = Route(stage: stage, layout: layout)
+        let path = route.toyAndBack(start: Route.Start(landing.place), singleTouch: reach.name.hasPrefix("tap-"))
+        return CatPlan(stage: stage, prefix: path, loop: loop)
+    }
+
+    /// Keep a requested tap or chase and its timing, even when queued behind
+    /// a landing, but rebuild the route back to the cushion.
+    public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
+                                   seed: UInt64, landing: LoungeStage.Landing? = nil) -> (plan: CatPlan, restart: Bool)? {
+        guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue,
+              let (index, name) = pendingReach(at: time) else { return nil }
+        let route = Route(stage: stage, layout: layout)
+        let routine = Self.home(stage, layout: layout, seed: seed)
+        // A departure drawn on a cushion or box cannot continue on empty air.
+        // Keep the accepted reach even if the feet are still too far
+        // from the yarn for a new single tap to trigger it.
+        let support = time < 0 ? landing : frames(at: time).last.flatMap {
+            stage.landing(from: $0, layout: layout)
+        }
+        if let support, !support.keepsTarget(from: oldItems, to: layout) {
+            let feet = seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
+            let path = route.toyAndBack(start: Route.Start(feet), singleTouch: name.hasPrefix("tap-"))
+            return (CatPlan(stage: stage, prefix: path, loop: routine.loop), true)
+        }
+        let back = route.travel(start: .toyPlayed(name), to: .cushion)
+        return (CatPlan(stage: stage, prefix: Array(prefix[...index]) + back, loop: routine.loop,
+                        initialRestFacesLeft: initialRestFacesLeft), false)
     }
 
     /// Keep the full reach on its original clock when only the route home changed.

@@ -388,9 +388,10 @@ struct LoungeScene: View {
         if !reduceMotion, let frame = pose.last,
            let jump = art.stage.landing(from: frame, layout: layout, forPetting: true) {
             // Finish the jump before holding a pose. The routine resumes from the landing point.
+            let pending = plan?.afterPettingJump(at: time - planStart, landing: jump, layout: layout)
             landing = jump
             planStart = time + jump.duration
-            plan = homePlan(from: jump.place)
+            plan = pending ?? homePlan(from: jump.place)
             plan?.initialRestFacesLeft = jump.restFacesLeft
             let landed = jump.frame(at: jump.duration - 0.0001) ?? frame
             petting = (planStart, jump.place, [landed])

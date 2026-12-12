@@ -46,6 +46,7 @@ FRAMES.mkdir(parents=True, exist_ok=True)
 scene = bpy.context.scene
 L = scene["Lounge"]
 W, H = 1080, 900
+MAC_FRAMES = range(1, 66, 2)
 CWEBP = "/opt/homebrew/bin/cwebp"
 room_cam = bpy.data.objects["Lounge · room camera"]
 mac_cam = bpy.data.objects["Mac · pointing preview"]
@@ -149,6 +150,8 @@ manifest["room"]["walkLine"] = (project((0, L["walk_line"], 0))[1] - origin[1]) 
 manifest["room"]["exit"] = (L["room_width"] / 2 + .9) / L["room_width"]
 manifest["walk"] = {"speed": A.STRIDE / (A.CYCLE / 2 / A.FPS) / L["room_width"]}
 if ONLY:
+    if (ART / "lounge-art.json").is_symlink():
+        raise ValueError("Refusing to replace a symbolic link: lounge-art.json")
     existing = json.loads((ART / "lounge-art.json").read_text())
 
 
@@ -242,9 +245,46 @@ def validate_room(data):
             raise ValueError(f"Invalid prop image for {tag}. Render all actions.")
         for field in ("x", "y", "w", "h"):
             number(prop[field], positive=field in ("w", "h"))
+        # Both offsets use room widths. Each crop must straddle its anchor
+        # and fit at all three spots, including the two near the edges.
+        x, y = prop["x"], prop["y"]
+        right, bottom = x + prop["w"], y + prop["h"]
+        if not (x <= 0 <= right and y <= 0 <= bottom):
+            raise ValueError(f"Misaligned {tag} crop. Render all actions.")
+        for point in room["spots"]:
+            if not (0 <= point["x"] + x < point["x"] + right <= 1
+                    and 0 <= point["y"] + y * W / H < point["y"] + bottom * W / H <= 1):
+                raise ValueError(f"Out-of-room {tag} crop. Render all actions.")
 
 
-def partial_actions(actions, requested, data):
+def check_images(data, requested, stage):
+    """Check inherited files before rendering and the combined set before publication."""
+    def check(name, replacing=False):
+        path = ART / name
+        if path.is_symlink():
+            raise ValueError(f"Refusing to replace or inherit a symbolic link: {name}")
+        if replacing:
+            if stage is None:
+                return
+            path = stage / name
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty image: {name}. Render all actions.")
+
+    for theme in ("terracotta", "sage"):
+        check(f"room-{theme}.jpg")
+    for prop in data["props"].values():
+        check(prop["image"] + ".webp")
+    mac = data.get("mac")
+    if not isinstance(mac, dict) or type(mac.get("frames")) is not int or mac["frames"] != len(MAC_FRAMES):
+        raise ValueError("Invalid Mac visit frame count. Render all actions.")
+    for i in range(len(MAC_FRAMES)):
+        check(f"mac-point-{i:02}.webp")
+    for tag, entry in data["actions"].items():
+        for i in range(entry["frames"]):
+            check(f"cat-{tag}-{i:02}.webp", replacing=tag in requested)
+
+
+def partial_actions(actions, requested, data, stage=None):
     """Validate the entire selection before rendering any files."""
     try:
         validate_room(data)
@@ -271,7 +311,7 @@ def partial_actions(actions, requested, data):
             raise ValueError(f"Invalid frame count for {tag}. Render all actions.")
         if entry["frames"] != len(action_frames(act)):
             raise ValueError(f"Frame count changed for {tag}. Match the original quick setting or render all actions.")
-        if tag not in requested:
+        if tag not in requested or stage is not None:
             contacts = entry.get("contacts", [])
             if (not isinstance(contacts, list) or any(type(i) is not int for i in contacts)
                     or contacts != contact_frames(act)):
@@ -279,6 +319,7 @@ def partial_actions(actions, requested, data):
             for field, expected in (("cyclic", act.use_cyclic), ("inBox", "box" in tag)):
                 if entry.get(field) is not expected:
                     raise ValueError(f"Invalid {field} for {tag}. Include it or render all actions.")
+    check_images(data, requested, stage)
     return [act for tag, act in by_tag.items() if tag in requested]
 
 
@@ -335,7 +376,7 @@ if ONLY:
             tag = act.name.split("· ")[1].replace(" ", "-")
             if tag not in ONLY:
                 existing["actions"][tag].update(path_of(act))
-        partial_actions(actions, [], existing)
+        partial_actions(actions, ONLY, existing, stage)
         (stage / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
         publish_render(stage, outputs + ["lounge-art.json"])
     print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))
@@ -392,7 +433,7 @@ with TemporaryDirectory(dir=ART.parent) as folder:
     scene.render.resolution_x = scene.render.resolution_y = 360
     show(character)
     stack = []
-    mac_frames = list(range(1, 66, 2))
+    mac_frames = list(MAC_FRAMES)
     for i, f in enumerate(mac_frames):
         scene.frame_set(f)
         rig.location, rig.rotation_euler = (0, 0, 0), (0, 0, 0)
