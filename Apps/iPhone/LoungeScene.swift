@@ -256,17 +256,19 @@ struct LoungeScene: View {
         let spot = layout.spot(of: .toy)
         let rect = art.prop(.toy).map { art.rect($0, at: spot, in: room) } ?? .zero
         let side = max(44, max(rect.width, rect.height))
-        return Button(action: playWithToy) {
-            Color.clear
-                .frame(width: side, height: side)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .position(x: origin.x + rect.midX, y: origin.y + rect.midY)
-        .accessibilityLabel("Yarn ball")
-        .disabled(!canPlay)
-        .accessibilityHint(canPlay ? "Rolls the ball. Tap again to invite the cat to play." : "")
-        .accessibilityIdentifier("loungeToy")
+        // A plain Button can drop the second rapid tap on iOS 26 and later.
+        // Deliver each tap immediately while retaining a button for assistive input.
+        return Color.clear
+            .frame(width: side, height: side)
+            .contentShape(.rect)
+            .onTapGesture(perform: playWithToy)
+            .accessibilityRepresentation {
+                Button("Yarn ball", action: playWithToy)
+            }
+            .position(x: origin.x + rect.midX, y: origin.y + rect.midY)
+            .disabled(!canPlay)
+            .accessibilityHint(canPlay ? "Rolls the ball. Tap again to invite the cat to play." : "")
+            .accessibilityIdentifier("loungeToy")
     }
 
     // MARK: - What the cat does

@@ -79,9 +79,8 @@ final class DashboardTests: XCTestCase {
         let host = VisitHost(overlayLength: nil)
         try withVisitHost(host, update: MacPoll(metrics: loungeMetrics, receipt: nil, lounge: room), key: key) {
             XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 6))
-            let ball = app.buttons["loungeToy"]
-            ball.tap()
-            ball.tap()
+            // Separate tap() calls wait for the app to settle and can hide a lost second tap.
+            app.buttons["loungeToy"].doubleTap()
             // A theme-only save during the chase must not restart the routine.
             var recolored = layout
             recolored.theme = .sage
