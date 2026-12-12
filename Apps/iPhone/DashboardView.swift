@@ -3,7 +3,8 @@ import SwiftUI
 
 struct DashboardView: View {
     @ObservedObject var link: PhoneLink
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @StateObject private var motion = MotionPreference()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var historyRange = HistoryRange.defaultRange
     @State private var page: ManagementPage?
@@ -11,6 +12,9 @@ struct DashboardView: View {
     @State private var selectedFile: String?
     @State private var approval: StorageFile?
     @State private var announcement: CatAnnouncement?
+
+    // Use the same preference for the visit clock, the cat's poses and the readings.
+    private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
 
     private enum LCDPage { case readings, storage }
 
@@ -45,9 +49,9 @@ struct DashboardView: View {
                         display
                         Spacer(minLength: 16)
                         LoungeScene(layout: link.loungeLayout, visit: link.visit, canInvite: link.canInviteCat,
-                                    invite: { link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction) },
+                                    invite: { link.inviteCat(reduceMotion: reduceMotion) },
                                     callHome: { link.callCatHome() }, announcement: announcement,
-                                    isPointingVisit: link.isPointingVisit)
+                                    isPointingVisit: link.isPointingVisit, reduceMotion: reduceMotion)
                             // In landscape, scroll the dashboard instead of cropping the cat's path.
                             .frame(height: min(max(viewport.size.height * 0.42, loungeWidth * 0.64),
                                                loungeWidth * 0.85))
@@ -71,10 +75,10 @@ struct DashboardView: View {
                 announcement = CatAnnouncement(id: cue.id, text: "Your Mac is low on disk space. Review files above.")
             }
             // One short visit per cue, now or once the cat is home again while the cue is still current.
-            link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction)
+            link.visitForCue(reduceMotion: reduceMotion)
         }
         .onChange(of: link.canInviteCat) { _, canInvite in
-            if canInvite { link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction) }
+            if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
         .onChange(of: keepsStoragePage) { _, keeps in
             if !keeps { lcdPage = .readings }
@@ -151,7 +155,7 @@ struct DashboardView: View {
             .disabled(link.status != .live || link.actionQueue.isPending)
 
             Button("Invite to Your Mac", systemImage: "pawprint") {
-                link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction)
+                link.inviteCat(reduceMotion: reduceMotion)
             }
             .disabled(!link.canInviteCat)
 
@@ -244,6 +248,7 @@ struct DashboardView: View {
                 pressure: link.metrics?.memoryPressure,
                 diskFree: link.metrics?.diskFree.map { capacity($0) },
                 diskTotal: link.metrics?.diskTotal.map { capacity($0) },
+                reduceMotion: reduceMotion,
                 range: $historyRange
             )
             .opacity(lcdPage == .readings ? 1 : 0)

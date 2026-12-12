@@ -1,3 +1,4 @@
+import Combine
 import MacLoungeKit
 import SwiftUI
 import UIKit
@@ -10,19 +11,31 @@ enum CatChoreography {
     static let still: TimeInterval = 0.6
 }
 
-enum MotionPreference {
+final class MotionPreference: ObservableObject {
+    // A per-app override can become available after activation without changing
+    // SwiftUI's environment. Re-read UIKit at use time, including on redraw.
+    let objectWillChange: AnyPublisher<Void, Never>
+
+    @MainActor init() {
+        let center = NotificationCenter.default
+        objectWillChange = center.publisher(for: UIAccessibility.reduceMotionStatusDidChangeNotification)
+            .merge(with: center.publisher(for: UIApplication.didBecomeActiveNotification))
+            .receive(on: DispatchQueue.main)
+            .map { _ in () }
+            .eraseToAnyPublisher()
+    }
+
     #if DEBUG
     static let holdsBox = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestHoldBoxRest")
     #endif
 
-    /// UI tests can request the Reduce Motion presentation without changing the simulator's settings.
-    static let forcedReduction: Bool = {
+    /// Simulate an app-specific preference in UI tests without changing the simulator.
+    @MainActor var appReduceMotion: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestReduceMotion")
-        #else
-        false
+        if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestReduceMotion") { return true }
         #endif
-    }()
+        return UIAccessibility.isReduceMotionEnabled
+    }
 
     /// UI tests read where the cat is drawn from a small element only they ask for.
     static let showsCatPosition: Bool = {
@@ -78,8 +91,8 @@ struct LoungeScene: View {
     let callHome: () -> Void
     var announcement: CatAnnouncement? = nil
     let isPointingVisit: Bool
+    let reduceMotion: Bool
 
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var plan: CatPlan?
     @State private var planStart: TimeInterval = 0
     @State private var leavePlan: CatPlan?
@@ -148,7 +161,6 @@ struct LoungeScene: View {
         }
     }
 
-    private var reduceMotion: Bool { systemReduceMotion || MotionPreference.forcedReduction }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     private func scene(_ art: LoungeArt) -> some View {

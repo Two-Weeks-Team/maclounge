@@ -8,9 +8,9 @@ struct MetricsCard: View {
     let pressure: MemoryPressure?
     let diskFree: String?
     let diskTotal: String?
+    let reduceMotion: Bool
     @Binding var range: HistoryRange
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var axisMinimum: CGFloat = 38
     @State private var activeMetric = Metric.cpu
