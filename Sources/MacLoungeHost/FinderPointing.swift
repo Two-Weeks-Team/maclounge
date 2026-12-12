@@ -15,15 +15,30 @@ public struct FinderPointing: Equatable, Sendable {
     /// Don't draw a result older than the interval between checks while the cat points.
     public static let recheckInterval: TimeInterval = 0.4
 
+    /// Count time spent fetching the frame and returning to the main actor
+    /// against the selection's lifetime, even when the row hasn't moved.
+    public let recheckAt: ContinuousClock.Instant
+    public var expiresAt: ContinuousClock.Instant { recheckAt + .seconds(Self.recheckInterval) }
+
+    /// A shortcut is a different Finder row, even if it resolves to this file.
+    public static func matchesFile(_ item: URL, expected: URL) -> Bool {
+        guard item.isFileURL, expected.isFileURL,
+              item.lastPathComponent == expected.lastPathComponent,
+              let identity = FileIdentity(item), FileIdentity(expected) == identity else { return false }
+        return item.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path ==
+            expected.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
     public static func selectionIsCurrent(original: CGRect, current: CGRect?, isSelected: Bool,
                                           selectionCount: Int, elapsed: TimeInterval) -> Bool {
         selectionCount == 1 && isSelected && original == current && (0..<recheckInterval).contains(elapsed)
     }
 
-    public init?(selectedRow: CGRect?, window: CGRect?) {
+    public init?(selectedRow: CGRect?, window: CGRect?, readAt: ContinuousClock.Instant = .now) {
         guard let row = selectedRow, row.width > 0, row.height > 0 else { return nil }
         if let window, !window.intersects(row) { return nil }
         self.row = row
+        recheckAt = readAt + .seconds(Self.recheckInterval)
         edge = window.map { min($0.maxX, row.maxX) } ?? row.maxX
     }
 

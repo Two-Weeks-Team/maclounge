@@ -75,7 +75,8 @@ final class VisitOverlay {
         placement = "corner"
         if let target {
             // A visit for a file only appears where its paw meets that file from outside.
-            guard let beside = Self.frame(size: size, pointingAt: target, paw: pawPoint(in: size)) else {
+            guard ContinuousClock.now < target.recheckAt,
+                  let beside = Self.frame(size: size, pointingAt: target, paw: pawPoint(in: size)) else {
                 onFailed?(id)
                 return
             }
@@ -130,19 +131,21 @@ final class VisitOverlay {
         }
         // Finder is asked beside the animation, off the main thread, one question at a time.
         if let target, let recheck {
-            let firstDeadline = armExpiry(for: id)
+            armExpiry(for: id, at: target.expiresAt)
             checking = Task { [weak self] in
-                var deadline = firstDeadline
+                var last = target
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(FinderPointing.recheckInterval))
-                    guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
+                    try? await Task.sleep(until: last.recheckAt, tolerance: .zero, clock: .continuous)
+                    guard !Task.isCancelled, ContinuousClock.now < last.expiresAt else { return }
                     let current = await recheck()
                     guard !Task.isCancelled, let self, self.visit == id else { return }
-                    guard ContinuousClock.now < deadline, target.stillPoints(at: current) else {
+                    guard let current, ContinuousClock.now < last.expiresAt,
+                          current.recheckAt > last.recheckAt, target.stillPoints(at: current) else {
                         self.withdraw(id)
                         return
                     }
-                    deadline = self.armExpiry(for: id)
+                    last = current
+                    self.armExpiry(for: id, at: current.expiresAt)
                 }
             }
         }
@@ -150,15 +153,13 @@ final class VisitOverlay {
 
     // One interval until the next check and one for Finder to answer. A stalled
     // lookup must not keep the paw on an unconfirmed row, even in a still pose.
-    private func armExpiry(for id: UUID) -> ContinuousClock.Instant {
+    private func armExpiry(for id: UUID, at deadline: ContinuousClock.Instant) {
         expiry?.cancel()
-        let deadline = ContinuousClock.now + .seconds(2 * FinderPointing.recheckInterval)
         expiry = Task { [weak self] in
-            try? await Task.sleep(until: deadline, clock: .continuous)
+            try? await Task.sleep(until: deadline, tolerance: .zero, clock: .continuous)
             guard !Task.isCancelled else { return }
             self?.withdraw(id)
         }
-        return deadline
     }
 
     /// Where the forepaw touches, from the panel's top-left corner, as `VisitCatView` draws the reaching pose.

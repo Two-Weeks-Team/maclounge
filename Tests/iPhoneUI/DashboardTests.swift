@@ -94,6 +94,34 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    func testReduceMotionKeepsPlayWhenOnlyTheCushionAndBoxSwap() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestShowsCatPosition",
+                               "-MacLoungeUITestCatSeed", "11"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let layout = try XCTUnwrap(LoungeLayout(theme: .terracotta, items: [.toy, .box, .cushion]))
+        let room = LoungeRoom(revision: 1, layout: layout)
+        let host = VisitHost(overlayLength: nil)
+        let position = app.staticTexts["loungeCatPosition"]
+        let cat = app.buttons["loungeCat"]
+        try withVisitHost(host, update: MacPoll(metrics: loungeMetrics, receipt: nil, lounge: room), key: key) {
+            XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 6))
+            let ball = app.buttons["loungeToy"]
+            ball.tap()
+            ball.tap()
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            // The new theme confirms the phone has applied the edit during play.
+            swapped.theme = .sage
+            let newRoom = LoungeRoom(revision: 2, layout: swapped)
+            host.state.withLock { $0.lounge = newRoom }
+            XCTAssertTrue(waitFor(cat, value: "Sage, playing with the yarn ball", timeout: 6), cat.value as? String ?? "")
+            XCTAssertTrue(waitFor(position, label: "rest 50", timeout: 12), position.label)
+            XCTAssertEqual(cat.value as? String, "Sage, resting")
+        }
+    }
+
     func testReduceMotionKeepsTheRoutineAsStillPosesOnTheSameClock() throws {
         let app = XCUIApplication()
         // Seed 10 sends the cat to the box about twelve seconds after it settles.

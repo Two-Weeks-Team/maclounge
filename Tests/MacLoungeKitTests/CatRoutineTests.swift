@@ -117,6 +117,39 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testEditingOtherPropsKeepsOnlyTheRemainingStillPlay() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            var moved = layout
+            moved.move(.toy, to: layout.spot(of: .box))
+            let toy = stage.x(of: .toy, in: layout)
+            let side = toy > 0.5 ? 1 : -1
+            let stand = toy + stage.clips[side > 0 ? "tap-r" : "tap-l"]!.start
+            let tap = CatPlan.toyTapped(stage, layout: layout, from: .floor(x: stand, facing: side))
+            let chase = CatPlan.home(stage, layout: layout, toyFirst: true)
+            for original in [tap, chase] {
+                for edit in [0, original.contactTimes[0].time] {
+                    let pose = try XCTUnwrap(original.still(at: edit))
+                    XCTAssertTrue(CatPlan.touchesToy(pose.frame.clip))
+                    let result = try XCTUnwrap(original.continuingStillPlay(at: edit, from: layout.items, to: swapped, seed: 7))
+                    let again = try XCTUnwrap(result.continuingStillPlay(at: 0.01, from: swapped.items, to: layout, seed: 8))
+                    var elapsed = 0.02
+                    while edit + elapsed < original.prefixDuration, original.still(at: edit + elapsed)?.frame == pose.frame {
+                        XCTAssertEqual(result.still(at: elapsed)?.frame, pose.frame)
+                        XCTAssertEqual(again.still(at: elapsed - 0.01)?.place, pose.place)
+                        elapsed += 0.05
+                    }
+                    XCTAssertEqual(result.still(at: elapsed)?.frame.x, stage.x(of: .cushion, in: swapped))
+                    XCTAssertEqual(again.still(at: elapsed - 0.01)?.frame.x, stage.x(of: .cushion, in: layout))
+                    XCTAssertNil(result.continuingStillPlay(at: elapsed, from: swapped.items, to: layout, seed: 0))
+                    XCTAssertNil(original.continuingStillPlay(at: edit, from: layout.items, to: moved, seed: 0))
+                }
+            }
+        }
+    }
+
     func testEditingOtherPropsKeepsTheRequestedChaseExactlyOnce() throws {
         let stage = Self.stage
         for layout in Self.layouts {

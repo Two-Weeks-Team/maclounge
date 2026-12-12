@@ -428,6 +428,24 @@ public struct CatPlan: Sendable {
         return .floor(x: frame.x + offset, facing: frame.companion.facesLeft ? -1 : 1)
     }
 
+    /// With Reduce Motion the contact pose is visible during the approach, too.
+    /// Keep only its remaining time so repeated edits can't restart a tap or chase.
+    public func continuingStillPlay(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
+                                    seed: UInt64) -> CatPlan? {
+        guard time >= 0, oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
+        var end: TimeInterval = 0
+        for segment in prefix {
+            end += length(segment)
+            guard time < end, let pose = stillPose(segment) else { continue }
+            let frame = pose.frame
+            guard Self.touchesToy(frame.clip) else { return nil }
+            let hold = Segment.hold(frame.clip, frame: frame.frame, x: frame.x, duration: end - time, activity: pose.activity)
+            let home = Self.home(stage, layout: layout, from: pose.place, seed: seed)
+            return CatPlan(stage: stage, prefix: [hold] + home.prefix, loop: home.loop)
+        }
+        return nil
+    }
+
     /// A double tap puts a single chase in the prefix. Keep the approach and its timing,
     /// including a chase queued behind a landing, but rebuild the route back to the cushion.
     public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
@@ -622,7 +640,9 @@ public struct CatPlan: Sendable {
             }
             return nil
         case let .hold(name, frame, x, _, activity):
-            return (CatFrame(clip: name, frame: frame, x: x), activity, .floor(x: x, facing: name.hasSuffix("-l") ? -1 : 1))
+            let pose = CatFrame(clip: name, frame: frame, x: x)
+            if Self.touchesToy(name) { return (pose, activity, floorPlace(pose)) }
+            return (pose, activity, .floor(x: x, facing: name.hasSuffix("-l") ? -1 : 1))
         case .slide, .walk, .turn:
             return nil
         }

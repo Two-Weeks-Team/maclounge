@@ -9,6 +9,33 @@ final class FinderPointingTests: XCTestCase {
     private let panel = CGSize(width: 47, height: 50.9)
     private let paw = CGPoint(x: 7.6, y: 31.6)
 
+    func testDelayedFrameReadDoesNotRenewTheSelection() throws {
+        let read = ContinuousClock.now
+        let delivered = read + .milliseconds(230)
+        let target = try XCTUnwrap(FinderPointing(selectedRow: row, window: window, readAt: read))
+        XCTAssertEqual(delivered.duration(to: target.recheckAt), .milliseconds(170))
+        XCTAssertEqual(delivered.duration(to: target.expiresAt), .milliseconds(570))
+    }
+
+    func testRowCanUseAnAlternateParentPathButNotALinkToTheFile() throws {
+        let manager = FileManager.default
+        let dir = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("Original")
+        try Data([1]).write(to: file)
+        let link = dir.appendingPathComponent("Shortcut")
+        try manager.createSymbolicLink(at: link, withDestinationURL: file)
+        let alias = dir.appendingPathComponent("Folder")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: dir)
+        XCTAssertTrue(FinderPointing.matchesFile(alias.appendingPathComponent("Original"), expected: file))
+        XCTAssertFalse(FinderPointing.matchesFile(link, expected: file))
+        XCTAssertFalse(FinderPointing.matchesFile(file, expected: link))
+        try manager.removeItem(at: link)
+        try manager.linkItem(at: file, to: link)
+        XCTAssertFalse(FinderPointing.matchesFile(link, expected: file))
+    }
+
     func testRowMustStillBeSelectedAndStationaryAfterReadingItsURL() {
         func valid(_ frame: CGRect?, selected: Bool = true, count: Int = 1, delay: TimeInterval = 0.02) -> Bool {
             FinderPointing.selectionIsCurrent(original: row, current: frame, isSelected: selected,
