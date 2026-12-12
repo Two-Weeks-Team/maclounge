@@ -312,8 +312,7 @@ public struct CatPlan: Sendable {
                 after = .floor(x: nearest.x, facing: nearest.facing)
             } else {
                 let toward = toy >= x ? 1 : -1
-                if toward != facing { reaction.append(.turn(x: x, to: toward)) }
-                reaction.append(.hold(walkClip(toward), frame: 0, x: x, duration: watchTime, activity: .watching))
+                reaction += floorWatch(x: x, facing: facing, toward: toward)
                 after = .floor(x: x, facing: toward)
             }
         }
@@ -474,6 +473,13 @@ public struct CatPlan: Sendable {
         return CatPlan(stage: stage, prefix: path, loop: loop)
     }
 
+    private static func floorWatch(x: Double, facing: Int, toward: Int) -> [Segment] {
+        var watch: [Segment] = []
+        if toward != facing { watch.append(.turn(x: x, to: toward)) }
+        watch.append(.hold(walkClip(toward), frame: 0, x: x, duration: watchTime, activity: .watching))
+        return watch
+    }
+
     /// A distant tap is a turn (if needed) followed by a one-second look
     /// from the floor. Neither part depends on the furniture behind the cat.
     private func floorLook(at time: TimeInterval) -> (index: Int, place: Place)? {
@@ -491,7 +497,16 @@ public struct CatPlan: Sendable {
     public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
                                    seed: UInt64, landing: LoungeStage.Landing? = nil) -> (plan: CatPlan, restart: Bool)? {
         guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
-        if let look = floorLook(at: time) {
+        if let look = floorLook(at: time < 0 && landing != nil ? 0 : time) {
+            // The seat under a departing cat moved. Honor the queued look from
+            // its visible feet without reclassifying the tap by distance.
+            if time < 0, let landing, !landing.keepsTarget(from: oldItems, to: layout),
+               case let .floor(x, facing) = seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing) {
+                let toward = stage.x(of: .toy, in: layout) >= x ? 1 : -1
+                let watch = Self.floorWatch(x: x, facing: facing, toward: toward)
+                let home = Self.home(stage, layout: layout, from: .floor(x: x, facing: toward), seed: seed)
+                return (CatPlan(stage: stage, prefix: watch + home.prefix, loop: home.loop), true)
+            }
             let home = Self.home(stage, layout: layout, from: look.place, seed: seed)
             return (CatPlan(stage: stage, prefix: Array(prefix[...look.index]) + home.prefix, loop: home.loop), false)
         }

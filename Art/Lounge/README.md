@@ -48,7 +48,8 @@ and frame counts. Include any actions whose contacts, loop settings or box layer
 the full set when the room or timing changes. The reference folder must contain both backgrounds,
 all props, Mac frames and every unselected cat frame. Each prop crop must include its anchor and fit
 at every spot. Each prop WebP must decode at the dimensions in the manifest. Missing or empty selected
-frames can be recreated by naming their actions.
+frames can be recreated by naming their actions. A full render checks the new room geometry and all
+four prop images in the staging folder before replacing any files in the destination.
 
 ## Runtime export
 

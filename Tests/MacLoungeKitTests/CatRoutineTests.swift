@@ -236,6 +236,43 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testMovingTheSeatDuringLandingKeepsAQueuedDistantLook() throws {
+        let stage = Self.stage
+        for layout in Self.layouts where layout.items[1] != .toy {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            var moved = layout
+            moved.move(.toy, to: layout.spot(of: .box))
+            let right = layout.items.last == .toy
+            let seat = right ? layout.items.first! : layout.items.last!
+            let clip = (seat == .box ? "box" : "cushion") + (right ? "-leave-r" : "-leave-l")
+            let frame = CatFrame(clip: clip, frame: 0, x: stage.x(of: seat, in: layout))
+            let landing = try XCTUnwrap(stage.landing(from: frame, layout: layout))
+            let plan = CatPlan.toyTapped(stage, layout: layout, from: landing.place)
+            XCTAssertEqual(plan.activity(at: 0.5), .watching)
+            for time in [-landing.duration, -landing.duration / 2, -0.01] {
+                let visible = plan.seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
+                guard case let .floor(x, facing) = visible else { return XCTFail("Expected visible feet") }
+                XCTAssertNil(plan.continuingApproach(at: time, from: layout.items, to: moved, seed: 4, landing: landing))
+                let result = try XCTUnwrap(plan.continuingApproach(at: time, from: layout.items, to: swapped,
+                                                                   seed: 4, landing: landing))
+                XCTAssertTrue(result.restart)
+                checkContinuity(result.plan.prefix, from: (x, facing), clip)
+                let start = facing == (right ? 1 : -1) ? 0 : CatPlan.turnTime
+                for elapsed in [0.01, CatPlan.watchTime - 0.01] {
+                    XCTAssertEqual(result.plan.activity(at: start + elapsed), .watching)
+                    let look = try XCTUnwrap(result.plan.frames(at: start + elapsed).last)
+                    XCTAssertEqual(look.x, x, accuracy: 0.0001)
+                    XCTAssertEqual(look.companion.mirrored, !right)
+                }
+                XCTAssertNotEqual(result.plan.activity(at: start + CatPlan.watchTime + 0.01), .watching)
+                XCTAssertFalse(result.plan.contactTimes.contains { $0.time < result.plan.prefixDuration })
+                XCTAssertEqual(result.plan.frames(at: result.plan.prefixDuration + 0.1).last?.x,
+                               stage.x(of: .cushion, in: swapped))
+            }
+        }
+    }
+
     func testEditingDuringADistantLookKeepsTheTurnAndOnlyTheRemainingWatch() throws {
         let stage = Self.stage
         for layout in Self.layouts {

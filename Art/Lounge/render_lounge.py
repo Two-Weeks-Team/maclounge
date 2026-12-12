@@ -211,7 +211,7 @@ def contact_frames(act):
 
 
 def validate_room(data):
-    """Check the layers and timing that a partial render inherits without rebuilding."""
+    """Check room geometry and timing for both new and inherited layers."""
     def number(value, positive=False):
         if type(value) not in (int, float) or not math.isfinite(value) or (positive and value <= 0):
             raise ValueError("Invalid room dimensions or timing. Render all actions.")
@@ -278,12 +278,12 @@ def check_prop(path, prop):
 
 
 def check_images(data, requested, stage):
-    """Check inherited files before rendering and the combined set before publication."""
-    def check(name, replacing=False):
+    """Check a partial selection and its inherited files, or the entire stage when requested is None."""
+    def check(name, action=None):
         path = ART / name
         if path.is_symlink():
             raise ValueError(f"Refusing to replace or inherit a symbolic link: {name}")
-        if replacing:
+        if requested is None or action in requested:
             if stage is None:
                 return
             path = stage / name
@@ -302,7 +302,7 @@ def check_images(data, requested, stage):
         check(f"mac-point-{i:02}.webp")
     for tag, entry in data["actions"].items():
         for i in range(entry["frames"]):
-            check(f"cat-{tag}-{i:02}.webp", replacing=tag in requested)
+            check(f"cat-{tag}-{i:02}.webp", action=tag)
 
 
 def partial_actions(actions, requested, data, stage=None):
@@ -351,8 +351,14 @@ def publish_render(stage, files):
         # Reject even dangling links before installing any part of this batch.
         if (ART / name).is_symlink():
             raise ValueError(f"Refusing to replace a symbolic link: {name}")
+        if (stage / name).is_symlink():
+            raise ValueError(f"Refusing to install a symbolic link: {name}")
         if not (stage / name).stat().st_size:
             raise ValueError(f"Empty render output: {name}")
+    if ONLY is None:
+        data = json.loads((stage / "lounge-art.json").read_text())
+        validate_room(data)
+        check_images(data, None, stage)
     backup = Path(mkdtemp(prefix=".lounge-recovery-", dir=ART.parent))
     installed = []
     failures = []
