@@ -321,7 +321,7 @@ struct LoungeScene: View {
             at: motionTime - planStart, from: oldItems, to: layout, seed: Self.nextSeed(), landing: landing
         ) {
             landing = nil
-            petting = petting?.followingLook(in: still)
+            petting = petting?.followingEdit(in: still)
             plan = still
             planStart = motionTime
             return
@@ -333,7 +333,7 @@ struct LoungeScene: View {
                 fading = (catFrames(art, at: time), time)
                 landing = nil
                 if let petting, time >= petting.at {
-                    self.petting = petting.followingLook(in: approach.plan)
+                    self.petting = petting.followingEdit(in: approach.plan)
                     planStart = petting.at
                 } else {
                     petting = nil

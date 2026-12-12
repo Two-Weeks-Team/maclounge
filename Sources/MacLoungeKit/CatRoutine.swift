@@ -156,13 +156,13 @@ public struct CatPetting: Sendable {
         reduceMotion || time >= at
     }
 
-    /// If a seat disappears during a look, keep the same purr and its deadline
-    /// on the floor where the look will resume.
-    public func followingLook(in plan: CatPlan) -> CatPetting {
+    /// If a seat moves, keep the purr at the start of the rebuilt route.
+    /// A still preview can already show the destination of a chase.
+    public func followingEdit(in plan: CatPlan) -> CatPetting {
         if case .floor = place { return self }
-        guard let pose = plan.still(at: 0), pose.activity == .watching,
-              case .floor = pose.place else { return self }
-        return CatPetting(at: at, place: pose.place, held: [pose.frame])
+        let start = plan.place(at: 0)
+        guard case .floor = start, let frame = plan.frames(at: 0).last else { return self }
+        return CatPetting(at: at, place: start, held: [frame])
     }
 }
 
