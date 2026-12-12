@@ -136,6 +136,29 @@ final class VisitStateTests: XCTestCase {
         XCTAssertEqual(link.commands, [.show(id)])
     }
 
+    func testChangingMotionWhileAwayNeverStartsAnAnimationThatWillBeCutShort() throws {
+        for initiallyReduced in [true, false] {
+            var link = Link()
+            let walk = 3.233
+            let duration = initiallyReduced ? 0.6 : walk
+            let id = try XCTUnwrap(link.phone.invite(now: link.now, departure: 0.6, homecoming: duration))
+            link.advance(0.6)
+            link.exchange()
+            link.advance(1)
+            link.exchange()
+            XCTAssertTrue(link.phone.acknowledged)
+            link.phone.interrupted(now: link.now)
+            XCTAssertEqual(link.phone.stage, .recalling)
+            link.mac.overlayEnded(id)
+            link.exchange()
+            XCTAssertEqual(link.phone.stage, .coming)
+            XCTAssertFalse(link.phone.canAnimateHomecoming(duration: walk, reduceMotion: true))
+            XCTAssertEqual(link.phone.canAnimateHomecoming(duration: walk, reduceMotion: false), !initiallyReduced)
+            link.advance(duration)
+            XCTAssertEqual(link.phone.stage, .home)
+        }
+    }
+
     func testDuplicateAndReplayedOffersShowTheVisitOnce() {
         var link = Link()
         let id = invite(&link)

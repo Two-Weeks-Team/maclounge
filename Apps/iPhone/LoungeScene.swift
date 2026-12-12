@@ -141,7 +141,7 @@ struct LoungeScene: View {
                     : Self.notice(for: visit.outcome)
             case .home:
                 // The cat walks in from the right. Keep its seated pose through the first rest.
-                restartAtHome(facingLeft: previous == .coming && !reduceMotion)
+                restartAtHome(facingLeft: previous == .coming && animatesHomecoming)
                 announceIfHome()
             default: break
             }
@@ -410,6 +410,10 @@ struct LoungeScene: View {
         return frames
     }
 
+    private var animatesHomecoming: Bool {
+        visit.canAnimateHomecoming(duration: CatChoreography.homecoming, reduceMotion: reduceMotion)
+    }
+
     private func currentFrames(_ art: LoungeArt, at time: TimeInterval) -> [CatFrame] {
         let stage = art.stage
         let cushion = stage.spots[layout.spot(of: .cushion).rawValue]
@@ -432,7 +436,7 @@ struct LoungeScene: View {
         case .away, .recalling:
             return []
         case .coming:
-            if reduceMotion { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }
+            if !animatesHomecoming { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }
             // Coming home always goes to the latest room.
             return CatPlan.coming(stage, layout: layout, duration: CatChoreography.homecoming).frames(at: elapsed)
         }

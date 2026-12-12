@@ -15,9 +15,10 @@ import sys
 import bpy
 from mathutils import Vector, Matrix
 
-OUT = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
-if OUT.exists():
+OUT = Path(sys.argv[sys.argv.index("--") + 1])
+if OUT.is_symlink() or OUT.exists():
     raise FileExistsError(f"Choose a new working copy path: {OUT}")
+OUT = OUT.resolve()
 scene = bpy.context.scene
 rig = bpy.data.objects["Terracotta rig"]
 arm = rig.data
@@ -301,6 +302,8 @@ scene["Lounge"] = {"room_width": ROOM_WIDTH, "spots": list(SPOTS), "prop_line": 
 scene.render.engine = "BLENDER_EEVEE"
 scene.render.fps = 12
 bpy.context.preferences.filepaths.save_version = 0
+if OUT.is_symlink() or OUT.exists():
+    raise FileExistsError(f"Working copy path is no longer free: {OUT}")
 status = bpy.ops.wm.save_as_mainfile(filepath=str(OUT))
 if "FINISHED" not in status or not OUT.is_file() or not OUT.stat().st_size:
     raise RuntimeError(f"Working scene was not saved to {OUT}: {status}")

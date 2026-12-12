@@ -80,6 +80,12 @@ public struct PhoneVisit: Equatable, Sendable {
 
     public init() {}
 
+    /// Enabling Reduce Motion takes effect immediately. Turning it off cannot extend
+    /// the return time chosen when this visit began.
+    public func canAnimateHomecoming(duration: TimeInterval, reduceMotion: Bool) -> Bool {
+        !reduceMotion && homecoming >= duration
+    }
+
     /// Restores a visit that was away when the app last stopped. The earlier offers all
     /// happened before `now`, so `now` is a safe late bound for them.
     public init(restoring id: UUID, now: TimeInterval, homecoming: TimeInterval) {
