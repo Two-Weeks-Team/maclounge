@@ -13,7 +13,38 @@ struct MetricsCard: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var axisMinimum: CGFloat = 38
-    @State private var activeMetric = Metric.cpu
+    @State private var rotatingMetric = Metric.cpu
+    @AppStorage("historyGraphDisplay") private var display = Display.automatic
+
+    private enum Display: String, CaseIterable {
+        case automatic, cpu, memory
+
+        var choice: String {
+            switch self {
+            case .automatic: "Automatic"
+            case .cpu: "Keep CPU"
+            case .memory: "Keep Memory"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .automatic: "Auto"
+            case .cpu: "CPU"
+            case .memory: "Memory"
+            }
+        }
+    }
+
+    private var activeMetric: Metric {
+        switch display {
+        case .automatic: rotatingMetric
+        case .cpu: .cpu
+        case .memory: .memory
+        }
+    }
+
+    private var rotates: Bool { scenePhase == .active && display == .automatic }
 
     private enum Metric {
         case cpu, memory
@@ -56,20 +87,15 @@ struct MetricsCard: View {
                     .accessibilityHidden(true)
             }
 
-            if dynamicTypeSize.isAccessibilitySize {
-                // Give the range and the pressure warning the full width at large reading sizes.
-                VStack(spacing: 8) {
-                    rangeMenu.frame(maxWidth: .infinity, alignment: .leading)
-                    pressureReading.frame(maxWidth: .infinity, alignment: .trailing)
+            ViewThatFits(in: .horizontal) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    controls(rangeControls)
+                    controls(rangeMenu)
                 }
-            } else {
-                HStack(spacing: 8) {
-                    ViewThatFits(in: .horizontal) {
-                        rangeControls.fixedSize()
-                        rangeMenu
-                    }
-                    Spacer(minLength: 0)
-                    pressureReading
+                VStack(alignment: .leading, spacing: 8) {
+                    rangeMenu
+                    displayMenu
+                    pressureReading.frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
 
@@ -88,12 +114,13 @@ struct MetricsCard: View {
             }
             .padding(.top, 4)
         }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-
+        .task(id: rotates) {
+            // Reset the hidden automatic phase on pinning, so resuming never
+            // flashes an old graph before starting the next CPU interval.
             var reset = Transaction()
             reset.disablesAnimations = true
-            withTransaction(reset) { activeMetric = .cpu }
+            withTransaction(reset) { rotatingMetric = .cpu }
+            guard rotates else { return }
 
             while !Task.isCancelled {
                 do {
@@ -102,7 +129,7 @@ struct MetricsCard: View {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                activeMetric = activeMetric == .cpu ? .memory : .cpu
+                rotatingMetric = rotatingMetric == .cpu ? .memory : .cpu
             }
         }
     }
@@ -203,6 +230,45 @@ struct MetricsCard: View {
         case (nil, nil):
             EmptyView()
         }
+    }
+
+    private func controls(_ ranges: some View) -> some View {
+        HStack(spacing: 4) {
+            ranges.fixedSize()
+            displayMenu.fixedSize()
+            Spacer(minLength: 0)
+            pressureReading.fixedSize()
+        }
+    }
+
+    private var displayMenu: some View {
+        Menu {
+            Picker("History Graph", selection: $display) {
+                ForEach(Display.allCases, id: \.self) { option in
+                    Text(option.choice).tag(option)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                // Reserve the widest choice so changing graphs never shifts the other controls.
+                ZStack {
+                    Text(Display.memory.title).hidden()
+                    Text(display.title)
+                }
+                Image(systemName: "chevron.down")
+            }
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(DeviceFinish.signal)
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("History Graph")
+        .accessibilityValue(display.choice)
+        .accessibilityHint("Choose a graph to keep on screen or switch every five seconds.")
+        .accessibilityIdentifier("historyDisplay")
     }
 
     private var rangeControls: some View {

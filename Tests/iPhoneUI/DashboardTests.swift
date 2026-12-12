@@ -310,6 +310,53 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    func testPinnedGraphKeepsReceivingReadingsAndCanResumeRotation() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestReduceMotion"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let control = app.buttons["historyDisplay"]
+        let graph = app.descendants(matching: .any)["metricsHistory"]
+        let cat = app.buttons["loungeCat"]
+        let sample = MacPoll(metrics: loungeMetrics, receipt: nil)
+        try withDashboardUpdates(sample, key: key) {
+            guard control.waitForExistence(timeout: 5) else { return XCTFail("No graph choice") }
+            XCTAssertEqual(control.value as? String, "Automatic")
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(control.frame.width, 44)
+            let room = cat.frame
+            let original = graph.frame
+            control.tap()
+            tapMenuItem("Keep Memory", in: app)
+            XCTAssertTrue(waitFor(graph, label: "Memory Usage History", timeout: 5))
+            let oldReading = graph.value as? String
+            let rotated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "CPU Usage History"),
+                                                    object: graph)
+            XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 6), .timedOut)
+            XCTAssertNotEqual(graph.value as? String, oldReading)
+            XCTAssertEqual(graph.label, "Memory Usage History")
+            XCTAssertEqual(control.value as? String, "Keep Memory")
+            XCTAssertEqual(graph.frame, original)
+            XCTAssertEqual(cat.frame, room)
+            saveScreenshot(app, named: "Pinned memory with live readings")
+        }
+        app.terminate()
+        app.launch()
+        XCTAssertNil(try pollAfterActivation(sample, key: key).action)
+        try withDashboardUpdates(sample, key: key) {
+            XCTAssertTrue(waitFor(control, value: "Keep Memory", timeout: 5))
+            XCTAssertEqual(graph.label, "Memory Usage History")
+            control.tap()
+            tapMenuItem("Keep CPU", in: app)
+            XCTAssertTrue(waitFor(graph, label: "CPU Usage History", timeout: 5))
+            XCTAssertEqual(control.value as? String, "Keep CPU")
+            control.tap()
+            tapMenuItem("Automatic", in: app)
+            XCTAssertTrue(waitFor(graph, label: "Memory Usage History", timeout: 12))
+            XCTAssertEqual(control.value as? String, "Automatic")
+        }
+    }
+
     func testMetricCardsSwitchTogetherAndKeepTheDashboardStable() throws {
         let app = XCUIApplication()
         app.launch()
@@ -615,6 +662,10 @@ final class DashboardTests: XCTestCase {
             reveal(pressure, in: app)
             XCTAssertEqual(pressure.value as? String, "Warning")
             XCTAssertGreaterThanOrEqual(pressure.frame.minY, rangeMenu.frame.maxY)
+            let display = app.buttons["historyDisplay"]
+            reveal(display, in: app)
+            XCTAssertTrue(display.isHittable)
+            XCTAssertGreaterThanOrEqual(pressure.frame.minY, display.frame.maxY)
             saveScreenshot(app, named: "Largest text - memory pressure")
 
             reveal(cat, in: app)
