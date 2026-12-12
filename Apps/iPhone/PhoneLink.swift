@@ -593,6 +593,9 @@ final class PhoneLink: ObservableObject {
             }
             status = .live
             let action = actionQueue.takeForDelivery()
+            // Freeze the route only if the cat was already walking. A return signal
+            // can carry a final edit while the room is still empty.
+            let walking = visit.stage == .leaving || visit.stage == .coming
             let visitTime = visitNow()
             visit.receive(poll.visit, exchangeOpenedAt: openedAt, now: visitTime)
             // The away visit is in storage before it is first offered.
@@ -604,9 +607,8 @@ final class PhoneLink: ObservableObject {
             let outboundStorage = storage.outbound(now: time, pointAt: pointing)
             // A newer room is saved before it is shown, and only a saved room is confirmed.
             let registration = VisitRegistration.tag(for: key)
-            // The Mac repeats its saved room until acknowledged. Keep the props and the cat's
-            // route together during departure and return. An empty room can update immediately.
-            if visit.stage != .leaving && visit.stage != .coming {
+            // The Mac repeats its saved room until acknowledged.
+            if !walking {
                 let applied = loungeKeeper.receive(poll.lounge, registration: registration,
                                                    deliveringAction: action != nil, deliveringStorage: outboundStorage)
                 if roomCleanupPending && !loungeKeeper.cleanupPending { roomCleanupPending = false }

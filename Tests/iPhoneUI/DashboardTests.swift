@@ -657,11 +657,11 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(invite.isEnabled, "A second visit waits until the cat is home.")
             closeMenu(in: app)
             XCTAssertEqual(cat.label, "Empty cushion", "The cat stays away while the Mac shows it.")
-            // The Mac saves a room with the cushion on the right while the cat is away. The room changes at once,
+            // The Mac saves a room with the cushion in the middle while the cat is away. The room changes at once,
             // and the cat stays away until the Mac ends the visit.
             let movedTheme = try XCTUnwrap(LoungeTheme(rawValue: theme.lowercased()))
             let moved = LoungeRoom(revision: 1, layout: try XCTUnwrap(LoungeLayout(theme: movedTheme,
-                                                                                  items: [.toy, .box, .cushion])))
+                                                                                  items: [.toy, .cushion, .box])))
             let toy = app.buttons["loungeToy"]
             XCTAssertFalse(toy.isEnabled, "The yarn ball is unavailable while the cat is away.")
             let toyBefore = toy.frame.midX
@@ -671,9 +671,16 @@ final class DashboardTests: XCTestCase {
             XCTAssertLessThan(toy.frame.midX, toyBefore - 100, "The yarn ball moves to the left at once.")
             saveScreenshot(app, named: "Visit - room saved while away")
             XCTAssertEqual(cat.label, "Empty cushion", "Saving a room does not bring the cat back early.")
+            // The final edit arrives together with the end of the visit. Later polls cannot mask
+            // a return to the old cushion by delivering the edit again after the walk.
+            let latest = LoungeRoom(revision: 2, layout: try XCTUnwrap(LoungeLayout(theme: movedTheme,
+                                                                                   items: [.toy, .box, .cushion])))
+            host.state.withLock { $0.loungeOnReturn = latest }
             host.endOverlay()
             XCTAssertTrue(waitFor(cat, label: "Resting cat", timeout: 20))
             homeAt = Date()
+            XCTAssertEqual(host.state.withLock { $0.returnAcknowledgement },
+                           LoungeAcknowledgement(applied: latest.revision, layout: latest.layout))
             XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 5),
                           "The cat comes home to the cushion of the latest room, not \(position.label).")
         }
@@ -1265,6 +1272,8 @@ final class DashboardTests: XCTestCase {
             var paused = false
             /// The room the Mac sends with each poll, such as one saved while the cat visits.
             var lounge: LoungeRoom?
+            var loungeOnReturn: LoungeRoom?
+            var returnAcknowledgement: LoungeAcknowledgement?
             /// The storage suggestion the Mac sends, if any.
             var storageNotice: StorageNotice?
             /// Storage requests in the order the phone sent them, repeats included.
@@ -1432,7 +1441,10 @@ final class DashboardTests: XCTestCase {
                 }
                 return (log.mac.outbound, VisitHost.storage(log))
             }
-            let lounge = host.state.withLock { $0.lounge } ?? update.lounge
+            let lounge = host.state.withLock { log -> LoungeRoom? in
+                if outbound?.phase == .returned, let room = log.loungeOnReturn { return room }
+                return log.lounge ?? update.lounge
+            }
             let status: PhoneStatus
             do {
                 status = try poll(MacPoll(metrics: update.metrics, receipt: nil, visit: outbound, storage: storage,
@@ -1444,6 +1456,10 @@ final class DashboardTests: XCTestCase {
             }
             host.state.withLock { log in
                 guard log.failure == nil else { return }
+                if outbound?.phase == .returned, log.loungeOnReturn != nil {
+                    log.returnAcknowledgement = status.loungeAcknowledgement
+                    log.loungeOnReturn = nil
+                }
                 if status.action != nil { log.failure = TransportError.unexpectedAction }
                 if let signal = status.visit {
                     log.signals.append(signal)
