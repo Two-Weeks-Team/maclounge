@@ -1,0 +1,163 @@
+"""Check the two unsigned Release archives against the intended app version."""
+
+import argparse
+import json
+import os
+import plistlib
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def require_file(path, archive=None):
+    if archive is not None:
+        # These Xcode products are regular files, including their plist and icon inputs.
+        current = archive
+        for component in path.relative_to(archive).parts:
+            current = current / component
+            if current.is_symlink():
+                raise ValueError(f"Unexpected symbolic link in archive product {current}")
+    if not path.is_file() or path.stat().st_size == 0:
+        raise ValueError(f"Missing or empty file {path}")
+    return path
+
+
+def check_icons(app):
+    icon = app / "AppIcon60x60@2x.png"
+    with tempfile.TemporaryDirectory() as tmp:
+        decoded = Path(tmp) / "decoded.png"
+        info = subprocess.check_output([
+            "sips", "-g", "format", "-g", "pixelWidth", "-g", "pixelHeight", str(icon),
+        ]).decode().splitlines()
+        subprocess.run(["sips", "-s", "format", "png", str(icon), "--out", str(decoded)],
+                       check=True, stdout=subprocess.DEVNULL)
+        require_file(decoded)
+    if not {"format: png", "pixelWidth: 120", "pixelHeight: 120"}.issubset(line.strip() for line in info):
+        raise ValueError(f"Unreadable or incorrectly sized iPhone icon {icon}")
+    assets = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", str(app / "Assets.car")]))
+    if not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets):
+        raise ValueError("Invalid Assets.car metadata")
+    if not any(asset.get("Platform") == "ios" for asset in assets):
+        raise ValueError("Expected an iOS asset catalog")
+    if not any(asset.get("Name") == "AppIcon" and asset.get("AssetType") == "Icon Image"
+               and asset.get("Idiom") in ("phone", "universal")
+               and asset.get("PixelWidth") == asset.get("PixelHeight") == 1024 for asset in assets):
+        raise ValueError("Assets.car is missing the 1024x1024 iPhone AppIcon")
+
+
+def check_binary(binary, platform, deployment):
+    header = subprocess.check_output(["xcrun", "otool", "-arch", "all", "-hv", str(binary)])
+    slices = [line.split() for line in header.decode().splitlines() if line.lstrip().startswith("MH_")]
+    if not slices or any(len(row) < 5 or row[0] != "MH_MAGIC_64" or row[4] != "EXECUTE"
+                         for row in slices):
+        raise ValueError(f"Expected a 64-bit Mach-O executable in {binary}")
+    supported = {"ARM64"} if platform == "IOS" else {"ARM64", "X86_64"}
+    if any(row[1] not in supported for row in slices):
+        raise ValueError(f"Unsupported {platform} architecture in {binary}")
+
+    builds = subprocess.check_output(["xcrun", "vtool", "-show-build", str(binary)])
+    commands = builds.decode().split("Load command ")[1:]
+    expected = [["cmd", "LC_BUILD_VERSION"], ["platform", platform], ["minos", deployment]]
+    if len(commands) != len(slices):
+        raise ValueError(f"Expected one build version per architecture in {binary}")
+    for command in commands:
+        fields = [line.split() for line in command.splitlines()]
+        if [row for row in fields if row and row[0] in ("cmd", "platform", "minos")] != expected:
+            raise ValueError(f"Expected {platform} {deployment} in every architecture of {binary}")
+    return sorted(row[1].lower() for row in slices)
+
+
+def check_archives(root, version, build):
+    xcode = None
+    for target, platform, minimum, deployment in [
+        ("Mac", "macosx", "LSMinimumSystemVersion", "14.0"),
+        ("Phone", "iphoneos", "MinimumOSVersion", "17.0"),
+    ]:
+        name = "MacLounge" + target
+        archive = root / (name + ".xcarchive")
+        metadata = plistlib.loads(require_file(archive / "Info.plist", archive).read_bytes())
+        properties = metadata.get("ApplicationProperties") if isinstance(metadata, dict) else None
+        if not isinstance(properties, dict):
+            raise ValueError(f"Missing ApplicationProperties in {archive}")
+        app_path = f"Applications/{name}.app"
+        if properties.get("ApplicationPath") != app_path:
+            raise ValueError(f"Expected {app_path} in {archive}")
+        app = archive / "Products" / app_path
+        bundle = app / "Contents" if target == "Mac" else app
+        info = plistlib.loads(require_file(bundle / "Info.plist", archive).read_bytes())
+        if not isinstance(info, dict):
+            raise ValueError(f"Invalid Info.plist in {name}")
+        expected = {
+            "CFBundleIdentifier": "org.maclounge." + target.lower(),
+            "CFBundleShortVersionString": version,
+            "CFBundleVersion": build,
+        }
+        for key, value in expected.items():
+            if properties.get(key) != value:
+                raise ValueError(f"{name} archive {key} expected {value!r}, found {properties.get(key)!r}")
+        expected.update({"CFBundleExecutable": name, "DTPlatformName": platform, minimum: deployment})
+        expected["CFBundleSupportedPlatforms"] = ["MacOSX" if target == "Mac" else "iPhoneOS"]
+        toolchain = info.get("DTXcodeBuild")
+        if not isinstance(toolchain, str) or not toolchain.strip():
+            raise ValueError(f"{name} has an invalid DTXcodeBuild")
+        if xcode is None:
+            xcode = toolchain
+        expected["DTXcodeBuild"] = xcode
+        for key, value in expected.items():
+            if info.get(key) != value:
+                raise ValueError(f"{name} {key} expected {value!r}, found {info.get(key)!r}")
+        binary = bundle / "MacOS" / name if target == "Mac" else bundle / name
+        require_file(binary, archive)
+        if not os.access(binary, os.X_OK):
+            raise ValueError(f"Missing execute permission on {binary}")
+        actual = check_binary(binary, "MACOS" if target == "Mac" else "IOS", deployment)
+        declared = properties.get("Architectures")
+        if (not isinstance(declared, list) or not all(isinstance(cpu, str) for cpu in declared)
+                or sorted(declared) != actual or len(set(actual)) != len(actual)):
+            raise ValueError(f"{name} archive Architectures {declared!r} do not match {actual!r}")
+        if target == "Phone":
+            family = info.get("UIDeviceFamily")
+            if not isinstance(family, list) or not any(type(item) is int and item == 1 for item in family):
+                raise ValueError("UIDeviceFamily must include iPhone")
+            require_file(bundle / "Assets.car", archive)
+            icons = info.get("CFBundleIcons")
+            icon = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
+            if not isinstance(icon, dict) or icon.get("CFBundleIconName") != "AppIcon":
+                raise ValueError("Missing primary iPhone AppIcon")
+            files = icon.get("CFBundleIconFiles")
+            if not isinstance(files, list) or "AppIcon60x60" not in files:
+                raise ValueError("Missing primary iPhone AppIcon")
+            require_file(bundle / "AppIcon60x60@2x.png", archive)
+            check_icons(bundle)
+    return xcode
+
+
+def check_project():
+    settings = subprocess.check_output([
+        "xcodebuild", "-project", "MacLounge.xcodeproj", "-scheme", "MacLoungeMac",
+        "-configuration", "Release", "-destination", "generic/platform=macOS",
+        "-showBuildSettings", "-json",
+    ])
+    mac = [row["buildSettings"] for row in json.loads(settings) if row.get("target") == "MacLoungeMac"]
+    if len(mac) != 1 or mac[0].get("ENABLE_HARDENED_RUNTIME") != "YES":
+        raise ValueError("Expected ENABLE_HARDENED_RUNTIME=YES on the MacLoungeMac Release target")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--build", required=True)
+    args = parser.parse_args()
+    try:
+        xcode = check_archives(args.directory, args.version, args.build)
+        check_project()
+    except (ValueError, OSError, plistlib.InvalidFileException, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Release check failed. {error}\n")
+    print(f"Both archives match {args.version} ({args.build}), Xcode build {xcode}.")
+    print("Mac Release project setting ENABLE_HARDENED_RUNTIME=YES.")
+    print("Signing, notarization, TestFlight and installation require separate verification.")
+
+
+if __name__ == "__main__":
+    main()
