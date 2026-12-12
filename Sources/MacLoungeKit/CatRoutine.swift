@@ -431,17 +431,26 @@ public struct CatPlan: Sendable {
     /// A double tap puts a single chase in the prefix. Keep the approach and its timing,
     /// including a chase queued behind a landing, but rebuild the route back to the cushion.
     public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
-                                   seed: UInt64) -> CatPlan? {
+                                   seed: UInt64, landing: LoungeStage.Landing? = nil) -> (plan: CatPlan, restart: Bool)? {
         guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
         var start: TimeInterval = 0
         for (index, segment) in prefix.enumerated() {
             if case let .clip(name, _, _, _) = segment, name.hasPrefix("play-") {
                 guard time < start else { return nil }
+                // A departure drawn on a cushion or box cannot continue on empty air.
+                // Replan from the feet on screen, retaining the user's double tap.
+                let support = time < 0 ? landing : frames(at: time).last.flatMap {
+                    stage.landing(from: $0, layout: layout)
+                }
+                if let support, !support.keepsTarget(from: oldItems, to: layout) {
+                    let feet = seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
+                    return (Self.home(stage, layout: layout, from: feet, toyFirst: true, seed: seed), true)
+                }
                 let route = Route(stage: stage, layout: layout)
                 let back = route.travel(start: .toyPlayed(name), to: .cushion)
                 let routine = Self.home(stage, layout: layout, seed: seed)
-                return CatPlan(stage: stage, prefix: Array(prefix[...index]) + back, loop: routine.loop,
-                               initialRestFacesLeft: initialRestFacesLeft)
+                return (CatPlan(stage: stage, prefix: Array(prefix[...index]) + back, loop: routine.loop,
+                                initialRestFacesLeft: initialRestFacesLeft), false)
             }
             start += length(segment)
         }

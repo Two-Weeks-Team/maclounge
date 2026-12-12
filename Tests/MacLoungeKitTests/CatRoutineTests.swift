@@ -94,6 +94,29 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testMovingTheSupportReplansAChaseFromTheVisibleFeet() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            for place in [CatPlan.Place.cushion, .box] {
+                let plan = CatPlan.home(stage, layout: layout, from: place, toyFirst: true)
+                let first = try XCTUnwrap(plan.frames(at: 0.1).last)
+                let landing = try XCTUnwrap(stage.landing(from: first, layout: layout))
+                for time in [-landing.duration / 2, 0.1] {
+                    let revised = try XCTUnwrap(plan.continuingApproach(at: time, from: layout.items, to: swapped,
+                                                                        seed: 2, landing: landing))
+                    XCTAssertTrue(revised.restart)
+                    let seen = plan.seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
+                    let expected = CatPlan.home(stage, layout: swapped, from: seen, toyFirst: true, seed: 2)
+                    XCTAssertEqual(revised.plan.frames(at: 0), expected.frames(at: 0))
+                    XCTAssertNotEqual(revised.plan.frames(at: 0).first?.clip, first.clip)
+                    XCTAssertEqual(revised.plan.contactTimes.filter { $0.time < revised.plan.prefixDuration }.count, 2)
+                }
+            }
+        }
+    }
+
     func testEditingOtherPropsKeepsTheRequestedChaseExactlyOnce() throws {
         let stage = Self.stage
         for layout in Self.layouts {
@@ -107,7 +130,12 @@ final class CatRoutineTests: XCTestCase {
             let contactFrame = try XCTUnwrap(original.frames(at: first + 0.01).last)
             let start = first - Double(contactFrame.frame) / stage.fps
             for edit in [-0.35, 0, start * 0.5, start - 0.01] {
-                let updated = try XCTUnwrap(original.continuingApproach(at: edit, from: layout.items, to: swapped, seed: 7))
+                let result = try XCTUnwrap(original.continuingApproach(at: edit, from: layout.items, to: swapped, seed: 7))
+                let updated = result.plan
+                if result.restart {
+                    XCTAssertEqual(updated.contactTimes.filter { $0.time < updated.prefixDuration }.count, 2)
+                    continue
+                }
                 XCTAssertEqual(updated.contactTimes.filter { $0.time < updated.prefixDuration }.map(\.time),
                                [first, second])
                 for t in [max(edit, 0), first + 0.075, second + 0.075] {
