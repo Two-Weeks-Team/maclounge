@@ -206,6 +206,10 @@ def partial_actions(actions, requested, saved):
 def publish_render(stage, files):
     """Install the manifest last. Keep any unrestored originals outside the temporary stage."""
     for name in files:
+        # Backups copy file contents, but replacing a link removes the link itself.
+        # Reject even dangling links before installing any part of this batch.
+        if (ART / name).is_symlink():
+            raise ValueError(f"Refusing to replace a symbolic link: {name}")
         if not (stage / name).stat().st_size:
             raise ValueError(f"Empty render output: {name}")
     backup = Path(mkdtemp(prefix=".lounge-recovery-", dir=ART.parent))
