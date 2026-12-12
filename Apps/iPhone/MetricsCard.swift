@@ -266,6 +266,7 @@ struct MetricsCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("History Graph")
+        .accessibilityInputLabels([Text(display.title), Text("History Graph")])
         .accessibilityValue(display.choice)
         .accessibilityHint("Choose a graph to keep on screen or switch every five seconds.")
         .accessibilityIdentifier("historyDisplay")

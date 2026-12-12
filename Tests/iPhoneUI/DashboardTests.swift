@@ -320,8 +320,7 @@ final class DashboardTests: XCTestCase {
         let cat = app.buttons["loungeCat"]
         let sample = MacPoll(metrics: loungeMetrics, receipt: nil)
         try withDashboardUpdates(sample, key: key) {
-            guard control.waitForExistence(timeout: 5) else { return XCTFail("No graph choice") }
-            XCTAssertEqual(control.value as? String, "Automatic")
+            selectAutomaticGraph(in: app)
             XCTAssertGreaterThanOrEqual(control.frame.height, 44)
             XCTAssertGreaterThanOrEqual(control.frame.width, 44)
             let room = cat.frame
@@ -376,6 +375,7 @@ final class DashboardTests: XCTestCase {
         let fixedControls = [elements["linkStatus"], pressure, disk, cat] + rangeButtons
 
         try withDashboardUpdates(update, key: key) {
+            selectAutomaticGraph(in: app)
             guard cpuHistory.waitForExistence(timeout: 12) else {
                 return XCTFail("CPU usage did not appear.")
             }
@@ -446,6 +446,7 @@ final class DashboardTests: XCTestCase {
         let memoryHistory = elements.matching(NSPredicate(format: "label == %@", "Memory Usage History")).firstMatch
         let pressure = elements["pressureStatus"]
         try withDashboardUpdates(update, key: key) {
+            selectAutomaticGraph(in: app)
             guard memoryHistory.waitForExistence(timeout: 12) else {
                 return XCTFail("The memory card did not appear under a Korean system locale.")
             }
@@ -1650,6 +1651,18 @@ final class DashboardTests: XCTestCase {
     /// coordinate looks the row up again while it synthesizes the touch and can meet an infinite frame. So the row's
     /// frame is read without asking for a hit point, and the tap goes to that screen point. Callers check what the tap
     /// did, such as the request the mock Mac receives or the page that opens.
+    // Removing a Mac keeps the graph choice, including pins left by an interrupted test.
+    // Only set up the first launch. A relaunch must exercise the stored choice.
+    private func selectAutomaticGraph(in app: XCUIApplication) {
+        let control = app.buttons["historyDisplay"]
+        guard control.waitForExistence(timeout: 5) else { return XCTFail("No graph choice") }
+        if let choice = control.value as? String, ["Keep CPU", "Keep Memory"].contains(choice) {
+            control.tap()
+            tapMenuItem("Automatic", in: app)
+        }
+        XCTAssertTrue(waitFor(control, value: "Automatic", timeout: 5))
+    }
+
     private func tapMenuItem(_ title: String, in app: XCUIApplication) {
         let item = app.buttons[title]
         quietly {
