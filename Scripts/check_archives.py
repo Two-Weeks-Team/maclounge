@@ -27,9 +27,14 @@ def check_icons(app):
     if not {"format: png", "pixelWidth: 120", "pixelHeight: 120"}.issubset(line.strip() for line in info):
         raise ValueError(f"Unreadable or incorrectly sized iPhone icon {icon}")
     assets = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", str(app / "Assets.car")]))
+    if not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets):
+        raise ValueError("Invalid Assets.car metadata")
+    if not any(asset.get("Platform") == "ios" for asset in assets):
+        raise ValueError("Expected an iOS asset catalog")
     if not any(asset.get("Name") == "AppIcon" and asset.get("AssetType") == "Icon Image"
+               and asset.get("Idiom") in ("phone", "universal")
                and asset.get("PixelWidth") == asset.get("PixelHeight") == 1024 for asset in assets):
-        raise ValueError("Assets.car is missing the 1024x1024 AppIcon")
+        raise ValueError("Assets.car is missing the 1024x1024 iPhone AppIcon")
 
 
 def check_binary(binary, platform, deployment):
@@ -60,19 +65,28 @@ def check_archives(root, version, build):
         ("Phone", "iphoneos", "MinimumOSVersion", "17.0"),
     ]:
         name = "MacLounge" + target
-        app = root / (name + ".xcarchive") / "Products/Applications" / (name + ".app")
+        archive = root / (name + ".xcarchive")
+        metadata = plistlib.loads((archive / "Info.plist").read_bytes())
+        properties = metadata.get("ApplicationProperties") if isinstance(metadata, dict) else None
+        if not isinstance(properties, dict):
+            raise ValueError(f"Missing ApplicationProperties in {archive}")
+        app_path = f"Applications/{name}.app"
+        if properties.get("ApplicationPath") != app_path:
+            raise ValueError(f"Expected {app_path} in {archive}")
+        app = archive / "Products" / app_path
         bundle = app / "Contents" if target == "Mac" else app
         info = plistlib.loads((bundle / "Info.plist").read_bytes())
         if not isinstance(info, dict):
             raise ValueError(f"Invalid Info.plist in {name}")
         expected = {
             "CFBundleIdentifier": "org.maclounge." + target.lower(),
-            "CFBundleExecutable": name,
             "CFBundleShortVersionString": version,
             "CFBundleVersion": build,
-            "DTPlatformName": platform,
-            minimum: deployment,
         }
+        for key, value in expected.items():
+            if properties.get(key) != value:
+                raise ValueError(f"{name} archive {key} expected {value!r}, found {properties.get(key)!r}")
+        expected.update({"CFBundleExecutable": name, "DTPlatformName": platform, minimum: deployment})
         if not info.get("DTXcodeBuild"):
             raise ValueError(f"{name} is missing DTXcodeBuild")
         if xcode is None:

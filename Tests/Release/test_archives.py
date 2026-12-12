@@ -46,6 +46,10 @@ class ArchiveTests(unittest.TestCase):
             executable.write_bytes(b"binary")
             executable.chmod(0o755)
             (app / "Info.plist").write_bytes(plistlib.dumps(info))
+            archive = self.root / (name + ".xcarchive")
+            properties = {key: info[key] for key in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString")}
+            properties["ApplicationPath"] = f"Applications/{name}.app"
+            (archive / "Info.plist").write_bytes(plistlib.dumps({"ApplicationProperties": properties}))
         (self.phone / "Assets.car").write_bytes(b"assets")
         (self.phone / "AppIcon60x60@2x.png").write_bytes(b"icon")
 
@@ -56,6 +60,22 @@ class ArchiveTests(unittest.TestCase):
 
     def test_matches_both_archives(self):
         self.assertEqual(self.check(), "27B52")
+
+    def test_rejects_inconsistent_archive_metadata(self):
+        for name in ("MacLoungeMac", "MacLoungePhone"):
+            path = self.root / (name + ".xcarchive") / "Info.plist"
+            original = path.read_bytes()
+            metadata = plistlib.loads(original)
+            for key in metadata["ApplicationProperties"]:
+                with self.subTest(name=name, key=key):
+                    changed = {**metadata["ApplicationProperties"], key: "different"}
+                    path.write_bytes(plistlib.dumps({"ApplicationProperties": changed}))
+                    with self.assertRaises(ValueError):
+                        self.check()
+            path.write_bytes(plistlib.dumps({}))
+            with self.assertRaises(ValueError):
+                self.check()
+            path.write_bytes(original)
 
     def test_rejects_wrong_phone_metadata(self):
         path = self.phone / "Info.plist"
@@ -112,8 +132,10 @@ class ArchiveTests(unittest.TestCase):
     @patch("check_archives.subprocess.run")
     def test_compiled_icon_validation(self, run, command, require_file):
         png = b"format: png\npixelWidth: 120\npixelHeight: 120"
-        catalog = b'[{"Name":"AppIcon","AssetType":"Icon Image","PixelWidth":1024,"PixelHeight":1024}]'
-        for info, assets in [(b"", catalog), (png.replace(b"120", b"60"), catalog), (png, b"[]"), (png, b"broken")]:
+        catalog = (b'[{"Platform":"ios"},{"Name":"AppIcon","Idiom":"phone","AssetType":"Icon Image",'
+                   b'"PixelWidth":1024,"PixelHeight":1024}]')
+        for info, assets in [(b"", catalog), (png.replace(b"120", b"60"), catalog), (png, b"[]"), (png, b"broken"),
+                             (png, catalog.replace(b"phone", b"pad")), (png, catalog.replace(b"ios", b"macos"))]:
             with self.subTest(info=info, assets=assets):
                 command.side_effect = [info, assets]
                 with self.assertRaises(ValueError):
