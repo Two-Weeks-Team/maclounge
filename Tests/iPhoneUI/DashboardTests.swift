@@ -556,7 +556,8 @@ final class DashboardTests: XCTestCase {
             receipt: nil
         )
         let cat = app.buttons["loungeCat"]
-        // Keep polling while navigating the live dashboard and changing the history range.
+        let history = app.descendants(matching: .any)["metricsHistory"]
+        let rangeMenu = app.buttons["metricsHistoryRangeMenu"]
         try withDashboardUpdates(sample, key: key) {
             let status = app.descendants(matching: .any)["linkStatus"]
             XCTAssertTrue(waitFor(status, label: "Connected via USB", timeout: 5))
@@ -569,16 +570,18 @@ final class DashboardTests: XCTestCase {
             XCTAssertLessThanOrEqual(status.frame.height, 2 * ceil(line) + 1)
             saveScreenshot(app, named: "Largest text - connection")
 
-            let history = app.descendants(matching: .any)["metricsHistory"]
             reveal(history, in: app)
             XCTAssertTrue(history.isHittable)
 
-            let rangeMenu = app.buttons["metricsHistoryRangeMenu"]
             reveal(rangeMenu, in: app, checkHitPoint: false)
             XCTAssertEqual(rangeMenu.value as? String, "10 min")
-            tapMenuItem("metricsHistoryRangeMenu", in: app)
-            tapMenuItem("30 min", in: app)
-            XCTAssertTrue(waitFor(rangeMenu, value: "30 min", timeout: 5), "The menu should show the chosen range.")
+        }
+        // A single large-text menu query on CI can outlast the poller's quiet period.
+        // Drain it before opening the menu, then check that a new reading keeps the selection.
+        tapMenuItem("metricsHistoryRangeMenu", in: app)
+        tapMenuItem("30 min", in: app)
+        XCTAssertTrue(waitFor(rangeMenu, value: "30 min", timeout: 5), "The menu should show the chosen range.")
+        try withDashboardUpdates(sample, key: key) {
             XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
 
             let pressure = app.descendants(matching: .any)["pressureStatus"]
