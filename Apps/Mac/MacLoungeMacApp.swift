@@ -60,8 +60,11 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard DiskSpaceWindow.canQuit else { return .terminateCancel }
-        return LoungeEditor.confirmQuit { closed in sender.reply(toApplicationShouldTerminate: closed) }
-            ? .terminateNow : .terminateLater
+        let ready = LoungeEditor.confirmQuit { closed in
+            // A cleanup may have started while the save sheet was open.
+            sender.reply(toApplicationShouldTerminate: closed && DiskSpaceWindow.canQuit)
+        }
+        return ready ? .terminateNow : .terminateLater
     }
 }
 
