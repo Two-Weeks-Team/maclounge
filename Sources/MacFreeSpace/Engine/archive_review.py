@@ -29,8 +29,11 @@ def signature(s: os.stat_result) -> tuple[int, ...]:
 def review(root: Path, *, logs: bool = False, days: int = 30,
            verify_paths: bool = False) -> dict[str, object]:
     path = str(local_root(root, contents=True))
+    local = Path(path)
+    if local.is_relative_to("/System/Volumes/Data"):
+        local = local.relative_to("/System/Volumes/Data")
     if (days < 1 or os.path.realpath(path) != path or not os.path.isdir(path)
-            or not all(eligible(part) for part in Path(path).parts)):
+            or not all(eligible(part) for part in local.parts)):
         raise ValueError("Unsupported scan scope")
     top = os.stat(path)
     if top.st_uid != os.getuid():

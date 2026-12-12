@@ -3,6 +3,7 @@ import SwiftUI
 struct BuildReview: View {
     let korean: Bool
     let done: () -> Void
+    var setMoving: (Bool) -> Void = { _ in }
     @State private var copies: [BuildCopy] = []
     @State private var selected: BuildCopy?
     @State private var busy = true
@@ -27,6 +28,7 @@ struct BuildReview: View {
 
     private func confirm(_ item: BuildCopy) {
         guard !busy else { return }
+        setMoving(true)
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             let before = DiskUsage.current()?.free
@@ -34,12 +36,13 @@ struct BuildReview: View {
             let after = DiskUsage.current()?.free
             DispatchQueue.main.async {
                 selected = nil; copies = []; busy = false
+                setMoving(false)
                 switch result {
                 case .success: receipt = (item, before, after)
                 case .failure(BuildCopy.Failure.busy):
                     message = t("사용 중이거나 상태를 확인하지 못했습니다. 정리를 중단했습니다.", "A file may be in use. Cleanup stopped.")
-                case .failure(BuildCopy.Failure.recovery(let path)):
-                    message = t("원래 위치에 돌려놓을 수 없어 이 경로에 보존했습니다. ", "Kept at the following path because rollback failed. ") + path.path
+                case .failure(TrashMove.Failure.inspectTrash(let path)):
+                    message = t("이동 결과를 확인할 수 없습니다. 원래 위치와 휴지통을 확인하세요. ", "Check the original location and Trash. The move could not be verified. ") + path.path
                 case .failure: message = t("파일이 바뀌었거나 접근할 수 없어 중단했습니다.", "A file changed or became unavailable. Cleanup stopped.")
                 }
             }
@@ -60,13 +63,13 @@ struct BuildReview: View {
             }
             Divider()
             Text(t("테스트 빌드 정리", "Clean test builds")).font(.largeTitle.bold())
-            Text(t("Disk Space의 자체 테스트 실행 파일만 비교합니다. 같은 내용의 최신 사본은 보존합니다.",
-                   "Only Disk Space’s own test binaries are compared. The newest matching copy stays in place."))
+            Text(t("Disk Space 테스트 패턴과 일치하는 임시 파일입니다. 출처를 확인하세요. 최신 사본은 보존합니다.",
+                   "These temporary files match Disk Space test patterns. Check their origin. The newest copy stays in place."))
                 .foregroundStyle(.secondary)
             if busy {
                 ProgressView(t("파일 상태 확인 중", "Checking files"))
             } else if let (item, before, after) = receipt {
-                Label(t("이전 사본 1개를 삭제했습니다", "Removed one earlier copy"), systemImage: "checkmark.circle.fill").font(.title2).foregroundStyle(.tint)
+                Label(t("이전 사본 1개를 휴지통으로 옮겼습니다", "Moved one earlier copy to Trash"), systemImage: "checkmark.circle.fill").font(.title2).foregroundStyle(.tint)
                 location(t("보존한 파일", "Retained file"), item.keep)
                 Divider()
                 Text(t("처리한 파일 크기 ", "File size ") + amount(item.remove.size))
@@ -77,14 +80,14 @@ struct BuildReview: View {
                 Button(t("다시 확인", "Check again"), action: refresh)
             } else if let item = selected {
                 location(t("유지할 최신 사본", "Keep the newest copy"), item.keep)
-                location(t("삭제할 이전 사본", "Remove this older copy"), item.remove)
-                Text(t("SHA-256이 같습니다. 실행 직전 내용을 다시 대조합니다. 휴지통을 거치지 않으며, 필요하면 보존한 파일을 복사해 복구할 수 있습니다.",
-                       "SHA-256 matches. Contents will be checked again. Removal bypasses Trash. To recover, copy the retained file back."))
+                location(t("휴지통으로 옮길 사본", "Move this older copy to Trash"), item.remove)
+                Text(t("SHA-256이 같습니다. 실행 직전 내용을 다시 대조합니다. 휴지통을 비우기 전에는 복구할 수 있습니다.",
+                       "SHA-256 matches. Contents will be checked again. Recover the file from Trash before emptying it."))
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button(t("취소", "Cancel")) { selected = nil }.keyboardShortcut(.cancelAction)
                     Spacer()
-                    Button(t("이전 사본 영구 삭제", "Permanently remove older copy") + " · " + amount(item.remove.size), role: .destructive) {
+                    Button(t("이전 사본 휴지통으로 이동", "Move older copy to Trash") + " · " + amount(item.remove.size), role: .destructive) {
                         confirm(item)
                     }.controlSize(.large)
                 }

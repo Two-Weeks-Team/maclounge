@@ -424,7 +424,9 @@ struct ContentView: View {
                     Divider()
                     pair(t("원본과 압축본을 함께 두면", "Keep both copies"),
                          cost == 0 ? "0 B" : t("여유 \(bytes(cost)) 감소", "\(bytes(cost)) less free"))
-                    if report.conditionalBytes > 0 {
+                    if (archive.measurements["files"] ?? 0) == 0 {
+                        Text(t("분석 조건을 충족한 파일이 없습니다.", "No eligible files were analyzed."))
+                    } else if report.conditionalBytes > 0 {
                         pair(t("검증 후 원본을 교체하면", "After verified replacement"),
                              t("약 \(bytes(report.conditionalBytes)) 확보", "Save about \(bytes(report.conditionalBytes))"))
                         pair(t("교체 후 예상 여유", "Estimated free after replacement"), bytes(report.free + report.conditionalBytes))
@@ -436,6 +438,9 @@ struct ContentView: View {
                         .font(.callout).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
                 } else if let duplicates = report.duplicates {
                     Text(t("같은 내용의 파일", "Identical files")).font(.title2.bold())
+                    if let hashed = duplicates.hashed {
+                        pair(t("내용을 대조한 파일", "Files compared"), hashed.formatted())
+                    }
                     HStack(spacing: 8) {
                         Text(t("추가 사본 \(duplicates.extraCopies.formatted())개", "\(duplicates.extraCopies.formatted()) extra copies"))
                         Spacer()
@@ -546,9 +551,13 @@ struct ContentView: View {
                 }
             }
             Divider()
+            if model.inspectDeveloper {
+                note(t("개발 도구 조사", "Developer inspection"),
+                     t("Git의 HEAD와 작업 트리 연결 파일도 읽습니다.", "Also reads Git HEAD and worktree reference files."))
+            }
             switch model.contentInspection {
             case .off:
-                note(t("파일 내용은 읽지 않습니다", "Metadata only"),
+                note(model.inspectDeveloper ? t("공간 분석", "Storage inspection") : t("파일 내용은 읽지 않습니다", "Metadata only"),
                      t("폴더 위치와 파일 크기로 공간을 분류합니다. 사용 기록이 없을 때는 정리를 권하지 않습니다.", "Folder locations and sizes help group files. Missing usage evidence does not imply disuse."))
             case .duplicates:
                 note(t("파일 내용을 비교합니다", "Read file contents"),
@@ -596,14 +605,21 @@ struct ContentView: View {
             Label(t("읽기 전용", "Read only"), systemImage: "lock").foregroundStyle(accent)
             if let report = model.report {
                 Text(t("파일 \(report.files.formatted())개", "\(report.files.formatted()) files"))
-                if report.partial || report.skipped > 0 {
+                if report.incomplete || report.skipped > 0 {
                     Button { coverage.toggle() } label: {
-                        Label(report.partial ? t("부분 조사", "Partial scan") : t("제외 내역", "Exclusions"), systemImage: "info.circle")
+                        Label(report.incomplete ? t("부분 조사", "Partial scan") : t("제외 내역", "Exclusions"), systemImage: "info.circle")
                             .foregroundStyle(amber)
                     }.buttonStyle(.plain).popover(isPresented: $coverage) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(t("조사 범위", "Coverage")).font(.headline)
                             pair(t("제외된 항목", "Skipped entries"), report.skipped.formatted())
+                            if report.analysisSkipped > 0 {
+                                pair(t("내용 검사 제외", "Skipped in content analysis"), report.analysisSkipped.formatted())
+                            }
+                            if let dev = report.developer {
+                                pair(t("개발 검사 실패 / 제외", "Developer errors / exclusions"), "\(dev.failures) / \(dev.excluded)")
+                                if dev.truncated == true { Text(t("개발 도구 조사 한도에 도달했습니다.", "Developer inspection reached its limit.")) }
+                            }
                             if let x = report.exclusions {
                                 let failed = x.filter { $0.key.hasPrefix("errno") }.values.reduce(0, +)
                                 if let count = x["privateFolder"] {
@@ -666,9 +682,9 @@ struct ContentView: View {
 
     @ViewBuilder var body: some View {
         if reviewBuilds {
-            BuildReview(korean: model.korean, done: returnFromCleanup).tint(accent)
+            BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: { model.moving = $0 }).tint(accent)
         } else if reviewDownloads {
-            DuplicateReview(korean: model.korean, done: returnFromCleanup).tint(accent)
+            DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: { model.moving = $0 }).tint(accent)
         } else if showTools {
             cleanupTools
         } else {
@@ -697,10 +713,10 @@ struct ContentView: View {
                             "Move one of two matching files to Trash. No space is reclaimed yet.")) { reviewDownloads = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 12) {
-                Label(t("영구 삭제 · 개발자용", "Permanent removal · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)
+                Label(t("휴지통에서 복원 가능 · 개발자용", "Recoverable from Trash · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)
                 actionRow("hammer", t("테스트 빌드 정리", "Clean test builds"),
-                          t("Disk Space 자체 테스트의 동일 실행 파일만 다룹니다. 최신 사본은 보존합니다.",
-                            "Only duplicate Disk Space test binaries are eligible. The newest stays in place.")) { reviewBuilds = true }
+                          t("Disk Space 테스트 패턴과 일치하는 중복 임시 실행 파일을 검토합니다. 최신 사본은 보존합니다.",
+                            "Review duplicate temporary binaries matching Disk Space test patterns. The newest stays in place.")) { reviewBuilds = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             Spacer(minLength: 0)
         }.frame(maxWidth: 820, maxHeight: .infinity, alignment: .topLeading).padding(34)

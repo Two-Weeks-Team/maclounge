@@ -3,7 +3,7 @@ import CryptoKit
 import Darwin
 
 struct BuildCopy: Identifiable {
-    enum Failure: Error { case changed, busy, recovery(URL) }
+    enum Failure: Error { case changed, busy }
     struct Entry: Equatable {
         let url: URL
         let volume: dev_t
@@ -111,7 +111,7 @@ struct BuildCopy: Identifiable {
         return true
     }
 
-    func execute() throws {
+    func execute(mover: (URL) throws -> URL = TrashMove.recycle) throws {
         let name = remove.url.lastPathComponent
         guard let test = Self.markers[name] else { throw Failure.changed }
         let marker = "\(name)/\(test).swift"
@@ -128,25 +128,11 @@ struct BuildCopy: Identifiable {
         let (current, bytes) = try Self.read(remove.url, marker: marker)
         let (saved, retained) = try Self.read(keep.url, marker: marker)
         guard current == remove, saved == keep, bytes == retained else { throw Failure.changed }
-        let parent = remove.url.deletingLastPathComponent()
-        let fd = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY)
-        guard fd >= 0 else { throw Failure.changed }
-        defer { close(fd) }
-        var info = stat()
-        let staged = ".verify-" + UUID().uuidString
-        guard fstat(fd, &info) == 0, info.st_ino == remove.directory, info.st_dev == remove.volume,
-              renameatx_np(fd, name, fd, staged, UInt32(RENAME_EXCL)) == 0 else { throw Failure.changed }
-        let url = parent.appendingPathComponent(staged)
-        do {
-            // Confirm the object we actually moved before unlinking it. A rename changes ctime.
-            let (check, data) = try Self.read(url, marker: marker)
-            let (last, contents) = try Self.read(keep.url, marker: marker)
-            guard check.inode == remove.inode, check.volume == remove.volume, check.directory == remove.directory,
-                  check.modified == remove.modified, last == keep, contents == data,
-                  unlinkat(fd, staged, 0) == 0 else { throw Failure.changed }
-        } catch {
-            guard renameatx_np(fd, staged, fd, name, UInt32(RENAME_EXCL)) == 0 else { throw Failure.recovery(url) }
-            throw error
-        }
+        let changed = timespec(tv_sec: Int(remove.changed / 1_000_000_000),
+                               tv_nsec: Int(remove.changed % 1_000_000_000))
+        let destination = try TrashMove.perform(remove.url, volume: remove.volume, inode: remove.inode,
+                                                size: remove.size, changed: changed, mover: mover)
+        guard let (last, retained) = try? Self.read(keep.url, marker: marker),
+              last == keep, retained == bytes else { throw TrashMove.Failure.inspectTrash(destination) }
     }
 }

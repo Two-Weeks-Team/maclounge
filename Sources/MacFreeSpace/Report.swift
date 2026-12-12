@@ -25,6 +25,7 @@ enum RenderOutput {
 }
 
 struct ArchiveSummary: Decodable {
+    let excluded: [String: Int64]?
     let measurements: [String: Int64]
     let estimatedAllocation: Int64
     let reserve: Int64
@@ -38,6 +39,8 @@ struct CopyGroup: Decodable {
     let size: Int64
 }
 struct DuplicateSummary: Decodable {
+    let excluded: [String: Int64]?
+    let hashed: Int64?
     let matches: [CopyGroup]?
     let extraCopies: Int64
     let extraLogical: Int64
@@ -46,6 +49,7 @@ struct DuplicateSummary: Decodable {
 }
 struct GitObservation: Decodable { let decision: String }
 struct DeveloperSummary: Decodable {
+    let truncated: Bool?
     let git: [GitObservation]
     let directories_observed: Int64
     let failures: Int64
@@ -60,6 +64,19 @@ struct ReportGroup: Decodable, Identifiable {
     let reason: Reason
 }
 struct Report: Decodable {
+    static let snapshotLimit = 8_000_000
+    private static let protected: Set<String> = [
+        "backups", "system-data", "recovery", "ai-history", "ai-profiles", "orca-app",
+        "workspace-history", "workspaces", "docker", "system-variable", "other-users"
+    ]
+
+    var analysisSkipped: Int64 {
+        (duplicates?.excluded ?? archive?.excluded ?? [:]).values.reduce(0, +)
+    }
+    var incomplete: Bool {
+        partial || analysisSkipped > 0 || developer?.truncated == true ||
+            (developer?.failures ?? 0) > 0 || (developer?.excluded ?? 0) > 0
+    }
     let schema: Int
     let free: Int64
     let projectedFree: Int64
@@ -83,10 +100,19 @@ struct Report: Decodable {
 
     static func read(_ data: Data) throws -> Report {
         let report = try JSONDecoder().decode(Report.self, from: data)
+        guard report.groups.count <= 128, (report.developer?.git.count ?? 0) <= 5000,
+              (report.duplicates?.hashed ?? 0) >= 0 else { throw CocoaError(.fileReadCorruptFile) }
+        var budget = Int64.max
+        for value in (report.duplicates?.excluded ?? report.archive?.excluded ?? [:]).values {
+            guard value >= 0, value <= budget else { throw CocoaError(.fileReadCorruptFile) }
+            budget -= value
+        }
         var remainingFiles = report.files
         var remainingBytes = report.private
         for group in report.groups {
-            guard group.files >= 0, group.private >= 0,
+            guard group.id.utf8.count <= 80,
+                  !protected.contains(group.id) || (group.decision == .protect && group.reason == .protected),
+                  group.files >= 0, group.private >= 0,
                   group.files <= remainingFiles, group.private <= remainingBytes else {
                 throw NSError(domain: "Report", code: 5)
             }
@@ -101,7 +127,7 @@ struct Report: Decodable {
               Set(report.groups.map(\.id)).count == report.groups.count,
               !report.projectedFree.addingReportingOverflow(report.conditionalBytes).overflow
         else { throw NSError(domain: "Report", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid report contract / 보고서 계약 오류"]) }
-        if let capacity = report.capacity, capacity < report.free || capacity <= 0 {
+        if let capacity = report.capacity, capacity < report.free + report.conditionalBytes || capacity <= 0 {
             throw NSError(domain: "Report", code: 6)
         }
         if let exclusions = report.exclusions {
@@ -135,6 +161,14 @@ struct Report: Decodable {
             guard report.duplicates == nil,
                   !archive.estimatedAllocation.addingReportingOverflow(archive.reserve).overflow,
                   archive.measurements.values.allSatisfy({ $0 >= 0 }), archive.estimatedAllocation >= 0, archive.reserve >= 0, !archive.eligibleToReplace else { throw NSError(domain: "Report", code: 4) }
+            let source = archive.measurements["private"] ?? 0
+            let cost = archive.estimatedAllocation + archive.reserve
+            guard report.conditionalBytes == max(0, source - cost),
+                  report.conditionalBytes == 0 || (archive.measurements["files"] ?? 0) > 0 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        } else if report.conditionalBytes != 0 {
+            throw CocoaError(.fileReadCorruptFile)
         }
         return report
     }

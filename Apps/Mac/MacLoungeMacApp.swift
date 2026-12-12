@@ -56,6 +56,10 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
         polling?.cancel()
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        DiskSpaceWindow.canQuit ? .terminateNow : .terminateCancel
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 

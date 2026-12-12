@@ -85,6 +85,8 @@ final class InspectorTests: XCTestCase {
             XCTAssertNil(report.duplicates)
             XCTAssertEqual(report.archive?.eligibleToReplace, false)
             XCTAssertEqual(report.archive?.measurements["files"], mode == .logs ? 1 : 2)
+            XCTAssertTrue(report.incomplete)
+            XCTAssertEqual(report.analysisSkipped, mode == .logs ? 2 : 1)
             XCTAssertEqual(report.projectedFree, report.free)
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 3)
@@ -123,6 +125,51 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: other), Data("different".utf8))
     }
 
+    func testReplacingAConfirmedFileAtMoveTimeCannotReportSuccess() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keep = root.appendingPathComponent("keep.txt")
+        let copy = root.appendingPathComponent("copy.txt")
+        let trash = root.appendingPathComponent("trash.txt")
+        let original = root.appendingPathComponent("original.txt")
+        let bytes = Data("confirmed".utf8)
+        for file in [keep, copy] { try bytes.write(to: file) }
+        let pair = try DuplicatePair.inspect(keeper: keep, discard: copy, root: root)
+        XCTAssertThrowsError(try pair.moveToTrash(confirmed: true) { source in
+            try FileManager.default.moveItem(at: source, to: original)
+            try Data("replacement".utf8).write(to: source)
+            try FileManager.default.moveItem(at: source, to: trash)
+            return trash
+        })
+        XCTAssertEqual(try Data(contentsOf: keep), bytes)
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+        XCTAssertEqual(try Data(contentsOf: copy), Data("replacement".utf8))
+    }
+
+    @MainActor
+    func testImportedReportsRejectUnsafeAdviceAndUnboundedLists() throws {
+        let model = Inspector()
+        model.showExample()
+        let sample = try XCTUnwrap(model.engine?.appendingPathComponent("example.json"))
+        let json = try JSONSerialization.jsonObject(with: Data(contentsOf: sample))
+        var report = try XCTUnwrap(json as? [String: Any])
+        let groups = try XCTUnwrap(report["groups"] as? [[String: Any]])
+        var changed = groups
+        let i = try XCTUnwrap(changed.firstIndex { $0["id"] as? String == "backups" })
+        changed[i]["decision"] = "review"
+        report["groups"] = changed
+        XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
+        report["groups"] = groups
+        report["conditionalBytes"] = Int64.max / 2
+        XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
+        report["conditionalBytes"] = 0
+        report["groups"] = groups + (0..<300).map {
+            ["id": "extra-\($0)", "files": 0, "private": 0, "decision": "hold", "reason": "unknown"] as [String: Any]
+        }
+        XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
+    }
+
     @MainActor
     func testCancellationCannotReplaceNewSelection() async throws {
         let model = Inspector()
@@ -157,5 +204,30 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(clear(warning + "p3456\n"))
         XCTAssertFalse(clear("permission denied\n"))
         XCTAssertFalse(clear(warning.replacingOccurrences(of: "cryptexd", with: "other")))
+    }
+
+    func testBuildCleanupMovesOnlyOlderMatchingCopyToTrash() throws {
+        let fm = FileManager.default
+        let root = try makeFolder()
+        let older = root.appendingPathComponent("disk-space-checks.abcdef/contract")
+        let newer = root.appendingPathComponent("disk-space-checks.123456/contract")
+        let bytes = Data([0xcf, 0xfa, 0xed, 0xfe]) + Data("contract/ContractTests.swift".utf8) + Data(count: 150_000)
+        for url in [older, newer] {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+            try bytes.write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: older.path)
+        let copy = try XCTUnwrap(BuildCopy.scan(in: root).first)
+        let mockTrash = root.appendingPathComponent("trash")
+        try copy.execute { url in
+            XCTAssertEqual(url.path, older.path)
+            try fm.moveItem(at: url, to: mockTrash)
+            return mockTrash
+        }
+        XCTAssertEqual(try Data(contentsOf: mockTrash), bytes)
+        XCTAssertEqual(try Data(contentsOf: newer), bytes)
+        XCTAssertFalse(fm.fileExists(atPath: older.path))
     }
 }

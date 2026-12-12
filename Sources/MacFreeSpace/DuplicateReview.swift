@@ -152,12 +152,7 @@ struct DuplicatePair {
                              digest: Data(hasher.finalize()), attributes: attrs)
     }
 
-    func moveToTrash(confirmed: Bool, mover: (URL) throws -> URL = { url in
-        var result: NSURL?
-        try FileManager.default.trashItem(at: url, resultingItemURL: &result)
-        guard let result else { throw DuplicateReviewError.changed }
-        return result as URL
-    }) throws -> URL {
+    func moveToTrash(confirmed: Bool, mover: (URL) throws -> URL = TrashMove.recycle) throws -> URL {
         guard confirmed else { throw DuplicateReviewError.confirmationRequired }
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var coordinationError: NSError?
@@ -172,7 +167,17 @@ struct DuplicatePair {
                 let latest = try Self.inspect(keeper: keepURL, discard: discardURL, root: root)
                 guard latest.keeperIdentity == keeperIdentity, latest.discardIdentity == discardIdentity,
                       latest.digest == digest, latest.attributes == attributes else { throw DuplicateReviewError.changed }
-                return try mover(discardURL)
+                let target = try TrashMove.perform(discardURL, volume: discardIdentity.device,
+                                                   inode: discardIdentity.inode, size: bytes,
+                                                   changed: discardIdentity.changed, mover: mover)
+                guard let fd = try? Self.openFile(keepURL, root: root) else {
+                    throw TrashMove.Failure.inspectTrash(target)
+                }
+                defer { close(fd) }
+                guard (try? Self.identity(fd)) == keeperIdentity else {
+                    throw TrashMove.Failure.inspectTrash(target)
+                }
+                return target
             }
         }
         if let coordinationError { throw coordinationError }
@@ -184,6 +189,7 @@ struct DuplicatePair {
 struct DuplicateReview: View {
     let korean: Bool
     let done: () -> Void
+    var setMoving: (Bool) -> Void = { _ in }
     @State private var keeper: URL?
     @State private var discard: URL?
     @State private var pair: DuplicatePair?
@@ -219,13 +225,18 @@ struct DuplicateReview: View {
 
     private func move() {
         guard let pair, confirmed, !working else { return }
+        setMoving(true)
         working = true
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result { try pair.moveToTrash(confirmed: true) }
             DispatchQueue.main.async {
                 working = false; confirmed = false
+                setMoving(false)
                 switch result {
                 case .success(let url): moved = url
+                case .failure(TrashMove.Failure.inspectTrash(let path)):
+                    self.pair = nil
+                    message = t("이동 결과를 확인할 수 없습니다. 원래 위치와 휴지통을 확인하세요. ", "Check the original location and Trash. The move could not be verified. ") + path.path
                 case .failure:
                     self.pair = nil
                     message = t("재검증 또는 휴지통 이동에 실패했습니다. Finder에서 두 파일의 현재 위치를 확인하세요.", "Revalidation or the Trash operation failed. Check the current location of both files in Finder.")

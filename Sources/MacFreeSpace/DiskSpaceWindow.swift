@@ -33,6 +33,12 @@ public final class DiskSpaceWindow: NSObject, NSWindowDelegate {
         current?.model.cancel()
     }
 
+    public static var canQuit: Bool { current?.model.moving != true }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        !model.moving
+    }
+
     public func windowWillClose(_ notification: Notification) {
         model.cancel()
         Self.current = nil

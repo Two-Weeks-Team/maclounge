@@ -13,7 +13,16 @@ final class Inspector: ObservableObject {
     ]
     private let runtimePaths: [String]
     private let preferences: UserDefaults
-    private let engine = Bundle.module.url(forResource: "Engine", withExtension: nil)
+    let engine: URL? = {
+        // The synthesized accessor traps on a missing bundle. In an installed
+        // app, accept only the target bundled with that app.
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            return Bundle.main.url(forResource: "MacLounge_MacFreeSpace", withExtension: "bundle")
+                .flatMap(Bundle.init(url:))?.url(forResource: "Engine", withExtension: nil)
+        }
+        return Bundle.module.url(forResource: "Engine", withExtension: nil)
+    }()
+    var moving = false
     @Published var korean: Bool {
         didSet { preferences.set(korean, forKey: "diskSpaceKorean") }
     }
@@ -69,6 +78,11 @@ final class Inspector: ObservableObject {
 
     func saveSnapshot() {
         guard let liveData else { return }
+        guard liveData.count <= Report.snapshotLimit else {
+            error = t("보고서가 8MB를 초과했습니다. 더 작은 폴더를 검사하세요.",
+                      "This report exceeds 8 MB. Inspect a smaller folder to save a report.")
+            return
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "Disk Space.json"
@@ -99,7 +113,7 @@ final class Inspector: ObservableObject {
         guard panel.runModal() == .OK, let path = panel.url else { return }
         do {
             let info = try path.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
-            guard info.isRegularFile == true, info.isSymbolicLink == false, let size = info.fileSize, size <= 2_000_000 else {
+            guard info.isRegularFile == true, info.isSymbolicLink == false, let size = info.fileSize, size <= Report.snapshotLimit else {
                 throw CocoaError(.fileReadTooLarge)
             }
             let saved = try Report.read(Data(contentsOf: path))
@@ -165,8 +179,15 @@ final class Inspector: ObservableObject {
             DispatchQueue.main.async {
                 guard self.request == token else { return }
                 self.running = false; self.process = nil
-                guard task.terminationStatus == 0 else {
-                    self.error = self.t("내장 디스크의 로컬 폴더를 선택하고 읽기 권한을 확인하세요. 동기화 폴더는 제외됩니다.", "Check read access and select a local folder on the internal disk outside synced storage."); return
+                guard task.terminationReason == .exit, task.terminationStatus == 0 else {
+                    switch task.terminationStatus {
+                    case 20: self.error = self.t("압축 검증 한도 128MiB를 초과했습니다. 더 작은 폴더를 선택하세요.", "Compression verification exceeded 128 MiB. Select a smaller folder.")
+                    case 21: self.error = self.t("검사 중 폴더가 바뀌었습니다. 다시 선택하세요.", "The folder changed during inspection. Select it again.")
+                    case 22: self.error = self.t("압축 모듈을 포함한 Python 3.14를 설치하세요.", "Install Python 3.14 with compression support.")
+                    case 23: self.error = self.t("폴더를 읽을 수 없습니다. 접근 권한을 확인하세요.", "Cannot read this folder. Check access permissions.")
+                    default: self.error = self.t("검사를 마치지 못했습니다. 내장 디스크에서 보호·동기화 경로 밖의 폴더를 선택하세요.", "Inspection stopped. Try a local folder outside protected or synced locations.")
+                    }
+                    return
                 }
                 do { try self.receive(data) }
                 catch { self.error = self.t("보고서 형식이 잘못되었습니다.", "Invalid report format.") }

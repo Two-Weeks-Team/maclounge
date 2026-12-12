@@ -145,21 +145,31 @@ def main(*, live_window: bool = False) -> None:
         if args.skip_private and (args.root != Path("/System/Volumes/Data")
                                   or args.duplicates or args.archive or args.developer):
             parser.error("Excluding personal folders requires a metadata scan of the Data volume.")
+        identity = args.root.lstat()
+
+        def check_scope() -> None:
+            if not os.path.samestat(identity, args.root.lstat()):
+                raise ValueError("Scan root changed")
+
         report = summarize(scan(args.root, skip_private=args.skip_private))
+        check_scope()
         if args.compare:
             report["change"] = compare(report, previous(args.compare))
         if args.developer:
             from developer_audit import inspect_environment
             report["developer"] = inspect_environment(args.root)
+            check_scope()
         local_groups = [] if live_window and args.duplicates else None
         if args.duplicates:
             from duplicates import inspect_files
             report["duplicates"] = inspect_files(args.root, local_groups=local_groups)
+            check_scope()
         if args.archive:
             from archive_review import review
             logs = args.archive == "logs"
             archive = review(args.root, logs=logs, days=90 if logs else 30, verify_paths=True)
             report["archive"] = archive
+            check_scope()
             net = cast(dict[str, int], archive["review"]).get("archiveNet", 0)
             report["conditionalBytes"] = max(0, net)
         print(json.dumps(report, sort_keys=True))
@@ -167,6 +177,15 @@ def main(*, live_window: bool = False) -> None:
             # Second record on the live window's private pipe. Never part of a report.
             print(json.dumps(local_groups))
     except (OSError, ValueError, TypeError, KeyError, OverflowError, ImportError) as error:
+        if live_window:
+            if isinstance(error, ImportError):
+                sys.exit(22)
+            if isinstance(error, PermissionError):
+                sys.exit(23)
+            if str(error) == "In-memory verification limit exceeded":
+                sys.exit(20)
+            if str(error) in ("Scan root changed", "Folder changed"):
+                sys.exit(21)
         parser.error(f"Report generation stopped ({type(error).__name__})")
     except KeyboardInterrupt:
         sys.exit(130)
