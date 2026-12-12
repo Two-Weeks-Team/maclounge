@@ -303,7 +303,7 @@ struct LoungeScene: View {
     private var currentPlace: CatPlan.Place {
         guard let plan else { return petting?.place ?? .cushion }
         let time = now
-        let held = petting.flatMap { time >= $0.at ? $0.place : nil }
+        let held = petting.flatMap { $0.isVisible(at: time, reduceMotion: reduceMotion) ? $0.place : nil }
         return plan.seenPlace(at: time - planStart, petted: held, reduceMotion: reduceMotion,
                               landing: held == nil ? landing : nil)
     }
@@ -321,7 +321,7 @@ struct LoungeScene: View {
             at: motionTime - planStart, from: oldItems, to: layout, seed: Self.nextSeed(), landing: landing
         ) {
             landing = nil
-            petting = petting?.followingEdit(in: still)
+            petting = petting?.followingEdit(in: still, at: time, reduceMotion: true)
             plan = still
             planStart = motionTime
             return
@@ -332,13 +332,8 @@ struct LoungeScene: View {
             if approach.restart {
                 fading = (catFrames(art, at: time), time)
                 landing = nil
-                if let petting, time >= petting.at {
-                    self.petting = petting.followingEdit(in: approach.plan)
-                    planStart = petting.at
-                } else {
-                    petting = nil
-                    planStart = time
-                }
+                petting = petting?.followingEdit(in: approach.plan, at: time, reduceMotion: false)
+                planStart = motionTime
             }
             plan = approach.plan
             return
@@ -367,13 +362,17 @@ struct LoungeScene: View {
             return
         }
         let facingLeft = homeFrames(art, at: time).last?.companion.mirrored ?? false
-        if let petting, time >= petting.at, petting.place.keepsSeat(from: oldItems, to: layout) {
+        if let petting {
             // The running petting task advances planStart by the original duration.
             // Rebuild only the routine that follows it, without restarting the purr.
+            let kept = petting.place.keepsSeat(from: oldItems, to: layout)
+            if !kept, !reduceMotion { fading = (catFrames(art, at: time), time) }
+            let active = kept ? petting : petting.onFloor(at: time)
+            self.petting = active
             landing = nil
-            plan = homePlan(from: petting.place)
+            plan = homePlan(from: active.place)
             plan?.initialRestFacesLeft = facingLeft
-            planStart = petting.at
+            planStart = active.at
             return
         }
         if !reduceMotion { fading = (catFrames(art, at: time), time) }

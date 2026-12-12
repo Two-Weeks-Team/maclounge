@@ -197,6 +197,39 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testEditingBeforeTouchdownKeepsTheQueuedPurrAndDoesNotSkipToTheBall() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            for (item, clip) in [(LoungeItem.cushion, "cushion-settle-from-"), (.box, "box-enter-from-")] {
+                let x = stage.x(of: item, in: layout)
+                let frame = CatFrame(clip: clip + (x > 0.5 ? "l" : "r"), frame: 1, x: x)
+                let jump = try XCTUnwrap(stage.landing(from: frame, layout: layout, forPetting: true))
+                let queued = CatPlan.home(stage, layout: layout, from: jump.place, toyFirst: true)
+                let landed = try XCTUnwrap(jump.frame(at: jump.duration - 0.0001))
+                let pet = CatPetting(at: 3, place: jump.place, held: [landed])
+                let time = -jump.duration / 2
+                let edit = try XCTUnwrap(queued.continuingApproach(at: time, from: layout.items, to: swapped,
+                                                                   seed: 1, landing: jump))
+                XCTAssertTrue(edit.restart)
+                let held = pet.followingEdit(in: edit.plan, at: 3 + time, reduceMotion: false)
+                XCTAssertEqual(held.at, 3 + time)
+                XCTAssertEqual(held.place, edit.plan.place(at: 0))
+                XCTAssertEqual(held.held, edit.plan.frames(at: 0))
+                XCTAssertEqual(edit.plan.contactTimes.filter { $0.time < edit.plan.prefixDuration }.count, 2)
+                let still = try XCTUnwrap(queued.continuingStillPlay(at: time, from: layout.items, to: swapped,
+                                                                    seed: 1, landing: jump))
+                let reduced = pet.followingEdit(in: still, at: 3 + time, reduceMotion: true)
+                XCTAssertEqual(reduced.at, 3 + time)
+                XCTAssertEqual(reduced.held.last?.x, landed.x)
+                guard case let .floor(at, _) = reduced.place else { return XCTFail("Seat moved") }
+                XCTAssertEqual(at, landed.x)
+                XCTAssertEqual(still.activity(at: 0), .playing)
+            }
+        }
+    }
+
     func testInvitingWhilePettingAfterASeatSwapStartsWhereTheQueuedChaseWouldBegin() throws {
         let stage = Self.stage
         for layout in Self.layouts {
@@ -212,7 +245,7 @@ final class CatRoutineTests: XCTestCase {
                 let pet = CatPetting(at: 3, place: jump.place, held: [start])
                 let edit = try XCTUnwrap(queued.continuingApproach(at: 0, from: layout.items, to: swapped, seed: 1))
                 XCTAssertTrue(edit.restart)
-                let paused = pet.followingEdit(in: edit.plan)
+                let paused = pet.followingEdit(in: edit.plan, at: 3.1, reduceMotion: false)
                 XCTAssertEqual(paused.at, pet.at)
                 let visit = CatPlan.leaving(stage, layout: swapped, from: paused.place, duration: 3)
                 let held = try XCTUnwrap(paused.held.last)
@@ -652,12 +685,12 @@ final class CatRoutineTests: XCTestCase {
                     let look = try XCTUnwrap(next.still(at: 0))
                     XCTAssertEqual(look.frame.x, frame.x)
                     let pet = CatPetting(at: 8, place: place, held: [frame])
-                    let held = pet.followingEdit(in: next)
+                    let held = pet.followingEdit(in: next, at: 8.2, reduceMotion: false)
                     XCTAssertEqual(held.at, pet.at)
                     XCTAssertEqual(held.place, look.place)
                     XCTAssertEqual(held.held, [look.frame])
                     XCTAssertEqual(held.held.first?.pettedOnFloor.x, frame.x)
-                    XCTAssertEqual(held.followingEdit(in: next).held, held.held)
+                    XCTAssertEqual(held.followingEdit(in: next, at: 8.3, reduceMotion: false).held, held.held)
                     XCTAssertEqual(look.frame.companion.mirrored, stage.x(of: .toy, in: layout) < frame.x)
                     XCTAssertEqual(next.activity(at: duration - edit - 0.01), .watching)
                     XCTAssertNotEqual(next.activity(at: duration - edit + 0.01), .watching)

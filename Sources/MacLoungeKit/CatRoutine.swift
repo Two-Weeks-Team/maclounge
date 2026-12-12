@@ -156,13 +156,27 @@ public struct CatPetting: Sendable {
         reduceMotion || time >= at
     }
 
-    /// If a seat moves, keep the purr at the start of the rebuilt route.
-    /// A still preview can already show the destination of a chase.
-    public func followingEdit(in plan: CatPlan) -> CatPetting {
-        if case .floor = place { return self }
+    /// Once the landing is gone, a queued purr starts now. A purr already
+    /// underway keeps its original deadline.
+    public func followingEdit(in plan: CatPlan, at time: TimeInterval, reduceMotion: Bool) -> CatPetting {
+        let started = min(time, at)
+        if reduceMotion {
+            // A still preview can already show the destination of a chase.
+            // The purr belongs under the hand, not at that future contact.
+            return onFloor(at: started)
+        }
         let start = plan.place(at: 0)
-        guard case .floor = start, let frame = plan.frames(at: 0).last else { return self }
-        return CatPetting(at: at, place: start, held: [frame])
+        guard case .floor = start, let frame = plan.frames(at: 0).last else { return onFloor(at: started) }
+        return CatPetting(at: started, place: start, held: [frame])
+    }
+
+    public func onFloor(at time: TimeInterval) -> CatPetting {
+        let started = min(time, at)
+        if case .floor = place { return CatPetting(at: started, place: place, held: held) }
+        guard let frame = held.last else { return self }
+        let facing = frame.companion.facesLeft ? -1 : 1
+        let pose = CatFrame(clip: CatPlan.walkClip(facing), frame: 0, x: frame.x)
+        return CatPetting(at: started, place: .floor(x: frame.x, facing: facing), held: [pose])
     }
 }
 
