@@ -7,10 +7,13 @@ let package = Package(
     products: [
         .library(name: "MacLoungeKit", targets: ["MacLoungeKit"]),
         .library(name: "MacLoungeHost", targets: ["MacLoungeHost"]),
+        .library(name: "MacFreeSpace", targets: ["MacFreeSpace"]),
     ],
     targets: [
         .target(name: "MacLoungeKit"),
         .target(name: "MacLoungeHost", dependencies: ["MacLoungeKit"]),
+        .target(name: "MacFreeSpace", resources: [.copy("Engine")]),
+        .testTarget(name: "MacFreeSpaceTests", dependencies: ["MacFreeSpace"]),
         .testTarget(name: "MacLoungeKitTests", dependencies: ["MacLoungeKit"]),
         .testTarget(name: "MacLoungeHostTests", dependencies: ["MacLoungeHost", "MacLoungeKit"]),
     ]

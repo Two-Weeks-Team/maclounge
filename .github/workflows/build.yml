@@ -23,6 +23,8 @@ jobs:
         run: |
           git rev-parse HEAD
           test "$(git rev-parse HEAD)" = "$MACLOUNGE_EXPECTED_SHA"
+      - name: Install Disk Space test runtime
+        run: brew list --versions python@3.14 || brew install python@3.14
       - name: Toolchain
         run: |
           xcodebuild -version
