@@ -27,6 +27,8 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+      - name: Release archive checker tests
+        run: python3 -B -m unittest discover -s Tests/Release
       - name: Swift package tests
         run: swift test
       - name: Generate Xcode project

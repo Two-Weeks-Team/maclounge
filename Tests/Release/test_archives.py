@@ -1,0 +1,79 @@
+"""Exercise the release checks with small, unsigned app fixtures."""
+
+import plistlib
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Scripts"))
+from check_archives import check_archives, check_project
+
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for target, platform, minimum, version in [
+            ("Mac", "macosx", "LSMinimumSystemVersion", "14.0"),
+            ("Phone", "iphoneos", "MinimumOSVersion", "17.0"),
+        ]:
+            name = "MacLounge" + target
+            app = self.root / (name + ".xcarchive") / "Products/Applications" / (name + ".app")
+            info = dict(CFBundleIdentifier="org.maclounge." + target.lower(),
+                        CFBundleShortVersionString="0.1.0", CFBundleVersion="9",
+                        CFBundleExecutable=name, DTPlatformName=platform, DTXcodeBuild="27B52")
+            info[minimum] = version
+            if target == "Mac":
+                app = app / "Contents"
+                executable = app / "MacOS" / name
+            else:
+                self.phone = app
+                executable = app / name
+                info["CFBundleIcons"] = {"CFBundlePrimaryIcon": {
+                    "CFBundleIconName": "AppIcon", "CFBundleIconFiles": ["AppIcon60x60"]}}
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(b"binary")
+            (app / "Info.plist").write_bytes(plistlib.dumps(info))
+        (self.phone / "Assets.car").write_bytes(b"assets")
+        (self.phone / "AppIcon60x60@2x.png").write_bytes(b"icon")
+
+    def check(self):
+        return check_archives(self.root, "0.1.0", "9")
+
+    def test_matches_both_archives(self):
+        self.assertEqual(self.check(), "27B52")
+
+    def test_rejects_wrong_phone_metadata(self):
+        path = self.phone / "Info.plist"
+        original = plistlib.loads(path.read_bytes())
+        for key, value in [("CFBundleVersion", "10"), ("CFBundleShortVersionString", "0.2"),
+                           ("MinimumOSVersion", "18.0"), ("DTPlatformName", "iphonesimulator"),
+                           ("DTXcodeBuild", "other"), ("CFBundleIdentifier", "org.example.app"),
+                           ("CFBundleIcons", {})]:
+            with self.subTest(key=key):
+                path.write_bytes(plistlib.dumps({**original, key: value}))
+                with self.assertRaises(ValueError):
+                    self.check()
+
+    def test_missing_or_empty_product(self):
+        for name in ["MacLoungePhone", "AppIcon60x60@2x.png", "Assets.car"]:
+            with self.subTest(name=name):
+                path = self.phone / name
+                path.write_bytes(b"")
+                with self.assertRaises(ValueError):
+                    self.check()
+                path.write_bytes(b"restored")
+
+    @patch("check_archives.subprocess.check_output")
+    def test_checks_the_mac_target_instead_of_its_dependencies(self, settings):
+        settings.return_value = b'[{"target":"Library","buildSettings":{"ENABLE_HARDENED_RUNTIME":"YES"}}]'
+        with self.assertRaises(ValueError):
+            check_project()
+        settings.return_value = b'[{"target":"MacLoungeMac","buildSettings":{"ENABLE_HARDENED_RUNTIME":"NO"}}]'
+        with self.assertRaises(ValueError):
+            check_project()
+        settings.return_value = b'[{"target":"MacLoungeMac","buildSettings":{"ENABLE_HARDENED_RUNTIME":"YES"}}]'
+        check_project()
