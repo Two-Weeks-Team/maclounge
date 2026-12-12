@@ -163,20 +163,30 @@ public struct CatPetting: Sendable {
         if reduceMotion {
             // A still preview can already show the destination of a chase.
             // The purr belongs under the hand, not at that future contact.
-            return onFloor(at: started)
+            if case .floor = place { return CatPetting(at: started, place: place, held: held) }
+            return onFloor(at: started, from: place)
         }
         let start = plan.place(at: 0)
-        guard case .floor = start, let frame = plan.frames(at: 0).last else { return onFloor(at: started) }
+        guard case .floor = start, let frame = plan.frames(at: 0).last else { return onFloor(at: started, from: place) }
         return CatPetting(at: started, place: start, held: [frame])
     }
 
-    public func onFloor(at time: TimeInterval) -> CatPetting {
-        let started = min(time, at)
-        if case .floor = place { return CatPetting(at: started, place: place, held: held) }
-        guard let frame = held.last else { return self }
-        let facing = frame.companion.facesLeft ? -1 : 1
-        let pose = CatFrame(clip: CatPlan.walkClip(facing), frame: 0, x: frame.x)
-        return CatPetting(at: started, place: .floor(x: frame.x, facing: facing), held: [pose])
+    /// A removed support or toy invalidates the old animation. Capture the
+    /// visible feet before discarding the landing and any remaining contacts.
+    public func onFloor(at time: TimeInterval, from visible: CatPlan.Place) -> CatPetting {
+        let x: Double
+        let facing: Int
+        switch visible {
+        case let .floor(position, direction):
+            x = position
+            facing = direction
+        case .box, .cushion:
+            guard let frame = held.last else { return self }
+            x = frame.x
+            facing = frame.companion.facesLeft ? -1 : 1
+        }
+        let pose = CatFrame(clip: CatPlan.walkClip(facing), frame: 0, x: x)
+        return CatPetting(at: min(time, at), place: .floor(x: x, facing: facing), held: [pose])
     }
 }
 

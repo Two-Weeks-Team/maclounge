@@ -1062,6 +1062,43 @@ final class CatRoutineTests: XCTestCase {
         XCTAssertNotNil(stage.landing(from: jump, layout: .standard(), forPetting: true))
     }
 
+    func testMovingTheSeatBeforePettingWithoutPlayUsesTheFeetStillInFlight() throws {
+        let stage = Self.stage
+        for (item, clip) in [(LoungeItem.cushion, "cushion-settle-from-r"), (.box, "box-enter-from-l")] {
+            let layout = LoungeLayout.standard()
+            let frame = CatFrame(clip: clip, frame: 5, x: stage.x(of: item, in: layout))
+            let landing = try XCTUnwrap(stage.landing(from: frame, layout: layout, forPetting: true))
+            let future = try XCTUnwrap(landing.frame(at: landing.duration - 0.0001))
+            let pet = CatPetting(at: 3, place: landing.place, held: [future])
+            let plan = CatPlan.home(stage, layout: layout, from: landing.place)
+            for time in [-landing.duration, -landing.duration / 2, -0.01] {
+                let visible = plan.seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
+                guard case let .floor(x, _) = visible else { return XCTFail("Expected airborne feet") }
+                let held = pet.onFloor(at: 3 + time, from: visible)
+                XCTAssertEqual(held.at, 3 + time)
+                XCTAssertEqual(held.place, visible)
+                XCTAssertEqual(held.held.last?.x, x)
+            }
+        }
+    }
+
+    func testMovingTheBallDuringPettingDropsTheOldContactBeforeAVisit() throws {
+        let stage = Self.stage
+        for clip in ["play-r", "play-l", "tap-r", "tap-l"] {
+            let index = try XCTUnwrap(stage.clips[clip]?.contacts.first)
+            let frame = CatFrame(clip: clip, frame: index, x: 0.5)
+            let x = frame.x + (try XCTUnwrap(stage.clips[clip]?.ground[index].first))
+            let place = CatPlan.Place.floor(x: x, facing: frame.companion.facesLeft ? -1 : 1)
+            let pet = CatPetting(at: 1, place: place, held: [frame])
+            let held = pet.onFloor(at: 1.3, from: place)
+            XCTAssertEqual(held.at, 1)
+            XCTAssertEqual(held.place, place)
+            let pose = try XCTUnwrap(held.held.last)
+            XCTAssertEqual(pose.x, x)
+            XCTAssertNil(stage.landing(from: pose.pettedOnFloor, layout: .standard()))
+        }
+    }
+
     func testRearrangingDuringALandingUsesVisibleFeetInsteadOfFutureBox() throws {
         let stage = Self.stage
         let frame = CatFrame(clip: "box-enter-from-l", frame: 5, x: 0.5)

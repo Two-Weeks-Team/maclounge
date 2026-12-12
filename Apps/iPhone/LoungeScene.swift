@@ -300,9 +300,10 @@ struct LoungeScene: View {
 
     /// Where the cat is seen now: where it is being petted, the still pose's place with Reduce Motion, or where
     /// the plan has taken it.
-    private var currentPlace: CatPlan.Place {
+    private var currentPlace: CatPlan.Place { visiblePlace(at: now) }
+
+    private func visiblePlace(at time: TimeInterval) -> CatPlan.Place {
         guard let plan else { return petting?.place ?? .cushion }
-        let time = now
         let held = petting.flatMap { $0.isVisible(at: time, reduceMotion: reduceMotion) ? $0.place : nil }
         return plan.seenPlace(at: time - planStart, petted: held, reduceMotion: reduceMotion,
                               landing: held == nil ? landing : nil)
@@ -367,7 +368,7 @@ struct LoungeScene: View {
             // Rebuild only the routine that follows it, without restarting the purr.
             let kept = petting.place.keepsSeat(from: oldItems, to: layout)
             if !kept, !reduceMotion { fading = (catFrames(art, at: time), time) }
-            let active = kept ? petting : petting.onFloor(at: time)
+            let active = kept ? petting : petting.onFloor(at: time, from: visiblePlace(at: time))
             self.petting = active
             landing = nil
             plan = homePlan(from: active.place)
