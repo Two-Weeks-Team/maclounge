@@ -35,6 +35,22 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testLeavingDuringYarnContactFinishesTheReachOnTheWalkLine() throws {
+        let stage = Self.stage
+        for name in ["play-r", "play-l", "tap-r", "tap-l"] {
+            let clip = try XCTUnwrap(stage.clips[name])
+            let start = CatFrame(clip: name, frame: 10, x: 0.5)
+            let landing = try XCTUnwrap(stage.landing(from: start, layout: .standard()), name)
+            XCTAssertEqual(landing.frame(at: 0), start)
+            let end = try XCTUnwrap(landing.frame(at: landing.duration - 0.0001))
+            let departure = CatPlan.leaving(stage, layout: .standard(), from: landing.place, duration: 2.833)
+            let first = try XCTUnwrap(departure.frames(at: 0).first)
+            let ground = try XCTUnwrap(stage.clips[first.clip]?.ground.first)
+            XCTAssertEqual(end.x + clip.ground[end.frame][0], first.x + ground[0], accuracy: 0.003)
+            XCTAssertEqual(clip.ground[end.frame][1], ground[1], accuracy: 0.003)
+        }
+    }
+
     func testInterruptedBoxJumpLandsBeforeRunningToTheBallOrLeaving() throws {
         let stage = Self.stage
         for side in ["l", "r"] {

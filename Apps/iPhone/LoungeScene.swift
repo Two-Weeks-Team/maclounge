@@ -299,7 +299,8 @@ struct LoungeScene: View {
     private func pet() {
         guard visit.stage == .home, petting == nil, let art = LoungeArt.shared else { return }
         let time = now
-        let pose = catFrames(art, at: time)
+        // Only hold the current pose. The previous layout keeps fading independently.
+        let pose = homeFrames(art, at: time)
         if !reduceMotion, let frame = pose.last, let jump = art.stage.landing(from: frame, layout: layout) {
             // Finish the jump before holding a pose. The routine resumes from the landing point.
             landing = jump
@@ -512,7 +513,16 @@ struct DecorateLoungeView: View {
     let layout: LoungeLayout
     /// Whether the room came from the Mac rather than the standard or earlier room.
     let fromMac: Bool
-    var storageUnavailable = false
+    var storageProblem: PhoneLoungeKeeper.StorageProblem?
+
+    private var roomSource: String {
+        switch storageProblem {
+        case .unreadable: "This iPhone couldn’t read its saved room. MacLounge will try again when connected."
+        case .damaged: "This iPhone’s saved room is damaged. Connect to your Mac to restore the room you saved there."
+        case .unsaved: "This iPhone couldn’t save the new room. Check available storage. MacLounge will try again when connected."
+        case nil: fromMac ? "This room was saved on your Mac." : "Your Mac has not sent a room yet."
+        }
+    }
     /// While the cat visits the Mac the preview shows the room without it, like the home screen.
     var catIsHome = true
 
@@ -538,9 +548,7 @@ struct DecorateLoungeView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text("Tap the cat to pet it. Tap the yarn ball to catch its attention, then tap again to play.")
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(storageUnavailable
-                         ? "This iPhone couldn’t read its saved room. MacLounge will try again when connected."
-                         : (fromMac ? "This room was saved on your Mac." : "Your Mac has not sent a room yet."))
+                    Text(roomSource)
                         .font(.footnote)
                         .foregroundStyle(DeviceFinish.caseInk.opacity(0.72))
                         .accessibilityIdentifier("loungeRoomSource")

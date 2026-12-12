@@ -196,11 +196,11 @@ final class PhoneLink: ObservableObject {
 
     /// Whether the room shown came from this Mac.
     @Published private(set) var hasMacLounge = false
-    @Published private(set) var loungeStorageUnavailable = false
+    @Published private(set) var loungeStorageProblem: PhoneLoungeKeeper.StorageProblem?
 
     private func showLounge() {
-        if loungeStorageUnavailable != loungeKeeper.waitingForStorage {
-            loungeStorageUnavailable = loungeKeeper.waitingForStorage
+        if loungeStorageProblem != loungeKeeper.storageProblem {
+            loungeStorageProblem = loungeKeeper.storageProblem
         }
         let registration = key.map(VisitRegistration.tag(for:))
         let layout = loungeKeeper.layout(for: registration, earlierTheme: earlierTheme)
@@ -587,9 +587,8 @@ final class PhoneLink: ObservableObject {
             // The Mac repeats its saved room until acknowledged. Keep the props and the cat's
             // route together during departure and return. An empty room can update immediately.
             if visit.stage != .leaving && visit.stage != .coming {
-                let retrying = loungeKeeper.waitingForStorage
                 let applied = loungeKeeper.receive(poll.lounge, registration: registration)
-                if applied != nil || retrying { showLounge() }
+                if applied != nil || loungeStorageProblem != loungeKeeper.storageProblem { showLounge() }
                 if let applied {
                     logger.notice("Lounge room applied: revision \(applied.revision, privacy: .public)")
                 }

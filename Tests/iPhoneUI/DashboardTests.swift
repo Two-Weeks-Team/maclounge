@@ -492,13 +492,33 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
     }
 
-    func testAccessibilityTextKeepsLoungeAndMacActionsReachable() throws {
+    func testLandscapeKeepsTheLoungeFloorAndCatVisible() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion"]
         app.launch()
         let key = try registerTestMac(in: app)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let cat = app.buttons["loungeCat"]
+        try withDashboardUpdates(visitUpdate, key: key) {
+            XCTAssertGreaterThan(app.frame.width, app.frame.height)
+            reveal(cat, in: app)
+            XCTAssertTrue(cat.isHittable)
+            XCTAssertGreaterThanOrEqual(cat.frame.height, cat.frame.width * 0.6)
+            XCTAssertTrue(app.buttons["loungeToy"].isHittable)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = "Landscape - lounge"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    func testAccessibilityTextKeepsLoungeAndMacActionsReachable() throws {
+        let app = XCUIApplication()
+        // Keep registration and the live dashboard in one accessibility-sized session.
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
+        let key = try registerTestMac(in: app)
 
         let sample = MacPoll(
             metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
@@ -506,10 +526,15 @@ final class DashboardTests: XCTestCase {
                              memoryPressure: .warning, diskTotal: 100_000_000_000),
             receipt: nil
         )
-        XCTAssertNil(try pollAfterActivation(sample, key: key).action)
         let cat = app.buttons["loungeCat"]
         // A single poll lets the paused-readings notice move the controls mid-gesture on slow devices.
         try withDashboardUpdates(sample, key: key) {
+            let status = app.descendants(matching: .any)["linkStatus"]
+            XCTAssertTrue(waitFor(status, label: "Connected via USB", timeout: 5))
+            // Give the connection label its own row so the route icons cannot break words.
+            XCTAssertGreaterThan(status.frame.width, app.frame.width * 0.65)
+            saveScreenshot(app, named: "Largest text - connection")
+
             let history = app.descendants(matching: .any)["metricsHistory"]
             reveal(history, in: app)
             XCTAssertTrue(history.isHittable)
@@ -521,6 +546,12 @@ final class DashboardTests: XCTestCase {
             tapMenuItem("30 min", in: app)
             XCTAssertTrue(waitFor(rangeMenu, value: "30 min", timeout: 5), "The menu should show the chosen range.")
             XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
+
+            let pressure = app.descendants(matching: .any)["pressureStatus"]
+            reveal(pressure, in: app)
+            XCTAssertEqual(pressure.value as? String, "Warning")
+            XCTAssertGreaterThanOrEqual(pressure.frame.minY, rangeMenu.frame.maxY)
+            saveScreenshot(app, named: "Largest text - memory pressure")
 
             reveal(cat, in: app)
             XCTAssertTrue(cat.isHittable)

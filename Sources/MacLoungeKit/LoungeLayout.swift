@@ -323,7 +323,13 @@ public struct PhoneLoungeKeeper: Sendable {
 
     private let file: DurableFile
     private var stored: Stored?
-    public private(set) var waitingForStorage = false
+    public enum StorageProblem: Sendable, Equatable {
+        case unreadable, damaged, unsaved
+    }
+
+    public private(set) var storageProblem: StorageProblem?
+    public var waitingForStorage: Bool { storageProblem != nil }
+    private var backup: DurableFile { DurableFile(url: file.url.appendingPathExtension("damaged")) }
 
     public init(file: DurableFile) {
         self.file = file
@@ -333,10 +339,12 @@ public struct PhoneLoungeKeeper: Sendable {
     private mutating func load() {
         do {
             stored = try file.read().map { try JSONDecoder().decode(Stored.self, from: $0) }
-            waitingForStorage = false
+            storageProblem = nil
+        } catch is DecodingError {
+            storageProblem = .damaged
         } catch {
             // Until the file can be read the phone cannot tell which revision it already saved.
-            waitingForStorage = true
+            storageProblem = .unreadable
         }
     }
 
@@ -349,16 +357,22 @@ public struct PhoneLoungeKeeper: Sendable {
     /// A room with the same or a lower revision, such as a delayed one, leaves the current room.
     @discardableResult
     public mutating func receive(_ room: LoungeRoom?, registration: String) -> LoungeRoom? {
-        if waitingForStorage { load() }
-        guard !waitingForStorage, let room,
+        if storageProblem == .unreadable { load() }
+        guard storageProblem != .unreadable, let room,
               room.revision > (self.room(for: registration)?.revision ?? 0) else { return nil }
         let next = Stored(registration: registration, room: room)
         do {
+            // Preserve an undecodable file before replacing it with the registered Mac's room.
+            if storageProblem == .damaged, let bytes = try file.read() {
+                try backup.write(bytes)
+            }
             try file.write(JSONEncoder().encode(next))
         } catch {
+            if storageProblem != .damaged { storageProblem = .unsaved }
             return nil
         }
         stored = next
+        storageProblem = nil
         return room
     }
 
@@ -378,12 +392,13 @@ public struct PhoneLoungeKeeper: Sendable {
     @discardableResult
     public mutating func forget() -> Bool {
         do {
+            try backup.remove()
             try file.remove()
         } catch {
             return false
         }
         stored = nil
-        waitingForStorage = false
+        storageProblem = nil
         return true
     }
 }

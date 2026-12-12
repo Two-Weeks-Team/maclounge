@@ -123,17 +123,19 @@ def action_frames(act):
     return list(range(1, last + 1, 4 if QUICK else 1))
 
 
-def ground_of(act):
+def path_of(act):
     """Where the rig stands on each rendered frame, relative to the middle spot, so the app puts the contact
     shadow under the cat even when it crouches toward the props."""
     rig.animation_data.action = act
-    points = []
-    for f in action_frames(act):
+    def position(f):
         scene.frame_set(f)
         x, y = project(rig.matrix_world.translation)
-        points.append([round((x - origin[0]) / W, 5), round((y - origin[1]) / W, 5)])
-    scene.frame_set(1)
-    return points
+        return [(x - origin[0]) / W, (y - origin[1]) / W]
+
+    points = [[round(value, 5) for value in position(f)] for f in action_frames(act)]
+    # A cyclic or quick preview may omit the actual end frame from its drawings.
+    end = position(int(act.frame_end))
+    return {"start": position(1), "end": end, "ground": points}
 
 
 def render_action(act):
@@ -156,16 +158,10 @@ def render_action(act):
     box = bbox(stack)
     for i, pixels in enumerate(stack):
         save_crop(pixels, box, f"cat-{tag}-{i:02}")
-    scene.frame_set(1)
-    start = project(rig.matrix_world.translation)
-    scene.frame_set(int(act.frame_end))
-    end = project(rig.matrix_world.translation)
     entry = {
         "frames": len(frames), "cyclic": act.use_cyclic, **layer(box, origin),
-        "start": [(start[0] - origin[0]) / W, (start[1] - origin[1]) / W],
-        "end": [(end[0] - origin[0]) / W, (end[1] - origin[1]) / W],
         "inBox": "box" in tag,
-        "ground": ground_of(act),
+        **path_of(act),
     }
     if act.name in A.CONTACTS:
         entry["contacts"] = [frames.index(f) for f in A.CONTACTS[act.name] if f in frames]
@@ -193,7 +189,7 @@ if ONLY:
     for act in actions:
         tag = act.name.split("· ")[1].replace(" ", "-")
         if tag not in ONLY and tag in existing["actions"]:
-            existing["actions"][tag]["ground"] = ground_of(act)
+            existing["actions"][tag].update(path_of(act))
     (ART / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
     print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))
     raise SystemExit(0)

@@ -4,6 +4,7 @@ import SwiftUI
 struct DashboardView: View {
     @ObservedObject var link: PhoneLink
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var historyRange = HistoryRange.defaultRange
     @State private var page: ManagementPage?
     @State private var lcdPage = LCDPage.readings
@@ -47,7 +48,9 @@ struct DashboardView: View {
                                     invite: { link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction) },
                                     callHome: { link.callCatHome() }, announcement: announcement,
                                     isPointingVisit: link.isPointingVisit)
-                            .frame(height: min(viewport.size.height * 0.42, loungeWidth * 0.85))
+                            // In landscape, scroll the dashboard instead of cropping the cat's path.
+                            .frame(height: min(max(viewport.size.height * 0.42, loungeWidth * 0.64),
+                                               loungeWidth * 0.85))
                     } else {
                         pairing
                     }
@@ -92,7 +95,7 @@ struct DashboardView: View {
                 Group {
                     switch current {
                     case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
-                                                       storageUnavailable: link.loungeStorageUnavailable,
+                                                       storageProblem: link.loungeStorageProblem,
                                                        catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
                     case .connectionHelp: ConnectionHelpView(link: link)
@@ -116,6 +119,8 @@ struct DashboardView: View {
                 .accessibilityHidden(true)
             Text("MacLounge")
                 .font(.system(.headline, design: .rounded).weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if link.isPaired {
@@ -197,8 +202,11 @@ struct DashboardView: View {
     }
 
     private var display: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center, spacing: 8) {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                             : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 11) {
+            layout {
                 VStack(alignment: .leading, spacing: 5) {
                     Label(statusTitle, systemImage: statusIcon)
                         .font(.caption.weight(.semibold))
@@ -216,16 +224,16 @@ struct DashboardView: View {
                             .accessibilityIdentifier("actionFeedback")
                     }
                 }
-                Spacer(minLength: 4)
-                // The storage signal sits beside the apple, which keeps its slot on every page, so the status line
-                // keeps its height and the LCD below it never moves.
-                if showsStorageSignal {
-                    storageSignal
+                HStack(spacing: 8) {
+                    Spacer(minLength: 4)
+                    if showsStorageSignal {
+                        storageSignal
+                    }
+                    StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
+                        .frame(width: 44, height: 42)
+                        .accessibilityHidden(true)
+                        .accessibilityIdentifier("statusApple")
                 }
-                StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
-                    .frame(width: 44, height: 42)
-                    .accessibilityHidden(true)
-                    .accessibilityIdentifier("statusApple")
             }
 
             // Both pages share the readings card's frame, so switching never moves the LCD or the lounge.
@@ -481,7 +489,9 @@ struct DashboardMetricRow: View {
     }
 
     private var number: some View {
-        Text(value)
+        // Keep each formatted quantity together when used and total wrap onto two lines.
+        let quantities = value.components(separatedBy: " / ")
+        return Text(quantities.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: " / "))
             .font(.system(valueStyle ?? textStyle, design: valueStyle == nil ? .monospaced : .default).weight(.semibold))
             .monospacedDigit()
     }

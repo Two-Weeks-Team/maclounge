@@ -55,17 +55,21 @@ struct MetricsCard: View {
                     .accessibilityHidden(true)
             }
 
-            HStack(spacing: 8) {
-                if dynamicTypeSize.isAccessibilitySize {
-                    rangeMenu
-                } else {
+            if dynamicTypeSize.isAccessibilitySize {
+                // Give the range and the pressure warning the full width at large reading sizes.
+                VStack(spacing: 8) {
+                    rangeMenu.frame(maxWidth: .infinity, alignment: .leading)
+                    pressureReading.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            } else {
+                HStack(spacing: 8) {
                     ViewThatFits(in: .horizontal) {
                         rangeControls.fixedSize()
                         rangeMenu
                     }
+                    Spacer(minLength: 0)
+                    pressureReading
                 }
-                Spacer(minLength: 0)
-                pressureReading
             }
 
             VStack(spacing: 6) {

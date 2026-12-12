@@ -235,6 +235,39 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(MacLoungeKeeper(file: disk).sync(registration: "a"), .waitingForPhone(revision: 1))
     }
 
+    func testPhoneRecoversDamagedRoomOnlyWithNewMacRoom() throws {
+        let disk = file("Phone.json")
+        let damaged = Data("truncated".utf8)
+        try disk.write(damaged)
+        var phone = PhoneLoungeKeeper(file: disk)
+        XCTAssertNil(phone.receive(nil, registration: "a"))
+        XCTAssertEqual(try disk.read(), damaged)
+        XCTAssertNil(phone.acknowledgement(registration: "a", offered: false, earlierTheme: .sage).candidate)
+        let room = LoungeRoom(revision: 12, layout: .standard())
+        XCTAssertEqual(phone.receive(room, registration: "a"), room)
+        XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "a"), room)
+        XCTAssertEqual(try file("Phone.json.damaged").read(), damaged)
+        XCTAssertTrue(phone.forget())
+        XCTAssertNil(try file("Phone.json.damaged").read())
+    }
+
+    func testFailedPhoneWriteKeepsPreviousRoomUntilRetrySucceeds() throws {
+        let disk = file("Phone.json")
+        var phone = PhoneLoungeKeeper(file: disk)
+        let previous = LoungeRoom(revision: 1, layout: .standard())
+        let next = LoungeRoom(revision: 2, layout: .standard(theme: .sage))
+        phone.receive(previous, registration: "a")
+        try disk.remove()
+        try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
+        XCTAssertNil(phone.receive(next, registration: "a"))
+        XCTAssertTrue(phone.waitingForStorage)
+        XCTAssertEqual(phone.acknowledgement(registration: "a", offered: true, earlierTheme: nil).applied, 1)
+        try FileManager.default.removeItem(at: disk.url)
+        XCTAssertEqual(phone.receive(next, registration: "a"), next)
+        XCTAssertFalse(phone.waitingForStorage)
+        XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "a"), next)
+    }
+
     func testPhoneRetriesAnUnreadableRoomBeforeAcceptingAnOlderLayout() throws {
         let disk = file("Phone.json")
         var phone = PhoneLoungeKeeper(file: disk)
