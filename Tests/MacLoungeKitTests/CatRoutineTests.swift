@@ -150,6 +150,13 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testPettingAndItsAnnouncementWaitForTouchdownUnlessMotionIsReduced() {
+        let pet = CatPetting(at: 4, place: .box, held: [CatFrame(clip: "box-rest", frame: 0, x: 0.5)])
+        XCTAssertFalse(pet.isVisible(at: 3.99, reduceMotion: false))
+        XCTAssertTrue(pet.isVisible(at: 4, reduceMotion: false))
+        XCTAssertTrue(pet.isVisible(at: 3.99, reduceMotion: true))
+    }
+
     func testPettingStaysOnUnmovedFurnitureOnly() {
         for layout in Self.layouts {
             var swapped = layout
@@ -618,6 +625,13 @@ final class CatRoutineTests: XCTestCase {
                 for next in [result.plan, still] {
                     let look = try XCTUnwrap(next.still(at: 0))
                     XCTAssertEqual(look.frame.x, frame.x)
+                    let pet = CatPetting(at: 8, place: place, held: [frame])
+                    let held = pet.followingLook(in: next)
+                    XCTAssertEqual(held.at, pet.at)
+                    XCTAssertEqual(held.place, look.place)
+                    XCTAssertEqual(held.held, [look.frame])
+                    XCTAssertEqual(held.held.first?.pettedOnFloor.x, frame.x)
+                    XCTAssertEqual(held.followingLook(in: next).held, held.held)
                     XCTAssertEqual(look.frame.companion.mirrored, stage.x(of: .toy, in: layout) < frame.x)
                     XCTAssertEqual(next.activity(at: duration - edit - 0.01), .watching)
                     XCTAssertNotEqual(next.activity(at: duration - edit + 0.01), .watching)

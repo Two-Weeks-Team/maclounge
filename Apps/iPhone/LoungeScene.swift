@@ -99,7 +99,7 @@ struct LoungeScene: View {
     @State private var landing: LoungeStage.Landing?
     /// The last frames drawn before the plan changed, fading out over the new ones.
     @State private var fading: (frames: [CatFrame], at: TimeInterval)?
-    @State private var petting: (at: TimeInterval, place: CatPlan.Place, held: [CatFrame])?
+    @State private var petting: CatPetting?
     @State private var toyTappedAt: TimeInterval?
     @State private var notice: String?
     @State private var announced: UUID?
@@ -321,6 +321,7 @@ struct LoungeScene: View {
             at: motionTime - planStart, from: oldItems, to: layout, seed: Self.nextSeed(), landing: landing
         ) {
             landing = nil
+            petting = petting?.followingLook(in: still)
             plan = still
             planStart = motionTime
             return
@@ -331,8 +332,13 @@ struct LoungeScene: View {
             if approach.restart {
                 fading = (catFrames(art, at: time), time)
                 landing = nil
-                petting = nil
-                planStart = time
+                if let petting, time >= petting.at {
+                    self.petting = petting.followingLook(in: approach.plan)
+                    planStart = petting.at
+                } else {
+                    petting = nil
+                    planStart = time
+                }
             }
             plan = approach.plan
             return
@@ -394,9 +400,9 @@ struct LoungeScene: View {
             plan = pending ?? homePlan(from: jump.place)
             plan?.initialRestFacesLeft = jump.restFacesLeft
             let landed = jump.frame(at: jump.duration - 0.0001) ?? frame
-            petting = (planStart, jump.place, [landed])
+            petting = CatPetting(at: planStart, place: jump.place, held: [landed])
         } else {
-            petting = (time, currentPlace, pose)
+            petting = CatPetting(at: time, place: currentPlace, held: pose)
         }
     }
 
@@ -500,12 +506,14 @@ struct LoungeScene: View {
         do {
             if !reduceMotion, let landing, time < (petting?.at ?? planStart),
                let frame = landing.frame(at: time - planStart + landing.duration) { return [frame] }
-            if let petting {
+            if let petting, petting.isVisible(at: time, reduceMotion: reduceMotion) {
                 let since = max(0, time - petting.at)
                 switch petting.place {
                 case .cushion, .box:
                     let clip = petting.place == .box ? "box-pet" : "pet"
-                    let x = stage.spots[layout.spot(of: petting.place == .box ? .box : .cushion).rawValue]
+                    // During an edit the layout is already new, but the outgoing
+                    // pose still belongs at the position captured on touch.
+                    let x = petting.held.last?.x ?? stage.spots[layout.spot(of: petting.place == .box ? .box : .cushion).rawValue]
                     let index = reduceMotion ? CatFrame.stillPetFrame
                         : min((stage.clips[clip]?.frames ?? 1) - 1, Int(since * stage.fps))
                     var pose = CatFrame(clip: clip, frame: index, x: x)
@@ -588,7 +596,8 @@ struct LoungeScene: View {
 
     private func accessibilityTitle(at time: TimeInterval) -> String {
         switch visit.stage {
-        case .home: petting != nil || activity(at: time) == .resting ? "Resting cat" : "Cat"
+        case .home: petting?.isVisible(at: time, reduceMotion: reduceMotion) == true || activity(at: time) == .resting
+            ? "Resting cat" : "Cat"
         case .leaving: "Cat heading to your Mac"
         case .away, .recalling: "Empty cushion"
         case .coming: "Cat coming home"
@@ -597,7 +606,7 @@ struct LoungeScene: View {
 
     private func accessibilityState(at time: TimeInterval) -> String {
         switch visit.stage {
-        case .home: petting == nil ? activity(at: time).rawValue : "purring"
+        case .home: petting?.isVisible(at: time, reduceMotion: reduceMotion) == true ? "purring" : activity(at: time).rawValue
         default: statusText ?? ""
         }
     }

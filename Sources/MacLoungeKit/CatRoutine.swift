@@ -140,6 +140,32 @@ public struct CatFrame: Equatable, Sendable {
     }
 }
 
+/// The pose held under the user's hand. Its clock can start at a future touchdown.
+public struct CatPetting: Sendable {
+    public let at: TimeInterval
+    public let place: CatPlan.Place
+    public let held: [CatFrame]
+
+    public init(at: TimeInterval, place: CatPlan.Place, held: [CatFrame]) {
+        self.at = at
+        self.place = place
+        self.held = held
+    }
+
+    public func isVisible(at time: TimeInterval, reduceMotion: Bool) -> Bool {
+        reduceMotion || time >= at
+    }
+
+    /// If a seat disappears during a look, keep the same purr and its deadline
+    /// on the floor where the look will resume.
+    public func followingLook(in plan: CatPlan) -> CatPetting {
+        if case .floor = place { return self }
+        guard let pose = plan.still(at: 0), pose.activity == .watching,
+              case .floor = pose.place else { return self }
+        return CatPetting(at: at, place: pose.place, held: [pose.frame])
+    }
+}
+
 /// A departure keeps the agreed visit clock, even if motion is reduced mid-step.
 public enum CatDeparture: Sendable {
     case moving(CatPlan, landing: LoungeStage.Landing?)
