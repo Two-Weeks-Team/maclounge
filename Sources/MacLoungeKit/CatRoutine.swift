@@ -46,6 +46,8 @@ public struct LoungeStage: Sendable {
         public let duration: TimeInterval
         public let place: CatPlan.Place
 
+        public var restFacesLeft: Bool { start.clip.hasSuffix("-from-r") }
+
         /// A shortened reach still pushes the yarn on the same frames as the paw.
         public func toyNudge(at elapsed: TimeInterval) -> Double {
             guard !contacts.isEmpty, elapsed >= 0, elapsed < duration else { return 0 }
@@ -109,6 +111,8 @@ public struct CatFrame: Equatable, Sendable {
     public var opacity: Double
     /// A planted stance between steps when reversing direction.
     public var turning: Bool
+    /// Breathing, blinking and ear movements use the side the cat settled on.
+    public var restFacesLeft = false
 
     public init(clip: String, frame: Int, x: Double, opacity: Double = 1, turning: Bool = false) {
         self.clip = clip
@@ -183,6 +187,7 @@ public struct CatPlan: Sendable {
     /// Fades the cat in or out over this long at the plan's start or end, for walking into and out of the room.
     var fadeIn: TimeInterval = 0
     var fadeOut: TimeInterval = 0
+    public var initialRestFacesLeft = false
 
     // MARK: - Plans
 
@@ -333,8 +338,13 @@ public struct CatPlan: Sendable {
 
     /// What to draw `time` seconds after the plan started.
     public func frames(at time: TimeInterval) -> [CatFrame] {
-        let (segment, local) = locate(time)
+        let (segment, local, index) = locate(time)
         var frames = draw(segment, at: local)
+        if let name = frames.first?.clip,
+           name == "rest" || name == "box-rest" || name == "box-peek"
+            || name.contains("-look-") || name.contains("-leave-") {
+            frames[0].restFacesLeft = restingLeft(before: index, at: time)
+        }
         if fadeIn > 0, time < fadeIn { frames = frames.map { var f = $0; f.opacity *= max(0, time / fadeIn); return f } }
         if fadeOut > 0, loop.isEmpty {
             let left = duration - time
@@ -353,7 +363,7 @@ public struct CatPlan: Sendable {
 
     /// Where the cat is at `time`, to start another plan from there.
     public func place(at time: TimeInterval) -> Place {
-        let (segment, local) = locate(time)
+        let (segment, local, _) = locate(time)
         if case let .clip(name, _, _, _) = segment {
             if name == "rest" || name == "pet" || name.hasPrefix("cushion-look") { return .cushion }
             if ["box-rest", "box-peek", "box-pet"].contains(name) || name.hasPrefix("box-look") { return .box }
@@ -407,24 +417,43 @@ public struct CatPlan: Sendable {
         return result
     }
 
-    private func locate(_ time: TimeInterval) -> (segment: Segment, local: TimeInterval) {
+    /// A rest can span several breathing clips, even across the end of a routine.
+    private func restingLeft(before index: Int, at time: TimeInterval) -> Bool {
+        func facing(in segments: ArraySlice<Segment>) -> Bool? {
+            for segment in segments.reversed() {
+                switch segment {
+                case let .clip(name, _, _, _), let .slide(name, _, _, _, _):
+                    if name.contains("-from-") { return name.hasSuffix("-r") }
+                    if name.contains("-look-") { return name.hasSuffix("-l") }
+                default: continue
+                }
+            }
+            return nil
+        }
+        if index < prefix.count { return facing(in: prefix[..<index]) ?? initialRestFacesLeft }
+        if let side = facing(in: loop[..<(index - prefix.count)]) { return side }
+        if time >= duration, let side = facing(in: loop[...]) { return side }
+        return facing(in: prefix[...]) ?? initialRestFacesLeft
+    }
+
+    private func locate(_ time: TimeInterval) -> (segment: Segment, local: TimeInterval, index: Int) {
         var t = max(0, time)
         if t >= prefixDuration, !loop.isEmpty {
             t = (t - prefixDuration).truncatingRemainder(dividingBy: max(0.001, loopDuration))
-            for segment in loop {
+            for (offset, segment) in loop.enumerated() {
                 let length = length(segment)
-                if t < length { return (segment, t) }
+                if t < length { return (segment, t, prefix.count + offset) }
                 t -= length
             }
-            return (loop[loop.count - 1], 0)
+            return (loop[loop.count - 1], 0, prefix.count + loop.count - 1)
         }
-        for segment in prefix {
+        for (offset, segment) in prefix.enumerated() {
             let length = length(segment)
-            if t < length { return (segment, t) }
+            if t < length { return (segment, t, offset) }
             t -= length
         }
         let last = prefix.last ?? loop.first ?? .walk(from: 0, to: 0)
-        return (last, length(last))
+        return (last, length(last), max(0, prefix.count - 1))
     }
 
     private func draw(_ segment: Segment, at local: TimeInterval) -> [CatFrame] {
@@ -465,7 +494,7 @@ public struct CatPlan: Sendable {
     public func still(at time: TimeInterval) -> (frame: CatFrame, activity: CatActivity, place: Place)? {
         let segments = prefix + loop
         guard !segments.isEmpty else { return nil }
-        var index = locateIndex(time)
+        var index = locate(time).index
         for _ in 0..<segments.count {
             if let still = stillPose(segments[index]) { return still }
             index += 1
@@ -510,25 +539,6 @@ public struct CatPlan: Sendable {
         return place(at: time)
     }
 
-    /// The index in `prefix + loop` of the segment at `time`.
-    private func locateIndex(_ time: TimeInterval) -> Int {
-        var t = max(0, time)
-        if t >= prefixDuration, !loop.isEmpty {
-            t = (t - prefixDuration).truncatingRemainder(dividingBy: max(0.001, loopDuration))
-            for (offset, segment) in loop.enumerated() {
-                let length = length(segment)
-                if t < length { return prefix.count + offset }
-                t -= length
-            }
-            return prefix.count + loop.count - 1
-        }
-        for (offset, segment) in prefix.enumerated() {
-            let length = length(segment)
-            if t < length { return offset }
-            t -= length
-        }
-        return max(0, prefix.count - 1)
-    }
 }
 
 /// Chooses which side the cat leaves and approaches each prop from, so it walks the shortest way and turns least.

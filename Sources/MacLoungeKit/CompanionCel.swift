@@ -62,12 +62,12 @@ extension CatFrame {
         if clip == "pet" || clip == "box-pet" {
             let blink = [2, 3, 5, 13, 15, 17, 19, 26, 28, 30]
             let index = blink.prefix { frame >= $0 }.count
-            return .rest(String(min(index, 10 - index)))
+            return .rest(String(min(index, 10 - index)), mirror: restFacesLeft)
         }
         if clip.contains("-look-") || clip == "box-peek" {
             let end = clip == "box-peek" ? 35 : (clip.hasPrefix("box") ? 27 : 25)
             let lift = max(0, min(3, frame / 2, (end - frame) / 2))
-            return .rest(String(lift), mirror: lift > 0 && left)
+            return .rest(String(lift), mirror: clip == "box-peek" || frame < 2 ? restFacesLeft : left)
         }
         if clip.hasPrefix("play-") || clip.hasPrefix("tap-") {
             let twice = clip.hasPrefix("play-")
@@ -76,7 +76,7 @@ extension CatFrame {
             return .reach(max(0, 3 - distance), left: left)
         }
         if clip.contains("-leave-") {
-            if frame == 0 { return .rest("0") }
+            if frame == 0 { return .rest("0", mirror: restFacesLeft) }
             if frame < 10 { return .rise(min(3, (frame - 1) / 2), left: left) }
             if clip.hasPrefix("box-leave-") {
                 // Stretch over the rim, land low, then stand up on the floor.
@@ -101,12 +101,12 @@ extension CatFrame {
         if clip.contains("-from-") {
             // The cat faces right on entry from the left. It lands before settling.
             let remaining = (clip.hasPrefix("box") ? 41 : 27) - frame
-            if remaining <= 1 { return .rest("0") }
+            if remaining <= 1 { return .rest("0", mirror: !left) }
             if remaining < 15 { return .rise(min(3, (remaining - 2) / 3), left: !left) }
             return .walk(frame, left: !left)
         }
-        if (13...20).contains(frame) { return .rest("breath") }
-        if (27...28).contains(frame) { return .rest("ear") }
-        return .rest("0")
+        if (13...20).contains(frame) { return .rest("breath", mirror: restFacesLeft) }
+        if (27...28).contains(frame) { return .rest("ear", mirror: restFacesLeft) }
+        return .rest("0", mirror: restFacesLeft)
     }
 }

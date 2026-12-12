@@ -503,6 +503,53 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testSettlingKeepsTheSameFacingIntoRest() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            let coming = CatPlan.coming(stage, layout: layout, duration: 3.233)
+            let seated = try XCTUnwrap(coming.frames(at: coming.duration - 3.5 / stage.fps).last)
+            let last = try XCTUnwrap(coming.frames(at: coming.duration).last)
+            XCTAssertTrue(seated.companion.mirrored)
+            XCTAssertEqual(last.companion.mirrored, seated.companion.mirrored)
+
+            let home = CatPlan.home(stage, layout: layout, toyFirst: true)
+            let before = try XCTUnwrap(home.frames(at: home.prefixDuration - 3.5 / stage.fps).last)
+            for delay in [0.01, 0.7, 1.2] {
+                let resting = try XCTUnwrap(home.frames(at: home.prefixDuration + delay).last)
+                XCTAssertEqual(resting.companion.mirrored, before.companion.mirrored)
+            }
+        }
+    }
+
+    func testRestFacesTheSameWayAcrossBreathsPettingAndRoutineLoops() throws {
+        let stage = Self.stage
+        for left in [true, false] {
+            var rest = CatPlan.resting(stage, layout: Self.layouts[0])
+            rest.initialRestFacesLeft = left
+            for tick in 0...80 {
+                let frame = try XCTUnwrap(rest.frames(at: Double(tick) / stage.fps).first)
+                XCTAssertEqual(frame.companion.mirrored, left)
+                var pet = CatFrame(clip: "pet", frame: tick % 32, x: frame.x)
+                pet.restFacesLeft = frame.companion.mirrored
+                XCTAssertEqual(pet.companion.mirrored, left)
+            }
+        }
+        for layout in Self.layouts {
+            var plan = CatPlan.home(stage, layout: layout)
+            plan.initialRestFacesLeft = true
+            var expected = true
+            var elapsed = 0.0
+            for segment in plan.loop + plan.loop {
+                let frame = try XCTUnwrap(plan.frames(at: elapsed + 0.001).first)
+                if frame.clip.contains("-from-") { expected = frame.clip.hasSuffix("-r") }
+                if ["rest", "box-rest", "box-peek"].contains(frame.clip) {
+                    XCTAssertEqual(frame.companion.mirrored, expected, frame.clip)
+                }
+                elapsed += plan.length(segment)
+            }
+        }
+    }
+
     func testVisitsLeaveAndComeBackInTheirFixedTimes() {
         let stage = Self.stage
         for layout in Self.layouts {

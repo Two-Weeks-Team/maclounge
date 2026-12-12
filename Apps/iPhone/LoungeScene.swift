@@ -130,7 +130,7 @@ struct LoungeScene: View {
         .overlay(alignment: .topLeading) { caption.padding(10) }
         .onAppear { restartAtHome() }
         .onChange(of: layout.items) { oldItems, _ in rearrange(from: oldItems) }
-        .onChange(of: visit.stage) { _, stage in
+        .onChange(of: visit.stage) { previous, stage in
             switch stage {
             case .leaving:
                 notice = nil
@@ -140,7 +140,8 @@ struct LoungeScene: View {
                     ? "The cat came home without pointing. Check Cat Visits in MacLounge settings on your Mac."
                     : Self.notice(for: visit.outcome)
             case .home:
-                restartAtHome()
+                // The cat walks in from the right. Keep its seated pose through the first rest.
+                restartAtHome(facingLeft: previous == .coming && !reduceMotion)
                 announceIfHome()
             default: break
             }
@@ -277,11 +278,12 @@ struct LoungeScene: View {
         return UInt64.random(in: .min ... .max)
     }
 
-    private func restartAtHome() {
+    private func restartAtHome(facingLeft: Bool = false) {
         guard visit.stage == .home else { return }
         toyTappedAt = nil
         landing = nil
         plan = homePlan()
+        plan?.initialRestFacesLeft = facingLeft
         planStart = now
         petting = nil
     }
@@ -308,16 +310,19 @@ struct LoungeScene: View {
             if oldItems.firstIndex(of: item) == layout.spot(of: item).rawValue {
                 landing = remaining
                 plan = homePlan(from: remaining.place)
+                plan?.initialRestFacesLeft = remaining.restFacesLeft
                 planStart = time + remaining.duration
                 return
             }
         }
+        let facingLeft = homeFrames(art, at: time).last?.companion.mirrored ?? false
         if !reduceMotion { fading = (catFrames(art, at: time), time) }
         let place = currentPlace
         petting = nil
         // The plan reads the new layout, which the view already has.
         landing = nil
         plan = homePlan(from: place)
+        plan?.initialRestFacesLeft = facingLeft
         planStart = time
     }
 
@@ -331,6 +336,7 @@ struct LoungeScene: View {
             landing = jump
             planStart = time + jump.duration
             plan = homePlan(from: jump.place)
+            plan?.initialRestFacesLeft = jump.restFacesLeft
             let landed = jump.frame(at: jump.duration - 0.0001) ?? frame
             petting = (planStart, jump.place, [landed])
         } else {
@@ -354,10 +360,12 @@ struct LoungeScene: View {
         guard canPlay, let stage else { return }
         let time = now
         let place = finishJump(stage, at: time)
+        let facingLeft = restingLeftAfterJump(at: time)
         let chase = toyTappedAt.map { time - $0 < 4 } == true
         if chase {
             toyTappedAt = nil
             plan = .home(stage, layout: layout, from: place, toyFirst: true, seed: Self.nextSeed())
+            plan?.initialRestFacesLeft = facingLeft
             planStart = time + (landing?.duration ?? 0)
             return
         }
@@ -365,16 +373,26 @@ struct LoungeScene: View {
         // The answer starts from the pose on screen, so it needs no cross-fade.
         plan = .toyTapped(stage, layout: layout, from: place, staysOnCushion: MotionPreference.catStaysOnCushion,
                           seed: Self.nextSeed())
+        plan?.initialRestFacesLeft = facingLeft
         planStart = time + (landing?.duration ?? 0)
+    }
+
+    private func restingLeftAfterJump(at time: TimeInterval) -> Bool {
+        if let landing { return landing.restFacesLeft }
+        guard let art = LoungeArt.shared else { return false }
+        return homeFrames(art, at: time).last?.companion.mirrored ?? false
     }
 
     private func startLeaving() {
         guard let stage else { return }
-        let place = finishJump(stage, at: now)
+        let time = now
+        let place = finishJump(stage, at: time)
+        let facingLeft = restingLeftAfterJump(at: time)
         leaveStill = reduceMotion ? LoungeArt.shared.map { homeFrames($0, at: now) } : nil
         petting = nil
         leavePlan = reduceMotion ? nil
             : .leaving(stage, layout: layout, from: place, duration: CatChoreography.departure)
+        leavePlan?.initialRestFacesLeft = facingLeft
     }
 
     private var petDuration: TimeInterval {
@@ -434,7 +452,9 @@ struct LoungeScene: View {
                     let clip = petting.place == .box ? "box-pet" : "pet"
                     let x = stage.spots[layout.spot(of: petting.place == .box ? .box : .cushion).rawValue]
                     let index = reduceMotion ? 12 : min((stage.clips[clip]?.frames ?? 1) - 1, Int(since * stage.fps))
-                    return [CatFrame(clip: clip, frame: index, x: x)]
+                    var pose = CatFrame(clip: clip, frame: index, x: x)
+                    pose.restFacesLeft = petting.held.last?.companion.mirrored ?? false
+                    return [pose]
                 case .floor:
                     // A cat on its way stops to be petted.
                     return petting.held
