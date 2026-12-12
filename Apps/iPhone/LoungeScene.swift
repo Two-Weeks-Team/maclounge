@@ -95,10 +95,8 @@ struct LoungeScene: View {
 
     @State private var plan: CatPlan?
     @State private var planStart: TimeInterval = 0
-    @State private var leavePlan: CatPlan?
+    @State private var departure: CatDeparture?
     @State private var landing: LoungeStage.Landing?
-    /// With Reduce Motion, the still pose the cat leaves from.
-    @State private var leaveStill: [CatFrame]?
     /// The last frames drawn before the plan changed, fading out over the new ones.
     @State private var fading: (frames: [CatFrame], at: TimeInterval)?
     @State private var petting: (at: TimeInterval, place: CatPlan.Place, held: [CatFrame])?
@@ -129,6 +127,10 @@ struct LoungeScene: View {
         }
         .overlay(alignment: .topLeading) { caption.padding(10) }
         .onAppear { restartAtHome() }
+        .onChange(of: reduceMotion) { _, enabled in
+            guard enabled, visit.stage == .leaving else { return }
+            departure?.freeze(at: now - visit.stageStartedAt, duration: visit.stageEndsAt - visit.stageStartedAt)
+        }
         .onChange(of: layout.items) { oldItems, _ in rearrange(from: oldItems) }
         .onChange(of: visit.stage) { previous, stage in
             switch stage {
@@ -207,7 +209,8 @@ struct LoungeScene: View {
                     }
                     #if DEBUG
                     // Keep the departure pose readable after a slow menu dismissal.
-                    if MotionPreference.showsCatPosition, visit.stage == .away, let frame = leaveStill?.last {
+                    if MotionPreference.showsCatPosition, visit.stage == .away,
+                       case let .still(pose, _) = departure, let frame = pose.last {
                         Text("\(frame.clip) \(Int((frame.x * 100).rounded()))")
                             .font(.system(size: 1))
                             .frame(width: 2, height: 2)
@@ -280,6 +283,7 @@ struct LoungeScene: View {
 
     private func restartAtHome(facingLeft: Bool = false) {
         guard visit.stage == .home else { return }
+        departure = nil
         toyTappedAt = nil
         landing = nil
         plan = homePlan()
@@ -384,15 +388,19 @@ struct LoungeScene: View {
     }
 
     private func startLeaving() {
-        guard let stage else { return }
+        guard let art = LoungeArt.shared else { return }
+        let stage = art.stage
         let time = now
-        let place = finishJump(stage, at: time)
-        let facingLeft = restingLeftAfterJump(at: time)
-        leaveStill = reduceMotion ? LoungeArt.shared.map { homeFrames($0, at: now) } : nil
+        if reduceMotion || visit.stageEndsAt < visit.stageStartedAt + CatChoreography.departure {
+            departure = .still(homeFrames(art, at: time))
+        } else {
+            let place = finishJump(stage, at: time)
+            var route = CatPlan.leaving(stage, layout: layout, from: place, duration: CatChoreography.departure)
+            route.initialRestFacesLeft = restingLeftAfterJump(at: time)
+            departure = .moving(route, landing: landing)
+        }
+        landing = nil
         petting = nil
-        leavePlan = reduceMotion ? nil
-            : .leaving(stage, layout: layout, from: place, duration: CatChoreography.departure)
-        leavePlan?.initialRestFacesLeft = facingLeft
     }
 
     private var petDuration: TimeInterval {
@@ -422,17 +430,8 @@ struct LoungeScene: View {
         case .home:
             return homeFrames(art, at: time)
         case .leaving:
-            if reduceMotion || leavePlan == nil {
-                // The still pose on screen when the visit started fades out where it is.
-                let pose = leaveStill ?? [CatFrame(clip: "rest", frame: 0, x: cushion)]
-                let left = max(0, min(1, (visit.stageEndsAt - time) / 0.4))
-                return pose.map { var frame = $0; frame.opacity *= left; return frame }
-            }
-            if let frame = landing?.frame(at: elapsed) { return [frame] }
-            // Keep the agreed departure time even if a jump was in progress.
-            let delay = landing?.duration ?? 0
-            let duration = CatChoreography.departure
-            return leavePlan?.frames(at: (elapsed - delay) * duration / (duration - delay)) ?? []
+            return departure?.frames(at: elapsed, duration: visit.stageEndsAt - visit.stageStartedAt)
+                ?? homeFrames(art, at: time)
         case .away, .recalling:
             return []
         case .coming:
@@ -462,7 +461,7 @@ struct LoungeScene: View {
                     return [pose]
                 case .floor:
                     // A cat on its way stops to be petted.
-                    return petting.held
+                    return reduceMotion ? petting.held.map(\.pettedOnFloor) : petting.held
                 }
             }
             guard let plan else { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }
@@ -476,7 +475,7 @@ struct LoungeScene: View {
     private func toyNudge(at time: TimeInterval) -> Double {
         var nudge = 0.0
         guard !reduceMotion else { return 0 }
-        if visit.stage == .leaving, let landing {
+        if visit.stage == .leaving, case let .moving(_, landing?) = departure {
             nudge += landing.toyNudge(at: time - visit.stageStartedAt)
         } else if visit.stage == .home {
             if let landing, time < planStart {

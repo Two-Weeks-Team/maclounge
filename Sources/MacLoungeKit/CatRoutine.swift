@@ -113,6 +113,7 @@ public struct CatFrame: Equatable, Sendable {
     public var turning: Bool
     /// Breathing, blinking and ear movements use the side the cat settled on.
     public var restFacesLeft = false
+    var isPurringOnFloor = false
 
     public init(clip: String, frame: Int, x: Double, opacity: Double = 1, turning: Bool = false) {
         self.clip = clip
@@ -120,6 +121,32 @@ public struct CatFrame: Equatable, Sendable {
         self.x = x
         self.opacity = opacity
         self.turning = turning
+    }
+}
+
+/// A departure keeps the agreed visit clock, even if motion is reduced mid-step.
+public enum CatDeparture: Sendable {
+    case moving(CatPlan, landing: LoungeStage.Landing?)
+    case still([CatFrame], since: TimeInterval = 0)
+
+    public mutating func freeze(at elapsed: TimeInterval, duration: TimeInterval) {
+        guard case .moving = self else { return }
+        self = .still(frames(at: elapsed, duration: duration), since: elapsed)
+    }
+
+    public func frames(at elapsed: TimeInterval, duration: TimeInterval) -> [CatFrame] {
+        switch self {
+        case let .still(pose, since):
+            // If already fading, continue from the captured opacity without a jump.
+            let fade = min(0.4, duration - since)
+            let left = fade > 0 ? max(0, min(1, (duration - elapsed) / fade)) : 0
+            return pose.map { var frame = $0; frame.opacity *= left; return frame }
+        case let .moving(plan, landing):
+            if let frame = landing?.frame(at: elapsed) { return [frame] }
+            let delay = landing?.duration ?? 0
+            guard duration > delay else { return [] }
+            return plan.frames(at: (elapsed - delay) * plan.duration / (duration - delay))
+        }
     }
 }
 
@@ -382,9 +409,7 @@ public struct CatPlan: Sendable {
         } else {
             offset = clip?.start ?? 0
         }
-        let cel = frame.companion
-        let left = cel.name.hasPrefix("reach-") ? !cel.mirrored : cel.mirrored
-        return .floor(x: frame.x + offset, facing: left ? -1 : 1)
+        return .floor(x: frame.x + offset, facing: frame.companion.facesLeft ? -1 : 1)
     }
 
     /// How far the yarn ball is pushed at `time`, in room widths: a paw touch rolls it a little and it settles back.

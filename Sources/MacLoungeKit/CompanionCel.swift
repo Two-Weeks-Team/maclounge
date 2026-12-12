@@ -8,6 +8,9 @@ public struct CompanionCel: Equatable, Sendable {
     public let height: Double
     public let baseline: Double
 
+    // The reaching drawings were drawn facing left. All other originals face right.
+    var facesLeft: Bool { name.hasPrefix("reach-") ? !mirrored : mirrored }
+
     private init(_ name: String, mirror: Bool, width: Double, height: Double, feet: Double) {
         self.name = name
         mirrored = mirror
@@ -49,6 +52,14 @@ extension CatFrame {
     /// The fully closed blink distinguishes petting from an open-eyed look at the ball.
     public static let stillPetFrame = 15
 
+    /// Keep the floor clip and its ground sample, changing only the drawing.
+    public var pettedOnFloor: CatFrame {
+        var pose = self
+        pose.restFacesLeft = companion.facesLeft
+        pose.isPurringOnFloor = true
+        return pose
+    }
+
     /// Cross the rim at the top of the recorded jump. Drawing the front wall
     /// for the whole clip hides the face during the approach and after landing.
     public var behindBoxFront: Bool {
@@ -59,6 +70,7 @@ extension CatFrame {
 
     /// Use the room rig for travel and the companion's drawings for every pose.
     public var companion: CompanionCel {
+        if isPurringOnFloor { return .rest("5", mirror: restFacesLeft) }
         let left = clip.hasSuffix("-l")
         if turning { return .rise(1, left: left) }
         if clip.hasPrefix("walk-") { return .walk(frame, left: left) }

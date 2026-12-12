@@ -521,6 +521,41 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testPettingAtTheBallClosesEyesAtTheSameGroundSample() throws {
+        for clip in ["play-l", "play-r", "tap-l", "tap-r"] {
+            let contact = try XCTUnwrap(Self.stage.clips[clip]?.contacts.first)
+            let reaching = CatFrame(clip: clip, frame: contact, x: 0.5)
+            XCTAssertTrue(reaching.companion.name.hasPrefix("reach-"))
+            let pet = reaching.pettedOnFloor
+            XCTAssertEqual(pet.clip, reaching.clip)
+            XCTAssertEqual(pet.frame, reaching.frame)
+            XCTAssertEqual(pet.x, reaching.x)
+            XCTAssertEqual(pet.companion.name, "repose-5")
+            XCTAssertEqual(pet.companion.mirrored, clip.hasSuffix("-l"))
+        }
+    }
+
+    func testReducingMotionFreezesTheDepartureInPlaceUntilItFades() throws {
+        let duration = 2.833
+        let touch = CatFrame(clip: "tap-l", frame: 4, x: 0.5)
+        let landing = try XCTUnwrap(Self.stage.landing(from: touch, layout: .standard()))
+        for place in [CatPlan.Place.box, .floor(x: 0.4, facing: -1), landing.place] {
+            let plan = CatPlan.leaving(Self.stage, layout: .standard(), from: place, duration: duration)
+            for stop in [0.1, 1.3, 2.65] {
+                var departure = CatDeparture.moving(plan, landing: place == landing.place ? landing : nil)
+                let previous = try XCTUnwrap(departure.frames(at: stop, duration: duration).first)
+                departure.freeze(at: stop, duration: duration)
+                XCTAssertEqual(departure.frames(at: stop, duration: duration).first, previous)
+                let later = try XCTUnwrap(departure.frames(at: stop + 0.1, duration: duration).first)
+                XCTAssertEqual(later.x, previous.x)
+                XCTAssertEqual(later.frame, previous.frame)
+                XCTAssertEqual(later.clip, previous.clip)
+                XCTAssertLessThanOrEqual(later.opacity, previous.opacity)
+                XCTAssertEqual(departure.frames(at: duration, duration: duration).first?.opacity, 0)
+            }
+        }
+    }
+
     func testStillPetClosesEyesWithoutChangingTheLookDirection() throws {
         for layout in Self.layouts {
             for place in [CatPlan.Place.cushion, .box] {
