@@ -185,6 +185,12 @@ struct LoungeScene: View {
                                 catPicture(frame, art: art, size: size)
                             }
                         }
+                        // The timeline supplies complete poses. Button release must not
+                        // interpolate a change of drawing direction through zero width.
+                        .transaction { transaction in
+                            transaction.animation = nil
+                            transaction.disablesAnimations = true
+                        }
                         .frame(width: room.width, height: room.height)
                         .offset(x: origin.x, y: origin.y)
                         .frame(width: space.size.width, height: space.size.height, alignment: .topLeading)
