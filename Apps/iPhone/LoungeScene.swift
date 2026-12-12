@@ -296,7 +296,10 @@ struct LoungeScene: View {
     /// the plan has taken it.
     private var currentPlace: CatPlan.Place {
         guard let plan else { return petting?.place ?? .cushion }
-        return plan.seenPlace(at: now - planStart, petted: petting?.place, reduceMotion: reduceMotion)
+        let time = now
+        let held = petting.flatMap { time >= $0.at ? $0.place : nil }
+        return plan.seenPlace(at: time - planStart, petted: held, reduceMotion: reduceMotion,
+                              landing: held == nil ? landing : nil)
     }
 
     /// A new layout: a resting cat appears on its new cushion or in its new box, and a moving cat heads on from where
@@ -335,7 +338,8 @@ struct LoungeScene: View {
         let time = now
         // Only hold the current pose. The previous layout keeps fading independently.
         let pose = homeFrames(art, at: time)
-        if !reduceMotion, let frame = pose.last, let jump = art.stage.landing(from: frame, layout: layout) {
+        if !reduceMotion, let frame = pose.last,
+           let jump = art.stage.landing(from: frame, layout: layout, forPetting: true) {
             // Finish the jump before holding a pose. The routine resumes from the landing point.
             landing = jump
             planStart = time + jump.duration
@@ -446,7 +450,7 @@ struct LoungeScene: View {
         let stage = art.stage
         let cushion = stage.spots[layout.spot(of: .cushion).rawValue]
         do {
-            if !reduceMotion, let landing, time < planStart,
+            if !reduceMotion, let landing, time < (petting?.at ?? planStart),
                let frame = landing.frame(at: time - planStart + landing.duration) { return [frame] }
             if let petting {
                 let since = max(0, time - petting.at)
@@ -460,8 +464,7 @@ struct LoungeScene: View {
                     pose.restFacesLeft = petting.held.last?.companion.mirrored ?? false
                     return [pose]
                 case .floor:
-                    // A cat on its way stops to be petted.
-                    return reduceMotion ? petting.held.map(\.pettedOnFloor) : petting.held
+                    return petting.held.map(\.pettedOnFloor)
                 }
             }
             guard let plan else { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }

@@ -204,6 +204,9 @@ def partial_actions(actions, requested, saved):
     missing = set(requested) - by_tag.keys()
     if missing:
         raise ValueError(f"Unknown lounge actions: {sorted(missing)}")
+    absent = by_tag.keys() - saved.keys() - set(requested)
+    if absent:
+        raise ValueError(f"Missing lounge actions: {sorted(absent)}. Include them or render all actions.")
     for tag, act in by_tag.items():
         if tag in saved and saved[tag]["frames"] != len(action_frames(act)):
             raise ValueError(f"Frame count changed for {tag}. Match the original quick setting or render all actions.")
@@ -261,8 +264,9 @@ if ONLY:
             outputs.extend(f"cat-{tag}-{i:02}.webp" for i in range(entry["frames"]))
         for act in actions:
             tag = act.name.split("· ")[1].replace(" ", "-")
-            if tag not in ONLY and tag in existing["actions"]:
+            if tag not in ONLY:
                 existing["actions"][tag].update(path_of(act))
+        partial_actions(actions, [], existing["actions"])
         (stage / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
         publish_render(stage, outputs + ["lounge-art.json"])
     print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))

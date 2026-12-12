@@ -521,6 +521,36 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testPettingInterruptsAReachButFinishesAJump() throws {
+        let stage = Self.stage
+        for clip in ["tap-l", "tap-r", "play-l", "play-r"] {
+            let contacts = try XCTUnwrap(stage.clips[clip]?.contacts)
+            XCTAssertFalse(contacts.isEmpty)
+            for contact in contacts {
+                let pose = CatFrame(clip: clip, frame: contact, x: 0.5)
+                XCTAssertNotNil(stage.landing(from: pose, layout: .standard()))
+                XCTAssertNil(stage.landing(from: pose, layout: .standard(), forPetting: true))
+                let held = pose.pettedOnFloor
+                XCTAssertEqual(held.companion.name, "repose-5")
+                XCTAssertEqual(held.companion.facesLeft, pose.companion.facesLeft)
+                XCTAssertEqual(held.frame, contact)
+            }
+        }
+        let jump = CatFrame(clip: "box-enter-from-l", frame: 5, x: 0.5)
+        XCTAssertNotNil(stage.landing(from: jump, layout: .standard(), forPetting: true))
+    }
+
+    func testRearrangingDuringALandingUsesVisibleFeetInsteadOfFutureBox() throws {
+        let stage = Self.stage
+        let frame = CatFrame(clip: "box-enter-from-l", frame: 5, x: 0.5)
+        let landing = try XCTUnwrap(stage.landing(from: frame, layout: .standard()))
+        let plan = CatPlan.toyTapped(stage, layout: .standard(), from: .box)
+        let feet = try XCTUnwrap(stage.clips[frame.clip]?.ground[frame.frame].first)
+        let seen = plan.seenPlace(at: -landing.duration, petted: nil, reduceMotion: false, landing: landing)
+        XCTAssertEqual(seen, .floor(x: frame.x + feet, facing: 1))
+        XCTAssertEqual(plan.seenPlace(at: 0, petted: nil, reduceMotion: false, landing: landing), .box)
+    }
+
     func testPettingAtTheBallClosesEyesAtTheSameGroundSample() throws {
         for clip in ["play-l", "play-r", "tap-l", "tap-r"] {
             let contact = try XCTUnwrap(Self.stage.clips[clip]?.contacts.first)

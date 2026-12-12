@@ -71,7 +71,10 @@ public struct LoungeStage: Sendable {
         }
     }
 
-    public func landing(from frame: CatFrame, layout: LoungeLayout) -> Landing? {
+    public func landing(from frame: CatFrame, layout: LoungeLayout, forPetting: Bool = false) -> Landing? {
+        // A reach can pause under the hand and resume at the same paw contact.
+        // Other interruptions still finish the reach before changing routes.
+        if forPetting && CatPlan.touchesToy(frame.clip) { return nil }
         let enteringBox = frame.clip.hasPrefix("box-enter-")
         let settling = frame.clip.hasPrefix("cushion-settle-")
         guard enteringBox || settling || CatPlan.touchesToy(frame.clip)
@@ -566,7 +569,11 @@ public struct CatPlan: Sendable {
     /// Where the cat is seen at `time`: where it is being petted, which holds it still while the plan's clock runs
     /// on; with Reduce Motion, the place of the still pose; otherwise where the plan has taken it. Rearranging and
     /// visits start from here, so the cat never leaves from a place it was not shown at.
-    public func seenPlace(at time: TimeInterval, petted: Place?, reduceMotion: Bool) -> Place {
+    public func seenPlace(at time: TimeInterval, petted: Place?, reduceMotion: Bool,
+                          landing: LoungeStage.Landing? = nil) -> Place {
+        if !reduceMotion, time < 0, let landing, let frame = landing.frame(at: time + landing.duration) {
+            return floorPlace(frame)
+        }
         if let petted { return petted }
         if reduceMotion { return still(at: time)?.place ?? .cushion }
         return place(at: time)
