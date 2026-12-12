@@ -312,7 +312,8 @@ final class DashboardTests: XCTestCase {
 
     func testPinnedGraphKeepsReceivingReadingsAndCanResumeRotation() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-MacLoungeUITestReduceMotion"]
+        app.launchArguments = ["-MacLoungeUITestReduceMotion",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
         let key = try registerTestMac(in: app)
         let control = app.buttons["historyDisplay"]
@@ -1645,12 +1646,6 @@ final class DashboardTests: XCTestCase {
         quietly { app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.87)).tap() }
     }
 
-    /// Taps a menu row at the center of its frame, read once the frame is usable. Each poll that updates the dashboard
-    /// lays an open menu out again, and on a slow simulator XCUITest's own hit point queries then fail in two ways: asking
-    /// whether the row is hittable can fail the test outright ("Activation point invalid"), and a tap on the row's own
-    /// coordinate looks the row up again while it synthesizes the touch and can meet an infinite frame. So the row's
-    /// frame is read without asking for a hit point, and the tap goes to that screen point. Callers check what the tap
-    /// did, such as the request the mock Mac receives or the page that opens.
     // Removing a Mac keeps the graph choice, including pins left by an interrupted test.
     // Only set up the first launch. A relaunch must exercise the stored choice.
     private func selectAutomaticGraph(in app: XCUIApplication) {
@@ -1663,6 +1658,12 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(waitFor(control, value: "Automatic", timeout: 5))
     }
 
+    /// Taps a menu row at the center of its frame, read once the frame is usable. Each poll that updates the dashboard
+    /// lays an open menu out again, and on a slow simulator XCUITest's own hit point queries then fail in two ways: asking
+    /// whether the row is hittable can fail the test outright ("Activation point invalid"), and a tap on the row's own
+    /// coordinate looks the row up again while it synthesizes the touch and can meet an infinite frame. So the row's
+    /// frame is read without asking for a hit point, and the tap goes to that screen point. Callers check what the tap
+    /// did, such as the request the mock Mac receives or the page that opens.
     private func tapMenuItem(_ title: String, in app: XCUIApplication) {
         let item = app.buttons[title]
         quietly {
@@ -1683,13 +1684,21 @@ final class DashboardTests: XCTestCase {
         let deadline = Date.now.addingTimeInterval(10)
         var previous: CGRect?
         var reads = 0
+        var scrolled = false
         repeat {
             let frame = element.exists ? element.frame : .null
             reads += 1
             let values = [frame.origin.x, frame.origin.y, frame.width, frame.height]
             let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
-                && screen.contains(CGPoint(x: frame.midX, y: frame.midY))
-            if usable, frame == previous { return CGPoint(x: frame.midX, y: frame.midY) }
+            if usable, frame == previous {
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                if screen.contains(center) { return center }
+                // At accessibility sizes the last menu row can be below a compact screen.
+                if !scrolled, center.y >= screen.maxY {
+                    app.swipeUp(velocity: .slow)
+                    scrolled = true
+                }
+            }
             previous = usable ? frame : nil
             Thread.sleep(forTimeInterval: 0.25)
         } while reads < 2 || Date.now < deadline
