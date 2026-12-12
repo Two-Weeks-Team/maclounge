@@ -174,6 +174,12 @@ final class CatRoutineTests: XCTestCase {
                     let queued = CatPlan.home(stage, layout: layout, from: arrival.place, toyFirst: true)
                     let held = try XCTUnwrap(arrival.frame(at: arrival.duration / 2))
                     let jump = try XCTUnwrap(stage.landing(from: held, layout: layout, forPetting: true))
+                    let look = CatPlan.toyTapped(stage, layout: layout, from: arrival.place)
+                    let watched = try XCTUnwrap(look.afterPettingJump(at: -arrival.duration / 2, landing: jump,
+                                                                      layout: layout))
+                    XCTAssertEqual(watched.frames(at: 0), look.frames(at: 0))
+                    XCTAssertTrue(watched.frames(at: 0).last?.clip.contains("-look-") == true)
+                    XCTAssertNil(look.afterPettingJump(at: 0, landing: jump, layout: layout))
                     let resumed = try XCTUnwrap(queued.afterPettingJump(at: -arrival.duration / 2, landing: jump,
                                                                         layout: layout))
                     XCTAssertEqual(resumed.frames(at: 0), queued.frames(at: 0))

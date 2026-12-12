@@ -464,11 +464,10 @@ public struct CatPlan: Sendable {
     /// The purr starts at touchdown. Resume an accepted tap or chase from there
     /// without repeating the jump or starting another autonomous outing.
     public func afterPettingJump(at time: TimeInterval, landing: LoungeStage.Landing, layout: LoungeLayout) -> CatPlan? {
-        guard let reach = pendingReach(at: time) else { return nil }
         // A request made mid-jump already starts at the landing spot,
-        // including arrivals on the cushion or inside the box.
+        // including a look or a pause to watch the ball from a distance.
         if time < 0 { return self }
-        guard case .floor = landing.place else { return nil }
+        guard case .floor = landing.place, let reach = pendingReach(at: time) else { return nil }
         let route = Route(stage: stage, layout: layout)
         let path = route.toyAndBack(start: Route.Start(landing.place), singleTouch: reach.name.hasPrefix("tap-"))
         return CatPlan(stage: stage, prefix: path, loop: loop)

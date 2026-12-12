@@ -649,6 +649,28 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(MacLoungeKeeper(file: file("Broken.json")).room, LoungeRoom(revision: 4, layout: .standard()))
     }
 
+    func testEditingAwayFromMatchingRecoverySurvivesAnAutomaticRetry() {
+        let standard = LoungeLayout.standard()
+        for theme in [true, false] {
+            var proposed = standard
+            if theme { proposed.theme = .sage } else { proposed.move(.toy, to: .left) }
+            var editing = LoungeEditBase(standard)
+            // The proposed layout matches our local edit but is not yet on disk.
+            let tentative = proposed.rebased(from: proposed, onto: standard)
+            XCTAssertEqual(editing.follow(tentative, draft: proposed), proposed)
+            let step = editing.step(from: proposed, to: standard, recovery: proposed)
+            XCTAssertNotEqual(editing.base, standard)
+            editing.saving(standard)
+            editing.saveFailed()
+            XCTAssertEqual(editing.follow(proposed, draft: standard), standard)
+            XCTAssertEqual(editing.undo(step), proposed)
+            editing.saving(standard)
+            XCTAssertEqual(editing.follow(standard, draft: standard), standard)
+            XCTAssertEqual(editing.base, standard)
+            XCTAssertEqual(editing.undo(step), proposed)
+        }
+    }
+
     func testUndoAfterSavingReturnsToTheRoomThatArrivedNotTheSavedOne() {
         let standard = LoungeLayout.standard()
         var editing = LoungeEditBase(standard)

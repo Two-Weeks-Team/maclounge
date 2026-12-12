@@ -117,7 +117,8 @@ final class LoungeEditorModel: ObservableObject {
     }
 
     private func change(to next: LoungeLayout, named name: String) {
-        let step = following.step(from: draft)
+        let step = following.step(from: draft, to: next, recovery: recovery)
+        if base != following.base { base = following.base }
         draft = next
         if !hasChanges, saved != nil { saveError = nil }
         let grouped = !undoManager.isUndoing && !undoManager.isRedoing

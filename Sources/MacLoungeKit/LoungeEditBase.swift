@@ -29,6 +29,16 @@ public struct LoungeEditBase: Equatable, Sendable {
         Step(previous: previous, previousBase: base, arrivals: arrivals)
     }
 
+    /// When an edit moves away from a pending recovery, compare that field
+    /// with the phone's proposal even if the new choice matches the old disk value.
+    public mutating func step(from previous: LoungeLayout, to next: LoungeLayout, recovery: LoungeLayout?) -> Step {
+        if let recovery {
+            let comparison = recovery.rebased(from: next, onto: base)
+            _ = follow(comparison, draft: previous)
+        }
+        return step(from: previous)
+    }
+
     /// The draft that undoes the step. A room that arrived since keeps what the step did not touch; saving here
     /// changes nothing about undo.
     public func undo(_ step: Step) -> LoungeLayout {
