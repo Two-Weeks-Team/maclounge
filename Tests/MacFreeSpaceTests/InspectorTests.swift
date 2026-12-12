@@ -12,6 +12,19 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testEnglishDefaultAndExplicitLanguageChoice() throws {
+        let name = "DiskSpaceTests-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { preferences.removePersistentDomain(forName: name) }
+        let model = Inspector(preferences: preferences)
+        XCTAssertFalse(model.korean)
+        model.korean = true
+        XCTAssertTrue(Inspector(preferences: preferences).korean)
+        model.korean = false
+        XCTAssertFalse(Inspector(preferences: preferences).korean)
+    }
+
+    @MainActor
     func testPackagedSampleIsSeparateFromLiveInspection() throws {
         let model = Inspector()
         model.showExample()

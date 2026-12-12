@@ -1,8 +1,8 @@
 # Disk Space in MacLounge
 
-Open **Inspect Disk Space…** in the Mac app or menu bar. No iPhone, registration or storage sharing is required. The language selector in the top toolbar switches between English and Korean and remembers your choice.
+Open **Inspect Disk Space…** in the Mac app or menu bar. No iPhone, registration or storage sharing is required. Disk Space starts in English. Use the sliders button in the top toolbar, then **Language**, to switch to Korean. The window remembers your choice.
 
-**처음 사용하기** · MacLounge의 **Inspect Disk Space…**에서 **예시로 둘러보기**로 화면을 익히세요. **폴더 선택** 후 오른쪽에서 검사 방식을 고르고 **검사 시작**을 누릅니다. 중복 묶음의 **Finder에서 보기**로 실제 위치를 확인할 수 있습니다. 검사 결과와 경로는 iPhone으로 전송되지 않습니다.
+**처음 사용하기** · **Inspect Disk Space…**에서 상단 슬라이더 버튼 → **Language → Korean**을 선택합니다. **폴더 선택** 후 오른쪽에서 검사 방식을 고르고 **검사 시작**을 누릅니다. 중복 묶음의 **Finder에서 보기**로 실제 위치를 확인할 수 있습니다. 검사 결과와 경로는 iPhone으로 전송되지 않습니다.
 
 ## Choose a scope
 

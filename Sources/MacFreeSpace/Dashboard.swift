@@ -16,9 +16,10 @@ struct CapacityDial: View {
                 let steps = 96
                 for i in 0..<steps {
                     let progress = Double(i) / Double(steps)
-                    let angle = progress * .pi * 2 - .pi / 2
+                    let angle = CGFloat(progress * .pi * 2 - .pi / 2)
                     func point(_ distance: CGFloat) -> CGPoint {
-                        CGPoint(x: center.x + cos(angle) * distance, y: center.y + sin(angle) * distance)
+                        CGPoint(x: center.x + CoreGraphics.cos(angle) * distance,
+                                y: center.y + CoreGraphics.sin(angle) * distance)
                     }
                     var path = Path()
                     path.move(to: point(radius - 17))

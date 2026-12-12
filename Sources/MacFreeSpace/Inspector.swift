@@ -12,9 +12,10 @@ final class Inspector: ObservableObject {
         "/usr/local/bin/python3.14"
     ]
     private let runtimePaths: [String]
+    private let preferences: UserDefaults
     private let engine = Bundle.module.url(forResource: "Engine", withExtension: nil)
     @Published var korean: Bool {
-        didSet { UserDefaults.standard.set(korean, forKey: "diskSpaceKorean") }
+        didSet { preferences.set(korean, forKey: "diskSpaceKorean") }
     }
     @Published var developer = false
     @Published var contentInspection = ContentInspection.off {
@@ -38,10 +39,10 @@ final class Inspector: ObservableObject {
     @Published var imported = false
     @Published var generation = UUID()
 
-    init(runtimePaths: [String]? = nil) {
+    init(runtimePaths: [String]? = nil, preferences: UserDefaults = .standard) {
         self.runtimePaths = runtimePaths ?? Self.runtimes
-        korean = UserDefaults.standard.object(forKey: "diskSpaceKorean") as? Bool
-            ?? (Locale.preferredLanguages.first?.hasPrefix("ko") == true)
+        self.preferences = preferences
+        korean = preferences.bool(forKey: "diskSpaceKorean")
     }
 
     func copies(at index: Int) -> [URL]? {
