@@ -11,14 +11,15 @@ The [MIT-licensed source](LICENSE) is open so you can build MacLounge in Xcode, 
   <img src="docs/images/iphone-lounge.png" alt="MacLounge on an iPhone 13 showing live CPU, memory, and disk readings above a white cat sleeping on a Terracotta cushion" width="235">
 </p>
 
-The photo shows my desk during an automation run. The screenshot shows the current lounge with live USB readings on an iPhone 13, cropped at the status bar. Earlier dial layout: [GIF](docs/images/iphone-dashboard.gif) · [CPU screenshot](docs/images/iphone-dashboard-cpu.png) · [Memory screenshot](docs/images/iphone-dashboard-memory.png)
+The photo shows my desk during an automation run. The screenshot shows an earlier lounge with live USB readings on an iPhone 13. [Current companion artwork](docs/cat-companion-art.md) · [Earlier dial layout](docs/images/iphone-dashboard.gif)
 
 [Build from source](#build-and-connect) · [See what was tested](#project-status) · [Share feedback](https://github.com/Two-Weeks-Team/maclounge/issues)
 
 ## What it does
 
 - **See what your Mac is doing.** Every five seconds, the iPhone switches between CPU and memory cards with their current readings and history graphs. Choose a 10-, 30-, or 60-minute view. The other metric's current reading and macOS Memory Pressure (Normal, Warning, or Critical) stay visible. Gaps show periods without readings. Reduce Motion turns off the crossfade.
-- **Give the cat a place to rest.** Open **Decorate Lounge** from the menu to choose a Terracotta or Sage cushion. MacLounge remembers the selection on your iPhone. Tap the cat for a brief response.
+- **Give the cat a place to rest.** Open **Decorate Lounge** from the menu to choose a Terracotta or Sage cushion. Tap the cat for a brief response. Choose **Invite to Your Mac** to send the cat across the desk. To keep the cat on your iPhone, open **Settings → Cat Visits** on your Mac and turn on **Keep Cat Visits Quiet**.
+- **Find large files.** Turn on **Show Disk Space on iPhone** on your Mac and choose a free space threshold. When space stays below it for two minutes, tap the storage alert on your iPhone, then **Review Files**. Select a file from your favorite folder and tap **Show in Finder**. To move it, review the selected file and destination drive before confirming.
 - **Run a Mac action.** Open **Mac Actions** from the menu to choose **Open Folder**, **Show All Windows**, or **Capture Screen**. Use the Mac app to choose the folder that **Open Folder** opens.
 - **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. The iPhone labels the active connection and marks paused updates.
 - **See readings on the Mac too.** The MacLounge window and menu bar menu show the connection status, current CPU usage, and memory pressure.
@@ -38,6 +39,10 @@ open MacLounge.xcodeproj
 2. In the **MacLoungePhone** target's **Signing & Capabilities**, select your development team. Connect and trust the iPhone, turn on Developer Mode, and run **MacLoungePhone** from Xcode with the iPhone selected.
 3. Tap **Show Registration Code** on the iPhone. On the Mac, select the USB device, enter the code, and click **Register**.
 4. For Wi-Fi fallback, allow local network access when prompted and keep both devices on the same network. USB works with local network access off.
+
+### If readings stop
+
+Keep MacLounge open on both devices and your iPhone unlocked. Tap the question mark next to the iPhone menu for **Connection Help**. Reconnect with a USB data cable or join the same Wi-Fi network. Check local network access on both devices if Wi-Fi fails. Your registration survives a disconnect. **Updates Paused** means the numbers on screen are from the last update. Mac actions become available again when live readings resume.
 
 ## Permissions and data
 
