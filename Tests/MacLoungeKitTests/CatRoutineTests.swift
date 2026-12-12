@@ -599,6 +599,34 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testMovingAnOccupiedSeatKeepsOnlyTheRemainingLookAtTheOriginalSpot() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            var moved = layout
+            moved.move(.toy, to: layout.spot(of: .box))
+            for place in [CatPlan.Place.cushion, .box] {
+                let plan = CatPlan.toyTapped(stage, layout: layout, from: place)
+                let frame = try XCTUnwrap(plan.frames(at: 0).first)
+                let duration = stage.duration(frame.clip)
+                let edit = duration / 2
+                XCTAssertNil(plan.continuingApproach(at: edit, from: layout.items, to: moved, seed: 1))
+                let result = try XCTUnwrap(plan.continuingApproach(at: edit, from: layout.items, to: swapped, seed: 1))
+                XCTAssertTrue(result.restart)
+                let still = try XCTUnwrap(plan.continuingStillPlay(at: edit, from: layout.items, to: swapped, seed: 1))
+                for next in [result.plan, still] {
+                    let look = try XCTUnwrap(next.still(at: 0))
+                    XCTAssertEqual(look.frame.x, frame.x)
+                    XCTAssertEqual(look.frame.companion.mirrored, stage.x(of: .toy, in: layout) < frame.x)
+                    XCTAssertEqual(next.activity(at: duration - edit - 0.01), .watching)
+                    XCTAssertNotEqual(next.activity(at: duration - edit + 0.01), .watching)
+                    XCTAssertEqual(next.frames(at: next.prefixDuration + 0.1).last?.x, stage.x(of: .cushion, in: swapped))
+                }
+            }
+        }
+    }
+
     func testLookingTowardYarnAndFollowingItFromEitherBed() throws {
         for layout in Self.layouts {
             for place in [CatPlan.Place.cushion, .box] {

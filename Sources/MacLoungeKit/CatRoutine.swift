@@ -437,12 +437,25 @@ public struct CatPlan: Sendable {
         return .floor(x: frame.x + offset, facing: frame.companion.facesLeft ? -1 : 1)
     }
 
+    /// An occupied seat moved. Finish looking from the same spot on the floor
+    /// without following the furniture or starting another turn.
+    private func displacedLook(at time: TimeInterval, from oldItems: [LoungeItem],
+                               to layout: LoungeLayout, seed: UInt64) -> CatPlan? {
+        guard case let .clip(_, x, duration, .watching) = prefix.first, time < duration,
+              !place(at: 0).keepsSeat(from: oldItems, to: layout) else { return nil }
+        let toward = stage.x(of: .toy, in: layout) >= x ? 1 : -1
+        let hold = Segment.hold(Self.walkClip(toward), frame: 0, x: x, duration: duration - time, activity: .watching)
+        let home = Self.home(stage, layout: layout, from: .floor(x: x, facing: toward), seed: seed)
+        return CatPlan(stage: stage, prefix: [hold] + home.prefix, loop: home.loop)
+    }
+
     /// With Reduce Motion the contact pose is visible during the approach, too.
     /// Keep only its remaining time so repeated edits can't restart a tap or chase.
     public func continuingStillPlay(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
                                     seed: UInt64, landing: LoungeStage.Landing? = nil) -> CatPlan? {
-        guard time >= 0 || landing != nil, oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue,
-              let (pose, remaining) = visibleStill(at: time), case .floor = pose.place,
+        guard time >= 0 || landing != nil, oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
+        if let look = displacedLook(at: time, from: oldItems, to: layout, seed: seed) { return look }
+        guard let (pose, remaining) = visibleStill(at: time), case .floor = pose.place,
               Self.touchesToy(pose.frame.clip) || pose.activity == .watching else { return nil }
         let frame = pose.frame
         // Reduce Motion shows the destination pose even before touchdown.
@@ -500,6 +513,9 @@ public struct CatPlan: Sendable {
     public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
                                    seed: UInt64, landing: LoungeStage.Landing? = nil) -> (plan: CatPlan, restart: Bool)? {
         guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
+        if time >= 0, let look = displacedLook(at: time, from: oldItems, to: layout, seed: seed) {
+            return (look, true)
+        }
         // A seat can move while the cat is jumping onto it or leaving it.
         // Keep either kind of queued look from the visible feet.
         if time < 0, let landing, !landing.keepsTarget(from: oldItems, to: layout),
