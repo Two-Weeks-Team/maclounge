@@ -151,7 +151,7 @@ private struct MacView: View {
             if link.needsPairing {
                 pairing
             } else {
-                Text("USB readings received: \(link.pollCount)").monospacedDigit()
+                Text("Readings received: \(link.pollCount)").monospacedDigit()
                 Button("Remove Registered iPhone", role: .destructive) { confirmReset = true }
             }
             HStack {
