@@ -183,6 +183,8 @@ final class DashboardTests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(ko)", "-AppleLocale", "ko_KR"]
         app.launch()
         let key = try registerTestMac(in: app)
+        let help = app.buttons["connectionHelp"]
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
 
         let metrics = Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
                               memoryTotal: 20_000_000_000, diskFree: 30_000_000_000,
@@ -191,6 +193,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(update, key: key).action)
         let link = app.descendants(matching: .any)["linkStatus"]
         XCTAssertTrue(link.label.contains("Connected via USB"))
+        XCTAssertFalse(help.exists)
         let elements = app.descendants(matching: .any)
         let history = elements["metricsHistory"]
         let memoryHistory = elements.matching(NSPredicate(format: "label == %@", "Memory Usage History")).firstMatch
@@ -237,6 +240,14 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(staleNotice.waitForExistence(timeout: 12),
                       "The dashboard should mark the last readings as stale after polling stops.")
         XCTAssertTrue(link.label.contains("Updates Paused"))
+        guard help.waitForExistence(timeout: 3) else {
+            return XCTFail("A paused dashboard must offer a way to recover without removing the Mac.")
+        }
+        help.tap()
+        XCTAssertTrue(app.navigationBars["Connection Help"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["usbRecovery"].exists)
+        XCTAssertTrue(app.staticTexts["wifiRecovery"].exists)
+        closeManagementPage("Connection Help", in: app)
         XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
         assertMacActions(enabled: false, in: app, because: "updates are paused")
 
@@ -245,6 +256,7 @@ final class DashboardTests: XCTestCase {
         let hiddenStorage = MacPoll(metrics: metrics.withoutDiskSpace(), receipt: nil)
         XCTAssertNil(try pollAfterActivation(hiddenStorage, key: key).action)
         XCTAssertTrue(link.label.contains("Connected via USB"))
+        XCTAssertFalse(help.exists)
         XCTAssertFalse(fullDisk.exists)
         XCTAssertFalse(elements["metric-Disk Free"].exists)
         XCTAssertFalse(elements["metric-Disk Total"].exists)
@@ -260,6 +272,7 @@ final class DashboardTests: XCTestCase {
         removeRegisteredMac(in: app)
         let pairingButton = app.buttons["pairingButton"]
         XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["registrationAccess"].exists)
         pairingButton.tap()
         let replacementCode = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
         XCTAssertEqual(try exchange { _ in .pair(code: replacementCode, key: SessionCipher.makeKey()) }.0, .paired)
@@ -329,30 +342,25 @@ final class DashboardTests: XCTestCase {
             receipt: nil
         )
         XCTAssertNil(try pollAfterActivation(sample, key: key).action)
-        let history = app.descendants(matching: .any)["metricsHistory"]
-        reveal(history, in: app)
-        XCTAssertTrue(history.isHittable)
-
-        let rangeMenu = app.buttons["metricsHistoryRangeMenu"]
-        let thirtyMinutes = app.buttons["30 min"]
-        if rangeMenu.exists {
-            reveal(rangeMenu, in: app)
-            XCTAssertEqual(rangeMenu.value as? String, "10 min")
-            rangeMenu.tap()
-            XCTAssertTrue(thirtyMinutes.waitForExistence(timeout: 5))
-            thirtyMinutes.tap()
-            XCTAssertTrue(waitFor(rangeMenu, value: "30 min", timeout: 5), "The menu should show the chosen range.")
-        } else {
-            XCTAssertGreaterThan(app.frame.width, 375, "Compact screens need an unwrapped History Range menu.")
-            reveal(thirtyMinutes, in: app)
-            thirtyMinutes.tap()
-        }
-        XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
-
         let cat = app.buttons["loungeCat"]
-        reveal(cat, in: app)
-        XCTAssertTrue(cat.isHittable)
-        saveScreenshot(app, named: "Largest text - lounge")
+        // A single poll lets the paused-readings notice move the controls mid-gesture on slow devices.
+        try withDashboardUpdates(sample, key: key) {
+            let history = app.descendants(matching: .any)["metricsHistory"]
+            reveal(history, in: app)
+            XCTAssertTrue(history.isHittable)
+
+            let rangeMenu = app.buttons["metricsHistoryRangeMenu"]
+            reveal(rangeMenu, in: app, checkHitPoint: false)
+            XCTAssertEqual(rangeMenu.value as? String, "10 min")
+            tapMenuItem("metricsHistoryRangeMenu", in: app)
+            tapMenuItem("30 min", in: app)
+            XCTAssertTrue(waitFor(rangeMenu, value: "30 min", timeout: 5), "The menu should show the chosen range.")
+            XCTAssertTrue((history.value as? String)?.contains("30 min") == true)
+
+            reveal(cat, in: app)
+            XCTAssertTrue(cat.isHittable)
+            saveScreenshot(app, named: "Largest text - lounge")
+        }
         let request = try XCTUnwrap(withDashboardUpdates(sample, key: key, expecting: .captureScreen,
                                                          reply: { self.deniedReply(to: $0, with: sample.metrics) }) {
             reveal(app.buttons["managementMenu"], in: app)
@@ -1350,12 +1358,12 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
     }
 
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, checkHitPoint: Bool = true) {
         let viewport = app.frame.insetBy(dx: 0, dy: 16)
         for _ in 0..<6 {
             if element.exists {
                 let frame = element.frame
-                if !frame.isEmpty && viewport.contains(frame) && element.isHittable { return }
+                if !frame.isEmpty && viewport.contains(frame) && (!checkHitPoint || element.isHittable) { return }
                 if !frame.isEmpty && frame.minY < viewport.minY {
                     app.swipeDown(velocity: .slow)
                     continue
