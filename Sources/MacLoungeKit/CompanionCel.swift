@@ -71,6 +71,19 @@ extension CatFrame {
             if frame < 10 { return .rise(min(3, (frame - 1) / 2), left: left) }
             return .walk(frame - 10, left: left)
         }
+        if clip.hasPrefix("box-enter-from-"), (5...26).contains(frame) {
+            // The rig plants both feet before the jump. Hold, lean, crouch, then
+            // stretch over the rim and absorb the landing without cycling a walk.
+            let pose: Int
+            switch frame {
+            case 5...8: pose = 3
+            case 9...15: pose = 2
+            case 16...18: pose = 1
+            case 19...20, 24...25: pose = 2
+            default: pose = 3
+            }
+            return .rise(pose, left: !left)
+        }
         if clip.contains("-from-") {
             // The cat faces right on entry from the left. It lands before settling.
             let remaining = (clip.hasPrefix("box") ? 41 : 27) - frame

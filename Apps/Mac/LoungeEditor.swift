@@ -20,6 +20,7 @@ final class LoungeEditorModel: ObservableObject {
     private let store: (LoungeLayout) throws -> Void
     /// The saved room and the room as it last arrived, which undo steps from before an arrival carry over onto.
     private var following: LoungeEditBase
+    private var recovery: LoungeLayout?
 
     init(room: LoungeRoom?, sync: MacLoungeKeeper.Sync, save: @escaping (LoungeLayout) throws -> Void) {
         let layout = room?.layout ?? .standard()
@@ -27,6 +28,7 @@ final class LoungeEditorModel: ObservableObject {
         base = layout
         following = LoungeEditBase(layout)
         saved = sync == .none ? nil : room
+        recovery = sync == .none ? room?.layout : nil
         self.sync = sync
         store = save
         // Each theme change or move is its own step, however quickly they follow each other.
@@ -57,7 +59,10 @@ final class LoungeEditorModel: ObservableObject {
     /// Follows the saved room. Edits in progress carry over onto it: only what was changed here replaces it, such as
     /// a moved cushion when the iPhone's earlier theme arrives during the first edit.
     func update(room: LoungeRoom?, sync: MacLoungeKeeper.Sync, problem: String? = nil) {
-        let layout = room?.layout ?? .standard()
+        recovery = sync == .none ? room?.layout : nil
+        // A provisional phone layout can fill untouched fields. Keep the old base for
+        // fields edited here until a real save, even if the phone chose the same values.
+        let layout = recovery.map { base.rebased(from: draft, onto: $0) } ?? room?.layout ?? .standard()
         let next = following.follow(layout, draft: draft)
         if base != following.base { base = following.base }
         if draft != next { draft = next }
@@ -102,6 +107,10 @@ final class LoungeEditorModel: ObservableObject {
     }
 
     func discard() {
+        if let recovery {
+            following = LoungeEditBase(recovery)
+            base = recovery
+        }
         draft = base
         saveError = nil
         undoManager.removeAllActions()

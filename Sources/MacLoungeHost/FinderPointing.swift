@@ -16,8 +16,8 @@ public struct FinderPointing: Equatable, Sendable {
     public static let recheckInterval: TimeInterval = 0.4
 
     public static func selectionIsCurrent(original: CGRect, current: CGRect?, isSelected: Bool,
-                                          elapsed: TimeInterval) -> Bool {
-        isSelected && original == current && (0..<recheckInterval).contains(elapsed)
+                                          selectionCount: Int, elapsed: TimeInterval) -> Bool {
+        selectionCount == 1 && isSelected && original == current && (0..<recheckInterval).contains(elapsed)
     }
 
     public init?(selectedRow: CGRect?, window: CGRect?) {

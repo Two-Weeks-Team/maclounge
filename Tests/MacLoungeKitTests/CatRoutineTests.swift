@@ -21,6 +21,16 @@ final class CatRoutineTests: XCTestCase {
                            walkSpeed: (json["walk"] as! [String: Double])["speed"]!)
     }()
 
+    func testBoxEntryPlantsThePawsBeforeTheJump() {
+        for side in ["l", "r"] {
+            let clip = "box-enter-from-" + side
+            let poses = (0...26).map { CatFrame(clip: clip, frame: $0, x: 0.5).companion }
+            XCTAssertTrue(poses[5...26].allSatisfy { !$0.name.hasPrefix("walk-") })
+            XCTAssertTrue(poses[5...26].allSatisfy { $0.mirrored == (side == "r") })
+            XCTAssertNotEqual(poses[18], poses[22], "Push off from a crouch before landing.")
+        }
+    }
+
     func testInterruptedEntranceKeepsTheDrawnPositionAndDirection() {
         let stage = Self.stage
         for side in ["l", "r"] {

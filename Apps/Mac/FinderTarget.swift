@@ -56,7 +56,7 @@ enum FinderTarget {
             let element = queue.removeFirst()
             visited += 1
             for attribute in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] {
-                guard let selected: [AXUIElement] = value(element, attribute) else { continue }
+                guard let selected: [AXUIElement] = value(element, attribute), selected.count == 1 else { continue }
                 for item in selected {
                     guard !Task.isCancelled else { return nil }
                     let start = ProcessInfo.processInfo.systemUptime
@@ -69,7 +69,8 @@ enum FinderTarget {
                           let latest: [AXUIElement] = value(element, attribute),
                           FinderPointing.selectionIsCurrent(
                               original: rect, current: frame(of: item),
-                              isSelected: latest.contains { CFEqual($0, item) },
+                              isSelected: latest.first.map { CFEqual($0, item) } == true,
+                              selectionCount: latest.count,
                               elapsed: ProcessInfo.processInfo.systemUptime - start
                           ) else { return nil }
                     return (rect.intersection(bounds), bounds)

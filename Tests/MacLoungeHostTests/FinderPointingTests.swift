@@ -10,12 +10,14 @@ final class FinderPointingTests: XCTestCase {
     private let paw = CGPoint(x: 7.6, y: 31.6)
 
     func testRowMustStillBeSelectedAndStationaryAfterReadingItsURL() {
-        func valid(_ frame: CGRect?, selected: Bool = true, delay: TimeInterval = 0.02) -> Bool {
-            FinderPointing.selectionIsCurrent(original: row, current: frame, isSelected: selected, elapsed: delay)
+        func valid(_ frame: CGRect?, selected: Bool = true, count: Int = 1, delay: TimeInterval = 0.02) -> Bool {
+            FinderPointing.selectionIsCurrent(original: row, current: frame, isSelected: selected,
+                                              selectionCount: count, elapsed: delay)
         }
         XCTAssertTrue(valid(row))
         XCTAssertFalse(valid(row.offsetBy(dx: 0, dy: 22)))
         XCTAssertFalse(valid(row, selected: false))
+        XCTAssertFalse(valid(row, count: 2))
         XCTAssertFalse(valid(nil))
         XCTAssertFalse(valid(row, delay: 0.5))
     }

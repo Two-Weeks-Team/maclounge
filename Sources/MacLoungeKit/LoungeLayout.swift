@@ -373,7 +373,9 @@ public struct PhoneLoungeKeeper: Sendable {
         if storageProblem == .unreadable { load() }
         // An authenticated poll without a room withdraws the failed offer. A Mac that
         // lost its room can then adopt the last saved layout, never the failed write.
-        if room == nil, storageProblem == .unsaved { storageProblem = nil }
+        if storageProblem == .unsaved, room == nil || room == self.room(for: registration) {
+            storageProblem = nil
+        }
         guard storageProblem != .unreadable, let room,
               room.revision > (self.room(for: registration)?.revision ?? 0) else { return nil }
         let next = Stored(registration: registration, room: room)

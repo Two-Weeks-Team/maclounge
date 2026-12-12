@@ -9,6 +9,8 @@ Each motion is cropped once to the union of its frames, so a motion never shifts
 every other file as it is.
 """
 from pathlib import Path
+from shutil import copy2
+from tempfile import TemporaryDirectory
 import json
 import math
 import subprocess
@@ -92,7 +94,7 @@ def bbox(stack):
             int(min(stack[0].shape[1], xs.max() + 3)), int(min(stack[0].shape[0], ys.max() + 3)))
 
 
-def save_crop(pixels, box, name, quality=84):
+def save_crop(pixels, box, name, quality=84, destination=ART):
     x0, y0, x1, y1 = box
     crop = np.flipud(pixels[y0:y1, x0:x1]).copy()
     img = bpy.data.images.new(name, x1 - x0, y1 - y0, alpha=True)
@@ -102,7 +104,7 @@ def save_crop(pixels, box, name, quality=84):
     img.file_format = "PNG"
     img.save()
     bpy.data.images.remove(img)
-    subprocess.run([CWEBP, "-quiet", "-q", str(quality), "-alpha_q", "95", "-m", "6", str(tmp), "-o", str(ART / f"{name}.webp")],
+    subprocess.run([CWEBP, "-quiet", "-q", str(quality), "-alpha_q", "95", "-m", "6", str(tmp), "-o", str(destination / f"{name}.webp")],
                    check=True)
 
 
@@ -138,7 +140,7 @@ def path_of(act):
     return {"start": position(1), "end": end, "ground": points}
 
 
-def render_action(act):
+def render_action(act, destination=ART):
     tag = act.name.split("· ")[1].replace(" ", "-")
     show(character)
     # Props the cat sits on or in hide what is behind them, so each frame already shows the right overlap.
@@ -157,7 +159,7 @@ def render_action(act):
         stack.append(load(path))
     box = bbox(stack)
     for i, pixels in enumerate(stack):
-        save_crop(pixels, box, f"cat-{tag}-{i:02}")
+        save_crop(pixels, box, f"cat-{tag}-{i:02}", destination=destination)
     entry = {
         "frames": len(frames), "cyclic": act.use_cyclic, **layer(box, origin),
         "inBox": "box" in tag,
@@ -180,17 +182,45 @@ def partial_actions(actions, requested, saved):
     return [act for tag, act in by_tag.items() if tag in requested]
 
 
+def publish_partial(stage, files):
+    """Install the manifest last. Restore earlier replacements if a rename fails."""
+    backup = stage / "backup"
+    backup.mkdir()
+    for name in files:
+        if not (stage / name).stat().st_size:
+            raise ValueError(f"Empty render output: {name}")
+        if (ART / name).exists():
+            copy2(ART / name, backup / name)
+    installed = []
+    try:
+        for name in files:
+            (stage / name).replace(ART / name)
+            installed.append(name)
+    except BaseException:
+        for name in reversed(installed):
+            if (backup / name).exists():
+                (backup / name).replace(ART / name)
+            else:
+                (ART / name).unlink(missing_ok=True)
+        raise
+
+
 if ONLY:
     selected = partial_actions(actions, ONLY, existing["actions"])
     scene.render.film_transparent = True
-    for act in selected:
-        tag, entry = render_action(act)
-        existing["actions"][tag] = entry
-    for act in actions:
-        tag = act.name.split("· ")[1].replace(" ", "-")
-        if tag not in ONLY and tag in existing["actions"]:
-            existing["actions"][tag].update(path_of(act))
-    (ART / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
+    with TemporaryDirectory(dir=ART.parent) as folder:
+        stage = Path(folder)
+        outputs = []
+        for act in selected:
+            tag, entry = render_action(act, stage)
+            existing["actions"][tag] = entry
+            outputs.extend(f"cat-{tag}-{i:02}.webp" for i in range(entry["frames"]))
+        for act in actions:
+            tag = act.name.split("· ")[1].replace(" ", "-")
+            if tag not in ONLY and tag in existing["actions"]:
+                existing["actions"][tag].update(path_of(act))
+        (stage / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
+        publish_partial(stage, outputs + ["lounge-art.json"])
     print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))
     raise SystemExit(0)
 

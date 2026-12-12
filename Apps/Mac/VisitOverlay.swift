@@ -21,6 +21,7 @@ final class VisitOverlay {
     private var visit: UUID?
     private var animation: Task<Void, Never>?
     private var checking: Task<Void, Never>?
+    private var expiry: Task<Void, Never>?
     private var reportedShown: UUID?
     /// The outstretched paw on reach-3, measured from the upper left.
     private let paw = NSPoint(x: 0.12, y: 0.93)
@@ -93,7 +94,6 @@ final class VisitOverlay {
         let reduceMotion = prefersReducedMotion()
         // The row is checked for as long as the cat is on screen beside it, so a closed window or a changed
         // selection sends the cat home at once, also after the paw has touched it.
-        let shownUntil = reduceMotion ? 3.5 : 4.7
         animation = Task { [weak self, frames] in
             let start = ContinuousClock.now
             func elapsed() -> Double {
@@ -128,20 +128,35 @@ final class VisitOverlay {
         }
         // Finder is asked beside the animation, off the main thread, one question at a time.
         if let target, let recheck {
+            let firstDeadline = armExpiry(for: id)
             checking = Task { [weak self] in
-                let start = ContinuousClock.now
-                while !Task.isCancelled, ContinuousClock.now - start < .seconds(shownUntil) {
+                var deadline = firstDeadline
+                while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(FinderPointing.recheckInterval))
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, ContinuousClock.now < deadline else { return }
                     let current = await recheck()
-                    guard !Task.isCancelled else { return }
-                    guard target.stillPoints(at: current) else {
-                        self?.withdraw(id)
+                    guard !Task.isCancelled, let self, self.visit == id else { return }
+                    guard ContinuousClock.now < deadline, target.stillPoints(at: current) else {
+                        self.withdraw(id)
                         return
                     }
+                    deadline = self.armExpiry(for: id)
                 }
             }
         }
+    }
+
+    // One interval until the next check and one for Finder to answer. A stalled
+    // lookup must not keep the paw on an unconfirmed row, even in a still pose.
+    private func armExpiry(for id: UUID) -> ContinuousClock.Instant {
+        expiry?.cancel()
+        let deadline = ContinuousClock.now + .seconds(2 * FinderPointing.recheckInterval)
+        expiry = Task { [weak self] in
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            guard !Task.isCancelled else { return }
+            self?.withdraw(id)
+        }
+        return deadline
     }
 
     /// Where the forepaw touches, from the panel's top-left corner, as `VisitCatView` draws the reaching pose.
@@ -173,6 +188,8 @@ final class VisitOverlay {
         animation = nil
         checking?.cancel()
         checking = nil
+        expiry?.cancel()
+        expiry = nil
         panel?.orderOut(nil)
         panel = nil
         visit = nil

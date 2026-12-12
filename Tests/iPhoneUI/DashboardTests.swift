@@ -2,6 +2,7 @@ import Foundation
 import MacLoungeKit
 import Network
 import os
+import UIKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
@@ -84,7 +85,8 @@ final class DashboardTests: XCTestCase {
             // A theme-only save during the chase must not restart the routine.
             var recolored = layout
             recolored.theme = .sage
-            host.state.withLock { $0.lounge = LoungeRoom(revision: 2, layout: recolored) }
+            let newRoom = LoungeRoom(revision: 2, layout: recolored)
+            host.state.withLock { $0.lounge = newRoom }
             XCTAssertTrue(waitFor(position, label: "play-l 18", timeout: 10), position.label)
             saveScreenshot(app, named: "Home - playing with yarn")
             XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 12), position.label)
@@ -556,8 +558,13 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(sample, key: key) {
             let status = app.descendants(matching: .any)["linkStatus"]
             XCTAssertTrue(waitFor(status, label: "Connected via USB", timeout: 5))
-            // Give the connection label its own row so the route icons cannot break words.
-            XCTAssertGreaterThan(status.frame.width, app.frame.width * 0.65)
+            // The regression split "Connected" in two and took three lines on a
+            // portrait phone. A narrow label can still fit the two complete lines.
+            reveal(status, in: app, checkHitPoint: false)
+            let traits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+            let line = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits).lineHeight
+            XCTAssertGreaterThan(status.frame.height, 0)
+            XCTAssertLessThanOrEqual(status.frame.height, 2 * ceil(line) + 1)
             saveScreenshot(app, named: "Largest text - connection")
 
             let history = app.descendants(matching: .any)["metricsHistory"]

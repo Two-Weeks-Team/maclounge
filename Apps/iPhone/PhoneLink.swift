@@ -288,24 +288,24 @@ final class PhoneLink: ObservableObject {
 
     func beginPairing() {
         guard !isPaired, storageAvailable else { return }
-        guard retryRoomCleanup() else { return }
+        retryRoomCleanup()
         let code = String(format: "%06d", Int.random(in: 0...999_999))
         challenge = PairingChallenge(code: code, now: now())
         pairingCode = code
     }
 
-    private static let roomCleanupKey = "MacLounge.pendingRoomRemoval"
-
-    @discardableResult
-    private func retryRoomCleanup() -> Bool {
-        guard UserDefaults.standard.bool(forKey: Self.roomCleanupKey) else { return true }
-        guard loungeKeeper.forget() else {
-            errorMessage = "The Mac was removed, but this iPhone couldn’t delete its saved room. Tap Show Registration Code to retry."
-            return false
+    // Keychain removal can outlive the process. A confirmed empty registration is
+    // enough to retry cleanup, even if the app quit immediately after removal.
+    private func retryRoomCleanup() {
+        guard storageAvailable, key == nil else { return }
+        let warning = "This iPhone couldn’t remove the previous room. You can still register a Mac."
+        if !loungeKeeper.forget() {
+            // Saved rooms are scoped to their registration. A file error should
+            // not prevent a new registration or access to Mac status.
+            errorMessage = warning
+        } else if errorMessage == warning {
+            errorMessage = nil
         }
-        UserDefaults.standard.removeObject(forKey: Self.roomCleanupKey)
-        errorMessage = nil
-        return true
     }
 
     func forgetMac() {
@@ -320,7 +320,6 @@ final class PhoneLink: ObservableObject {
             resetReadings()
             visitFile.keep(nil)
             seenSuggestions.forget()
-            UserDefaults.standard.set(true, forKey: Self.roomCleanupKey)
             retryRoomCleanup()
             showLounge()
             if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }

@@ -305,6 +305,11 @@ final class LoungeLayoutTests: XCTestCase {
         try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
         XCTAssertNil(phone.receive(LoungeRoom(revision: 4, layout: .standard()), registration: "a"))
         XCTAssertEqual(phone.storageProblem, .unsaved)
+        var unchanged = phone
+        unchanged.receive(LoungeRoom(revision: 3, layout: .standard()), registration: "a")
+        XCTAssertEqual(unchanged.storageProblem, .unsaved)
+        unchanged.receive(saved, registration: "a")
+        XCTAssertNil(unchanged.storageProblem)
         try FileManager.default.removeItem(at: disk.url)
         try FileManager.default.moveItem(at: moved.url, to: disk.url)
 
