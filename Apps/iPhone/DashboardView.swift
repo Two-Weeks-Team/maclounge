@@ -3,14 +3,18 @@ import SwiftUI
 
 struct DashboardView: View {
     @ObservedObject var link: PhoneLink
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("loungeTheme") private var theme = LoungeTheme.terracotta
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @StateObject private var motion = MotionPreference()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var historyRange = HistoryRange.defaultRange
     @State private var page: ManagementPage?
     @State private var lcdPage = LCDPage.readings
     @State private var selectedFile: String?
     @State private var approval: StorageFile?
     @State private var announcement: CatAnnouncement?
+
+    // Use the same preference for the visit clock, the cat's poses and the readings.
+    private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
 
     private enum LCDPage { case readings, storage }
 
@@ -44,10 +48,13 @@ struct DashboardView: View {
                     if link.isPaired {
                         display
                         Spacer(minLength: 16)
-                        LoungeScene(theme: theme, visit: link.visit, canInvite: link.canInviteCat,
-                                    invite: { link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction) },
-                                    callHome: { link.callCatHome() }, announcement: announcement)
-                            .frame(height: min(viewport.size.height * 0.42, loungeWidth * 0.85))
+                        LoungeScene(layout: link.loungeLayout, visit: link.visit, canInvite: link.canInviteCat,
+                                    invite: { link.inviteCat(reduceMotion: reduceMotion) },
+                                    callHome: { link.callCatHome() }, announcement: announcement,
+                                    isPointingVisit: link.isPointingVisit, reduceMotion: reduceMotion)
+                            // In landscape, scroll the dashboard instead of cropping the cat's path.
+                            .frame(height: min(max(viewport.size.height * 0.42, loungeWidth * 0.64),
+                                               loungeWidth * 0.85))
                     } else {
                         pairing
                     }
@@ -68,10 +75,10 @@ struct DashboardView: View {
                 announcement = CatAnnouncement(id: cue.id, text: "Your Mac is low on disk space. Review files above.")
             }
             // One short visit per cue, now or once the cat is home again while the cue is still current.
-            link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction)
+            link.visitForCue(reduceMotion: reduceMotion)
         }
         .onChange(of: link.canInviteCat) { _, canInvite in
-            if canInvite { link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction) }
+            if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
         .onChange(of: keepsStoragePage) { _, keeps in
             if !keeps { lcdPage = .readings }
@@ -91,7 +98,9 @@ struct DashboardView: View {
             NavigationStack {
                 Group {
                     switch current {
-                    case .decorate: DecorateLoungeView(theme: $theme, catIsHome: link.visit.stage == .home)
+                    case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
+                                                       storageProblem: link.loungeStorageProblem,
+                                                       catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
                     case .connectionHelp: ConnectionHelpView(link: link)
                     }
@@ -114,6 +123,8 @@ struct DashboardView: View {
                 .accessibilityHidden(true)
             Text("MacLounge")
                 .font(.system(.headline, design: .rounded).weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if link.isPaired {
@@ -144,7 +155,7 @@ struct DashboardView: View {
             .disabled(link.status != .live || link.actionQueue.isPending)
 
             Button("Invite to Your Mac", systemImage: "pawprint") {
-                link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction)
+                link.inviteCat(reduceMotion: reduceMotion)
             }
             .disabled(!link.canInviteCat)
 
@@ -195,8 +206,11 @@ struct DashboardView: View {
     }
 
     private var display: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center, spacing: 8) {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                             : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 11) {
+            layout {
                 VStack(alignment: .leading, spacing: 5) {
                     Label(statusTitle, systemImage: statusIcon)
                         .font(.caption.weight(.semibold))
@@ -214,15 +228,15 @@ struct DashboardView: View {
                             .accessibilityIdentifier("actionFeedback")
                     }
                 }
-                Spacer(minLength: 4)
-                // While a storage suggestion is open its signal takes the apple's place, so the status line
-                // keeps the same width and nothing in the LCD moves.
-                if showsStorageSignal {
-                    storageSignal
-                } else {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 4)
+                    if showsStorageSignal {
+                        storageSignal
+                    }
                     StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
                         .frame(width: 44, height: 42)
                         .accessibilityHidden(true)
+                        .accessibilityIdentifier("statusApple")
                 }
             }
 
@@ -234,6 +248,7 @@ struct DashboardView: View {
                 pressure: link.metrics?.memoryPressure,
                 diskFree: link.metrics?.diskFree.map { capacity($0) },
                 diskTotal: link.metrics?.diskTotal.map { capacity($0) },
+                reduceMotion: reduceMotion,
                 range: $historyRange
             )
             .opacity(lcdPage == .readings ? 1 : 0)
@@ -294,7 +309,7 @@ struct DashboardView: View {
         return latestMoveResult != nil
     }
 
-    /// Switches the LCD between the readings and the storage suggestion, in the status apple's frame.
+    /// Switches the LCD between the readings and the storage suggestion, beside the status apple.
     private var storageSignal: some View {
         Button {
             lcdPage = lcdPage == .readings ? .storage : .readings
@@ -306,7 +321,7 @@ struct DashboardView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // A 44-point target that takes the apple's 42-point slot in the layout.
+        // A 44-point target within the apple's 42-point line height.
         .padding(.vertical, -1)
         .accessibilityLabel(lcdPage == .readings ? signalLabel : "Show Readings")
         .accessibilityValue(lcdPage == .readings ? signalValue : "")
@@ -394,7 +409,7 @@ private struct ConnectionHelpView: View {
                     .accessibilityIdentifier("usbRecovery")
             }
             Section("Wi-Fi") {
-                Text("Join the same Wi-Fi network as your Mac. Allow MacLounge to use the local network on both devices.")
+                Text("Join the same Wi-Fi network as your Mac. Allow Local Network access for MacLounge on your iPhone and on your Mac if prompted.")
                     .accessibilityIdentifier("wifiRecovery")
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("Open iPhone Settings", destination: url)
@@ -453,8 +468,19 @@ struct DashboardMetricRow: View {
                 ViewThatFits(in: .horizontal) {
                     inline
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title).foregroundStyle(DeviceFinish.screenInk)
-                        number.fixedSize(horizontal: false, vertical: true)
+                        let parts = value.components(separatedBy: " / ")
+                        if dynamicTypeSize.isAccessibilitySize, parts.count == 2 {
+                            // The slash can occupy a line by itself at large sizes.
+                            // Keep one spoken reading, but label each visible amount.
+                            Text(title == "Disk Free / Total" ? "Disk Free" : "Memory Used")
+                                .foregroundStyle(DeviceFinish.screenInk)
+                            amount(parts[0]).fixedSize(horizontal: false, vertical: true)
+                            Text("Total").foregroundStyle(DeviceFinish.screenInk)
+                            amount(parts[1]).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(title).foregroundStyle(DeviceFinish.screenInk)
+                            number.fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
@@ -462,6 +488,7 @@ struct DashboardMetricRow: View {
         .font(.system(textStyle))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityTitle ?? title)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityValue(value)
         .accessibilityIdentifier("metric-\(accessibilityTitle ?? title)")
     }
@@ -479,7 +506,13 @@ struct DashboardMetricRow: View {
     }
 
     private var number: some View {
-        Text(value)
+        amount(value)
+    }
+
+    private func amount(_ value: String) -> some View {
+        // Keep each formatted quantity together when used and total wrap onto two lines.
+        let quantities = value.components(separatedBy: " / ")
+        return Text(quantities.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: " / "))
             .font(.system(valueStyle ?? textStyle, design: valueStyle == nil ? .monospaced : .default).weight(.semibold))
             .monospacedDigit()
     }

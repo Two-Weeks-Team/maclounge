@@ -1,0 +1,127 @@
+import Foundation
+
+/// One drawing registered to the feet on the original 370-pixel canvas.
+public struct CompanionCel: Equatable, Sendable {
+    public let name: String
+    public let mirrored: Bool
+    public let width: Double
+    public let height: Double
+    public let baseline: Double
+
+    // The reaching drawings were drawn facing left. All other originals face right.
+    var facesLeft: Bool { name.hasPrefix("reach-") ? !mirrored : mirrored }
+
+    private init(_ name: String, mirror: Bool, width: Double, height: Double, feet: Double) {
+        self.name = name
+        mirrored = mirror
+        self.width = width
+        self.height = width * height / 370
+        baseline = width * feet / 370
+    }
+
+    static let walkWidth = 0.38
+
+    /// Contact changes measured on the far forepaw, then the near forepaw. Hold each
+    /// drawing and its position together so the supporting paw stays planted.
+    static func step(distance: Double) -> (frame: Int, distance: Double) {
+        let pixels = distance * 370 / walkWidth
+        let stride = floor(pixels / 94) * 94
+        let offsets = [0.0, 18, 37, 52, 63, 81]
+        let index = offsets.lastIndex { $0 <= pixels - stride } ?? 0
+        return (index, (stride + offsets[index]) * walkWidth / 370)
+    }
+
+    static func rest(_ index: String, mirror: Bool = false) -> Self {
+        Self("repose-\(index)", mirror: mirror, width: 0.365, height: 272, feet: 270)
+    }
+
+    static func rise(_ index: Int, left: Bool) -> Self {
+        Self("rise-\(index)", mirror: left, width: 0.365, height: 255, feet: 252)
+    }
+
+    static func walk(_ index: Int, left: Bool) -> Self {
+        Self("walk-\(index % 6)", mirror: left, width: walkWidth, height: 214, feet: 213)
+    }
+
+    static func reach(_ index: Int, left: Bool) -> Self {
+        Self("reach-\(index)", mirror: !left, width: 0.37, height: 325, feet: 302)
+    }
+}
+
+extension CatFrame {
+    /// The fully closed blink distinguishes petting from an open-eyed look at the ball.
+    public static let stillPetFrame = 15
+
+    /// Keep the floor clip and its ground sample, changing only the drawing.
+    public var pettedOnFloor: CatFrame {
+        var pose = self
+        pose.restFacesLeft = companion.facesLeft
+        pose.isPurringOnFloor = true
+        return pose
+    }
+
+    /// Cross the rim at the top of the recorded jump. Drawing the front wall
+    /// for the whole clip hides the face during the approach and after landing.
+    public var behindBoxFront: Bool {
+        if clip.hasPrefix("box-enter-from-") { return frame >= 22 }
+        if clip.hasPrefix("box-leave-") { return frame < 13 }
+        return clip.hasPrefix("box-")
+    }
+
+    /// Use the room rig for travel and the companion's drawings for every pose.
+    public var companion: CompanionCel {
+        if isPurringOnFloor { return .rest("5", mirror: restFacesLeft) }
+        let left = clip.hasSuffix("-l")
+        if turning { return .rise(1, left: left) }
+        if clip.hasPrefix("walk-") { return .walk(frame, left: left) }
+        if clip == "pet" || clip == "box-pet" {
+            let blink = [2, 3, 5, 13, 15, 17, 19, 26, 28, 30]
+            let index = blink.prefix { frame >= $0 }.count
+            return .rest(String(min(index, 10 - index)), mirror: restFacesLeft)
+        }
+        if clip.contains("-look-") || clip == "box-peek" {
+            let end = clip == "box-peek" ? 35 : (clip.hasPrefix("box") ? 27 : 25)
+            let lift = max(0, min(3, frame / 2, (end - frame) / 2))
+            return .rest(String(lift), mirror: clip == "box-peek" || frame < 2 ? restFacesLeft : left)
+        }
+        if clip.hasPrefix("play-") || clip.hasPrefix("tap-") {
+            let twice = clip.hasPrefix("play-")
+            let distance = twice ? min(abs(frame - 10), abs(frame - 15)) : abs(frame - 9)
+            if distance >= 7 { return .walk(0, left: twice && frame > 15 ? !left : left) }
+            return .reach(max(0, 3 - distance), left: left)
+        }
+        if clip.contains("-leave-") {
+            if frame == 0 { return .rest("0", mirror: restFacesLeft) }
+            if frame < 10 { return .rise(min(3, (frame - 1) / 2), left: left) }
+            if clip.hasPrefix("box-leave-") {
+                // Stretch over the rim, land low, then stand up on the floor.
+                let pose = frame < 15 ? 3 : (frame < 17 ? 2 : min(3, 1 + (frame - 17) / 2))
+                return .rise(pose, left: left)
+            }
+            return .walk(frame - 10, left: left)
+        }
+        if clip.hasPrefix("box-enter-from-"), (5...26).contains(frame) {
+            // The rig plants both feet before the jump. Hold, lean, crouch, then
+            // stretch over the rim and absorb the landing without cycling a walk.
+            let pose: Int
+            switch frame {
+            case 5...8: pose = 3
+            case 9...15: pose = 2
+            case 16...18: pose = 1
+            case 19...20, 24...25: pose = 2
+            default: pose = 3
+            }
+            return .rise(pose, left: !left)
+        }
+        if clip.contains("-from-") {
+            // The cat faces right on entry from the left. It lands before settling.
+            let remaining = (clip.hasPrefix("box") ? 41 : 27) - frame
+            if remaining <= 1 { return .rest("0", mirror: !left) }
+            if remaining < 15 { return .rise(min(3, (remaining - 2) / 3), left: !left) }
+            return .walk(frame, left: !left)
+        }
+        if (13...20).contains(frame) { return .rest("breath", mirror: restFacesLeft) }
+        if (27...28).contains(frame) { return .rest("ear", mirror: restFacesLeft) }
+        return .rest("0", mirror: restFacesLeft)
+    }
+}

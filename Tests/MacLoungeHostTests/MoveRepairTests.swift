@@ -147,6 +147,54 @@ final class MoveRepairTests: XCTestCase {
         let stillSelected = await assistant.finderStillSelects(url)
         XCTAssertFalse(stillSelected, "a file with the same name is not the file Finder confirmed")
     }
+
+    @MainActor
+    func testAVisitKeepsCheckingForTheSameFileNotAnotherWithItsName() async throws {
+        let downloads = try folder("Downloads")
+        let other = try folder("Other")
+        let movie = downloads.appendingPathComponent("movie.mov")
+        let twin = other.appendingPathComponent("movie.mov")
+        try Data(repeating: 1, count: 4000).write(to: movie)
+        try Data(repeating: 1, count: 4000).write(to: twin)
+        let finder = SwitchingFinder(movie)
+        let assistant = StorageAssistant(folder: { downloads }, finder: finder, volumes: { [] },
+                                         freeSpace: { _ in nil }, settle: .milliseconds(1),
+                                         journal: MoveJournal(file: DurableFile(url: root.appendingPathComponent("M.json"))),
+                                         registration: "test")
+        let scan = await assistant.perform(StorageRequest(kind: .scan))
+        let reveal = StorageRequest(kind: .reveal(file: try XCTUnwrap(scan.files?.first).id))
+        _ = await assistant.perform(reveal)
+        let url = try XCTUnwrap(assistant.fileToPointAt(reveal: reveal.id))
+        let confirmed = await assistant.confirmSelection(url)
+        let identity = try XCTUnwrap(confirmed)
+        let stillShown = await assistant.finderStillShows(url, identity: identity)
+        XCTAssertTrue(stillShown, "the same file is asked for again while the visit is shown")
+
+        // Another tab selects a file with the same name, as could happen in the same row.
+        finder.file = twin
+        let twinShown = await assistant.finderStillShows(url, identity: identity)
+        XCTAssertFalse(twinShown, "a file with the same name elsewhere is not the file")
+
+        // The same path back, but another file took the name.
+        finder.file = movie
+        try files.removeItem(at: movie)
+        try Data(repeating: 2, count: 4000).write(to: movie)
+        let replaced = await assistant.finderStillShows(url, identity: identity)
+        XCTAssertFalse(replaced, "a file that took the name is not the file")
+    }
+}
+
+/// Finder whose selection can change, as when another tab shows a file with the same name.
+final class SwitchingFinder: FinderSelection, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _file: URL
+    init(_ file: URL) { _file = file }
+    var file: URL {
+        get { lock.withLock { _file } }
+        set { lock.withLock { _file = newValue } }
+    }
+    @MainActor func select(_ url: URL) {}
+    func selectedFile() async throws -> URL? { file }
 }
 
 /// Finder showing one path selected.

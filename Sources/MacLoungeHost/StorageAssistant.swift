@@ -136,11 +136,24 @@ public final class StorageAssistant {
     /// Whether Finder still shows exactly the file `fileToPointAt` returned selected: the same path and the
     /// same file, not another file that took its name. Asked once, with Finder's short limit.
     public func finderStillSelects(_ url: URL) async -> Bool {
-        guard let pointed, Self.sameFile(pointed.url, url) else { return false }
+        await confirmSelection(url) != nil
+    }
+
+    /// Like `finderStillSelects`, and gives the identity of the file Finder confirmed, so a visit beside it can
+    /// keep checking for exactly that file.
+    public func confirmSelection(_ url: URL) async -> FileIdentity? {
+        guard let pointed, Self.sameFile(pointed.url, url) else { return nil }
         self.pointed = nil
+        return await finderStillShows(url, identity: pointed.identity) ? pointed.identity : nil
+    }
+
+    /// Whether Finder still shows exactly `url` selected and it is still the file with `identity`: the same path
+    /// and the same file, not one with the same name in another tab or one that took its name. Unlike
+    /// `finderStillSelects`, it can be asked again, while a visit stays beside the file. Finder is asked off the
+    /// main thread, within its short limit.
+    public func finderStillShows(_ url: URL, identity: FileIdentity) async -> Bool {
         guard let selected = try? await finder.selectedFile() else { return false }
-        return Self.sameFile(selected, url) && FileIdentity(selected) == pointed.identity
-            && FileIdentity(url) == pointed.identity
+        return Self.sameFile(selected, url) && FileIdentity(selected) == identity && FileIdentity(url) == identity
     }
 
     // MARK: Listing
@@ -440,7 +453,13 @@ public struct SystemFinder: FinderSelection {
 
     public func selectedFile() async throws -> URL? {
         let limit = limit
-        return try await Task.detached(priority: .userInitiated) { try Self.ask(limit: limit) }.value
+        try Task.checkCancellation()
+        let selection = Task.detached(priority: .userInitiated) { try Self.ask(limit: limit) }
+        return try await withTaskCancellationHandler {
+            try await selection.value
+        } onCancel: {
+            selection.cancel()
+        }
     }
 
     /// Asks Finder for its selection. Only one path, or nothing, comes back, so the answer stays small
@@ -473,11 +492,16 @@ public struct SystemFinder: FinderSelection {
         process.standardError = errors
         let ended = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in ended.signal() }
+        try Task.checkCancellation()
         try process.run()
-        if ended.wait(timeout: .now() + limit) == .timedOut {
-            process.terminate()
-            _ = ended.wait(timeout: .now() + 1)
-            throw StorageAssistant.FinderError.noAnswer
+        let deadline = DispatchTime.now() + limit
+        while ended.wait(timeout: min(deadline, .now() + .milliseconds(50))) == .timedOut {
+            if Task.isCancelled || DispatchTime.now() >= deadline {
+                process.terminate()
+                _ = ended.wait(timeout: .now() + 1)
+                try Task.checkCancellation()
+                throw StorageAssistant.FinderError.noAnswer
+            }
         }
         let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let problem = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
@@ -501,7 +525,9 @@ public final class StorageSession {
     private var pointingVisits: [UUID] = []
     /// Whether disk space is shared. Without it no new step starts, files stay on the Mac,
     /// and only what happened to moves already accepted reaches the phone.
-    public var sharing = true
+    public var sharing = true {
+        didSet { if !sharing { pointer = nil } }
+    }
     /// Called when a request finishes, with its reply.
     public var onReply: ((StorageRequest, StorageReply) -> Void)?
 
@@ -525,7 +551,7 @@ public final class StorageSession {
     }
 
     public func receive(_ storage: PhoneStorage?) {
-        guard let storage else { return }
+        guard let storage else { pointer = nil; return }
         if let acknowledged = storage.acknowledged { replies.removeAll { $0.request == acknowledged } }
         if let visit = storage.pointAt?.visit, !pointingVisits.contains(visit) {
             pointingVisits.append(visit)

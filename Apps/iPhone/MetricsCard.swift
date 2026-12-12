@@ -8,10 +8,11 @@ struct MetricsCard: View {
     let pressure: MemoryPressure?
     let diskFree: String?
     let diskTotal: String?
+    let reduceMotion: Bool
     @Binding var range: HistoryRange
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var axisMinimum: CGFloat = 38
     @State private var activeMetric = Metric.cpu
 
     private enum Metric {
@@ -55,17 +56,21 @@ struct MetricsCard: View {
                     .accessibilityHidden(true)
             }
 
-            HStack(spacing: 8) {
-                if dynamicTypeSize.isAccessibilitySize {
-                    rangeMenu
-                } else {
+            if dynamicTypeSize.isAccessibilitySize {
+                // Give the range and the pressure warning the full width at large reading sizes.
+                VStack(spacing: 8) {
+                    rangeMenu.frame(maxWidth: .infinity, alignment: .leading)
+                    pressureReading.frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            } else {
+                HStack(spacing: 8) {
                     ViewThatFits(in: .horizontal) {
                         rangeControls.fixedSize()
                         rangeMenu
                     }
+                    Spacer(minLength: 0)
+                    pressureReading
                 }
-                Spacer(minLength: 0)
-                pressureReading
             }
 
             VStack(spacing: 6) {
@@ -139,6 +144,7 @@ struct MetricsCard: View {
         .multilineTextAlignment(.trailing)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Memory Pressure")
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityValue(value)
         .accessibilityIdentifier("pressureStatus")
     }
@@ -154,28 +160,34 @@ struct MetricsCard: View {
 
     private func plot(_ samples: [MetricsHistory.Sample], now: TimeInterval, metric: Metric) -> some View {
         let count = samples.filter { metric.fraction(in: $0) != nil }.count
+        let readingCount = count == 1 ? "1 reading" : "\(count) readings"
         return HStack(spacing: 5) {
             VStack(alignment: .trailing) {
                 Text("100%")
                 Spacer(minLength: 0)
                 Text("0%")
             }
-            .font(.system(size: 10, design: .monospaced))
+            .font(.system(.caption2, design: .monospaced))
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(DeviceFinish.screenInk)
             graph(samples, start: now - range.seconds, metric: metric)
                 .overlay(alignment: .topLeading) {
                     if count < 2 {
-                        Text(count == 0 ? "Waiting for readings" : "Collecting readings")
-                            .font(.caption2)
-                            .foregroundStyle(DeviceFinish.screenInk)
-                            .padding(7)
+                        ViewThatFits(in: .horizontal) {
+                            Text(count == 0 ? "Waiting for readings" : "Collecting readings").fixedSize()
+                            Text(count == 0 ? "Waiting…" : readingCount)
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(DeviceFinish.screenInk)
+                        .padding(7)
                     }
                 }
         }
-        .frame(height: 104)
+        .frame(height: max(104, axisMinimum))
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel("\(metric.title) History")
-        .accessibilityValue("\(range.displayName), \(count) readings, 0 to 100 percent")
+        .accessibilityValue("\(range.displayName), \(readingCount), 0 to 100 percent")
         .accessibilityIdentifier("metricsHistory")
     }
 

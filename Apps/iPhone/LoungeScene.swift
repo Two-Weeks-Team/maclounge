@@ -1,258 +1,77 @@
+import Combine
 import MacLoungeKit
 import SwiftUI
 import UIKit
 
-enum LoungeTheme: String, CaseIterable, Identifiable {
-    case terracotta, sage
-
-    var id: Self { self }
-    var title: String { rawValue.capitalized }
-    var artwork: String { "Lounge\(title)" }
-}
-
-/// One cat picture placed on the room photo. Positions are fractions of the room photo.
-struct CatSprite: Equatable {
-    enum Pose: String {
-        case repose, rise, walk
-
-        /// Width as a fraction of the room.
-        var width: CGFloat {
-            switch self {
-            case .repose: 0.519
-            case .rise: 0.60
-            case .walk: 0.62
-            }
-        }
-    }
-
-    /// Ground under the companion is shared by the registered phone cels.
-    static let floor: CGFloat = 0.679
-
-    var pose: Pose
-    var frame: Int
-    var center: CGFloat = 0.509
-    var opacity: Double = 1
-
-    var name: String { "\(pose.rawValue)-\(frame)" }
-}
-
-/// Timings for the companion’s rest, slow blink, standing up and walk.
+/// Visit timings. The phone and the Mac agree on how long leaving and coming home take, whatever the room.
 enum CatChoreography {
-    static let departure: TimeInterval = rise + walk
-    static let homecoming: TimeInterval = walk + settle
-    static let petting: TimeInterval = 2.6
+    static let departure: TimeInterval = 2.833
+    static let homecoming: TimeInterval = 3.233
     /// Reduce Motion replaces travel with a short still pose.
     static let still: TimeInterval = 0.6
-
-    static let resting = CatSprite(pose: .repose, frame: 0)
-    private static let home: CGFloat = 0.509
-    private static let rise: TimeInterval = 1.0
-    private static let settle: TimeInterval = 1.4
-    private static let stride: TimeInterval = 0.141
-    /// Two full walk cycles. The walk ends on the frame it started with.
-    private static let steps = 12
-    private static let walk = stride * Double(steps + 1)
-
-    /// Advance in pixels on the 370-pixel canvas. The measured contact transitions are 0→1 and
-    /// 1→2 on the far forepaw, then 3→4 and 4→5 on the near forepaw. The other steps switch support.
-    private static let advance: [CGFloat] = [18, 19, 15, 11, 18, 13]
-    private static let walkPixel = CatSprite.Pose.walk.width / 370
-
-    static func travel(after count: Int) -> CGFloat {
-        (0..<count).reduce(0) { $0 + advance[$1 % advance.count] } * walkPixel
-    }
-
-    private static func frame(at time: TimeInterval, _ cue: [(until: TimeInterval, frame: Int)]) -> Int {
-        (cue.first { time < $0.until } ?? cue[cue.count - 1]).frame
-    }
-
-    /// Lifts the head, opens the blue eyes, closes them slowly and settles again.
-    static func petting(at time: TimeInterval) -> [CatSprite] {
-        let index = frame(at: time, [(0.1, 0), (0.24, 1), (0.40, 2), (1.1, 3), (1.25, 4), (1.42, 5), (1.6, 4),
-                                     (2.14, 3), (2.28, 2), (2.43, 1), (2.6, 0)])
-        return [CatSprite(pose: .repose, frame: index)]
-    }
-
-    /// The walk frame and its place on the floor. Each frame holds its place until the next one.
-    static func walking(at time: TimeInterval, from start: CGFloat) -> CatSprite {
-        let count = min(steps, max(0, Int(time / stride)))
-        return CatSprite(pose: .walk, frame: count % advance.count, center: start + travel(after: count))
-    }
-
-    /// Pushes up on the forepaws, stands, and walks out to the right.
-    static func leaving(at time: TimeInterval) -> [CatSprite] {
-        if time < rise {
-            let index = frame(at: time, [(0.14, 0), (0.40, 1), (0.66, 2), (1.0, 3)])
-            return blend(from: resting, to: CatSprite(pose: .rise, frame: index), progress: time / 0.14)
-        }
-        let walked = time - rise
-        guard walked < walk else { return [] }
-        var step = walking(at: walked, from: home)
-        // The last two frames fade out where the cat leaves the room.
-        step.opacity = min(1, (walk - walked) / (2 * stride))
-        return blend(from: CatSprite(pose: .rise, frame: 3), to: step, progress: walked / 0.12)
-    }
-
-    /// Walks in from the left, then lowers the chest and settles on the cushion.
-    static func coming(at time: TimeInterval) -> [CatSprite] {
-        if time < walk {
-            var step = walking(at: time, from: home - travel(after: steps))
-            step.opacity = min(1, (time + stride / 2) / (2 * stride))
-            return [step]
-        }
-        let sitting = time - walk
-        if sitting < 0.74 {
-            let index = frame(at: sitting, [(0.18, 3), (0.38, 2), (0.56, 1), (0.74, 0)])
-            return blend(from: CatSprite(pose: .walk, frame: 0), to: CatSprite(pose: .rise, frame: index),
-                         progress: sitting / 0.12)
-        }
-        let index = frame(at: sitting, [(0.9, 3), (1.06, 2), (1.22, 1), (1.4, 0)])
-        return blend(from: CatSprite(pose: .rise, frame: 0), to: CatSprite(pose: .repose, frame: index),
-                     progress: (sitting - 0.74) / 0.14)
-    }
-
-    /// Cross-fades between two source pictures so the change of pose does not jump.
-    private static func blend(from: CatSprite, to: CatSprite, progress: Double) -> [CatSprite] {
-        guard progress < 1 else { return [to] }
-        var outgoing = from
-        var incoming = to
-        outgoing.opacity *= 1 - max(0, progress)
-        incoming.opacity *= max(0, progress)
-        return [outgoing, incoming]
-    }
 }
 
-enum MotionPreference {
-    /// UI tests can request the Reduce Motion presentation without changing the simulator's settings.
-    static let forcedReduction: Bool = {
+final class MotionPreference: ObservableObject {
+    // A per-app override can become available after activation without changing
+    // SwiftUI's environment. Re-read UIKit at use time, including on redraw.
+    let objectWillChange: AnyPublisher<Void, Never>
+
+    @MainActor init() {
+        let center = NotificationCenter.default
+        objectWillChange = center.publisher(for: UIAccessibility.reduceMotionStatusDidChangeNotification)
+            .merge(with: center.publisher(for: UIApplication.didBecomeActiveNotification))
+            .receive(on: DispatchQueue.main)
+            .map { _ in () }
+            .eraseToAnyPublisher()
+    }
+
+    #if DEBUG
+    static let holdsBox = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestHoldBoxRest")
+    #endif
+
+    /// Simulate an app-specific preference in UI tests without changing the simulator.
+    @MainActor var appReduceMotion: Bool {
         #if DEBUG
-        ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestReduceMotion")
+        if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestReduceMotion") { return true }
+        #endif
+        return UIAccessibility.isReduceMotionEnabled
+    }
+
+    /// UI tests read where the cat is drawn from a small element only they ask for.
+    static let showsCatPosition: Bool = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestShowsCatPosition")
+        #else
+        false
+        #endif
+    }()
+
+    /// UI tests that check the resting cat keep it on the cushion instead of following its routine.
+    static let catStaysOnCushion: Bool = {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestCatStaysOnCushion")
         #else
         false
         #endif
     }()
 }
 
-@MainActor
-enum CatFrames {
-    private static var cache: [String: UIImage] = [:]
-
-    static func image(_ name: String) -> UIImage? {
-        if let image = cache[name] { return image }
-        guard let url = Bundle.main.url(forResource: name, withExtension: "webp"),
-              let image = UIImage(contentsOfFile: url.path) else { return nil }
-        cache[name] = image
-        return image
-    }
-}
-
-/// The fixed room photo with the cat drawn on top of it.
-struct LoungeRoom: View {
-    let theme: LoungeTheme
-    let sprites: [CatSprite]
-    var breathing = false
-
-    var body: some View {
-        GeometryReader { space in
-            let photo = Self.photoRect(in: space.size)
-            ZStack(alignment: .topLeading) {
-                Image(theme.artwork)
-                    .resizable()
-                    .frame(width: photo.width, height: photo.height)
-                    .offset(x: photo.minX, y: photo.minY)
-                ForEach(Array(sprites.enumerated()), id: \.offset) { _, sprite in
-                    CatPicture(sprite: sprite, photo: photo, breathing: breathing && sprite == CatChoreography.resting)
-                }
-            }
-            .frame(width: space.size.width, height: space.size.height, alignment: .topLeading)
+extension LoungeArt {
+    /// The parts of the manifest the cat's routine needs.
+    var stage: LoungeStage {
+        var clips = actions.mapValues { action in
+            LoungeStage.Clip(frames: action.frames, cyclic: action.cyclic, start: action.start[0],
+                             end: action.end[0], contacts: action.contacts ?? [], ground: action.ground ?? [])
         }
-        .clipped()
-    }
-
-    /// The room photo fills the space and stays centered, like `scaledToFill`.
-    static func photoRect(in size: CGSize) -> CGRect {
-        let aspect: CGFloat = 4 / 3
-        let width = max(size.width, size.height * aspect)
-        let height = width / aspect
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
-    }
-}
-
-private struct CatPicture: View {
-    let sprite: CatSprite
-    let photo: CGRect
-    let breathing: Bool
-    @State private var earFlick = false
-
-    var body: some View {
-        if let image = CatFrames.image(sprite.name) {
-            let width = photo.width * sprite.pose.width
-            let height = width * image.size.height / image.size.width
-            picture(image)
-                .frame(width: width, height: height)
-                .shadow(color: Color(red: 0.29, green: 0.15, blue: 0.12).opacity(0.42), radius: 3, y: 3)
-                .opacity(sprite.opacity)
-                .offset(x: photo.minX + photo.width * sprite.center - width / 2,
-                        y: photo.minY + photo.height * CatSprite.floor - height)
-                .task(id: breathing) {
-                    earFlick = false
-                    await flickEarNowAndThen()
-                }
+        #if DEBUG
+        // Only lengthen the stay after the cat naturally reaches the box. XCUITest
+        // may spend a minute waiting for the system menu to settle before inviting it.
+        if MotionPreference.holdsBox, let rest = clips["box-rest"] {
+            clips["box-rest"] = LoungeStage.Clip(frames: Int(150 * fps), cyclic: rest.cyclic,
+                                                 start: rest.start, end: rest.end)
         }
-    }
-
-    /// Now and then the resting cat flicks an ear, once or twice.
-    private func flickEarNowAndThen() async {
-        guard breathing else { return }
-        while !Task.isCancelled {
-            guard (try? await Task.sleep(for: .seconds(Double.random(in: 6...11)))) != nil else { return }
-            for _ in 0..<(Bool.random() ? 2 : 1) {
-                withAnimation(.easeOut(duration: 0.08)) { earFlick = true }
-                guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
-                withAnimation(.easeInOut(duration: 0.22)) { earFlick = false }
-                guard (try? await Task.sleep(for: .milliseconds(380))) != nil else { return }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func picture(_ image: UIImage) -> some View {
-        if breathing, let breath = CatFrames.image("repose-breath"), let ear = CatFrames.image("repose-ear") {
-            ZStack {
-                BreathingCat(resting: image, inhaling: breath)
-                    .opacity(earFlick ? 0 : 1)
-                Image(uiImage: ear)
-                    .resizable()
-                    .opacity(earFlick ? 1 : 0)
-                    .blendMode(.plusLighter)
-            }
-            .compositingGroup()
-        } else {
-            Image(uiImage: image).resizable()
-        }
-    }
-}
-
-private struct BreathingCat: View {
-    let resting: UIImage
-    let inhaling: UIImage
-    @State private var inhale = false
-
-    var body: some View {
-        ZStack {
-            Image(uiImage: resting)
-                .resizable()
-                .opacity(inhale ? 0 : 1)
-            Image(uiImage: inhaling)
-                .resizable()
-                .opacity(inhale ? 1 : 0)
-                .blendMode(.plusLighter)
-        }
-        // Add the two weighted cels in isolation so the body stays opaque during the blend.
-        .compositingGroup()
-        .onAppear {
-            withAnimation(.easeInOut(duration: 2.1).repeatForever(autoreverses: true)) { inhale = true }
-        }
+        #endif
+        return LoungeStage(spots: room.spots.map(\.x), clips: clips, fps: fps, walkSpeed: walk.speed)
     }
 }
 
@@ -262,64 +81,70 @@ struct CatAnnouncement: Equatable {
     let text: String
 }
 
+/// The room at the bottom of the home screen: the rendered room and props of the current layout, and the cat living
+/// in it. Tapping the room pets the cat; the yarn ball is its own button.
 struct LoungeScene: View {
-    let theme: LoungeTheme
+    let layout: LoungeLayout
     let visit: PhoneVisit
     let canInvite: Bool
     let invite: () -> Void
     let callHome: () -> Void
     var announcement: CatAnnouncement? = nil
+    let isPointingVisit: Bool
+    let reduceMotion: Bool
 
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @State private var pettedAt: Date?
+    @State private var plan: CatPlan?
+    @State private var planStart: TimeInterval = 0
+    @State private var departure: CatDeparture?
+    @State private var landing: LoungeStage.Landing?
+    /// The last frames drawn before the plan changed, fading out over the new ones.
+    @State private var fading: (frames: [CatFrame], at: TimeInterval)?
+    @State private var petting: CatPetting?
+    @State private var toyTappedAt: TimeInterval?
     @State private var notice: String?
     @State private var announced: UUID?
 
+    private static let fadeTime: TimeInterval = 0.4
+
     var body: some View {
-        Button {
-            guard visit.stage == .home else { return }
-            pettedAt = Date()
-        } label: {
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isMoving)) { context in
-                LoungeRoom(theme: theme, sprites: sprites(at: context.date),
-                           breathing: !reduceMotion && visit.stage == .home && pettedAt == nil)
+        Group {
+            if let art = LoungeArt.shared {
+                scene(art)
+            } else {
+                Color(white: 0.9)
             }
-            .clipShape(.rect(cornerRadius: 13))
-            .overlay {
-                RoundedRectangle(cornerRadius: 13).strokeBorder(.black.opacity(0.24), lineWidth: 1)
-            }
-            .padding(3)
-            .background {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(.linearGradient(colors: [Color(white: 0.39), Color(white: 0.81)],
-                                          startPoint: .top, endPoint: .bottom))
-                    .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
-            }
-            .contentShape(.rect(cornerRadius: 16))
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityTitle)
-        .accessibilityValue("\(theme.title), \(accessibilityState)")
-        .accessibilityHint(visit.stage == .home ? "Pets the cat." : "")
-        .accessibilityAction(named: "Invite to Your Mac") {
-            if canInvite { invite() }
+        .clipShape(.rect(cornerRadius: 13))
+        .overlay {
+            RoundedRectangle(cornerRadius: 13).strokeBorder(.black.opacity(0.24), lineWidth: 1)
         }
-        .accessibilityIdentifier("loungeCat")
+        .padding(3)
+        .background {
+            RoundedRectangle(cornerRadius: 16)
+                .fill(.linearGradient(colors: [Color(white: 0.39), Color(white: 0.81)],
+                                      startPoint: .top, endPoint: .bottom))
+                .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
+        }
         .overlay(alignment: .topLeading) { caption.padding(10) }
-        .task(id: pettedAt) {
-            guard let petted = pettedAt else { return }
-            do {
-                try await Task.sleep(for: .seconds(reduceMotion ? 1.2 : CatChoreography.petting))
-                if pettedAt == petted { pettedAt = nil }
-            } catch {
-                // A newer tap takes over the response.
-            }
+        .onAppear { restartAtHome() }
+        .onChange(of: reduceMotion) { _, enabled in
+            guard enabled, visit.stage == .leaving else { return }
+            departure?.freeze(at: now - visit.stageStartedAt, duration: visit.stageEndsAt - visit.stageStartedAt)
         }
-        .onChange(of: visit.stage) { _, stage in
+        .onChange(of: layout.items) { oldItems, _ in rearrange(from: oldItems) }
+        .onChange(of: visit.stage) { previous, stage in
             switch stage {
-            case .leaving: notice = nil
-            case .coming: notice = Self.notice(for: visit.outcome)
-            case .home: announceIfHome()
+            case .leaving:
+                notice = nil
+                startLeaving()
+            case .coming:
+                notice = isPointingVisit && visit.outcome == .declined
+                    ? "The cat came home without pointing. Check Cat Visits in MacLounge settings on your Mac."
+                    : Self.notice(for: visit.outcome)
+            case .home:
+                // The cat walks in from the right. Keep its seated pose through the first rest.
+                restartAtHome(facingLeft: previous == .coming && animatesHomecoming)
+                announceIfHome()
             default: break
             }
         }
@@ -328,36 +153,414 @@ struct LoungeScene: View {
             guard notice != nil, (try? await Task.sleep(for: .seconds(8))) != nil else { return }
             notice = nil
         }
+        .task(id: petting?.at) {
+            guard let started = petting?.at else { return }
+            let length = petDuration
+            let wait = max(0, started - now) + length
+            guard (try? await Task.sleep(for: .seconds(wait))) != nil, petting?.at == started else { return }
+            // The routine carries on from where the petting paused it.
+            planStart += length
+            petting = nil
+        }
     }
 
-    private var reduceMotion: Bool { systemReduceMotion || MotionPreference.forcedReduction }
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    private func scene(_ art: LoungeArt) -> some View {
+        GeometryReader { space in
+            // The room fills the space and keeps its floor: any crop comes off the wall.
+            let width = max(space.size.width, space.size.height * art.aspectRatio)
+            let room = CGSize(width: width, height: width / art.aspectRatio)
+            let origin = CGPoint(x: (space.size.width - width) / 2, y: space.size.height - room.height)
+            // Reduce Motion keeps the clock for the cat's state, a few times a second, and draws still poses.
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1.0 / art.fps, paused: visit.stage == .away)) { _ in
+                let time = now
+                let frames = catFrames(art, at: time)
+                ZStack(alignment: .topLeading) {
+                    Button(action: pet) {
+                        LoungeRoomLayers(art: art, layout: layout,
+                                         showsBoxFront: frames.contains(where: \.behindBoxFront),
+                                         nudges: [.toy: CGSize(width: toyNudge(at: time), height: 0)]) { size in
+                            ForEach(Array(frames.enumerated()), id: \.offset) { _, frame in
+                                catPicture(frame, art: art, size: size)
+                            }
+                        }
+                        // The timeline supplies complete poses. Button release must not
+                        // interpolate a change of drawing direction through zero width.
+                        .transaction { transaction in
+                            transaction.animation = nil
+                            transaction.disablesAnimations = true
+                        }
+                        .frame(width: room.width, height: room.height)
+                        .offset(x: origin.x, y: origin.y)
+                        .frame(width: space.size.width, height: space.size.height, alignment: .topLeading)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(accessibilityTitle(at: time))
+                    .accessibilityValue("\(layout.theme.title), \(accessibilityState(at: time))")
+                    .accessibilityHint(visit.stage == .home ? "Pets the cat." : "")
+                    .accessibilityAction(named: "Invite to Your Mac") {
+                        if canInvite { invite() }
+                    }
+                    .accessibilityIdentifier("loungeCat")
+                    toyButton(art, room: room, origin: origin)
+                    if MotionPreference.showsCatPosition, let frame = frames.last {
+                        // The clip and where its anchor stands, in hundredths of the room's width.
+                        Text("\(frame.clip) \(Int((frame.x * 100).rounded()))")
+                            .font(.system(size: 1))
+                            .frame(width: 2, height: 2)
+                            .opacity(0.02)
+                            .accessibilityIdentifier("loungeCatPosition")
+                    }
+                    #if DEBUG
+                    // Keep the departure pose readable after a slow menu dismissal.
+                    if MotionPreference.showsCatPosition, visit.stage == .away,
+                       case let .still(pose, _) = departure, let frame = pose.last {
+                        Text("\(frame.clip) \(Int((frame.x * 100).rounded()))")
+                            .font(.system(size: 1))
+                            .frame(width: 2, height: 2)
+                            .opacity(0.02)
+                            .accessibilityIdentifier("loungeDeparturePose")
+                    }
+                    #endif
+                }
+            }
+        }
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func catPicture(_ frame: CatFrame, art: LoungeArt, size: CGSize) -> some View {
+        if let action = art.actions[frame.clip] {
+            let feet = art.ground(frame, in: size)
+            ZStack(alignment: .topLeading) {
+                if !action.inBox {
+                    // A soft contact shadow under a cat standing on the floor.
+                    Ellipse()
+                        .fill(.black.opacity(0.13))
+                        .frame(width: size.width * 0.17, height: size.width * 0.028)
+                        .blur(radius: size.width * 0.008)
+                        .position(feet)
+                }
+                art.cat(frame, in: size)
+            }
+            .opacity(frame.opacity)
+        }
+    }
+
+    private var canPlay: Bool { visit.stage == .home && petting == nil }
+
+    /// The yarn ball, a button of its own so VoiceOver reaches the cat and the toy separately.
+    private func toyButton(_ art: LoungeArt, room: CGSize, origin: CGPoint) -> some View {
+        let spot = layout.spot(of: .toy)
+        let rect = art.prop(.toy).map { art.rect($0, at: spot, in: room) } ?? .zero
+        let side = max(44, max(rect.width, rect.height))
+        return Button(action: playWithToy) {
+            Color.clear
+                .frame(width: side, height: side)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .position(x: origin.x + rect.midX, y: origin.y + rect.midY)
+        .accessibilityLabel("Yarn ball")
+        .disabled(!canPlay)
+        .accessibilityHint(canPlay ? "Rolls the ball. Tap again to invite the cat to play." : "")
+        .accessibilityIdentifier("loungeToy")
+    }
+
+    // MARK: - What the cat does
+
+    private var stage: LoungeStage? { LoungeArt.shared?.stage }
+
+    private func homePlan(from place: CatPlan.Place = .cushion) -> CatPlan? {
+        guard let stage else { return nil }
+        if MotionPreference.catStaysOnCushion { return .resting(stage, layout: layout) }
+        return .home(stage, layout: layout, from: place, seed: Self.nextSeed())
+    }
+
+    /// Each new plan draws its own routine. UI tests and recordings can fix it with -MacLoungeUITestCatSeed.
+    private static func nextSeed() -> UInt64 {
+        #if DEBUG
+        if let fixed = UserDefaults.standard.string(forKey: "MacLoungeUITestCatSeed").flatMap(UInt64.init) { return fixed }
+        #endif
+        return UInt64.random(in: .min ... .max)
+    }
+
+    private func restartAtHome(facingLeft: Bool = false) {
+        guard visit.stage == .home else { return }
+        departure = nil
+        toyTappedAt = nil
+        landing = nil
+        plan = homePlan()
+        plan?.initialRestFacesLeft = facingLeft
+        planStart = now
+        petting = nil
+    }
+
+    /// Where the cat is seen now: where it is being petted, the still pose's place with Reduce Motion, or where
+    /// the plan has taken it.
+    private var currentPlace: CatPlan.Place {
+        guard let plan else { return petting?.place ?? .cushion }
+        let time = now
+        let held = petting.flatMap { time >= $0.at ? $0.place : nil }
+        return plan.seenPlace(at: time - planStart, petted: held, reduceMotion: reduceMotion,
+                              landing: held == nil ? landing : nil)
+    }
+
+    /// A new layout: a resting cat appears on its new cushion or in its new box, and a moving cat heads on from where
+    /// it stands. During a visit nothing changes until it comes home, to the latest room.
+    private func rearrange(from oldItems: [LoungeItem]) {
+        guard visit.stage == .home, let art = LoungeArt.shared else { return }
+        let time = now
+        if oldItems.firstIndex(of: .toy) != layout.spot(of: .toy).rawValue { toyTappedAt = nil }
+        // If only the other props changed, finish the current motion on its
+        // original path before starting the route through the rearranged room.
+        let motionTime = LoungeStage.Landing.motionTime(time, pausedAt: petting?.at)
+        if reduceMotion, let still = plan?.continuingStillPlay(
+            at: motionTime - planStart, from: oldItems, to: layout, seed: Self.nextSeed(), landing: landing
+        ) {
+            landing = nil
+            petting = petting?.followingLook(in: still)
+            plan = still
+            planStart = motionTime
+            return
+        }
+        if !reduceMotion, let approach = plan?.continuingApproach(
+            at: motionTime - planStart, from: oldItems, to: layout, seed: Self.nextSeed(), landing: landing
+        ) {
+            if approach.restart {
+                fading = (catFrames(art, at: time), time)
+                landing = nil
+                if let petting, time >= petting.at {
+                    self.petting = petting.followingLook(in: approach.plan)
+                    planStart = petting.at
+                } else {
+                    petting = nil
+                    planStart = time
+                }
+            }
+            plan = approach.plan
+            return
+        }
+        if !reduceMotion, let landing, motionTime < planStart, landing.keepsTarget(from: oldItems, to: layout) {
+            // Keep the original timing, including petting scheduled for touchdown.
+            plan = homePlan(from: landing.place)
+            plan?.initialRestFacesLeft = landing.restFacesLeft
+            return
+        }
+        if !reduceMotion,
+           let resumed = plan?.continuingReach(at: motionTime - planStart, from: oldItems,
+                                               to: layout, seed: Self.nextSeed()) {
+            landing = nil
+            plan = resumed.plan
+            planStart = motionTime - resumed.elapsed
+            return
+        }
+        if !reduceMotion, petting == nil, let frame = homeFrames(art, at: time).last,
+           let remaining = art.stage.landing(from: frame, layout: layout),
+           remaining.keepsTarget(from: oldItems, to: layout) {
+            landing = remaining
+            plan = homePlan(from: remaining.place)
+            plan?.initialRestFacesLeft = remaining.restFacesLeft
+            planStart = time + remaining.duration
+            return
+        }
+        let facingLeft = homeFrames(art, at: time).last?.companion.mirrored ?? false
+        if let petting, time >= petting.at, petting.place.keepsSeat(from: oldItems, to: layout) {
+            // The running petting task advances planStart by the original duration.
+            // Rebuild only the routine that follows it, without restarting the purr.
+            landing = nil
+            plan = homePlan(from: petting.place)
+            plan?.initialRestFacesLeft = facingLeft
+            planStart = petting.at
+            return
+        }
+        if !reduceMotion { fading = (catFrames(art, at: time), time) }
+        let place = currentPlace
+        petting = nil
+        // The plan reads the new layout, which the view already has.
+        landing = nil
+        plan = homePlan(from: place)
+        plan?.initialRestFacesLeft = facingLeft
+        planStart = time
+    }
+
+    private func pet() {
+        guard visit.stage == .home, petting == nil, let art = LoungeArt.shared else { return }
+        let time = now
+        // Only hold the current pose. The previous layout keeps fading independently.
+        let pose = homeFrames(art, at: time)
+        if !reduceMotion, let frame = pose.last,
+           let jump = art.stage.landing(from: frame, layout: layout, forPetting: true) {
+            // Finish the jump before holding a pose. The routine resumes from the landing point.
+            let pending = plan?.afterPettingJump(at: time - planStart, landing: jump, layout: layout)
+            landing = jump
+            planStart = time + jump.duration
+            plan = pending ?? homePlan(from: jump.place)
+            plan?.initialRestFacesLeft = jump.restFacesLeft
+            let landed = jump.frame(at: jump.duration - 0.0001) ?? frame
+            petting = CatPetting(at: planStart, place: jump.place, held: [landed])
+        } else {
+            petting = CatPetting(at: time, place: currentPlace, held: pose)
+        }
+    }
+
+    private func finishJump(_ stage: LoungeStage, at time: TimeInterval) -> CatPlan.Place {
+        if !reduceMotion, let art = LoungeArt.shared, let frame = homeFrames(art, at: time).last,
+           let remaining = stage.landing(from: frame, layout: layout) {
+            landing = remaining
+            return remaining.place
+        }
+        landing = nil
+        return currentPlace
+    }
+
+    /// The ball wobbles and the cat answers from where it is: it turns its head toward the ball, or touches it once
+    /// when it stands close to it.
+    private func playWithToy() {
+        guard canPlay, let stage else { return }
+        let time = now
+        let place = finishJump(stage, at: time)
+        let facingLeft = restingLeftAfterJump(at: time)
+        let chase = toyTappedAt.map { time - $0 < 4 } == true
+        if chase {
+            toyTappedAt = nil
+            plan = .home(stage, layout: layout, from: place, toyFirst: true, seed: Self.nextSeed())
+            plan?.initialRestFacesLeft = facingLeft
+            planStart = time + (landing?.duration ?? 0)
+            return
+        }
+        toyTappedAt = time
+        // The answer starts from the pose on screen, so it needs no cross-fade.
+        plan = .toyTapped(stage, layout: layout, from: place, staysOnCushion: MotionPreference.catStaysOnCushion,
+                          seed: Self.nextSeed())
+        plan?.initialRestFacesLeft = facingLeft
+        planStart = time + (landing?.duration ?? 0)
+    }
+
+    private func restingLeftAfterJump(at time: TimeInterval) -> Bool {
+        if let landing { return landing.restFacesLeft }
+        guard let art = LoungeArt.shared else { return false }
+        return homeFrames(art, at: time).last?.companion.mirrored ?? false
+    }
+
+    private func startLeaving() {
+        guard let art = LoungeArt.shared else { return }
+        let stage = art.stage
+        let time = now
+        if reduceMotion || visit.stageEndsAt < visit.stageStartedAt + CatChoreography.departure {
+            departure = .still(homeFrames(art, at: time))
+        } else {
+            let place = finishJump(stage, at: time)
+            var route = CatPlan.leaving(stage, layout: layout, from: place, duration: CatChoreography.departure)
+            route.initialRestFacesLeft = restingLeftAfterJump(at: time)
+            departure = .moving(route, landing: landing)
+        }
+        landing = nil
+        petting = nil
+    }
+
+    private var petDuration: TimeInterval {
+        guard let stage else { return 2.6 }
+        return reduceMotion ? 1.2 : Double(stage.clips["pet"]?.frames ?? 32) / stage.fps
+    }
+
+    private func catFrames(_ art: LoungeArt, at time: TimeInterval) -> [CatFrame] {
+        var frames = currentFrames(art, at: time)
+        if !reduceMotion, let fading, time - fading.at < Self.fadeTime {
+            let left = 1 - (time - fading.at) / Self.fadeTime
+            frames = fading.frames.map { var f = $0; f.opacity *= left; return f }
+                + frames.map { var f = $0; f.opacity *= 1 - left; return f }
+        }
+        return frames
+    }
+
+    private var animatesHomecoming: Bool {
+        visit.canAnimateHomecoming(duration: CatChoreography.homecoming, reduceMotion: reduceMotion)
+    }
+
+    private func currentFrames(_ art: LoungeArt, at time: TimeInterval) -> [CatFrame] {
+        let stage = art.stage
+        let cushion = stage.spots[layout.spot(of: .cushion).rawValue]
+        let elapsed = time - visit.stageStartedAt
+        switch visit.stage {
+        case .home:
+            return homeFrames(art, at: time)
+        case .leaving:
+            return departure?.frames(at: elapsed, duration: visit.stageEndsAt - visit.stageStartedAt)
+                ?? homeFrames(art, at: time)
+        case .away, .recalling:
+            return []
+        case .coming:
+            if !animatesHomecoming { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }
+            // Coming home always goes to the latest room.
+            return CatPlan.coming(stage, layout: layout, duration: CatChoreography.homecoming).frames(at: elapsed)
+        }
+    }
+
+    /// The cat at home: being petted, or following its plan, as still poses with Reduce Motion.
+    private func homeFrames(_ art: LoungeArt, at time: TimeInterval) -> [CatFrame] {
+        let stage = art.stage
+        let cushion = stage.spots[layout.spot(of: .cushion).rawValue]
+        do {
+            if !reduceMotion, let landing, time < (petting?.at ?? planStart),
+               let frame = landing.frame(at: time - planStart + landing.duration) { return [frame] }
+            if let petting, petting.isVisible(at: time, reduceMotion: reduceMotion) {
+                let since = max(0, time - petting.at)
+                switch petting.place {
+                case .cushion, .box:
+                    let clip = petting.place == .box ? "box-pet" : "pet"
+                    // During an edit the layout is already new, but the outgoing
+                    // pose still belongs at the position captured on touch.
+                    let x = petting.held.last?.x ?? stage.spots[layout.spot(of: petting.place == .box ? .box : .cushion).rawValue]
+                    let index = reduceMotion ? CatFrame.stillPetFrame
+                        : min((stage.clips[clip]?.frames ?? 1) - 1, Int(since * stage.fps))
+                    var pose = CatFrame(clip: clip, frame: index, x: x)
+                    pose.restFacesLeft = petting.held.last?.companion.mirrored ?? false
+                    return [pose]
+                case .floor:
+                    return petting.held.map(\.pettedOnFloor)
+                }
+            }
+            guard let plan else { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }
+            if reduceMotion {
+                return [plan.still(at: time - planStart)?.frame ?? CatFrame(clip: "rest", frame: 0, x: cushion)]
+            }
+            return plan.frames(at: time - planStart)
+        }
+    }
+
+    private func toyNudge(at time: TimeInterval) -> Double {
+        var nudge = 0.0
+        guard !reduceMotion else { return 0 }
+        if visit.stage == .leaving, case let .moving(_, landing?) = departure {
+            nudge += landing.toyNudge(at: time - visit.stageStartedAt)
+        } else if visit.stage == .home, let plan {
+            nudge += plan.toyNudge(at: time - planStart, landing: landing,
+                                   pausedAt: petting.map { $0.at - planStart })
+        }
+        if let tapped = toyTappedAt {
+            let since = time - tapped
+            if since < 0.6 { nudge += 0.012 * sin(since * 2 * .pi * 3) * (1 - since / 0.6) }
+        }
+        return nudge
+    }
+
+    // MARK: - Status and accessibility
+
+    private func activity(at time: TimeInterval) -> CatActivity {
+        guard let plan else { return .resting }
+        if reduceMotion { return plan.still(at: time - planStart)?.activity ?? .resting }
+        if time < planStart { return .walking }
+        return plan.activity(at: time - planStart)
+    }
 
     /// Shows a new announcement once the cat is on the cushion, after any visit it started.
     private func announceIfHome() {
         guard visit.stage == .home, let announcement, announcement.id != announced else { return }
         announced = announcement.id
         notice = announcement.text
-    }
-
-    private var isMoving: Bool {
-        guard !reduceMotion else { return false }
-        return pettedAt != nil || visit.stage == .leaving || visit.stage == .coming
-    }
-
-    private func sprites(at date: Date) -> [CatSprite] {
-        let elapsed = ProcessInfo.processInfo.systemUptime - visit.stageStartedAt
-        switch visit.stage {
-        case .home:
-            guard let pettedAt else { return [CatChoreography.resting] }
-            if reduceMotion { return [CatSprite(pose: .repose, frame: 3)] }
-            return CatChoreography.petting(at: date.timeIntervalSince(pettedAt))
-        case .leaving:
-            return reduceMotion ? [CatSprite(pose: .rise, frame: 3)] : CatChoreography.leaving(at: elapsed)
-        case .away, .recalling:
-            return []
-        case .coming:
-            return reduceMotion ? [CatSprite(pose: .rise, frame: 0)] : CatChoreography.coming(at: elapsed)
-        }
     }
 
     private var statusText: String? {
@@ -391,18 +594,19 @@ struct LoungeScene: View {
         }
     }
 
-    private var accessibilityTitle: String {
+    private func accessibilityTitle(at time: TimeInterval) -> String {
         switch visit.stage {
-        case .home: "Resting cat"
-        case .leaving: "Cat leaving the cushion"
+        case .home: petting?.isVisible(at: time, reduceMotion: reduceMotion) == true || activity(at: time) == .resting
+            ? "Resting cat" : "Cat"
+        case .leaving: "Cat heading to your Mac"
         case .away, .recalling: "Empty cushion"
         case .coming: "Cat coming home"
         }
     }
 
-    private var accessibilityState: String {
+    private func accessibilityState(at time: TimeInterval) -> String {
         switch visit.stage {
-        case .home: pettedAt == nil ? "resting" : "purring"
+        case .home: petting?.isVisible(at: time, reduceMotion: reduceMotion) == true ? "purring" : activity(at: time).rawValue
         default: statusText ?? ""
         }
     }
@@ -419,55 +623,55 @@ struct LoungeScene: View {
     }
 }
 
+/// Decorating happens on the Mac. This page shows the room the iPhone has and where to change it.
 struct DecorateLoungeView: View {
-    @Binding var theme: LoungeTheme
-    /// While the cat visits the Mac the previews show the empty room, like the home screen.
+    let layout: LoungeLayout
+    /// Whether the room came from the Mac rather than the standard or earlier room.
+    let fromMac: Bool
+    var storageProblem: PhoneLoungeKeeper.StorageProblem?
+
+    private var roomSource: String {
+        switch storageProblem {
+        case .unreadable: "This iPhone couldn’t read its saved room. MacLounge will try again when connected."
+        case .damaged: "This iPhone’s saved room is damaged. Connect to restore it from your Mac. If it doesn’t return, check iPhone storage and save a room in Decorate Lounge on your Mac."
+        case .unsaved: "This iPhone couldn’t save the new room. Check available storage. MacLounge will try again when connected."
+        case nil: fromMac ? "This room was saved on your Mac." : "Your Mac has not sent a room yet."
+        }
+    }
+    /// While the cat visits the Mac the preview shows the room without it, like the home screen.
     var catIsHome = true
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                ForEach(LoungeTheme.allCases) { option in
-                    Button {
-                        theme = option
-                    } label: {
-                        VStack(alignment: .leading, spacing: 0) {
-                            LoungeRoom(theme: option, sprites: catIsHome ? [CatChoreography.resting] : [])
-                                .aspectRatio(4 / 3, contentMode: .fit)
-                                .overlay(alignment: .topLeading) {
-                                    Text("Preview")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DeviceFinish.caseInk)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 4)
-                                        .background(.regularMaterial, in: .capsule)
-                                        .padding(10)
-                                        .accessibilityHidden(true)
-                                }
-                            HStack(spacing: 12) {
-                                Text(option.title)
-                                    .font(.headline)
-                                Spacer()
-                                Image(systemName: option == theme ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(option == theme ? .primary : .secondary)
-                                    .accessibilityHidden(true)
-                            }
-                            .padding(14)
-                        }
-                        .foregroundStyle(DeviceFinish.caseInk)
-                        .background(Color(white: 0.96))
-                        .clipShape(.rect(cornerRadius: 16))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 16).strokeBorder(.black.opacity(0.14), lineWidth: 1)
-                        }
-                        .contentShape(.rect(cornerRadius: 16))
+            VStack(alignment: .leading, spacing: 16) {
+                if let art = LoungeArt.shared {
+                    LoungeRoomLayers(art: art, layout: layout) { size in
+                        if catIsHome { art.restingCat(in: layout, size: size) }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(option.title)
-                    .accessibilityHint("Room preview.")
-                    .accessibilityAddTraits(option == theme ? .isSelected : [])
-                    .accessibilityIdentifier("loungeTheme-\(option.rawValue)")
+                    .clipShape(.rect(cornerRadius: 16))
+                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.black.opacity(0.14), lineWidth: 1) }
+                    .accessibilityElement()
+                    .accessibilityLabel("Current room")
+                    .accessibilityValue(roomDescription)
+                    .accessibilityIdentifier("loungeCurrentRoom")
                 }
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Decorate on Your Mac", systemImage: "macbook")
+                        .font(.headline)
+                    Text("On the Mac, choose Decorate Lounge… from the MacLounge menu. After you save, the room arrives here the next time the iPhone and Mac connect.")
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Tap the cat to pet it. Tap the yarn ball to catch its attention, then tap again to play.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(roomSource)
+                        .font(.footnote)
+                        .foregroundStyle(DeviceFinish.caseInk.opacity(0.72))
+                        .accessibilityIdentifier("loungeRoomSource")
+                }
+                .foregroundStyle(DeviceFinish.caseInk)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(white: 0.96), in: .rect(cornerRadius: 16))
             }
             .frame(maxWidth: 460)
             .padding(16)
@@ -475,5 +679,10 @@ struct DecorateLoungeView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(SatinMetal().ignoresSafeArea())
+    }
+
+    private var roomDescription: String {
+        let items = LoungeSpot.allCases.map { "\(layout.item(at: $0).title) on the \($0.title.lowercased())" }
+        return "\(layout.theme.title). " + items.joined(separator: ", ")
     }
 }

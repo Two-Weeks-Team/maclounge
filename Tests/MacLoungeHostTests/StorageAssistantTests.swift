@@ -188,6 +188,18 @@ final class StorageAssistantTests: XCTestCase {
         XCTAssertNil(reply.freedBytes)
     }
 
+    func testSharingRevocationImmediatelyForgetsTheFilePointer() {
+        let session = StorageSession(perform: { _ in fatalError() })
+        let pointer = StoragePointer(visit: UUID(), reveal: UUID())
+        session.receive(PhoneStorage(request: nil, acknowledged: nil, pointAt: pointer))
+        XCTAssertEqual(session.pointer, pointer)
+        session.sharing = false
+        XCTAssertNil(session.pointer)
+        session.sharing = true
+        XCTAssertNil(session.pointer)
+        XCTAssertTrue(session.pointsAtFile(visit: pointer.visit))
+    }
+
     func testSessionRunsOneRequestAtATimeIgnoresRepeatsAndKeepsRepliesUntilAcknowledged() async throws {
         let gate = AsyncStream<Void>.makeStream()
         var runs = 0

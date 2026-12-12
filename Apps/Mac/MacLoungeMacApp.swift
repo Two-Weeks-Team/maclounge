@@ -56,11 +56,16 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
         polling?.cancel()
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        DiskSpaceWindow.canQuit ? .terminateNow : .terminateCancel
-    }
-
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard DiskSpaceWindow.canQuit else { return .terminateCancel }
+        let ready = LoungeEditor.confirmQuit { closed in
+            // A cleanup may have started while the save sheet was open.
+            sender.reply(toApplicationShouldTerminate: closed && DiskSpaceWindow.canQuit)
+        }
+        return ready ? .terminateNow : .terminateLater
+    }
 }
 
 private struct MacMenu: View {
@@ -80,6 +85,7 @@ private struct MacMenu: View {
             openWindow(id: "dashboard")
             NSApp.activate()
         }
+        Button("Decorate Lounge…") { LoungeEditor.show(link: link) }
         Button("Settings…") {
             NSApp.activate()
             openSettings()
@@ -124,6 +130,14 @@ private extension MacLink {
     var memoryPressureTitle: String {
         "Memory Pressure: \(metrics?.memoryPressure?.displayName ?? "Unavailable")"
     }
+
+    var loungeStatusTitle: String {
+        switch loungeSync {
+        case .none: "Decorate the room the cat lives in on the iPhone."
+        case .waitingForPhone: "Saved on This Mac · Waiting for iPhone"
+        case .appliedOnPhone: "Applied on iPhone"
+        }
+    }
 }
 
 private struct MacView: View {
@@ -165,6 +179,12 @@ private struct MacView: View {
                 Text("Mac disk free: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: free), countStyle: .decimal))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Lounge").font(.headline)
+                Text(link.loungeStatusTitle).foregroundStyle(.secondary)
+                Button("Decorate Lounge…") { LoungeEditor.show(link: link) }
             }
             Divider()
             VStack(alignment: .leading, spacing: 10) {

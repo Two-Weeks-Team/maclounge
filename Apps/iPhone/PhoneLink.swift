@@ -12,18 +12,32 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var actionQueue = ActionQueue()
     @Published private(set) var pairingCode: String?
     @Published private(set) var isPaired = false
-    @Published private(set) var errorMessage: String?
+    @Published private var registrationError: String?
+    @Published private var usbUnavailable = false
+    @Published private var roomCleanupPending = false
+
+    var errorMessage: String? {
+        if let registrationError { return registrationError }
+        if usbUnavailable { return "USB reception could not start. Trying again…" }
+        if roomCleanupPending { return "This iPhone couldn’t remove the previous room." }
+        return nil
+    }
     @Published private(set) var visit = PhoneVisit()
     @Published private(set) var storage = StorageFlow()
+    /// The room the Mac decorated, or the standard room in the theme an earlier app chose.
+    @Published private(set) var loungeLayout = LoungeLayout.standard(
+        theme: UserDefaults.standard.string(forKey: "loungeTheme").flatMap(LoungeTheme.init(rawValue:)) ?? .terracotta)
     /// A reason for the cat to visit the Mac by itself. Each cue appears once.
     @Published private(set) var catCue: CatCue?
     private var visitFile = PhoneVisitFile(file: PhoneLink.visitLocation)
+    private var loungeKeeper = PhoneLoungeKeeper(file: .applicationSupport("Lounge.json"), cleanupDefaults: { .standard })
     private var seenSuggestions = SeenSuggestions(file: .applicationSupport("StorageSuggestions.json"))
     private let savedMove = SavedStorageMove(file: PhoneLink.moveLocation)
     /// The cue still waiting for the cat to be home, until it expires.
     private var pendingCue: CatCue?
     /// The visit started for a file Finder confirmed, so the Mac points only that visit at it.
     private var pointing: StoragePointer?
+    var isPointingVisit: Bool { pointing != nil && pointing?.visit == visit.id }
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false
@@ -184,6 +198,26 @@ final class PhoneLink: ObservableObject {
         logger.notice("Recalling an earlier cat visit: \(id.uuidString, privacy: .public)")
     }
 
+    /// The theme picked on the iPhone before the Mac decorated the room. A Mac without a saved room starts from it.
+    private var earlierTheme: LoungeTheme? {
+        UserDefaults.standard.string(forKey: "loungeTheme").flatMap(LoungeTheme.init(rawValue:))
+    }
+
+    /// Whether the room shown came from this Mac.
+    @Published private(set) var hasMacLounge = false
+    @Published private(set) var loungeStorageProblem: PhoneLoungeKeeper.StorageProblem?
+
+    private func showLounge() {
+        if loungeStorageProblem != loungeKeeper.storageProblem {
+            loungeStorageProblem = loungeKeeper.storageProblem
+        }
+        let registration = key.map(VisitRegistration.tag(for:))
+        let layout = loungeKeeper.layout(for: registration, earlierTheme: earlierTheme)
+        if loungeLayout != layout { loungeLayout = layout }
+        let fromMac = registration.flatMap { loungeKeeper.room(for: $0) } != nil
+        if hasMacLounge != fromMac { hasMacLounge = fromMac }
+    }
+
     private static var visitLocation: DurableFile {
         #if DEBUG
         // UI tests check that a visit that cannot be saved is never offered.
@@ -204,11 +238,13 @@ final class PhoneLink: ObservableObject {
                 key = storedKey
                 isPaired = key != nil
                 storageAvailable = true
-                errorMessage = nil
+                registrationError = nil
+                retryRoomCleanup()
             } catch {
                 storageAvailable = false
-                errorMessage = "MacLounge could not read the saved registration."
+                registrationError = "MacLounge could not read the saved registration."
             }
+            showLounge()
             if isPaired {
                 restoreVisit()
                 restoreStorageMove()
@@ -261,14 +297,24 @@ final class PhoneLink: ObservableObject {
 
     func beginPairing() {
         guard !isPaired, storageAvailable else { return }
+        retryRoomCleanup()
         let code = String(format: "%06d", Int.random(in: 0...999_999))
         challenge = PairingChallenge(code: code, now: now())
         pairingCode = code
     }
 
+    // Keychain removal can outlive the process. A confirmed empty registration is
+    // enough to retry cleanup, even if the app quit immediately after removal.
+    private func retryRoomCleanup() {
+        guard storageAvailable else { return }
+        loungeKeeper.retryCleanup(paired: key != nil)
+        roomCleanupPending = loungeKeeper.cleanupPending
+    }
+
     func forgetMac() {
         do {
             try store.remove()
+            registrationError = nil
             key = nil
             stopListener(on: .wifi)
             storageAvailable = true
@@ -278,10 +324,11 @@ final class PhoneLink: ObservableObject {
             resetReadings()
             visitFile.keep(nil)
             seenSuggestions.forget()
+            retryRoomCleanup()
+            showLounge()
             if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }
-            errorMessage = nil
         } catch {
-            errorMessage = "MacLounge could not remove the saved registration."
+            registrationError = "MacLounge could not remove the saved registration."
         }
     }
 
@@ -397,12 +444,10 @@ final class PhoneLink: ObservableObject {
                     switch state {
                     case .failed, .cancelled:
                         self.stopListener(on: route)
-                        if route == .usb { self.errorMessage = "USB reception could not start. Trying again…" }
+                        if route == .usb { self.usbUnavailable = true }
                     case .ready:
                         if route == .wifi { self.logger.notice("Wi-Fi listener ready on port \(Wire.wifiPort, privacy: .public).") }
-                        if route == .usb, self.errorMessage == "USB reception could not start. Trying again…" {
-                            self.errorMessage = nil
-                        }
+                        if route == .usb { self.usbUnavailable = false }
                     default: break
                     }
                 }
@@ -418,7 +463,7 @@ final class PhoneLink: ObservableObject {
             }
             opened.start(queue: .main)
         } catch {
-            if route == .usb { errorMessage = "USB reception could not start. Trying again…" }
+            if route == .usb { usbUnavailable = true }
         }
     }
 
@@ -517,10 +562,11 @@ final class PhoneLink: ObservableObject {
             do {
                 try store.save(offeredKey)
             } catch {
-                errorMessage = "MacLounge could not save the registration."
+                registrationError = "MacLounge could not save the registration."
                 return .rejected
             }
             key = offeredKey
+            registrationError = nil
             isPaired = true
             pairingCode = nil
             challenge = nil
@@ -547,6 +593,9 @@ final class PhoneLink: ObservableObject {
             }
             status = .live
             let action = actionQueue.takeForDelivery()
+            // Freeze the route only if the cat was already walking. A return signal
+            // can carry a final edit while the room is still empty.
+            let walking = visit.stage == .leaving || visit.stage == .coming
             let visitTime = visitNow()
             visit.receive(poll.visit, exchangeOpenedAt: openedAt, now: visitTime)
             // The away visit is in storage before it is first offered.
@@ -554,8 +603,25 @@ final class PhoneLink: ObservableObject {
             let offerTime = visitNow()
             let visitSignal = visit.outbound(now: offerTime)
             if let pointer = pointing, pointer.visit != visit.id { pointing = nil }
+            // Consume each request once. Lookups can repeat and must not block room synchronization.
+            let outboundStorage = storage.outbound(now: time, pointAt: pointing)
+            // A newer room is saved before it is shown, and only a saved room is confirmed.
+            let registration = VisitRegistration.tag(for: key)
+            // The Mac repeats its saved room until acknowledged.
+            if !walking {
+                let applied = loungeKeeper.receive(poll.lounge, registration: registration,
+                                                   deliveringAction: action != nil, deliveringStorage: outboundStorage)
+                if roomCleanupPending && !loungeKeeper.cleanupPending { roomCleanupPending = false }
+                if applied != nil || loungeStorageProblem != loungeKeeper.storageProblem { showLounge() }
+                if let applied {
+                    logger.notice("Lounge room applied: revision \(applied.revision, privacy: .public)")
+                }
+            }
+            let acknowledgement = loungeKeeper.acknowledgement(registration: registration, offered: poll.lounge != nil,
+                                                               earlierTheme: earlierTheme)
             let status = PhoneStatus(action: action, visit: visitSignal,
-                                     storage: storage.outbound(now: time, pointAt: pointing))
+                                     storage: outboundStorage,
+                                     loungeAcknowledgement: acknowledgement)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

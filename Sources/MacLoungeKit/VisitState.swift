@@ -72,13 +72,19 @@ public struct PhoneVisit: Equatable, Sendable {
     public private(set) var accepted = false
     public private(set) var outcome: Outcome?
     public private(set) var stageStartedAt: TimeInterval = 0
-    private var stageEndsAt: TimeInterval = 0
+    public private(set) var stageEndsAt: TimeInterval = 0
     private var offeredUntil: TimeInterval = 0
     private var lastOfferAt: TimeInterval?
     private var homecoming: TimeInterval = 0
     private var cancelled = false
 
     public init() {}
+
+    /// Enabling Reduce Motion takes effect immediately. Turning it off cannot extend
+    /// the return time chosen when this visit began.
+    public func canAnimateHomecoming(duration: TimeInterval, reduceMotion: Bool) -> Bool {
+        !reduceMotion && homecoming >= duration
+    }
 
     /// Restores a visit that was away when the app last stopped. The earlier offers all
     /// happened before `now`, so `now` is a safe late bound for them.

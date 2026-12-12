@@ -20,6 +20,11 @@ final class MacLink: ObservableObject {
             UserDefaults.standard.set(sharesDiskSpace, forKey: "sharesDiskSpace")
             // A request that arrives after sharing stopped is refused, even while a poll is under way.
             storageSession.sharing = sharesDiskSpace
+            if !sharesDiskSpace, let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {
+                pendingShows.cancel(id)
+                overlay.withdraw(id)
+                visits.drawingSkipped(id)
+            }
         }
     }
     /// The open or last resolved low-space suggestion.
@@ -33,6 +38,11 @@ final class MacLink: ObservableObject {
     }
     let focus = FocusStatus()
     @Published private(set) var storageNotice: StorageNotice?
+    /// The room saved on this Mac, and whether the registered iPhone confirmed it.
+    @Published private(set) var loungeRoom: LoungeRoom?
+    @Published private(set) var loungeSync: MacLoungeKeeper.Sync = .none
+    /// Why the saved lounge room could not be shown, when it could not.
+    @Published private(set) var loungeProblem: String?
     @Published private(set) var lowSpaceThreshold: UInt64 = StorageLimits.defaultThreshold
     private let actions: MacActions
     private let store = RegistrationStore<Registration>(service: "org.maclounge.mac.usb")
@@ -47,6 +57,7 @@ final class MacLink: ObservableObject {
     private var updateRun: UpdateRun?
     private var actionSession: ActionSession
     private var visits = MacVisitLedger(file: .applicationSupport("CatVisitHistory.json", folder: "org.maclounge.mac"))
+    private var lounge = MacLoungeKeeper(file: .applicationSupport("Lounge.json", folder: "org.maclounge.mac"))
     private let overlay = VisitOverlay()
     private var storageWatch = StorageWatch()
     private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
@@ -55,7 +66,7 @@ final class MacLink: ObservableObject {
     private var storageAvailable = true
     private var loadingDevices = false
     /// Visits waiting for Finder to confirm the file they point at before they are drawn.
-    private var pendingShows: Set<UUID> = []
+    private let pendingShows = PendingVisitDraws()
 
     private struct UpdateRun {
         let startedAt: TimeInterval
@@ -91,6 +102,9 @@ final class MacLink: ObservableObject {
             self?.visits.drawingFailed(id)
         }
         overlay.onEnded = { [weak self] id in self?.visits.overlayEnded(id) }
+        overlay.onSkipped = { [weak self] id in
+            self?.skipDrawing(id, because: "the file's row was gone or had moved before the visit showed")
+        }
         // Earlier test builds kept the visit history in UserDefaults.
         UserDefaults.standard.removeObject(forKey: "catVisitHistory")
         do {
@@ -102,6 +116,8 @@ final class MacLink: ObservableObject {
             storageAvailable = false
             message = "MacLounge could not read the registration from Keychain."
         }
+        // The room is kept apart from the registration: show it even when Keychain cannot be read.
+        refreshLounge()
     }
 
     var needsPairing: Bool { registration == nil }
@@ -143,6 +159,7 @@ final class MacLink: ObservableObject {
             registration = candidate
             storageAssistant.registration = VisitRegistration.tag(for: candidate.key)
             if let command = visits.use(registration: VisitRegistration.tag(for: candidate.key)) { apply([command]) }
+            refreshLounge()
             draft = nil
             status = .paired
         } catch let error as RegistrationStore<Registration>.Failure {
@@ -166,8 +183,10 @@ final class MacLink: ObservableObject {
             storageAssistant.registration = nil
             storageSession = StorageSession(perform: storageAssistant.perform, lookup: storageAssistant.lookup)
             storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
-            pendingShows = []
+            pendingShows.cancel(nil)
             if let command = visits.use(registration: nil) { apply([command]) }
+            lounge.forgetPhone()
+            refreshLounge()
             status = .waiting
             activeRoute = nil
             wifiPeer.discover(key: nil)
@@ -244,7 +263,9 @@ final class MacLink: ObservableObject {
         storageSession.sharing = sharesDiskSpace
         let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
-        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage)
+        // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
+        let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
+                              lounge: lounge.room)
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -274,8 +295,7 @@ final class MacLink: ObservableObject {
         guard let phoneStatus else {
             if response.route == .wifi { logger.debug("Discarded a Wi-Fi reply that did not authenticate.") }
             if response.route == .usb, response.reply == .rejected {
-                updateRun = nil
-                activeRoute = nil
+                markDisconnected()
                 status = .rejected
             } else if ConnectionStatus.resolve(lastReceivedAt: lastSeen, now: ProcessInfo.processInfo.systemUptime) != .live {
                 markDisconnected()
@@ -298,6 +318,9 @@ final class MacLink: ObservableObject {
         }
         storageSession.sharing = sharesDiskSpace
         storageSession.receive(phoneStatus.storage)
+        if lounge.receive(phoneStatus.loungeAcknowledgement, registration: VisitRegistration.tag(for: current.key)) {
+            refreshLounge()
+        }
         // Checking quiet visits, Focus, full screen and display sleep is needed only when the phone offers a visit.
         let offered = phoneStatus.visit?.phase == .arrive
         let quiet = offered && VisitQuiet.holds(quietVisits: quietVisits, quietDuringFocus: quietDuringFocus,
@@ -316,6 +339,32 @@ final class MacLink: ObservableObject {
         status = .live
     }
 
+    /// Saves the room as the next revision; the next poll offers it to the iPhone.
+    @discardableResult
+    func saveLounge(_ layout: LoungeLayout) throws -> LoungeRoom {
+        let room = try lounge.save(layout)
+        logger.notice("Lounge room saved as revision \(room.revision, privacy: .public)")
+        refreshLounge()
+        return room
+    }
+
+    private func refreshLounge() {
+        // Only the editor follows the recovery draft. Polls always use lounge.room.
+        let room = lounge.room ?? lounge.recoveryDraft
+        let sync = lounge.sync(registration: registration.map { VisitRegistration.tag(for: $0.key) })
+        if loungeRoom != room { loungeRoom = room }
+        if loungeSync != sync { loungeSync = sync }
+        let problem: String?
+        if lounge.problem == .unreadable {
+            problem = "MacLounge could not read the saved lounge room. Saving replaces it."
+        } else if lounge.recoveryDraft != nil {
+            problem = "This room came from your iPhone. MacLounge couldn’t save it on this Mac. Check storage and try Save again."
+        } else {
+            problem = nil
+        }
+        if loungeProblem != problem { loungeProblem = problem }
+    }
+
     private func apply(_ commands: [MacVisit.Command]) {
         for command in commands {
             switch command {
@@ -329,17 +378,22 @@ final class MacLink: ObservableObject {
                 // A visit started for a file Finder confirmed points at that file, once, only while Finder still
                 // shows exactly that file selected. When it cannot, it ends quietly rather than appearing
                 // somewhere else as if it had found the file.
-                guard let pointer = storageSession.pointer, pointer.visit == id,
+                guard storageSession.sharing, let pointer = storageSession.pointer, pointer.visit == id,
                       let file = storageAssistant.fileToPointAt(reveal: pointer.reveal) else {
                     skipDrawing(id, because: "the file is no longer the one Finder confirmed")
                     continue
                 }
-                pendingShows.insert(id)
+                pendingShows.begin(id)
                 Task { [weak self] in
                     guard let self else { return }
-                    let selected = await storageAssistant.finderStillSelects(file)
-                    // A visit ended while Finder was asked is not drawn.
-                    guard pendingShows.remove(id) != nil else { return }
+                    // Finder and its row are asked while the visit stays pending, so one ended, dismissed or
+                    // disconnected during either question is not drawn.
+                    let assistant = storageAssistant
+                    guard let (confirmed, found) = await pendingShows.resolve(id, {
+                        let confirmed = await assistant.confirmSelection(file)
+                        let found = confirmed == nil || Task.isCancelled ? nil : await FinderTarget.locate(file: file)
+                        return (confirmed, found)
+                    }) else { return }
                     // Sharing, quiet visits and the screen can change while Finder answers: they are checked again.
                     guard storageSession.sharing, let still = storageSession.pointer, still == pointer else {
                         skipDrawing(id, because: "disk space is no longer shared or the visit no longer points at the file")
@@ -351,21 +405,36 @@ final class MacLink: ObservableObject {
                         skipDrawing(id, because: "visits are quiet or the screen cannot show one now")
                         return
                     }
-                    guard selected else {
+                    guard let identity = confirmed, FileIdentity(file) == identity else {
                         skipDrawing(id, because: "Finder no longer shows the file selected")
                         return
                     }
-                    guard let target = FinderTarget.current(file: file) else {
-                        skipDrawing(id, because: "Finder does not show where the file is")
+                    // Only the file's own row counts: a Finder window without it is not touched instead.
+                    guard let target = found else {
+                        skipDrawing(id, because: "Finder does not show the file's row")
+                        return
+                    }
+                    guard overlay.canPoint(at: target) else {
+                        skipDrawing(id, because: "there is no room beside the file to point at it")
                         return
                     }
                     logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public) beside the file selected in Finder")
-                    overlay.show(id, at: target)
+                    // While the cat is beside the row, Finder must still select this same file, by path and identity,
+                    // not another file with its name in another tab, and show it in the same place.
+                    overlay.show(id, at: target, recheck: { [weak self] in
+                        guard let self, storageSession.sharing, storageSession.pointer == pointer,
+                              await assistant.finderStillShows(file, identity: identity),
+                              !Task.isCancelled, storageSession.sharing, storageSession.pointer == pointer else { return nil }
+                        let current = await FinderTarget.locate(file: file)
+                        guard !Task.isCancelled, storageSession.sharing, storageSession.pointer == pointer,
+                              FileIdentity(file) == identity else { return nil }
+                        return current
+                    })
                     logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
                 }
             case let .dismiss(id):
                 logger.notice("Cat visit dismissed: \(id.uuidString, privacy: .public)")
-                pendingShows.remove(id)
+                pendingShows.cancel(id)
                 overlay.dismiss(id)
             }
         }
@@ -378,6 +447,10 @@ final class MacLink: ObservableObject {
     }
 
     private func markDisconnected() {
+        pendingShows.disconnect { id in visits.drawingSkipped(id) }
+        if let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {
+            overlay.withdraw(id)
+        }
         updateRun = nil
         if let activeRoute {
             logger.notice("Authenticated \(activeRoute.displayName, privacy: .public) updates interrupted.")

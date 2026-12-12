@@ -20,7 +20,7 @@ The photo shows my desk during an automation run. The screenshot shows an earlie
 - **Inspect disk space on your Mac.** Open **Inspect Disk Space…** from the MacLounge window or menu bar. Compare downloads, review storage categories, or estimate compression savings. [Disk Space](docs/disk-space.md) works without pairing. Live scans require Python 3.14 from python.org or Homebrew.
 
 - **See what your Mac is doing.** Every five seconds, the iPhone switches between CPU and memory cards with their current readings and history graphs. Choose a 10-, 30-, or 60-minute view. The other metric's current reading and macOS Memory Pressure (Normal, Warning, or Critical) stay visible. Gaps show periods without readings. Reduce Motion turns off the crossfade.
-- **Give the cat a place to rest.** Open **Decorate Lounge** from the menu to choose a Terracotta or Sage cushion. Tap the cat for a brief response. Choose **Invite to Your Mac** to send the cat across the desk. To keep the cat on your iPhone, open **Settings → Cat Visits** on your Mac and turn on **Keep Cat Visits Quiet**.
+- **Give the cat a place to rest.** On the Mac, open **Decorate Lounge…** and choose Terracotta or Sage. Drag the cushion, paper box and yarn ball to swap their places, or use **Move to…**. Click **Save**. The Mac shows **Applied on iPhone** once the phone confirms the layout. Tap the cat to pet it, or tap the ball twice to play. Choose **Invite to Your Mac** to send the cat across the desk. To keep the cat on your iPhone, open **Settings → Cat Visits** on your Mac and turn on **Keep Cat Visits Quiet**.
 - **Find large files.** Turn on **Show Disk Space on iPhone** on your Mac and choose a free space threshold. When space stays below it for two minutes, tap the storage alert on your iPhone, then **Review Files**. Select a file from your favorite folder and tap **Show in Finder**. To move it, review the selected file and destination drive before confirming.
 - **Run a Mac action.** Open **Mac Actions** from the menu to choose **Open Folder**, **Show All Windows**, or **Capture Screen**. Use the Mac app to choose the folder that **Open Folder** opens.
 - **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. The iPhone labels the active connection and marks paused updates.
@@ -44,11 +44,12 @@ open MacLounge.xcodeproj
 
 ### If readings stop
 
-Keep MacLounge open on both devices and your iPhone unlocked. Tap the question mark next to the iPhone menu for **Connection Help**. Reconnect with a USB data cable or join the same Wi-Fi network. Check local network access on both devices if Wi-Fi fails. Your registration survives a disconnect. **Updates Paused** means the numbers on screen are from the last update. Mac actions become available again when live readings resume.
+Keep MacLounge open on both devices and your iPhone unlocked. Tap the question mark next to the iPhone menu for **Connection Help**. Reconnect with a USB data cable or join the same Wi-Fi network. If Wi-Fi fails, check Local Network access for MacLounge on iPhone and on macOS where available. Your registration survives a disconnect. **Updates Paused** means the numbers on screen are from the last update. Mac actions become available again when live readings resume.
 
 ## Permissions and data
 
 - The Mac sends readings to the registered iPhone over USB or local Wi-Fi. Turn on **Show Disk Space on iPhone** to show **Disk Free / Total** for the Mac's home volume.
+- To have the cat point to the selected file, open **Settings → Cat Visits** on your Mac. Under **Point to Files in Finder**, check Accessibility access. **Show in Finder** works even if you leave this off.
 - To use **Capture Screen**, open **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Enable MacLounge in System Settings and reopen it if macOS asks. Captures stay on the Mac in **Pictures/MacLounge**.
 
 <details>

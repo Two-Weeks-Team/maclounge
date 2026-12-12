@@ -1,84 +1,117 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import MacLoungeHost
 
-/// The spot on screen for the file Finder has selected, in AppKit screen coordinates.
-struct FinderTarget {
-    enum Source: String { case selectedItem, finderWindow }
+/// Finds the row of the file Finder has selected, in AppKit screen coordinates.
+enum FinderTarget {
+    private static let finderID = "com.apple.finder"
 
-    /// The selected row or icon, or the front Finder window when its contents cannot be read.
-    let rect: NSRect
-    /// The x position the paw touches: the right end of the row, or the window's right edge.
-    let edge: CGFloat
-    let source: Source
-
-    /// Reads the selected item named like `file` through the accessibility API when MacLounge may use it,
-    /// without asking. Otherwise uses the front Finder window's bounds, which need no permission.
-    @MainActor static func current(file: URL) -> FinderTarget? {
-        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
+    /// Reads the selected item that is `file` itself through the accessibility API when MacLounge may use it,
+    /// without asking. Without that permission, or when no such row is visible, there is no target: the visit
+    /// for the file is not drawn rather than touching the window somewhere else.
+    ///
+    /// Accessibility calls wait on Finder for up to half a second each, so this runs off the main thread;
+    /// `screenHeight` is the main display's height, read on the main thread.
+    nonisolated private static func find(file: URL, screenHeight: CGFloat, activeFinder: pid_t?) -> FinderPointing? {
+        guard AXIsProcessTrusted(),
+              let pid = activeFinder ?? NSRunningApplication.runningApplications(withBundleIdentifier: finderID).first?.processIdentifier,
+              pid > 0, let item = selectedItem(named: file, of: pid) else {
             return nil
         }
-        let window = frontWindow(of: finder.processIdentifier)
-        if AXIsProcessTrusted(), let item = selectedItem(named: file, of: finder.processIdentifier) {
-            let rect = appKitRect(item)
-            let edge = window.map { min($0.maxX, rect.maxX) } ?? rect.maxX
-            return FinderTarget(rect: rect, edge: edge, source: .selectedItem)
-        }
-        guard let window else { return nil }
-        return FinderTarget(rect: window, edge: window.maxX, source: .finderWindow)
+        return FinderPointing(selectedRow: appKitRect(item.row, screenHeight: screenHeight),
+                              window: appKitRect(item.window, screenHeight: screenHeight), readAt: item.readAt)
     }
 
-    /// Window bounds come without Screen Recording permission. Window titles are not read.
-    private static func frontWindow(of pid: pid_t) -> NSRect? {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                       kCGNullWindowID) as? [[String: Any]] else { return nil }
-        for info in windows where info[kCGWindowOwnerPID as String] as? pid_t == pid
-            && info[kCGWindowLayer as String] as? Int == 0 {
-            guard let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: bounds), rect.width > 120, rect.height > 80 else { continue }
-            return appKitRect(rect)
+    /// Looks for the row without holding up the main thread.
+    @MainActor static func locate(file: URL) async -> FinderPointing? {
+        let height = NSScreen.screens.first?.frame.height ?? 0
+        guard !Task.isCancelled else { return nil }
+        // After a selection query the running-app list can briefly omit even the
+        // frontmost Finder. Use its current PID and verify the row again as usual.
+        let front = NSWorkspace.shared.frontmostApplication
+        let activeFinder = front?.bundleIdentifier == finderID ? front?.processIdentifier : nil
+        let search = Task.detached(priority: .userInitiated) {
+            find(file: file, screenHeight: height, activeFinder: activeFinder)
         }
-        return nil
+        let target = await withTaskCancellationHandler {
+            await search.value
+        } onCancel: {
+            search.cancel()
+        }
+        guard !Task.isCancelled, let target, ContinuousClock.now < target.recheckAt,
+              NSScreen.screens.first?.frame.height == height else { return nil }
+        return target
     }
 
-    /// The selected row or icon that shows the file's name inside the focused Finder window, in screen
-    /// coordinates from the top. The sidebar and the parent columns of a column view also have selections,
-    /// so a selection counts only when it is inside the window and carries the file's name.
-    private static func selectedItem(named file: URL, of pid: pid_t) -> CGRect? {
+    /// The selected row or icon of `file` inside the focused Finder window, in screen coordinates from the top.
+    /// The sidebar and the parent columns of a column view also have selections, and another tab can show a
+    /// file with the same name, so a selection counts only when it is inside the window and Finder gives the
+    /// file's own URL for it (`AXURL` on the item or on its name field). A selection without a URL is not used.
+    private static func selectedItem(named file: URL, of pid: pid_t)
+        -> (row: CGRect, window: CGRect, readAt: ContinuousClock.Instant)? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
         guard let window: AXUIElement = value(app, kAXFocusedWindowAttribute), let bounds = frame(of: window) else {
             return nil
         }
-        let names: Set<String> = [file.lastPathComponent, file.deletingPathExtension().lastPathComponent]
-        var queue: [AXUIElement] = [window]
-        var visited = 0
-        while !queue.isEmpty, visited < 800 {
-            let element = queue.removeFirst()
-            visited += 1
+        // Finder focuses the active AXList in column view or the AXOutline in list view.
+        // Check it before traversing the sidebar and all parent columns. Focus alone
+        // never identifies the file, and the usual window search still handles other views.
+        var queue: [AXUIElement] = []
+        if let focus: AXUIElement = value(app, kAXFocusedUIElementAttribute),
+           let owner: AXUIElement = value(focus, kAXWindowAttribute), CFEqual(owner, window) {
+            queue.append(focus)
+        }
+        let windowIndex = queue.count
+        queue.append(window)
+        var index = 0
+        while !Task.isCancelled, index < queue.count, index < windowIndex + 800 {
+            let element = queue[index]
+            defer { index += 1 }
             for attribute in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] {
-                guard let selected: [AXUIElement] = value(element, attribute) else { continue }
+                guard let selected: [AXUIElement] = value(element, attribute), selected.count == 1 else { continue }
                 for item in selected {
+                    guard !Task.isCancelled else { return nil }
+                    let start = ProcessInfo.processInfo.systemUptime
                     guard let rect = frame(of: item), bounds.contains(CGPoint(x: rect.midX, y: rect.midY)),
-                          shows(names, in: item) else { continue }
-                    return rect.intersection(bounds)
+                          shows(file, in: item) else { continue }
+                    // Resolving the URL can take several AX calls. The same window can
+                    // still be focused after scrolling, sorting or changing the selection.
+                    guard let current: AXUIElement = value(app, kAXFocusedWindowAttribute),
+                          CFEqual(window, current), frame(of: current) == bounds else { return nil }
+                    let readAt = ContinuousClock.now
+                    guard let latest: [AXUIElement] = value(element, attribute),
+                          FinderPointing.selectionIsCurrent(
+                              original: rect, current: frame(of: item),
+                              isSelected: latest.first.map { CFEqual($0, item) } == true,
+                              selectionCount: latest.count,
+                              elapsed: ProcessInfo.processInfo.systemUptime - start
+                          ) else { return nil }
+                    return (rect.intersection(bounds), bounds, readAt)
                 }
             }
-            if let children: [AXUIElement] = value(element, kAXChildrenAttribute) { queue.append(contentsOf: children) }
+            // Only expand nodes reached from the window, not the focus shortcut.
+            if index >= windowIndex, let children: [AXUIElement] = value(element, kAXChildrenAttribute) {
+                queue.append(contentsOf: children)
+            }
         }
         return nil
     }
 
-    /// Whether the element or one of its first few descendants shows one of the names.
-    private static func shows(_ names: Set<String>, in element: AXUIElement, depth: Int = 0) -> Bool {
-        for attribute in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
-            if let text: String = value(element, attribute), names.contains(text) { return true }
+    /// Whether the element or one of its first few descendants carries the file's URL. In icon view the name
+    /// field inside the selected group has it; list and column rows keep it in their cells.
+    private static func shows(_ file: URL, in element: AXUIElement, depth: Int = 0) -> Bool {
+        guard !Task.isCancelled else { return false }
+        if let url: URL = value(element, kAXURLAttribute) {
+            return FinderPointing.matchesFile(url, expected: file)
         }
-        guard depth < 3, let children: [AXUIElement] = value(element, kAXChildrenAttribute) else { return false }
-        return children.prefix(12).contains { shows(names, in: $0, depth: depth + 1) }
+        guard depth < 4, let children: [AXUIElement] = value(element, kAXChildrenAttribute) else { return false }
+        return children.prefix(16).contains { shows(file, in: $0, depth: depth + 1) }
     }
 
     private static func value<T>(_ element: AXUIElement, _ attribute: String) -> T? {
+        guard !Task.isCancelled else { return nil }
         var result: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success else { return nil }
         return result as? T
@@ -95,8 +128,7 @@ struct FinderTarget {
     }
 
     /// Quartz window and accessibility coordinates start at the top of the main display; AppKit's at the bottom.
-    private static func appKitRect(_ rect: CGRect) -> NSRect {
-        let height = NSScreen.screens.first?.frame.height ?? 0
-        return NSRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
+    private static func appKitRect(_ rect: CGRect, screenHeight height: CGFloat) -> NSRect {
+        NSRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
     }
 }
