@@ -29,11 +29,11 @@ xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -configuration Re
 Once both archive commands succeed, use the same checkout and shell to run the checks with the intended marketing version and build number. Replace the sample values with the candidate values before running the command.
 
 ```sh
-python3 -B -m unittest discover -s Tests/Release
+python3 -B -m unittest discover -s Tests/Release &&
 python3 Scripts/check_archives.py "$maclounge_archives" --version 0.1.0 --build 1
 ```
 
-The script checks both identifiers, versions, deployment targets, executable files and Xcode build numbers. It checks the iPhone icon metadata and compiled resources, and reads the Hardened Runtime setting from the generated Mac Release project. Keep the output with the commit SHA and build logs. Verify the exported app signature, notarization, TestFlight processing and clean installation separately.
+The script checks both identifiers, versions, deployment targets, Mach-O executable platforms and Xcode build numbers. It checks the iPhone icon metadata and compiled resources, and reads the Hardened Runtime setting from the generated Mac Release project. Keep the output with the commit SHA and build logs. Verify the exported app signature, notarization, TestFlight processing and clean installation separately.
 
 ## Mac archive and notarization
 
@@ -76,7 +76,7 @@ When the signed Mac download and processed TestFlight build are available, have 
 1. Download the Mac ZIP and checksum from the same release. Run `shasum -a 256 -c MacLounge-macOS.zip.sha256` in their download directory. Unzip the app, move it to **Applications**, and open it under the Mac's default security settings.
 2. Install the invited build from TestFlight. Connect the iPhone with a data-capable USB cable, trust the Mac if asked, and open both apps.
 3. Tap **Show Registration Code** on the iPhone. Select the USB device on the Mac, enter the six-digit code, and click **Register**. Confirm **Connected via USB**.
-4. Allow local network access when prompted. With both apps open on the same Wi-Fi network, unplug the cable and wait for **Connected via Wi-Fi**. On the iPhone, open the **…** menu, choose **Mac Actions**, then tap **Open Folder** once. The action runs immediately. Confirm that Finder opens **Downloads** on the Mac and that the iPhone reports success. If a favorite folder was configured, verify that folder instead. Reconnect the cable and confirm the return to USB.
+4. Allow local network access when prompted. With both apps open on the same Wi-Fi network, unplug the cable and wait for **Connected via Wi-Fi**. On the iPhone, open the **…** menu, choose **Mac Actions**, then tap **Open Folder** once. The action runs immediately. Confirm that Finder opens **Downloads** on the Mac and that the iPhone reports success. If another folder opens, record the mismatch. Use **Reset to Downloads** on the Mac and repeat the action. A clean install should open Downloads without this step. Reconnect the cable and confirm the return to USB.
 
 Record both devices' OS versions, the release identifiers, and a short recording of the connection and first action. Keep device identifiers, registration codes, and personal data out of the recording.
 

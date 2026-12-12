@@ -32,6 +32,24 @@ def check_icons(app):
         raise ValueError("Assets.car is missing the 1024x1024 AppIcon")
 
 
+def check_binary(binary, platform, deployment):
+    header = subprocess.check_output(["xcrun", "otool", "-arch", "all", "-hv", str(binary)])
+    slices = [line.split() for line in header.decode().splitlines() if line.lstrip().startswith("MH_")]
+    if not slices or any(len(row) < 5 or row[0] != "MH_MAGIC_64" or row[4] != "EXECUTE"
+                         for row in slices):
+        raise ValueError(f"Expected a 64-bit Mach-O executable in {binary}")
+
+    builds = subprocess.check_output(["xcrun", "vtool", "-show-build", str(binary)])
+    commands = builds.decode().split("Load command ")[1:]
+    expected = [["cmd", "LC_BUILD_VERSION"], ["platform", platform], ["minos", deployment]]
+    if len(commands) != len(slices):
+        raise ValueError(f"Expected one build version per architecture in {binary}")
+    for command in commands:
+        fields = [line.split() for line in command.splitlines()]
+        if [row for row in fields if row and row[0] in ("cmd", "platform", "minos")] != expected:
+            raise ValueError(f"Expected {platform} {deployment} in every architecture of {binary}")
+
+
 def check_archives(root, version, build):
     xcode = None
     for target, platform, minimum, deployment in [
@@ -64,6 +82,7 @@ def check_archives(root, version, build):
         require_file(binary)
         if not os.access(binary, os.X_OK):
             raise ValueError(f"Missing execute permission on {binary}")
+        check_binary(binary, "MACOS" if target == "Mac" else "IOS", deployment)
         if target == "Phone":
             require_file(bundle / "Assets.car")
             icons = info.get("CFBundleIcons")

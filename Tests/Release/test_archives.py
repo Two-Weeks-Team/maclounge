@@ -1,14 +1,21 @@
 """Exercise the release checks with small, unsigned app fixtures."""
 
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Scripts"))
 from check_archives import check_archives, check_project, check_icons
+
+
+MAC = b"MH_MAGIC_64 X86_64 ALL 0x00 EXECUTE 55 6592 PIE\nMH_MAGIC_64 ARM64 ALL 0x00 EXECUTE 56 6768 PIE\n"
+MAC_TARGET = b"Load command 11\n cmd LC_BUILD_VERSION\n platform MACOS\n minos 14.0\n" * 2
+PHONE = b"MH_MAGIC_64 ARM64 ALL 0x00 EXECUTE 47 5624 PIE\n"
+IOS_TARGET = b"Load command 11\n cmd LC_BUILD_VERSION\n platform IOS\n minos 17.0\n"
 
 
 class ArchiveTests(unittest.TestCase):
@@ -41,9 +48,10 @@ class ArchiveTests(unittest.TestCase):
         (self.phone / "Assets.car").write_bytes(b"assets")
         (self.phone / "AppIcon60x60@2x.png").write_bytes(b"icon")
 
-    @patch("check_archives.check_icons")
-    def check(self, inspect):
-        return check_archives(self.root, "0.1.0", "9")
+    def check(self, header=PHONE, target=IOS_TARGET, icon_error=None):
+        with patch("check_archives.subprocess.check_output", side_effect=[MAC, MAC_TARGET, header, target]), \
+             patch("check_archives.check_icons", side_effect=icon_error):
+            return check_archives(self.root, "0.1.0", "9")
 
     def test_matches_both_archives(self):
         self.assertEqual(self.check(), "27B52")
@@ -102,3 +110,27 @@ class ArchiveTests(unittest.TestCase):
                     check_icons(self.phone)
         command.side_effect = [png, catalog]
         check_icons(self.phone)
+        run.side_effect = subprocess.CalledProcessError(1, "sips")
+        command.side_effect = [png, catalog]
+        with self.assertRaises(subprocess.CalledProcessError):
+            check_icons(self.phone)
+
+    def test_rejects_missing_decoded_icon(self):
+        png = b"format: png\npixelWidth: 120\npixelHeight: 120"
+        with patch("check_archives.subprocess.check_output", return_value=png), \
+             patch("check_archives.subprocess.run"), self.assertRaisesRegex(ValueError, "decoded.png"):
+            check_icons(self.phone)
+
+    def test_archive_rejects_failed_icon_decode(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.check(icon_error=subprocess.CalledProcessError(1, "sips"))
+
+    def test_macho_matches_all_slices(self):
+        for header, target in [(b"", b""), (MAC, MAC_TARGET),
+                               (PHONE, IOS_TARGET.replace(b"IOS", b"IOSSIMULATOR")),
+                               (PHONE, IOS_TARGET.replace(b"17", b"18")),
+                               (PHONE.replace(b"EXECUTE", b"DYLIB"), IOS_TARGET),
+                               (PHONE * 2, IOS_TARGET),
+                               (PHONE * 2, IOS_TARGET + IOS_TARGET.replace(b"IOS", b"MACOS"))]:
+            with self.subTest(header=header, target=target), self.assertRaises(ValueError):
+                self.check(header, target)
