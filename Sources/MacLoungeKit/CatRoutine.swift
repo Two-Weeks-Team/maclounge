@@ -41,8 +41,17 @@ public struct LoungeStage: Sendable {
         let start: CatFrame
         let last: Int
         let anchor: Double
+        let contacts: [Int]
+        let fps: Double
         public let duration: TimeInterval
         public let place: CatPlan.Place
+
+        /// A shortened reach still pushes the yarn on the same frames as the paw.
+        public func toyNudge(at elapsed: TimeInterval) -> Double {
+            guard !contacts.isEmpty, elapsed >= 0, elapsed < duration else { return 0 }
+            let position = Double(start.frame) + elapsed / duration * Double(last - start.frame + 1)
+            return CatPlan.toyNudge(name: start.clip, contacts: contacts, fps: fps, local: position / fps)
+        }
 
         public func frame(at elapsed: TimeInterval) -> CatFrame? {
             guard elapsed < duration else { return nil }
@@ -76,7 +85,9 @@ public struct LoungeStage: Sendable {
             place = .floor(x: anchor + dx, facing: facesLeft ? -1 : 1)
         }
         let duration = min(0.8, Double(last - frame.frame + 1) / fps)
-        return Landing(start: frame, last: last, anchor: anchor, duration: duration, place: place)
+        return Landing(start: frame, last: last, anchor: anchor,
+                       contacts: CatPlan.touchesToy(frame.clip) ? clip.contacts : [], fps: fps,
+                       duration: duration, place: place)
     }
 
     func x(of item: LoungeItem, in layout: LoungeLayout) -> Double { spots[layout.spot(of: item).rawValue] }
@@ -364,9 +375,12 @@ public struct CatPlan: Sendable {
     public func toyNudge(at time: TimeInterval) -> Double {
         guard case let .clip(name, _, _, _) = locate(time).segment, Self.touchesToy(name),
               let clip = stage.clips[name] else { return 0 }
-        let local = locate(time).local
+        return Self.toyNudge(name: name, contacts: clip.contacts, fps: stage.fps, local: locate(time).local)
+    }
+
+    fileprivate static func toyNudge(name: String, contacts: [Int], fps: Double, local: TimeInterval) -> Double {
         let direction: Double = name.hasSuffix("-r") ? 1 : -1
-        let since = clip.contacts.map { local - Double($0) / stage.fps }.filter { $0 >= 0 }.min()
+        let since = contacts.map { local - Double($0) / fps }.filter { $0 >= 0 }.min()
         guard let since else { return 0 }
         // A quick push and a slower return.
         let push = min(1, since / 0.12)

@@ -9,8 +9,8 @@ Each motion is cropped once to the union of its frames, so a motion never shifts
 every other file as it is.
 """
 from pathlib import Path
-from shutil import copy2
-from tempfile import TemporaryDirectory
+from shutil import copy2, rmtree
+from tempfile import TemporaryDirectory, mkdtemp
 import json
 import math
 import subprocess
@@ -94,7 +94,7 @@ def bbox(stack):
             int(min(stack[0].shape[1], xs.max() + 3)), int(min(stack[0].shape[0], ys.max() + 3)))
 
 
-def save_crop(pixels, box, name, quality=84, destination=ART):
+def save_crop(pixels, box, name, quality=84, *, destination):
     x0, y0, x1, y1 = box
     crop = np.flipud(pixels[y0:y1, x0:x1]).copy()
     img = bpy.data.images.new(name, x1 - x0, y1 - y0, alpha=True)
@@ -140,7 +140,7 @@ def path_of(act):
     return {"start": position(1), "end": end, "ground": points}
 
 
-def render_action(act, destination=ART):
+def render_action(act, destination):
     tag = act.name.split("· ")[1].replace(" ", "-")
     show(character)
     # Props the cat sits on or in hide what is behind them, so each frame already shows the right overlap.
@@ -182,27 +182,36 @@ def partial_actions(actions, requested, saved):
     return [act for tag, act in by_tag.items() if tag in requested]
 
 
-def publish_partial(stage, files):
-    """Install the manifest last. Restore earlier replacements if a rename fails."""
-    backup = stage / "backup"
-    backup.mkdir()
+def publish_render(stage, files):
+    """Install the manifest last. Keep any unrestored originals outside the temporary stage."""
     for name in files:
         if not (stage / name).stat().st_size:
             raise ValueError(f"Empty render output: {name}")
-        if (ART / name).exists():
-            copy2(ART / name, backup / name)
+    backup = Path(mkdtemp(prefix=".lounge-recovery-", dir=ART.parent))
     installed = []
+    failures = []
     try:
+        for name in files:
+            if (ART / name).exists():
+                copy2(ART / name, backup / name)
         for name in files:
             (stage / name).replace(ART / name)
             installed.append(name)
-    except BaseException:
+    except BaseException as error:
         for name in reversed(installed):
-            if (backup / name).exists():
-                (backup / name).replace(ART / name)
-            else:
-                (ART / name).unlink(missing_ok=True)
+            try:
+                if (backup / name).exists():
+                    (backup / name).replace(ART / name)
+                else:
+                    (ART / name).unlink(missing_ok=True)
+            except OSError as restore_error:
+                failures.append(f"{name}: {restore_error}")
+        if failures:
+            raise RuntimeError(f"Restore failed: {failures}. Recovery files kept at {backup}") from error
         raise
+    finally:
+        if not failures:
+            rmtree(backup)
 
 
 if ONLY:
@@ -220,83 +229,91 @@ if ONLY:
             if tag not in ONLY and tag in existing["actions"]:
                 existing["actions"][tag].update(path_of(act))
         (stage / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
-        publish_partial(stage, outputs + ["lounge-art.json"])
+        publish_render(stage, outputs + ["lounge-art.json"])
     print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))
     raise SystemExit(0)
 
-manifest["room"]["spots"] = [{"x": project((x, 0, 0))[0] / W, "y": origin[1] / H} for x in L["spots"]]
-manifest["room"]["walkLine"] = (project((0, L["walk_line"], 0))[1] - origin[1]) / W
-manifest["room"]["exit"] = (L["room_width"] / 2 + .9) / L["room_width"]
-manifest["walk"] = {"speed": A.STRIDE / (A.CYCLE / 2 / A.FPS) / L["room_width"]}
+with TemporaryDirectory(dir=ART.parent) as folder:
+    stage = Path(folder)
+    manifest["room"]["spots"] = [{"x": project((x, 0, 0))[0] / W, "y": origin[1] / H} for x in L["spots"]]
+    manifest["room"]["walkLine"] = (project((0, L["walk_line"], 0))[1] - origin[1]) / W
+    manifest["room"]["exit"] = (L["room_width"] / 2 + .9) / L["room_width"]
+    manifest["walk"] = {"speed": A.STRIDE / (A.CYCLE / 2 / A.FPS) / L["room_width"]}
 
-# Rooms: the set without props or cat.
-scene.render.film_transparent = False
-wall, skirt = bpy.data.objects["Lounge · back wall"], bpy.data.objects["Lounge · wainscot"]
-for theme in ("terracotta", "sage"):
-    wall.data.materials[0] = bpy.data.materials["Lounge · warm gray plaster" if theme == "terracotta" else "Lounge · sage plaster"]
-    skirt.data.materials[0] = bpy.data.materials["Lounge · terracotta wainscot" if theme == "terracotta" else "Lounge · linen wainscot"]
-    show(room)
-    path = FRAMES / f"room-{theme}.png"
-    render(path)
-    subprocess.run(["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "82", str(path), "--out",
-                    str(ART / f"room-{theme}.jpg")], check=True, capture_output=True)
+    # Rooms: the set without props or cat.
+    scene.render.film_transparent = False
+    wall, skirt = bpy.data.objects["Lounge · back wall"], bpy.data.objects["Lounge · wainscot"]
+    for theme in ("terracotta", "sage"):
+        wall.data.materials[0] = bpy.data.materials["Lounge · warm gray plaster" if theme == "terracotta" else "Lounge · sage plaster"]
+        skirt.data.materials[0] = bpy.data.materials["Lounge · terracotta wainscot" if theme == "terracotta" else "Lounge · linen wainscot"]
+        show(room)
+        path = FRAMES / f"room-{theme}.png"
+        render(path)
+        subprocess.run(["/usr/bin/sips", "-s", "format", "jpeg", "-s", "formatOptions", "82", str(path), "--out",
+                        str(stage / f"room-{theme}.jpg")], check=True, capture_output=True)
 
-scene.render.film_transparent = True
-# Props, each rendered at spot 0 with its contact shadow.
-groups = {"cushion": ["Prop · cushion"], "box": ["Prop · box"], "yarn": ["Prop · yarn"]}
-manifest["props"] = {}
-for name, prefixes in groups.items():
-    show([o for o in props if any(o.name.startswith(p) for p in prefixes)])
-    path = FRAMES / f"prop-{name}-full.png"
+    scene.render.film_transparent = True
+    # Props, each rendered at spot 0 with its contact shadow.
+    groups = {"cushion": ["Prop · cushion"], "box": ["Prop · box"], "yarn": ["Prop · yarn"]}
+    manifest["props"] = {}
+    for name, prefixes in groups.items():
+        show([o for o in props if any(o.name.startswith(p) for p in prefixes)])
+        path = FRAMES / f"prop-{name}-full.png"
+        render(path)
+        pixels = load(path)
+        box = bbox([pixels])
+        save_crop(pixels, box, f"prop-{name}", 90, destination=stage)
+        manifest["props"][name] = {"image": f"prop-{name}", **layer(box, origin)}
+    # The box's front layer: the front and side walls with their flaps, drawn over a cat inside the box.
+    front = [o for o in props if o.get("box_layer") == "front"]
+    show(front)
+    path = FRAMES / "prop-box-front-full.png"
     render(path)
     pixels = load(path)
     box = bbox([pixels])
-    save_crop(pixels, box, f"prop-{name}", 90)
-    manifest["props"][name] = {"image": f"prop-{name}", **layer(box, origin)}
-# The box's front layer: the front and side walls with their flaps, drawn over a cat inside the box.
-front = [o for o in props if o.get("box_layer") == "front"]
-show(front)
-path = FRAMES / "prop-box-front-full.png"
-render(path)
-pixels = load(path)
-box = bbox([pixels])
-save_crop(pixels, box, "prop-box-front", 90)
-manifest["props"]["boxFront"] = {"image": "prop-box-front", **layer(box, origin)}
+    save_crop(pixels, box, "prop-box-front", 90, destination=stage)
+    manifest["props"]["boxFront"] = {"image": "prop-box-front", **layer(box, origin)}
 
-# The cat's motions.
-manifest["actions"] = {}
-for act in actions:
-    tag, entry = render_action(act)
-    manifest["actions"][tag] = entry
+    # The cat's motions.
+    manifest["actions"] = {}
+    for act in actions:
+        tag, entry = render_action(act, stage)
+        manifest["actions"][tag] = entry
 
-# The Mac visit: the approved Mac Point action, transparent, for a cat about 35 points wide.
-# Channels the approved action does not key (neck, tail, hind-leg IK) go back to the approved rest first.
-rig.animation_data.action = None
-M.apply(M.READY)
-rig.animation_data.action = bpy.data.actions["Mac Point"]
-scene.camera = mac_cam
-scene.render.resolution_x = scene.render.resolution_y = 360
-show(character)
-stack = []
-mac_frames = list(range(1, 66, 2))
-for i, f in enumerate(mac_frames):
-    scene.frame_set(f)
-    rig.location, rig.rotation_euler = (0, 0, 0), (0, 0, 0)
-    path = FRAMES / f"mac-full-{i:02}.png"
-    render(path)
-    stack.append(load(path))
-box = bbox(stack)
-for i, pixels in enumerate(stack):
-    save_crop(pixels, box, f"mac-point-{i:02}")
-x0, y0, x1, y1 = box
-scene.frame_set(31)
-eval_rig = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
-tip = rig.matrix_world @ eval_rig.pose.bones["Front paw.R"].tail
-v = world_to_camera_view(scene, scene.camera, tip)
-px, py = v.x * 360, (1 - v.y) * 360
-body = rig.matrix_world @ eval_rig.pose.bones["Chest"].head
-manifest["mac"] = {"frames": len(stack), "fps": 12, "width": x1 - x0, "height": y1 - y0,
-                   "paw": [(px - x0) / (x1 - x0), (py - y0) / (y1 - y0)],
-                   "touching": [mac_frames.index(f) for f in mac_frames if 24 <= f <= 41]}
-(ART / "lounge-art.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+    # The Mac visit: the approved Mac Point action, transparent, for a cat about 35 points wide.
+    # Channels the approved action does not key (neck, tail, hind-leg IK) go back to the approved rest first.
+    rig.animation_data.action = None
+    M.apply(M.READY)
+    rig.animation_data.action = bpy.data.actions["Mac Point"]
+    scene.camera = mac_cam
+    scene.render.resolution_x = scene.render.resolution_y = 360
+    show(character)
+    stack = []
+    mac_frames = list(range(1, 66, 2))
+    for i, f in enumerate(mac_frames):
+        scene.frame_set(f)
+        rig.location, rig.rotation_euler = (0, 0, 0), (0, 0, 0)
+        path = FRAMES / f"mac-full-{i:02}.png"
+        render(path)
+        stack.append(load(path))
+    box = bbox(stack)
+    for i, pixels in enumerate(stack):
+        save_crop(pixels, box, f"mac-point-{i:02}", destination=stage)
+    x0, y0, x1, y1 = box
+    scene.frame_set(31)
+    eval_rig = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    tip = rig.matrix_world @ eval_rig.pose.bones["Front paw.R"].tail
+    v = world_to_camera_view(scene, scene.camera, tip)
+    px, py = v.x * 360, (1 - v.y) * 360
+    body = rig.matrix_world @ eval_rig.pose.bones["Chest"].head
+    manifest["mac"] = {"frames": len(stack), "fps": 12, "width": x1 - x0, "height": y1 - y0,
+                       "paw": [(px - x0) / (x1 - x0), (py - y0) / (y1 - y0)],
+                       "touching": [mac_frames.index(f) for f in mac_frames if 24 <= f <= 41]}
+    (stage / "lounge-art.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+    outputs = ["room-terracotta.jpg", "room-sage.jpg"]
+    outputs.extend(prop["image"] + ".webp" for prop in manifest["props"].values())
+    for tag, entry in manifest["actions"].items():
+        outputs.extend(f"cat-{tag}-{i:02}.webp" for i in range(entry["frames"]))
+    outputs.extend(f"mac-point-{i:02}.webp" for i in range(len(mac_frames)))
+    publish_render(stage, outputs + ["lounge-art.json"])
 print("LOUNGE_RENDERED", len(list(ART.glob("*.webp"))))

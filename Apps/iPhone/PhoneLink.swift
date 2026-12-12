@@ -309,8 +309,10 @@ final class PhoneLink: ObservableObject {
     }
 
     func forgetMac() {
+        let removalError = "MacLounge could not remove the saved registration."
         do {
             try store.remove()
+            if errorMessage == removalError { errorMessage = nil }
             key = nil
             stopListener(on: .wifi)
             storageAvailable = true
@@ -324,7 +326,7 @@ final class PhoneLink: ObservableObject {
             showLounge()
             if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }
         } catch {
-            errorMessage = "MacLounge could not remove the saved registration."
+            errorMessage = removalError
         }
     }
 

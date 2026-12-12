@@ -60,9 +60,9 @@ final class LoungeEditorModel: ObservableObject {
     /// a moved cushion when the iPhone's earlier theme arrives during the first edit.
     func update(room: LoungeRoom?, sync: MacLoungeKeeper.Sync, problem: String? = nil) {
         recovery = sync == .none ? room?.layout : nil
-        // A provisional phone layout can fill untouched fields. Keep the old base for
-        // fields edited here until a real save, even if the phone chose the same values.
-        let layout = recovery.map { base.rebased(from: draft, onto: $0) } ?? room?.layout ?? .standard()
+        // A different value from the phone becomes the destination for Undo.
+        // A matching value must not mark a local edit saved before it reaches disk.
+        let layout = recovery.map { $0.rebased(from: draft, onto: base) } ?? room?.layout ?? .standard()
         let next = following.follow(layout, draft: draft)
         if base != following.base { base = following.base }
         if draft != next { draft = next }

@@ -463,8 +463,19 @@ struct DashboardMetricRow: View {
                 ViewThatFits(in: .horizontal) {
                     inline
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title).foregroundStyle(DeviceFinish.screenInk)
-                        number.fixedSize(horizontal: false, vertical: true)
+                        let parts = value.components(separatedBy: " / ")
+                        if dynamicTypeSize.isAccessibilitySize, parts.count == 2 {
+                            // The slash can occupy a line by itself at large sizes.
+                            // Keep one spoken reading, but label each visible amount.
+                            Text(title == "Disk Free / Total" ? "Disk Free" : "Memory Used")
+                                .foregroundStyle(DeviceFinish.screenInk)
+                            amount(parts[0]).fixedSize(horizontal: false, vertical: true)
+                            Text("Total").foregroundStyle(DeviceFinish.screenInk)
+                            amount(parts[1]).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(title).foregroundStyle(DeviceFinish.screenInk)
+                            number.fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
@@ -472,6 +483,7 @@ struct DashboardMetricRow: View {
         .font(.system(textStyle))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityTitle ?? title)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityValue(value)
         .accessibilityIdentifier("metric-\(accessibilityTitle ?? title)")
     }
@@ -489,6 +501,10 @@ struct DashboardMetricRow: View {
     }
 
     private var number: some View {
+        amount(value)
+    }
+
+    private func amount(_ value: String) -> some View {
         // Keep each formatted quantity together when used and total wrap onto two lines.
         let quantities = value.components(separatedBy: " / ")
         return Text(quantities.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: " / "))

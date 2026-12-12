@@ -12,6 +12,7 @@ struct MetricsCard: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var axisMinimum: CGFloat = 38
     @State private var activeMetric = Metric.cpu
 
     private enum Metric {
@@ -143,6 +144,7 @@ struct MetricsCard: View {
         .multilineTextAlignment(.trailing)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Memory Pressure")
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityValue(value)
         .accessibilityIdentifier("pressureStatus")
     }
@@ -165,7 +167,8 @@ struct MetricsCard: View {
                 Spacer(minLength: 0)
                 Text("0%")
             }
-            .font(.system(size: 10, design: .monospaced))
+            .font(.system(.caption2, design: .monospaced))
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(DeviceFinish.screenInk)
             graph(samples, start: now - range.seconds, metric: metric)
                 .overlay(alignment: .topLeading) {
@@ -180,8 +183,9 @@ struct MetricsCard: View {
                     }
                 }
         }
-        .frame(height: 104)
+        .frame(height: max(104, axisMinimum))
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel("\(metric.title) History")
         .accessibilityValue("\(range.displayName), \(readingCount), 0 to 100 percent")
         .accessibilityIdentifier("metricsHistory")

@@ -21,6 +21,25 @@ final class CatRoutineTests: XCTestCase {
                            walkSpeed: (json["walk"] as! [String: Double])["speed"]!)
     }()
 
+    func testBoxFrontOnlyCoversTheCatOnTheInsideOfEachJump() throws {
+        for side in ["l", "r"] {
+            for entering in [true, false] {
+                let name = (entering ? "box-enter-from-" : "box-leave-") + side
+                let path = try XCTUnwrap(Self.stage.clips[name]?.ground)
+                let apex = try XCTUnwrap(path.indices.min { path[$0][1] < path[$1][1] })
+                for i in path.indices {
+                    let cat = CatFrame(clip: name, frame: i, x: 0.5)
+                    XCTAssertEqual(cat.behindBoxFront, entering ? i >= apex : i < apex, "\(name) \(i)")
+                    if abs(i - apex) <= 3 {
+                        XCTAssertFalse(cat.companion.name.hasPrefix("walk-"), "No steps in midair")
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(CatFrame(clip: "box-rest", frame: 0, x: 0.5).behindBoxFront)
+        XCTAssertFalse(CatFrame(clip: "walk-l", frame: 0, x: 0.5).behindBoxFront)
+    }
+
     func testBoxEntryPlantsThePawsBeforeTheJump() {
         for side in ["l", "r"] {
             let clip = "box-enter-from-" + side
@@ -42,6 +61,22 @@ final class CatRoutineTests: XCTestCase {
             guard case let .floor(x, facing) = plan.place(at: time) else { return XCTFail() }
             XCTAssertEqual(x, frame.x + (side == "l" ? -0.21538 : 0.21538), accuracy: 0.00001)
             XCTAssertEqual(facing, frame.companion.mirrored ? -1 : 1)
+        }
+    }
+
+    func testInterruptedPlayKeepsTheBallMovingOnEachRemainingContact() throws {
+        let stage = Self.stage
+        for name in ["play-r", "play-l", "tap-r", "tap-l"] {
+            let clip = try XCTUnwrap(stage.clips[name])
+            for contact in clip.contacts {
+                let start = CatFrame(clip: name, frame: contact - 1, x: 0.5)
+                let landing = try XCTUnwrap(stage.landing(from: start, layout: .standard()))
+                let dt = landing.duration / Double(clip.frames - start.frame)
+                XCTAssertEqual(landing.frame(at: dt * 1.5)?.frame, contact)
+                let displacement = landing.toyNudge(at: dt * 1.5)
+                XCTAssertGreaterThan(name.hasSuffix("-r") ? displacement : -displacement, 0)
+                XCTAssertEqual(landing.toyNudge(at: landing.duration), 0)
+            }
         }
     }
 

@@ -46,6 +46,14 @@ public struct CompanionCel: Equatable, Sendable {
 }
 
 extension CatFrame {
+    /// Cross the rim at the top of the recorded jump. Drawing the front wall
+    /// for the whole clip hides the face during the approach and after landing.
+    public var behindBoxFront: Bool {
+        if clip.hasPrefix("box-enter-from-") { return frame >= 22 }
+        if clip.hasPrefix("box-leave-") { return frame < 13 }
+        return clip.hasPrefix("box-")
+    }
+
     /// Use the room rig for travel and the companion's drawings for every pose.
     public var companion: CompanionCel {
         let left = clip.hasSuffix("-l")
@@ -69,6 +77,11 @@ extension CatFrame {
         if clip.contains("-leave-") {
             if frame == 0 { return .rest("0") }
             if frame < 10 { return .rise(min(3, (frame - 1) / 2), left: left) }
+            if clip.hasPrefix("box-leave-") {
+                // Stretch over the rim, land low, then stand up on the floor.
+                let pose = frame < 15 ? 3 : (frame < 17 ? 2 : min(3, 1 + (frame - 17) / 2))
+                return .rise(pose, left: left)
+            }
             return .walk(frame - 10, left: left)
         }
         if clip.hasPrefix("box-enter-from-"), (5...26).contains(frame) {

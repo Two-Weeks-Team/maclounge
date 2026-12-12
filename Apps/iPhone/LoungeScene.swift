@@ -164,7 +164,7 @@ struct LoungeScene: View {
                 ZStack(alignment: .topLeading) {
                     Button(action: pet) {
                         LoungeRoomLayers(art: art, layout: layout,
-                                         showsBoxFront: frames.contains { art.actions[$0.clip]?.inBox == true },
+                                         showsBoxFront: frames.contains(where: \.behindBoxFront),
                                          nudges: [.toy: CGSize(width: toyNudge(at: time), height: 0)]) { size in
                             ForEach(Array(frames.enumerated()), id: \.offset) { _, frame in
                                 catPicture(frame, art: art, size: size)
@@ -425,8 +425,17 @@ struct LoungeScene: View {
 
     private func toyNudge(at time: TimeInterval) -> Double {
         var nudge = 0.0
-        if visit.stage == .home, petting == nil, let plan, !reduceMotion { nudge += plan.toyNudge(at: time - planStart) }
-        if let tapped = toyTappedAt, !reduceMotion {
+        guard !reduceMotion else { return 0 }
+        if visit.stage == .leaving, let landing {
+            nudge += landing.toyNudge(at: time - visit.stageStartedAt)
+        } else if visit.stage == .home {
+            if let landing, time < planStart {
+                nudge += landing.toyNudge(at: time - planStart + landing.duration)
+            } else if petting == nil, let plan {
+                nudge += plan.toyNudge(at: time - planStart)
+            }
+        }
+        if let tapped = toyTappedAt {
             let since = time - tapped
             if since < 0.6 { nudge += 0.012 * sin(since * 2 * .pi * 3) * (1 - since / 0.6) }
         }
