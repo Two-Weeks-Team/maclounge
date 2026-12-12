@@ -31,7 +31,9 @@ final class VisitOverlay {
     /// A compact visit beside the selected row leaves Finder's controls readable.
     private func panelSize(forFile: Bool) -> NSSize {
         let width: CGFloat = forFile ? 35 : 190
-        return NSSize(width: width + Self.margin * 2, height: width * 325 / 370 + Self.margin * 2)
+        let height = width * 325 / 370 + Self.margin * 2
+        // Measure the paw in the same whole-point bounds that the file panel will use.
+        return NSSize(width: width + Self.margin * 2, height: forFile ? height.rounded() : height)
     }
 
     /// A visit waits for a later invitation while the display sleeps, the session is locked,
@@ -177,8 +179,11 @@ final class VisitOverlay {
     static func frame(size: NSSize, pointingAt target: FinderPointing, paw: NSPoint,
                       screens: [NSScreen] = NSScreen.screens) -> NSRect? {
         let screen = screens.first { $0.frame.contains(NSPoint(x: target.row.midX, y: target.row.midY)) }
-        guard let area = screen?.visibleFrame else { return nil }
-        return target.panelFrame(size: size, paw: paw, in: area)
+        guard let area = screen?.visibleFrame,
+              var frame = target.panelFrame(size: size, paw: paw, in: area) else { return nil }
+        // AppKit expands fractional edges independently, which can resize the drawing.
+        frame.origin = NSPoint(x: frame.minX.rounded(), y: frame.minY.rounded())
+        return area.contains(frame) ? frame : nil
     }
 
     /// Removes the visit without reporting it, because the caller already ended it.

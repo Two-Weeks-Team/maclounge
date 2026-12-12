@@ -50,11 +50,20 @@ enum FinderTarget {
             return nil
         }
         let path = canonicalPath(file)
-        var queue: [AXUIElement] = [window]
-        var visited = 0
-        while !Task.isCancelled, !queue.isEmpty, visited < 800 {
-            let element = queue.removeFirst()
-            visited += 1
+        // Finder focuses the active AXList in column view or the AXOutline in list view.
+        // Check it before traversing the sidebar and all parent columns. Focus alone
+        // never identifies the file, and the usual window search still handles other views.
+        var queue: [AXUIElement] = []
+        if let focus: AXUIElement = value(app, kAXFocusedUIElementAttribute),
+           let owner: AXUIElement = value(focus, kAXWindowAttribute), CFEqual(owner, window) {
+            queue.append(focus)
+        }
+        let windowIndex = queue.count
+        queue.append(window)
+        var index = 0
+        while !Task.isCancelled, index < queue.count, index < windowIndex + 800 {
+            let element = queue[index]
+            defer { index += 1 }
             for attribute in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] {
                 guard let selected: [AXUIElement] = value(element, attribute), selected.count == 1 else { continue }
                 for item in selected {
@@ -76,7 +85,10 @@ enum FinderTarget {
                     return (rect.intersection(bounds), bounds)
                 }
             }
-            if let children: [AXUIElement] = value(element, kAXChildrenAttribute) { queue.append(contentsOf: children) }
+            // Only expand nodes reached from the window, not the focus shortcut.
+            if index >= windowIndex, let children: [AXUIElement] = value(element, kAXChildrenAttribute) {
+                queue.append(contentsOf: children)
+            }
         }
         return nil
     }
