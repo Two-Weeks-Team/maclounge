@@ -251,6 +251,72 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertNil(try file("Phone.json.damaged").read())
     }
 
+    func testRecoveryWriteFailureKeepsPhoneArrangementAvailableBeforeNextPoll() throws {
+        let disk = file("Mac.json")
+        var mac = MacLoungeKeeper(file: disk)
+        try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: true)
+        var layout = LoungeLayout.standard()
+        layout.move(.toy, to: .left)
+        let answer = LoungeAcknowledgement(applied: 7, candidate: layout, layout: layout)
+        XCTAssertTrue(mac.receive(answer, registration: "a"))
+        XCTAssertNil(mac.room, "Never send an uncommitted room to the phone.")
+        XCTAssertEqual(mac.sync(registration: "a"), .none)
+        var retry = mac
+        var forgotten = mac
+        try FileManager.default.removeItem(at: disk.url)
+        var themed = try XCTUnwrap(mac.recoveryDraft?.layout)
+        themed.theme = .sage
+        XCTAssertEqual(try mac.save(themed).revision, 8)
+        XCTAssertEqual(mac.room?.layout.items, layout.items)
+        XCTAssertNil(mac.recoveryDraft)
+        XCTAssertTrue(retry.receive(answer, registration: "a"))
+        XCTAssertNil(retry.recoveryDraft)
+        XCTAssertEqual(retry.room?.layout, layout)
+        forgotten.forgetPhone()
+        XCTAssertNil(forgotten.recoveryDraft)
+    }
+
+    func testPhoneForgetsBothFilesIndependentlyAndRetriesFailedRemoval() throws {
+        for lockedName in ["Phone.json", "Phone.json.damaged"] {
+            let disk = file("Phone.json")
+            let backup = file("Phone.json.damaged")
+            var phone = PhoneLoungeKeeper(file: disk)
+            phone.receive(LoungeRoom(revision: 1, layout: .standard()), registration: "a")
+            try backup.write(Data("damaged".utf8))
+            let locked = file(lockedName)
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: locked.url.path)
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: locked.url.path) }
+            XCTAssertFalse(phone.forget())
+            XCTAssertNil(phone.room(for: "a"))
+            XCTAssertNil(try (lockedName == "Phone.json" ? backup : disk).read())
+            try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: locked.url.path)
+            XCTAssertTrue(phone.forget())
+            XCTAssertNil(try locked.read())
+        }
+    }
+
+    func testWithdrawnOfferLetsPhoneShareItsLastSavedLayoutAfterWriteFailure() throws {
+        let disk = file("Phone.json")
+        var phone = PhoneLoungeKeeper(file: disk)
+        let saved = LoungeRoom(revision: 3, layout: .standard(theme: .sage))
+        XCTAssertEqual(phone.receive(saved, registration: "a"), saved)
+        let moved = file("Saved.json")
+        try FileManager.default.moveItem(at: disk.url, to: moved.url)
+        try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
+        XCTAssertNil(phone.receive(LoungeRoom(revision: 4, layout: .standard()), registration: "a"))
+        XCTAssertEqual(phone.storageProblem, .unsaved)
+        try FileManager.default.removeItem(at: disk.url)
+        try FileManager.default.moveItem(at: moved.url, to: disk.url)
+
+        // A Mac with no room can adopt the last confirmed layout. The failed revision must not escape.
+        XCTAssertNil(phone.receive(nil, registration: "a"))
+        XCTAssertNil(phone.storageProblem)
+        let reply = phone.acknowledgement(registration: "a", offered: false, earlierTheme: .terracotta)
+        XCTAssertEqual(reply.applied, saved.revision)
+        XCTAssertEqual(reply.candidate, saved.layout)
+        XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "a"), saved)
+    }
+
     func testFailedPhoneWriteKeepsPreviousRoomUntilRetrySucceeds() throws {
         let disk = file("Phone.json")
         var phone = PhoneLoungeKeeper(file: disk)

@@ -349,12 +349,19 @@ final class MacLink: ObservableObject {
     }
 
     private func refreshLounge() {
-        let room = lounge.room
+        // Only the editor follows the recovery draft. Polls always use lounge.room.
+        let room = lounge.room ?? lounge.recoveryDraft
         let sync = lounge.sync(registration: registration.map { VisitRegistration.tag(for: $0.key) })
         if loungeRoom != room { loungeRoom = room }
         if loungeSync != sync { loungeSync = sync }
-        let problem = lounge.problem == .unreadable
-            ? "MacLounge could not read the saved lounge room. Saving replaces it." : nil
+        let problem: String?
+        if lounge.problem == .unreadable {
+            problem = "MacLounge could not read the saved lounge room. Saving replaces it."
+        } else if lounge.recoveryDraft != nil {
+            problem = "This room came from your iPhone. MacLounge couldn’t save it on this Mac. Check storage and try Save again."
+        } else {
+            problem = nil
+        }
         if loungeProblem != problem { loungeProblem = problem }
     }
 

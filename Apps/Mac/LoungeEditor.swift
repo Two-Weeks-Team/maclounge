@@ -26,7 +26,7 @@ final class LoungeEditorModel: ObservableObject {
         draft = layout
         base = layout
         following = LoungeEditBase(layout)
-        saved = room
+        saved = sync == .none ? nil : room
         self.sync = sync
         store = save
         // Each theme change or move is its own step, however quickly they follow each other.
@@ -61,7 +61,8 @@ final class LoungeEditorModel: ObservableObject {
         let next = following.follow(layout, draft: draft)
         if base != following.base { base = following.base }
         if draft != next { draft = next }
-        if saved != room { saved = room }
+        let committed = sync == .none ? nil : room
+        if saved != committed { saved = committed }
         if !hasChanges, saved != nil, saveError != nil { saveError = nil }
         if self.sync != sync { self.sync = sync }
         if loadProblem != problem { loadProblem = problem }

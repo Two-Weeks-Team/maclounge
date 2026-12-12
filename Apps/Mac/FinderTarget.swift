@@ -25,12 +25,18 @@ enum FinderTarget {
     @MainActor static func locate(file: URL) async -> FinderPointing? {
         let height = NSScreen.screens.first?.frame.height ?? 0
         guard !Task.isCancelled else { return nil }
-        let search = Task.detached(priority: .userInitiated) { find(file: file, screenHeight: height) }
-        return await withTaskCancellationHandler {
+        let search = Task.detached(priority: .userInitiated) {
+            let target = find(file: file, screenHeight: height)
+            return (target, ProcessInfo.processInfo.systemUptime)
+        }
+        let (target, finished) = await withTaskCancellationHandler {
             await search.value
         } onCancel: {
             search.cancel()
         }
+        guard !Task.isCancelled, ProcessInfo.processInfo.systemUptime - finished < FinderPointing.recheckInterval,
+              NSScreen.screens.first?.frame.height == height else { return nil }
+        return target
     }
 
     /// The selected row or icon of `file` inside the focused Finder window, in screen coordinates from the top.
@@ -53,12 +59,19 @@ enum FinderTarget {
                 guard let selected: [AXUIElement] = value(element, attribute) else { continue }
                 for item in selected {
                     guard !Task.isCancelled else { return nil }
+                    let start = ProcessInfo.processInfo.systemUptime
                     guard let rect = frame(of: item), bounds.contains(CGPoint(x: rect.midX, y: rect.midY)),
                           shows(path, in: item) else { continue }
-                    // Use the very same AX window for the row and bounds. Discard a result
-                    // when the person moved the window or changed focus during the search.
+                    // Resolving the URL can take several AX calls. The same window can
+                    // still be focused after scrolling, sorting or changing the selection.
                     guard let current: AXUIElement = value(app, kAXFocusedWindowAttribute),
-                          CFEqual(window, current), frame(of: current) == bounds else { return nil }
+                          CFEqual(window, current), frame(of: current) == bounds,
+                          let latest: [AXUIElement] = value(element, attribute),
+                          FinderPointing.selectionIsCurrent(
+                              original: rect, current: frame(of: item),
+                              isSelected: latest.contains { CFEqual($0, item) },
+                              elapsed: ProcessInfo.processInfo.systemUptime - start
+                          ) else { return nil }
                     return (rect.intersection(bounds), bounds)
                 }
             }

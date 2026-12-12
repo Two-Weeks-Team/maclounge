@@ -116,7 +116,7 @@ struct LoungeScene: View {
         }
         .overlay(alignment: .topLeading) { caption.padding(10) }
         .onAppear { restartAtHome() }
-        .onChange(of: layout) { old, new in rearrange(from: old, to: new) }
+        .onChange(of: layout.items) { _, _ in rearrange() }
         .onChange(of: visit.stage) { _, stage in
             switch stage {
             case .leaving:
@@ -283,7 +283,7 @@ struct LoungeScene: View {
 
     /// A new layout: a resting cat appears on its new cushion or in its new box, and a moving cat heads on from where
     /// it stands. During a visit nothing changes until it comes home, to the latest room.
-    private func rearrange(from old: LoungeLayout, to new: LoungeLayout) {
+    private func rearrange() {
         guard visit.stage == .home, let art = LoungeArt.shared else { return }
         let time = now
         if !reduceMotion { fading = (catFrames(art, at: time), time) }
@@ -518,7 +518,7 @@ struct DecorateLoungeView: View {
     private var roomSource: String {
         switch storageProblem {
         case .unreadable: "This iPhone couldn’t read its saved room. MacLounge will try again when connected."
-        case .damaged: "This iPhone’s saved room is damaged. Connect to your Mac to restore the room you saved there."
+        case .damaged: "This iPhone’s saved room is damaged. Connect to restore it from your Mac. If it doesn’t return, check iPhone storage and save a room in Decorate Lounge on your Mac."
         case .unsaved: "This iPhone couldn’t save the new room. Check available storage. MacLounge will try again when connected."
         case nil: fromMac ? "This room was saved on your Mac." : "Your Mac has not sent a room yet."
         }

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// Where a visit for a file may touch that file: only its own selected row in Finder, and only while that row
 /// stays where it was. A Finder window without a readable row is not a target, so a visit never touches the
@@ -10,6 +11,14 @@ public struct FinderPointing: Equatable, Sendable {
     public let edge: CGFloat
     /// How far the row may shift and still count as the same place, in points.
     public static let tolerance: CGFloat = 3
+
+    /// Don't draw a result older than the interval between checks while the cat points.
+    public static let recheckInterval: TimeInterval = 0.4
+
+    public static func selectionIsCurrent(original: CGRect, current: CGRect?, isSelected: Bool,
+                                          elapsed: TimeInterval) -> Bool {
+        isSelected && original == current && (0..<recheckInterval).contains(elapsed)
+    }
 
     public init?(selectedRow: CGRect?, window: CGRect?) {
         guard let row = selectedRow, row.width > 0, row.height > 0 else { return nil }

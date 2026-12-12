@@ -131,7 +131,7 @@ final class VisitOverlay {
             checking = Task { [weak self] in
                 let start = ContinuousClock.now
                 while !Task.isCancelled, ContinuousClock.now - start < .seconds(shownUntil) {
-                    try? await Task.sleep(for: .milliseconds(400))
+                    try? await Task.sleep(for: .seconds(FinderPointing.recheckInterval))
                     guard !Task.isCancelled else { return }
                     let current = await recheck()
                     guard !Task.isCancelled else { return }

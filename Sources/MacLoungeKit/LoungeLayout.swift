@@ -179,6 +179,8 @@ public struct MacLoungeKeeper: Sendable {
     private var stored: Stored
 
     private var needsWrite = false
+    /// An iPhone room that could not yet be saved. Only the editor may use this as its base.
+    public private(set) var recoveryDraft: LoungeRoom?
 
     public init(file: DurableFile) {
         self.file = file
@@ -242,8 +244,9 @@ public struct MacLoungeKeeper: Sendable {
         guard let acknowledgement else {
             let wasApplied = sync(registration: registration)
             guard stored.registration == registration || (stored.registration == nil && needsWrite) else { return false }
+            let hadDraft = recoveryDraft != nil
             forgetPhone()
-            return sync(registration: registration) != wasApplied
+            return hadDraft || sync(registration: registration) != wasApplied
         }
         guard acknowledgement.applied == 0 || LoungeRoom.revisions.contains(acknowledgement.applied) else { return false }
         var next = stored
@@ -270,7 +273,7 @@ public struct MacLoungeKeeper: Sendable {
         if problem != nil {
             next.room = stored.room
         }
-        let changed = next != stored
+        let changed = next != stored || recoveryDraft != nil
         guard changed || needsWrite else { return false }
         guard problem == nil else {
             stored = next
@@ -281,7 +284,15 @@ public struct MacLoungeKeeper: Sendable {
         } catch {
             // The confirmation still counts for this run, and a renumbered room is offered for this run; a room
             // adopted from the phone needs storage first.
-            guard stored.room != nil || next.room == nil else { return false }
+            if stored.room == nil, let candidate = next.room {
+                let draftChanged = recoveryDraft != candidate
+                recoveryDraft = candidate
+                next.room = nil
+                stored = next
+                needsWrite = true
+                return draftChanged
+            }
+            recoveryDraft = nil
             stored = next
             needsWrite = true
         }
@@ -290,6 +301,7 @@ public struct MacLoungeKeeper: Sendable {
 
     /// Forgets the phone's confirmation when the Mac is removed. The Mac keeps its own room.
     public mutating func forgetPhone() {
+        recoveryDraft = nil
         var next = stored
         next.registration = nil
         next.phoneApplied = 0
@@ -311,6 +323,7 @@ public struct MacLoungeKeeper: Sendable {
         try file.write(JSONEncoder().encode(next))
         stored = next
         needsWrite = false
+        recoveryDraft = nil
     }
 }
 
@@ -358,6 +371,9 @@ public struct PhoneLoungeKeeper: Sendable {
     @discardableResult
     public mutating func receive(_ room: LoungeRoom?, registration: String) -> LoungeRoom? {
         if storageProblem == .unreadable { load() }
+        // An authenticated poll without a room withdraws the failed offer. A Mac that
+        // lost its room can then adopt the last saved layout, never the failed write.
+        if room == nil, storageProblem == .unsaved { storageProblem = nil }
         guard storageProblem != .unreadable, let room,
               room.revision > (self.room(for: registration)?.revision ?? 0) else { return nil }
         let next = Stored(registration: registration, room: room)
@@ -391,14 +407,12 @@ public struct PhoneLoungeKeeper: Sendable {
     /// Forgets the room when the Mac is removed.
     @discardableResult
     public mutating func forget() -> Bool {
-        do {
-            try backup.remove()
-            try file.remove()
-        } catch {
-            return false
-        }
         stored = nil
         storageProblem = nil
-        return true
+        var removed = true
+        for item in [backup, file] {
+            do { try item.remove() } catch { removed = false }
+        }
+        return removed
     }
 }

@@ -75,14 +75,20 @@ final class DashboardTests: XCTestCase {
         let layout = try XCTUnwrap(LoungeLayout(theme: .terracotta, items: [.toy, .box, .cushion]))
         let room = LoungeRoom(revision: 1, layout: layout)
         let position = app.staticTexts["loungeCatPosition"]
-        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, lounge: room), key: key) {
+        let host = VisitHost(overlayLength: nil)
+        try withVisitHost(host, update: MacPoll(metrics: loungeMetrics, receipt: nil, lounge: room), key: key) {
             XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 6))
             let ball = app.buttons["loungeToy"]
             ball.tap()
             ball.tap()
+            // A theme-only save during the chase must not restart the routine.
+            var recolored = layout
+            recolored.theme = .sage
+            host.state.withLock { $0.lounge = LoungeRoom(revision: 2, layout: recolored) }
             XCTAssertTrue(waitFor(position, label: "play-l 18", timeout: 10), position.label)
             saveScreenshot(app, named: "Home - playing with yarn")
             XCTAssertTrue(waitFor(position, label: "rest 82", timeout: 12), position.label)
+            XCTAssertEqual(app.buttons["loungeCat"].value as? String, "Sage, resting")
         }
     }
 
@@ -511,6 +517,25 @@ final class DashboardTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+    }
+
+    func testFirstReadingAtLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let history = app.descendants(matching: .any)["metricsHistory"]
+        let sample = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000,
+                             memoryTotal: 20_000_000_000, diskFree: 30_000_000_000,
+                             memoryPressure: .normal, diskTotal: 100_000_000_000),
+            receipt: nil
+        )
+        XCTAssertNil(try poll(sample, key: key).action)
+        reveal(history, in: app)
+        XCTAssertTrue(history.isHittable)
+        XCTAssertTrue((history.value as? String)?.contains(", 1 reading,") == true, history.value.debugDescription)
+        saveScreenshot(app, named: "Largest text - first reading")
     }
 
     func testAccessibilityTextKeepsLoungeAndMacActionsReachable() throws {
@@ -1396,7 +1421,7 @@ final class DashboardTests: XCTestCase {
                 }
                 return (log.mac.outbound, VisitHost.storage(log))
             }
-            let lounge = host.state.withLock { $0.lounge }
+            let lounge = host.state.withLock { $0.lounge } ?? update.lounge
             let status: PhoneStatus
             do {
                 status = try poll(MacPoll(metrics: update.metrics, receipt: nil, visit: outbound, storage: storage,

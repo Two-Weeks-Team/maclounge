@@ -230,6 +230,7 @@ final class PhoneLink: ObservableObject {
                 isPaired = key != nil
                 storageAvailable = true
                 errorMessage = nil
+                if !isPaired { retryRoomCleanup() }
             } catch {
                 storageAvailable = false
                 errorMessage = "MacLounge could not read the saved registration."
@@ -287,9 +288,24 @@ final class PhoneLink: ObservableObject {
 
     func beginPairing() {
         guard !isPaired, storageAvailable else { return }
+        guard retryRoomCleanup() else { return }
         let code = String(format: "%06d", Int.random(in: 0...999_999))
         challenge = PairingChallenge(code: code, now: now())
         pairingCode = code
+    }
+
+    private static let roomCleanupKey = "MacLounge.pendingRoomRemoval"
+
+    @discardableResult
+    private func retryRoomCleanup() -> Bool {
+        guard UserDefaults.standard.bool(forKey: Self.roomCleanupKey) else { return true }
+        guard loungeKeeper.forget() else {
+            errorMessage = "The Mac was removed, but this iPhone couldn’t delete its saved room. Tap Show Registration Code to retry."
+            return false
+        }
+        UserDefaults.standard.removeObject(forKey: Self.roomCleanupKey)
+        errorMessage = nil
+        return true
     }
 
     func forgetMac() {
@@ -304,10 +320,10 @@ final class PhoneLink: ObservableObject {
             resetReadings()
             visitFile.keep(nil)
             seenSuggestions.forget()
-            if !loungeKeeper.forget() { logger.error("Could not remove the saved lounge room.") }
+            UserDefaults.standard.set(true, forKey: Self.roomCleanupKey)
+            retryRoomCleanup()
             showLounge()
             if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }
-            errorMessage = nil
         } catch {
             errorMessage = "MacLounge could not remove the saved registration."
         }

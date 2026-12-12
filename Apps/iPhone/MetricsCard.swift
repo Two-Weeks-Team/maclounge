@@ -158,6 +158,7 @@ struct MetricsCard: View {
 
     private func plot(_ samples: [MetricsHistory.Sample], now: TimeInterval, metric: Metric) -> some View {
         let count = samples.filter { metric.fraction(in: $0) != nil }.count
+        let readingCount = count == 1 ? "1 reading" : "\(count) readings"
         return HStack(spacing: 5) {
             VStack(alignment: .trailing) {
                 Text("100%")
@@ -169,17 +170,20 @@ struct MetricsCard: View {
             graph(samples, start: now - range.seconds, metric: metric)
                 .overlay(alignment: .topLeading) {
                     if count < 2 {
-                        Text(count == 0 ? "Waiting for readings" : "Collecting readings")
-                            .font(.caption2)
-                            .foregroundStyle(DeviceFinish.screenInk)
-                            .padding(7)
+                        ViewThatFits(in: .horizontal) {
+                            Text(count == 0 ? "Waiting for readings" : "Collecting readings").fixedSize()
+                            Text(count == 0 ? "Waiting…" : readingCount)
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(DeviceFinish.screenInk)
+                        .padding(7)
                     }
                 }
         }
         .frame(height: 104)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(metric.title) History")
-        .accessibilityValue("\(range.displayName), \(count) readings, 0 to 100 percent")
+        .accessibilityValue("\(range.displayName), \(readingCount), 0 to 100 percent")
         .accessibilityIdentifier("metricsHistory")
     }
 

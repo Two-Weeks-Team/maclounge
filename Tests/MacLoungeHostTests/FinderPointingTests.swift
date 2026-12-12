@@ -9,6 +9,17 @@ final class FinderPointingTests: XCTestCase {
     private let panel = CGSize(width: 47, height: 50.9)
     private let paw = CGPoint(x: 7.6, y: 31.6)
 
+    func testRowMustStillBeSelectedAndStationaryAfterReadingItsURL() {
+        func valid(_ frame: CGRect?, selected: Bool = true, delay: TimeInterval = 0.02) -> Bool {
+            FinderPointing.selectionIsCurrent(original: row, current: frame, isSelected: selected, elapsed: delay)
+        }
+        XCTAssertTrue(valid(row))
+        XCTAssertFalse(valid(row.offsetBy(dx: 0, dy: 22)))
+        XCTAssertFalse(valid(row, selected: false))
+        XCTAssertFalse(valid(nil))
+        XCTAssertFalse(valid(row, delay: 0.5))
+    }
+
     func testOnlyTheFileRowIsATargetNeverTheMiddleOfItsWindow() {
         // Finder shows the window but no readable row for the file: nothing to point at.
         XCTAssertNil(FinderPointing(selectedRow: nil, window: window))
