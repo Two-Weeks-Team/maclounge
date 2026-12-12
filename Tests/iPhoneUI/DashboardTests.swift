@@ -1681,7 +1681,7 @@ final class DashboardTests: XCTestCase {
     /// take longer than the polling window on CI. Always allow the second read needed for comparison.
     private func settledCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
         let screen = app.frame
-        let deadline = Date.now.addingTimeInterval(10)
+        var deadline = Date.now.addingTimeInterval(10)
         var previous: CGRect?
         var reads = 0
         var scrolled = false
@@ -1697,6 +1697,11 @@ final class DashboardTests: XCTestCase {
                 if !scrolled, center.y >= screen.maxY {
                     app.swipeUp(velocity: .slow)
                     scrolled = true
+                    // The swipe can outlast the first window. Require two new reads after it.
+                    previous = nil
+                    reads = 0
+                    deadline = Date.now.addingTimeInterval(10)
+                    continue
                 }
             }
             previous = usable ? frame : nil
