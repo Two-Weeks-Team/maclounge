@@ -20,6 +20,7 @@ MASK = 0x82000000
 PRIVATE = 8
 NOFOLLOW_EXTENDED = 0x821
 DATALESS = 0x40000000
+PROGRESS_INTERVAL = 10_000
 EXCLUDED = frozenset({
     ".ssh", ".gnupg", ".aws", ".kube", ".orca", "keychains", "secrets",
     "credentials.json", "auth.json", "cloudstorage", "mobile documents",
@@ -192,7 +193,8 @@ class Observations:
             raise ValueError("Folder changed")
 
 
-def scan(root: Path, *, skip_private: bool = False, observations: Observations | None = None) -> dict[str, object]:
+def scan(root: Path, *, skip_private: bool = False, observations: Observations | None = None,
+         progress: Callable[[int], None] | None = None) -> dict[str, object]:
     started = datetime.now(timezone.utc)
     clock = time.monotonic()
     path = str(local_root(root))
@@ -201,7 +203,7 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
     fd = os.open(path, flags)
     identity = os.fstat(fd)
     device = identity.st_dev
-    mode = "v2-private-excluded" if skip_private else "v1"
+    mode = "v3-private-excluded" if skip_private else "v1"
     scope = hashlib.sha256(os.fsencode(f"{mode}:{device}:{identity.st_ino}:{path}")).hexdigest()
     home = str(Path.home())
     private_folders = {os.path.join(home, suffix).casefold() for suffix in (
@@ -213,13 +215,21 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
         "Library/MediaAnalysis", "Library/AppleMediaServices", "Library/com.apple.AppleMediaServices",
         "Library/UnifiedAssetFramework", "Library/Reminders", "Library/Sharing",
         "Library/Assistant", "Library/Metadata", "Library/Biome", "Library/Suggestions",
+        # Even opening a media cache for metadata can request Apple Music access.
+        "Library/Caches/com.apple.Music", "Library/Caches/com.apple.TV",
+        "Library/Caches/com.apple.AMPLibraryAgent", "Library/Caches/com.apple.AMPDevicesAgent",
+        "Library/Caches/com.apple.iTunes", "Library/Caches/com.apple.iTunesCloud",
+        "Library/Caches/com.apple.itunescloudd", "Library/Caches/com.apple.itunes.swinfo",
+        "Library/Caches/com.apple.AppleMediaServices", "Library/Caches/com.apple.AppleMediaServicesUI",
     )}
     reader = private_reader()
     groups: dict[str, Counter[str]] = defaultdict(Counter)
     skipped: Counter[str] = Counter()
     hardlinks: set[int] = set()
+    files = 0
 
     def walk(parent: int, base: str) -> None:
+        nonlocal files
         if observations is not None and (observations.recursive or base == path):
             observations.directory(parent, inventory=True)
         with os.scandir(parent) as entries:
@@ -272,6 +282,10 @@ def scan(root: Path, *, skip_private: bool = False, observations: Observations |
                         group["private"] += size
                         if info.st_nlink > 1:
                             group["multiLinkPrivate"] += size
+                    if progress is not None:
+                        files += 1
+                        if files % PROGRESS_INTERVAL == 0:
+                            progress(files)
                 except OSError as exc:
                     skipped[f"errno{exc.errno}"] += 1
 

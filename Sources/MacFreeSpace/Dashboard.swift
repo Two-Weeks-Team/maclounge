@@ -665,6 +665,15 @@ struct ContentView: View {
                 ProgressView()
                 Text(t("공간을 분석하고 있습니다", "Inspecting storage")).font(.title3)
                 Text(modeName(model.contentInspection)).foregroundStyle(muted)
+                if model.folder?.path == dataVolume.path {
+                    if model.inspectedFiles > 0 {
+                        Text(t("파일 \(model.inspectedFiles.formatted())개 확인함",
+                               "\(model.inspectedFiles.formatted()) files checked")).monospacedDigit()
+                    }
+                    Text(t("미디어 접근 요청이 나타나면 ‘허용 안 함’을 선택해도 검사는 계속됩니다.",
+                           "If macOS asks for media access, choose Don’t Allow. The scan can continue without it."))
+                        .foregroundStyle(muted).multilineTextAlignment(.center).frame(maxWidth: 340)
+                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let report = model.report {
             if report.groups.count > 1 && (report.duplicates != nil || report.archive != nil) {

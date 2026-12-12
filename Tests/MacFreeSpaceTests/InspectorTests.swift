@@ -50,6 +50,43 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testInternalPresetSkipsMediaCachesButCountsOtherCaches() throws {
+        let home = try makeFolder()
+        let directories = ["com.apple.Music", "com.apple.iTunesCloud", "com.apple.itunescloudd",
+                           "com.apple.AMPLibraryAgent", "com.apple.AppleMediaServicesUI", "com.apple.TV",
+                           "com.apple.iTunes", "com.apple.itunes.swinfo", "com.apple.AMPDevicesAgent",
+                           "com.apple.applemediaservices", "com.apple.dt.Xcode", "org.example.Music"]
+        for name in directories {
+            let folder = home.appendingPathComponent("Library/Caches").appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("fixture".utf8).write(to: folder.appendingPathComponent("sample"))
+        }
+        let runtime = try XCTUnwrap(Inspector.runtimes.compactMap(InspectionRuntime.init).first)
+        let engine = try XCTUnwrap(Inspector().engine)
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: runtime.path)
+        task.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
+        task.arguments = ["-I", "-S", "-B", "-c", """
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            from pathlib import Path
+            import disk_audit
+            root = Path(sys.argv[2])
+            assert root == Path.home()
+            assert disk_audit.scan(root)["totals"]["files"] == 12
+            disk_audit.PROGRESS_INTERVAL = 1
+            updates = []
+            result = disk_audit.scan(root, skip_private=True, progress=updates.append)
+            assert updates == [1, 2], updates
+            assert result["totals"]["files"] == 2, result["totals"]
+            assert result["skipped"] == {"privateFolder": 10}, result["skipped"]
+            """, engine.path, home.path]
+        try task.run()
+        task.waitUntilExit()
+        XCTAssertEqual(task.terminationStatus, 0)
+    }
+
+    @MainActor
     func testContentScanRejectsAReplacementAtTheSamePath() async throws {
         let root = try makeFolder()
         let selected = root.appendingPathComponent("chosen", isDirectory: true)

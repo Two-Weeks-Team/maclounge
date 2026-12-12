@@ -100,6 +100,7 @@ final class Inspector: ObservableObject {
     private var localGroups: [[String]] = []
     @Published var error: String?
     @Published var running = false
+    @Published private(set) var inspectedFiles = 0
     @Published var finished: Date?
     private var process: Process?
     private var request = UUID()
@@ -212,6 +213,7 @@ final class Inspector: ObservableObject {
     }
     func scan() {
         guard !running, folder != nil else { return }
+        inspectedFiles = 0
         report = nil; error = nil; finished = nil; generation = UUID()
         guard let root = engine, FileManager.default.fileExists(atPath: root.appendingPathComponent("report.py").path) else {
             error = t("검사 엔진이 누락되었습니다. MacLounge를 다시 설치하세요.", "Missing inspection engine. Reinstall MacLounge.")
@@ -275,16 +277,32 @@ final class Inspector: ObservableObject {
         task.arguments = ["-I", "-S", "-B", "-c", bootstrap, root.path, folder.path,
                           "--selected-identity", selectedIdentity]
         task.arguments?.append(contentsOf: contentInspection.arguments)
-        if folder.path == "/System/Volumes/Data" {
+        let progress = folder.path == "/System/Volumes/Data" ? Pipe() : nil
+        if progress != nil {
             task.arguments?.append("--skip-private")
         } else if inspectDeveloper {
             task.arguments?.append("--developer")
         }
         task.currentDirectoryURL = root
         task.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
-        task.standardOutput = output; task.standardError = FileHandle.nullDevice
+        task.standardOutput = output
+        if let progress { task.standardError = progress }
+        else { task.standardError = FileHandle.nullDevice }
         do { try task.run() } catch { running = false; self.error = error.localizedDescription; return }
         process = task
+        if let progress {
+            // Only counts from this scan reach the UI. The JSON report stays on stdout.
+            Task { [weak self] in
+                do {
+                    for try await line in progress.fileHandleForReading.bytes.lines {
+                        guard let self, self.request == token, self.running else { return }
+                        if line.hasPrefix("files:"), let count = Int(line.dropFirst(6)), count > self.inspectedFiles {
+                            self.inspectedFiles = count
+                        }
+                    }
+                } catch { /* The final report and exit status determine success. */ }
+            }
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let data = output.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
