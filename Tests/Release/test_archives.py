@@ -8,7 +8,7 @@ from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Scripts"))
-from check_archives import check_archives, check_project
+from check_archives import check_archives, check_project, check_icons
 
 
 class ArchiveTests(unittest.TestCase):
@@ -36,11 +36,13 @@ class ArchiveTests(unittest.TestCase):
                     "CFBundleIconName": "AppIcon", "CFBundleIconFiles": ["AppIcon60x60"]}}
             executable.parent.mkdir(parents=True)
             executable.write_bytes(b"binary")
+            executable.chmod(0o755)
             (app / "Info.plist").write_bytes(plistlib.dumps(info))
         (self.phone / "Assets.car").write_bytes(b"assets")
         (self.phone / "AppIcon60x60@2x.png").write_bytes(b"icon")
 
-    def check(self):
+    @patch("check_archives.check_icons")
+    def check(self, inspect):
         return check_archives(self.root, "0.1.0", "9")
 
     def test_matches_both_archives(self):
@@ -77,3 +79,26 @@ class ArchiveTests(unittest.TestCase):
             check_project()
         settings.return_value = b'[{"target":"MacLoungeMac","buildSettings":{"ENABLE_HARDENED_RUNTIME":"YES"}}]'
         check_project()
+
+    def test_missing_execution_permission(self):
+        for binary in (self.phone / "MacLoungePhone", self.root /
+                       "MacLoungeMac.xcarchive/Products/Applications/MacLoungeMac.app/Contents/MacOS/MacLoungeMac"):
+            with self.subTest(name=binary.name):
+                binary.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    self.check()
+                binary.chmod(0o755)
+
+    @patch("check_archives.require_file")
+    @patch("check_archives.subprocess.check_output")
+    @patch("check_archives.subprocess.run")
+    def test_compiled_icon_validation(self, run, command, require_file):
+        png = b"format: png\npixelWidth: 120\npixelHeight: 120"
+        catalog = b'[{"Name":"AppIcon","AssetType":"Icon Image","PixelWidth":1024,"PixelHeight":1024}]'
+        for info, assets in [(b"", catalog), (png.replace(b"120", b"60"), catalog), (png, b"[]"), (png, b"broken")]:
+            with self.subTest(info=info, assets=assets):
+                command.side_effect = [info, assets]
+                with self.assertRaises(ValueError):
+                    check_icons(self.phone)
+        command.side_effect = [png, catalog]
+        check_icons(self.phone)

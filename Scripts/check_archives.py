@@ -2,14 +2,34 @@
 
 import argparse
 import json
+import os
 import plistlib
 import subprocess
+import tempfile
 from pathlib import Path
 
 
 def require_file(path):
     if not path.is_file() or path.stat().st_size == 0:
         raise ValueError(f"Missing or empty file {path}")
+
+
+def check_icons(app):
+    icon = app / "AppIcon60x60@2x.png"
+    with tempfile.TemporaryDirectory() as tmp:
+        decoded = Path(tmp) / "decoded.png"
+        info = subprocess.check_output([
+            "sips", "-g", "format", "-g", "pixelWidth", "-g", "pixelHeight", str(icon),
+        ]).decode().splitlines()
+        subprocess.run(["sips", "-s", "format", "png", str(icon), "--out", str(decoded)],
+                       check=True, stdout=subprocess.DEVNULL)
+        require_file(decoded)
+    if not {"format: png", "pixelWidth: 120", "pixelHeight: 120"}.issubset(line.strip() for line in info):
+        raise ValueError(f"Unreadable or incorrectly sized iPhone icon {icon}")
+    assets = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", str(app / "Assets.car")]))
+    if not any(asset.get("Name") == "AppIcon" and asset.get("AssetType") == "Icon Image"
+               and asset.get("PixelWidth") == asset.get("PixelHeight") == 1024 for asset in assets):
+        raise ValueError("Assets.car is missing the 1024x1024 AppIcon")
 
 
 def check_archives(root, version, build):
@@ -40,10 +60,11 @@ def check_archives(root, version, build):
         for key, value in expected.items():
             if info.get(key) != value:
                 raise ValueError(f"{name} {key} expected {value!r}, found {info.get(key)!r}")
-        if target == "Mac":
-            require_file(bundle / "MacOS" / name)
-        else:
-            require_file(bundle / name)
+        binary = bundle / "MacOS" / name if target == "Mac" else bundle / name
+        require_file(binary)
+        if not os.access(binary, os.X_OK):
+            raise ValueError(f"Missing execute permission on {binary}")
+        if target == "Phone":
             require_file(bundle / "Assets.car")
             icons = info.get("CFBundleIcons")
             icon = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
@@ -53,6 +74,7 @@ def check_archives(root, version, build):
             if not isinstance(files, list) or "AppIcon60x60" not in files:
                 raise ValueError("Missing primary iPhone AppIcon")
             require_file(bundle / "AppIcon60x60@2x.png")
+            check_icons(bundle)
     return xcode
 
 
