@@ -164,6 +164,32 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testEditingTheSupportDuringLandingKeepsOneQueuedTouch() throws {
+        let stage = Self.stage
+        for layout in Self.layouts where layout.items[1] == .toy {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            for (item, name) in [(LoungeItem.cushion, "cushion"), (.box, "box")] {
+                let side = layout.items.first == item ? "r" : "l"
+                let frame = CatFrame(clip: "\(name)-leave-\(side)", frame: 0, x: stage.x(of: item, in: layout))
+                let landing = try XCTUnwrap(stage.landing(from: frame, layout: layout))
+                let plan = CatPlan.toyTapped(stage, layout: layout, from: landing.place)
+                XCTAssertEqual(plan.contactTimes.filter { $0.time < plan.prefixDuration }.count, 1)
+                for time in [-landing.duration, -landing.duration / 2, -0.01] {
+                    let result = try XCTUnwrap(plan.continuingApproach(at: time, from: layout.items, to: swapped,
+                                                                       seed: 8, landing: landing))
+                    XCTAssertTrue(result.restart)
+                    let updated = result.plan
+                    let seen = plan.seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
+                    guard case let .floor(x, facing) = seen else { return XCTFail("Expected visible feet") }
+                    checkContinuity(updated.prefix, from: (x, facing), frame.clip)
+                    XCTAssertEqual(updated.contactTimes.filter { $0.time < updated.prefixDuration }.count, 1)
+                    XCTAssertEqual(updated.frames(at: updated.prefixDuration + 0.1).last?.x, stage.x(of: .cushion, in: swapped))
+                }
+            }
+        }
+    }
+
     func testEditingOtherPropsKeepsASingleTouchQueuedOrApproaching() throws {
         let stage = Self.stage
         for layout in Self.layouts {

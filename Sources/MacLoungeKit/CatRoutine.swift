@@ -460,14 +460,17 @@ public struct CatPlan: Sendable {
             if case let .clip(name, _, _, _) = segment, Self.touchesToy(name) {
                 guard time < start else { return nil }
                 // A departure drawn on a cushion or box cannot continue on empty air.
-                // Replan from the feet on screen, retaining the user's double tap.
+                // Keep the accepted reach even if the feet are still too far
+                // from the yarn for a new single tap to trigger it.
                 let support = time < 0 ? landing : frames(at: time).last.flatMap {
                     stage.landing(from: $0, layout: layout)
                 }
                 if let support, !support.keepsTarget(from: oldItems, to: layout) {
-                    guard name.hasPrefix("play-") else { return nil }
                     let feet = seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
-                    return (Self.home(stage, layout: layout, from: feet, toyFirst: true, seed: seed), true)
+                    let route = Route(stage: stage, layout: layout)
+                    let path = route.toyAndBack(start: Route.Start(feet), singleTouch: name.hasPrefix("tap-"))
+                    let routine = Self.home(stage, layout: layout, seed: seed)
+                    return (CatPlan(stage: stage, prefix: path, loop: routine.loop), true)
                 }
                 let route = Route(stage: stage, layout: layout)
                 let back = route.travel(start: .toyPlayed(name), to: .cushion)
@@ -758,9 +761,9 @@ private struct Route {
     }
 
     /// Goes to the yarn ball, plays and comes back to the cushion.
-    func toyAndBack(start: Start) -> [CatPlan.Segment] {
-        let there = travel(start: start, to: .toy)
-        var play = "play-r"
+    func toyAndBack(start: Start, singleTouch: Bool = false) -> [CatPlan.Segment] {
+        let there = travel(start: start, to: singleTouch ? .toyTap : .toy)
+        var play = singleTouch ? "tap-r" : "play-r"
         if case let .clip(name, _, _, _)? = there.last { play = name }
         return there + travel(start: .toyPlayed(play), to: .cushion)
     }

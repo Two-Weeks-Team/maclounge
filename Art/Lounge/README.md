@@ -43,7 +43,9 @@ and check the error for a recovery directory if any originals could not be resto
 Adding `quick` after the frames folder
 renders a quarter of the frames for a fast check. Adding `only=cushion-look-r,tap-l` renders just those actions into the
 existing folder and refreshes every action's `ground` points. Use the same frame sampling mode as the original
-render. An unknown action name or a changed frame count stops the partial render before it writes any frames.
+render. Before writing frames, the renderer checks the room layout, frame rate, walking speed, action names
+and frame counts. Include any actions whose contacts, loop settings or box layers have changed. Rebuild
+the full set when the room or timing changes.
 
 ## Runtime export
 

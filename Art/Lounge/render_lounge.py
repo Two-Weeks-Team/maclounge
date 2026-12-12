@@ -144,6 +144,10 @@ def layer(box, anchor, scale=W):
 manifest = {"source": "Terracotta-A.blend v1 (sha256 2e7141672fdccdbfd66cf005868c7f93447da6563939c315feb6d26d9ff40ae7) + revised editable character meshes/fur/rig actions",
             "fps": A.FPS, "room": {"width": W, "height": H}}
 origin = project((0, 0, 0))
+manifest["room"]["spots"] = [{"x": project((x, 0, 0))[0] / W, "y": origin[1] / H} for x in L["spots"]]
+manifest["room"]["walkLine"] = (project((0, L["walk_line"], 0))[1] - origin[1]) / W
+manifest["room"]["exit"] = (L["room_width"] / 2 + .9) / L["room_width"]
+manifest["walk"] = {"speed": A.STRIDE / (A.CYCLE / 2 / A.FPS) / L["room_width"]}
 if ONLY:
     existing = json.loads((ART / "lounge-art.json").read_text())
 
@@ -212,15 +216,25 @@ def validate_room(data):
     room = data["room"]
     for value in (data["fps"], data["walk"]["speed"], room["width"], room["height"]):
         number(value, positive=True)
-    number(room["walkLine"])
-    number(room["exit"])
+    if data["fps"] != manifest["fps"] or not math.isclose(data["walk"]["speed"], manifest["walk"]["speed"]):
+        raise ValueError("Frame rate or walking speed changed. Render all actions.")
+    if (room["width"], room["height"]) != (W, H):
+        raise ValueError("Room size changed. Render all actions.")
+
+    def coordinate(value, expected):
+        number(value)
+        if not math.isclose(value, expected, abs_tol=1e-6):
+            raise ValueError("Room layout changed. Render all actions.")
+
+    for field in ("walkLine", "exit"):
+        coordinate(room[field], manifest["room"][field])
     if not isinstance(room["spots"], list) or len(room["spots"]) != 3:
         raise ValueError("The lounge requires three spots. Render all actions.")
-    for point in room["spots"]:
-        number(point["x"])
-        number(point["y"])
+    for point, current in zip(room["spots"], manifest["room"]["spots"], strict=True):
+        for axis in ("x", "y"):
+            coordinate(point[axis], current[axis])
     props = data["props"]
-    if set(props) != {"box", "boxFront", "cushion", "yarn"}:
+    if not isinstance(props, dict) or set(props) != {"box", "boxFront", "cushion", "yarn"}:
         raise ValueError("Unexpected lounge props. Render all actions.")
     for tag, prop in props.items():
         expected = "prop-box-front" if tag == "boxFront" else f"prop-{tag}"
@@ -262,8 +276,8 @@ def partial_actions(actions, requested, data):
             if (not isinstance(contacts, list) or any(type(i) is not int for i in contacts)
                     or contacts != contact_frames(act)):
                 raise ValueError(f"Invalid contacts for {tag}. Include it or render all actions.")
-            for field in ("cyclic", "inBox"):
-                if type(entry.get(field)) is not bool:
+            for field, expected in (("cyclic", act.use_cyclic), ("inBox", "box" in tag)):
+                if entry.get(field) is not expected:
                     raise ValueError(f"Invalid {field} for {tag}. Include it or render all actions.")
     return [act for tag, act in by_tag.items() if tag in requested]
 
@@ -329,11 +343,6 @@ if ONLY:
 
 with TemporaryDirectory(dir=ART.parent) as folder:
     stage = Path(folder)
-    manifest["room"]["spots"] = [{"x": project((x, 0, 0))[0] / W, "y": origin[1] / H} for x in L["spots"]]
-    manifest["room"]["walkLine"] = (project((0, L["walk_line"], 0))[1] - origin[1]) / W
-    manifest["room"]["exit"] = (L["room_width"] / 2 + .9) / L["room_width"]
-    manifest["walk"] = {"speed": A.STRIDE / (A.CYCLE / 2 / A.FPS) / L["room_width"]}
-
     # Rooms: the set without props or cat.
     scene.render.film_transparent = False
     wall, skirt = bpy.data.objects["Lounge · back wall"], bpy.data.objects["Lounge · wainscot"]
