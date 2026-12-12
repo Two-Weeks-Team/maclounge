@@ -84,7 +84,13 @@ def project(world):
     return v.x * W, (1 - v.y) * H
 
 
+def check_frame_path(path):
+    if path.is_symlink():
+        raise ValueError(f"Refusing to replace a symbolic link: {path.name}")
+
+
 def render(path):
+    check_frame_path(path)
     # A cancelled operator may leave yesterday's frame at the requested path.
     with TemporaryDirectory(dir=path.parent) as folder:
         fresh = Path(folder) / path.name
@@ -116,11 +122,12 @@ def bbox(stack):
 
 
 def save_crop(pixels, box, name, quality=84, *, destination):
+    tmp = FRAMES / f"{name}.png"
+    check_frame_path(tmp)
     x0, y0, x1, y1 = box
     crop = np.flipud(pixels[y0:y1, x0:x1]).copy()
     img = bpy.data.images.new(name, x1 - x0, y1 - y0, alpha=True)
     img.pixels.foreach_set(crop.ravel())
-    tmp = FRAMES / f"{name}.png"
     img.filepath_raw = str(tmp)
     img.file_format = "PNG"
     img.save()
