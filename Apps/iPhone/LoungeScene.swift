@@ -286,6 +286,7 @@ struct LoungeScene: View {
     private func rearrange(from oldItems: [LoungeItem]) {
         guard visit.stage == .home, let art = LoungeArt.shared else { return }
         let time = now
+        toyTappedAt = nil
         // If only the other props changed, finish the current motion on its
         // original path before starting the route through the rearranged room.
         if !reduceMotion, petting == nil, let frame = homeFrames(art, at: time).last,
@@ -303,7 +304,6 @@ struct LoungeScene: View {
         let place = currentPlace
         petting = nil
         // The plan reads the new layout, which the view already has.
-        toyTappedAt = nil
         landing = nil
         plan = homePlan(from: place)
         planStart = time

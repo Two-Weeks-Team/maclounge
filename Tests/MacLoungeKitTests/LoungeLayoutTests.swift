@@ -114,6 +114,46 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(try mac.save(.standard()).revision, 8)
     }
 
+    func testStorageDeliveryDefersRoomWriteButRepeatedLookupsDoNot() throws {
+        let disk = file("Phone.json")
+        var phone = PhoneLoungeKeeper(file: disk)
+        let first = LoungeRoom(revision: 1, layout: .standard())
+        let next = LoungeRoom(revision: 2, layout: .standard(theme: .sage))
+        XCTAssertEqual(phone.receive(first, registration: "a"), first)
+        let before = try disk.read()
+        let move = StorageRequest(kind: .move(file: "a", destination: "d"))
+        let delivery = PhoneStorage(request: move, acknowledged: nil)
+        XCTAssertNil(phone.receive(next, registration: "a", deliveringStorage: delivery))
+        XCTAssertEqual(try disk.read(), before)
+        XCTAssertEqual(phone.acknowledgement(registration: "a", offered: true, earlierTheme: nil).applied, 1)
+        let lookup = PhoneStorage(request: nil, acknowledged: nil, lookup: move.id)
+        XCTAssertEqual(phone.receive(next, registration: "a", deliveringStorage: lookup), next)
+        XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "a"), next)
+    }
+
+    func testCleanupAfterPairingCannotDeleteAReplacementRoom() throws {
+        let disk = file("Phone.json")
+        let old = LoungeRoom(revision: 7, layout: .standard())
+        let new = LoungeRoom(revision: 1, layout: .standard(theme: .sage))
+        var phone = PhoneLoungeKeeper(file: disk)
+        for replace in [false, true] {
+            XCTAssertEqual(phone.receive(old, registration: "old"), old)
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: disk.url.path)
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: disk.url.path) }
+            let token = try XCTUnwrap(phone.cleanupIdentity(for: .room))
+            XCTAssertFalse(phone.forget())
+            phone = PhoneLoungeKeeper(file: disk)
+            XCTAssertFalse(phone.removeForgotten(.room, matching: token))
+            try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: disk.url.path)
+            if replace { XCTAssertEqual(phone.receive(new, registration: "new"), new) }
+            XCTAssertTrue(phone.removeForgotten(.room, matching: token))
+            XCTAssertTrue(phone.removeForgotten(.room, matching: token))
+            XCTAssertNil(phone.room(for: "old"))
+            XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "new"), replace ? new : nil)
+            if !replace { XCTAssertNil(try disk.read()) }
+        }
+    }
+
     func testOneShotActionDefersRoomIOAndConfirmsOnlyTheLastDurableRevision() throws {
         let disk = file("Phone.json")
         var phone = PhoneLoungeKeeper(file: disk)
@@ -317,16 +357,16 @@ final class LoungeLayoutTests: XCTestCase {
         try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: backup.url.path)
         defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: backup.url.path) }
         XCTAssertFalse(phone.forget())
-        let token = try XCTUnwrap(phone.backupIdentity)
+        let token = try XCTUnwrap(phone.cleanupIdentity(for: .backup))
         let room = LoungeRoom(revision: 1, layout: .standard(theme: .sage))
         XCTAssertEqual(phone.receive(room, registration: "new"), room)
-        let reopened = PhoneLoungeKeeper(file: disk)
-        XCTAssertFalse(reopened.removeForgottenBackup(matching: token))
+        var reopened = PhoneLoungeKeeper(file: disk)
+        XCTAssertFalse(reopened.removeForgotten(.backup, matching: token))
         try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: backup.url.path)
-        XCTAssertTrue(reopened.removeForgottenBackup(matching: token))
+        XCTAssertTrue(reopened.removeForgotten(.backup, matching: token))
         XCTAssertNil(try backup.read())
         try backup.write(Data("new".utf8))
-        XCTAssertTrue(reopened.removeForgottenBackup(matching: token))
+        XCTAssertTrue(reopened.removeForgotten(.backup, matching: token))
         XCTAssertEqual(try backup.read(), Data("new".utf8))
         XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "new"), room)
     }

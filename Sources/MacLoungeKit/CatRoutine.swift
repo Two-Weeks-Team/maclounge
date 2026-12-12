@@ -58,6 +58,12 @@ public struct LoungeStage: Sendable {
             let progress = max(0, elapsed / duration)
             var frame = start
             frame.frame = min(last, start.frame + Int(progress * Double(last - start.frame + 1)))
+            // Compression can advance two or three drawings in a single tick. Keep a paw
+            // on the ball for one display interval from the instant the push starts.
+            for contact in contacts where contact >= start.frame && contact <= last {
+                let began = Double(contact - start.frame) / Double(last - start.frame + 1) * duration
+                if elapsed >= began && elapsed < began + 1 / fps { frame.frame = contact }
+            }
             frame.x += (anchor - start.x) * progress
             return frame
         }
@@ -101,15 +107,15 @@ public struct CatFrame: Equatable, Sendable {
     public var frame: Int
     public var x: Double
     public var opacity: Double
-    /// Horizontal scale around the anchor; a turn narrows the cat and widens it again facing the other way.
-    public var squeeze: Double
+    /// A planted stance between steps when reversing direction.
+    public var turning: Bool
 
-    public init(clip: String, frame: Int, x: Double, opacity: Double = 1, squeeze: Double = 1) {
+    public init(clip: String, frame: Int, x: Double, opacity: Double = 1, turning: Bool = false) {
         self.clip = clip
         self.frame = frame
         self.x = x
         self.opacity = opacity
-        self.squeeze = squeeze
+        self.turning = turning
     }
 }
 
@@ -441,13 +447,8 @@ public struct CatPlan: Sendable {
         case let .hold(name, frame, x, _, _):
             return [CatFrame(clip: name, frame: frame, x: x)]
         case let .turn(x, to):
-            // The cat narrows facing the old way, then widens facing the new way: never two cats at once.
-            let progress = min(1, local / Self.turnTime)
-            let narrow = 0.45
-            if progress < 0.5 {
-                return [CatFrame(clip: Self.walkClip(-to), frame: 0, x: x, squeeze: 1 - (1 - narrow) * progress * 2)]
-            }
-            return [CatFrame(clip: Self.walkClip(to), frame: 0, x: x, squeeze: narrow + (1 - narrow) * (progress - 0.5) * 2)]
+            let facing = local < Self.turnTime / 2 ? -to : to
+            return [CatFrame(clip: Self.walkClip(facing), frame: 0, x: x, turning: true)]
         }
     }
 

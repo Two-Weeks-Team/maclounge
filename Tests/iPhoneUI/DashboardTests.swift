@@ -1563,20 +1563,23 @@ final class DashboardTests: XCTestCase {
     }
 
     /// The center of the element's frame once the frame is finite, not empty, inside the app and the same on two reads
-    /// a quarter second apart, which waits out the menu's opening animation. Read for up to ten seconds.
+    /// a quarter second apart, which waits out the menu's opening animation. A single accessibility query can
+    /// take longer than the polling window on CI. Always allow the second read needed for comparison.
     private func settledCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
         let screen = app.frame
         let deadline = Date.now.addingTimeInterval(10)
         var previous: CGRect?
+        var reads = 0
         repeat {
             let frame = element.exists ? element.frame : .null
+            reads += 1
             let values = [frame.origin.x, frame.origin.y, frame.width, frame.height]
             let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
                 && screen.contains(CGPoint(x: frame.midX, y: frame.midY))
             if usable, frame == previous { return CGPoint(x: frame.midX, y: frame.midY) }
             previous = usable ? frame : nil
             Thread.sleep(forTimeInterval: 0.25)
-        } while Date.now < deadline
+        } while reads < 2 || Date.now < deadline
         return nil
     }
 

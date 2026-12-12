@@ -57,6 +57,7 @@ extension CatFrame {
     /// Use the room rig for travel and the companion's drawings for every pose.
     public var companion: CompanionCel {
         let left = clip.hasSuffix("-l")
+        if turning { return .rise(1, left: left) }
         if clip.hasPrefix("walk-") { return .walk(frame, left: left) }
         if clip == "pet" || clip == "box-pet" {
             let blink = [2, 3, 5, 13, 15, 17, 19, 26, 28, 30]

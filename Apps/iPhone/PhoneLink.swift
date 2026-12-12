@@ -230,12 +230,7 @@ final class PhoneLink: ObservableObject {
                 isPaired = key != nil
                 storageAvailable = true
                 errorMessage = nil
-                if !isPaired {
-                    retryRoomCleanup()
-                } else if let identity = UserDefaults.standard.string(forKey: Self.forgottenBackup),
-                          loungeKeeper.removeForgottenBackup(matching: identity) {
-                    UserDefaults.standard.removeObject(forKey: Self.forgottenBackup)
-                }
+                retryRoomCleanup()
             } catch {
                 storageAvailable = false
                 errorMessage = "MacLounge could not read the saved registration."
@@ -299,22 +294,38 @@ final class PhoneLink: ObservableObject {
         pairingCode = code
     }
 
-    private static let forgottenBackup = "MacLounge.forgottenRoomBackup"
+    private static let forgottenFiles: [(PhoneLoungeKeeper.RoomFile, String)] = [
+        (.room, "MacLounge.forgottenRoom"), (.backup, "MacLounge.forgottenRoomBackup")
+    ]
 
     // Keychain removal can outlive the process. A confirmed empty registration is
     // enough to retry cleanup, even if the app quit immediately after removal.
     private func retryRoomCleanup() {
-        guard storageAvailable, key == nil else { return }
-        let warning = "This iPhone couldn’t remove the previous room. You can still register a Mac."
-        if let identity = loungeKeeper.backupIdentity {
-            UserDefaults.standard.set(identity, forKey: Self.forgottenBackup)
+        guard storageAvailable else { return }
+        let defaults = UserDefaults.standard
+        let warning = "This iPhone couldn’t remove the previous room."
+        if key != nil {
+            for (item, name) in Self.forgottenFiles {
+                guard let token = defaults.string(forKey: name) else { continue }
+                if loungeKeeper.removeForgotten(item, matching: token) {
+                    defaults.removeObject(forKey: name)
+                } else {
+                    errorMessage = warning
+                }
+            }
+            return
+        }
+        for (item, name) in Self.forgottenFiles {
+            if let token = loungeKeeper.cleanupIdentity(for: item) {
+                defaults.set(token, forKey: name)
+            }
         }
         if !loungeKeeper.forget() {
             // Saved rooms are scoped to their registration. A file error should
             // not prevent a new registration or access to Mac status.
             errorMessage = warning
         } else {
-            UserDefaults.standard.removeObject(forKey: Self.forgottenBackup)
+            for (_, name) in Self.forgottenFiles { defaults.removeObject(forKey: name) }
             if errorMessage == warning { errorMessage = nil }
         }
     }
@@ -610,13 +621,15 @@ final class PhoneLink: ObservableObject {
             let offerTime = visitNow()
             let visitSignal = visit.outbound(now: offerTime)
             if let pointer = pointing, pointer.visit != visit.id { pointing = nil }
+            // Consume each request once. Lookups can repeat and must not block room synchronization.
+            let outboundStorage = storage.outbound(now: time, pointAt: pointing)
             // A newer room is saved before it is shown, and only a saved room is confirmed.
             let registration = VisitRegistration.tag(for: key)
             // The Mac repeats its saved room until acknowledged. Keep the props and the cat's
             // route together during departure and return. An empty room can update immediately.
             if visit.stage != .leaving && visit.stage != .coming {
                 let applied = loungeKeeper.receive(poll.lounge, registration: registration,
-                                                   deliveringAction: action != nil)
+                                                   deliveringAction: action != nil, deliveringStorage: outboundStorage)
                 if applied != nil || loungeStorageProblem != loungeKeeper.storageProblem { showLounge() }
                 if let applied {
                     logger.notice("Lounge room applied: revision \(applied.revision, privacy: .public)")
@@ -625,7 +638,7 @@ final class PhoneLink: ObservableObject {
             let acknowledgement = loungeKeeper.acknowledgement(registration: registration, offered: poll.lounge != nil,
                                                                earlierTheme: earlierTheme)
             let status = PhoneStatus(action: action, visit: visitSignal,
-                                     storage: storage.outbound(now: time, pointAt: pointing),
+                                     storage: outboundStorage,
                                      loungeAcknowledgement: acknowledgement)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }

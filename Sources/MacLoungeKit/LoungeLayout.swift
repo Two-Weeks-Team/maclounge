@@ -370,10 +370,10 @@ public struct PhoneLoungeKeeper: Sendable {
     /// A room with the same or a lower revision, such as a delayed one, leaves the current room.
     @discardableResult
     public mutating func receive(_ room: LoungeRoom?, registration: String,
-                                 deliveringAction: Bool = false) -> LoungeRoom? {
+                                 deliveringAction: Bool = false, deliveringStorage: PhoneStorage? = nil) -> LoungeRoom? {
         // Never put a disk read or flush in the way of a one-shot action.
         // The Mac repeats the offer until we acknowledge a durable revision.
-        guard !deliveringAction else { return nil }
+        guard !deliveringAction, deliveringStorage?.request == nil else { return nil }
         if storageProblem == .unreadable { load() }
         // An authenticated poll without a room withdraws the failed offer. A Mac that
         // lost its room can then adopt the last saved layout, never the failed write.
@@ -410,25 +410,37 @@ public struct PhoneLoungeKeeper: Sendable {
         registration.flatMap { room(for: $0)?.layout } ?? .standard(theme: earlierTheme ?? .terracotta)
     }
 
-    /// The recovery file is replaced atomically. After pairing again a retry can
-    /// remove this particular file, never the new room or a replacement backup.
-    public var backupIdentity: String? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: backup.url.path),
-              attributes[.type] as? FileAttributeType == .typeRegular,
+    public enum RoomFile { case room, backup }
+
+    /// Both files are replaced atomically. Never follow a retry into a new registration's replacement.
+    private func identity(of item: RoomFile) throws -> String? {
+        let target = item == .room ? file : backup
+        let attributes = try FileManager.default.attributesOfItem(atPath: target.url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
               let inode = attributes[.systemFileNumber] as? NSNumber,
               let created = attributes[.creationDate] as? Date else { return nil }
         return "\(inode.stringValue)-\(created.timeIntervalSinceReferenceDate.bitPattern)"
     }
 
-    public func removeForgottenBackup(matching identity: String) -> Bool {
-        guard let current = backupIdentity else { return false }
-        guard current == identity else { return true }
+    public func cleanupIdentity(for item: RoomFile) -> String? {
+        try? identity(of: item)
+    }
+
+    public mutating func removeForgotten(_ item: RoomFile, matching token: String) -> Bool {
         do {
-            try backup.remove()
-            return true
+            guard let current = try identity(of: item) else { return false }
+            guard current == token else { return true }
+            try (item == .room ? file : backup).remove()
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            // Already removed on a previous attempt.
         } catch {
             return false
         }
+        if item == .room {
+            stored = nil
+            storageProblem = nil
+        }
+        return true
     }
 
     /// Forgets the room when the Mac is removed.

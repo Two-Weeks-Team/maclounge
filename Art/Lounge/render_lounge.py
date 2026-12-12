@@ -74,8 +74,18 @@ def project(world):
 
 
 def render(path):
-    scene.render.filepath = str(path)
-    bpy.ops.render.render(write_still=True)
+    # A cancelled operator may leave yesterday's frame at the requested path.
+    with TemporaryDirectory(dir=path.parent) as folder:
+        fresh = Path(folder) / path.name
+        previous = scene.render.filepath
+        try:
+            scene.render.filepath = str(fresh)
+            status = bpy.ops.render.render(write_still=True)
+            if "FINISHED" not in status or not fresh.is_file() or not fresh.stat().st_size:
+                raise RuntimeError(f"Render did not produce {path.name}: {status}")
+            fresh.replace(path)
+        finally:
+            scene.render.filepath = previous
 
 
 def load(path):
@@ -195,23 +205,26 @@ def publish_render(stage, files):
             if (ART / name).exists():
                 copy2(ART / name, backup / name)
         for name in files:
-            (stage / name).replace(ART / name)
             installed.append(name)
+            (stage / name).replace(ART / name)
     except BaseException as error:
         for name in reversed(installed):
             try:
+                # A failed atomic replacement leaves the staged file in place.
+                if (stage / name).exists():
+                    continue
                 if (backup / name).exists():
                     (backup / name).replace(ART / name)
                 else:
                     (ART / name).unlink(missing_ok=True)
-            except OSError as restore_error:
+            except BaseException as restore_error:
                 failures.append(f"{name}: {restore_error}")
         if failures:
             raise RuntimeError(f"Restore failed: {failures}. Recovery files kept at {backup}") from error
+        rmtree(backup)
         raise
-    finally:
-        if not failures:
-            rmtree(backup)
+    else:
+        rmtree(backup)
 
 
 if ONLY:

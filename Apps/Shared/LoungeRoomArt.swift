@@ -101,7 +101,7 @@ struct LoungeArt: Decodable {
     func cat(_ frame: CatFrame, in size: CGSize) -> LoungeLayerImage {
         let cel = frame.companion
         let feet = ground(frame, in: size)
-        let width = cel.width * size.width * frame.squeeze
+        let width = cel.width * size.width
         let rect = CGRect(x: feet.x - width / 2, y: feet.y - cel.baseline * size.width,
                           width: width, height: cel.height * size.width)
         return LoungeLayerImage(name: cel.name, rect: rect, mirrored: cel.mirrored)

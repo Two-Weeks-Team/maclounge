@@ -64,6 +64,36 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testTurnKeepsOneFullWidthPoseAtTheSameSpot() {
+        for direction in [-1, 1] {
+            let plan = CatPlan(stage: Self.stage, prefix: [.turn(x: 0.6, to: direction)], loop: [])
+            for sample in 0..<12 {
+                let poses = plan.frames(at: CatPlan.turnTime * Double(sample) / 12)
+                XCTAssertEqual(poses.count, 1)
+                XCTAssertEqual(poses.first?.x, 0.6)
+                let facing = sample < 6 ? -direction : direction
+                XCTAssertEqual(poses.first?.companion, .rise(1, left: facing < 0))
+            }
+        }
+    }
+
+    func testEveryRemainingPawContactIsVisibleAtTheSceneFrameRate() throws {
+        let stage = Self.stage
+        for name in ["play-r", "play-l", "tap-r", "tap-l"] {
+            let clip = try XCTUnwrap(stage.clips[name])
+            for first in 0..<clip.frames {
+                let start = CatFrame(clip: name, frame: first, x: 0.5)
+                let landing = try XCTUnwrap(stage.landing(from: start, layout: .standard()))
+                let drawn = (0..<clip.frames).compactMap { landing.frame(at: Double($0) / stage.fps)?.frame }
+                XCTAssertEqual(drawn.first, first)
+                XCTAssertEqual(drawn, drawn.sorted())
+                for contact in clip.contacts where contact >= first {
+                    XCTAssertTrue(drawn.contains(contact), "\(name) from \(first) missed \(contact) in \(drawn)")
+                }
+            }
+        }
+    }
+
     func testInterruptedPlayKeepsTheBallMovingOnEachRemainingContact() throws {
         let stage = Self.stage
         for name in ["play-r", "play-l", "tap-r", "tap-l"] {
