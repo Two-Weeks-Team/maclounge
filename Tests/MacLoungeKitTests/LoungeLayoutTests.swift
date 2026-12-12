@@ -131,6 +131,45 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "a"), next)
     }
 
+    func testPendingRemovalCannotRecreateDamagedRoomInNextRegistration() throws {
+        let disk = file("Phone.json")
+        let backup = file("Phone.json.damaged")
+        try disk.write(Data("old damaged room".utf8))
+        var phone = PhoneLoungeKeeper(file: disk)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: disk.url.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: disk.url.path) }
+        let token = try XCTUnwrap(phone.cleanupIdentity(for: .room))
+        XCTAssertFalse(phone.forget())
+        phone = PhoneLoungeKeeper(file: disk)
+        XCTAssertFalse(phone.removeForgotten(.room, matching: token))
+        let next = LoungeRoom(revision: 1, layout: .standard(theme: .sage))
+        XCTAssertNil(phone.receive(next, registration: "new"))
+        XCTAssertNil(try backup.read())
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: disk.url.path)
+        XCTAssertTrue(phone.removeForgotten(.room, matching: token))
+        XCTAssertEqual(phone.receive(next, registration: "new"), next)
+        XCTAssertNil(try backup.read())
+    }
+
+    func testInaccessibleRoomLeavesAnUnverifiedRetryThatCannotDeleteAReplacement() throws {
+        let container = file("Unavailable")
+        try container.write(Data("blocked".utf8))
+        let disk = DurableFile(url: container.url.appendingPathComponent("Phone.json"))
+        var phone = PhoneLoungeKeeper(file: disk)
+        let token = try XCTUnwrap(phone.cleanupIdentity(for: .room))
+        XCTAssertFalse(phone.removeForgotten(.room, matching: token))
+        try container.remove()
+        try FileManager.default.createDirectory(at: container.url, withIntermediateDirectories: false)
+        let next = LoungeRoom(revision: 1, layout: .standard())
+        var replacement = PhoneLoungeKeeper(file: disk)
+        XCTAssertEqual(replacement.receive(next, registration: "new"), next)
+        XCTAssertFalse(replacement.removeForgotten(.room, matching: token))
+        XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "new"), next)
+        try disk.remove()
+        XCTAssertTrue(replacement.removeForgotten(.room, matching: token))
+        XCTAssertNil(replacement.cleanupIdentity(for: .room))
+    }
+
     func testCleanupAfterPairingCannotDeleteAReplacementRoom() throws {
         let disk = file("Phone.json")
         let old = LoungeRoom(revision: 7, layout: .standard())

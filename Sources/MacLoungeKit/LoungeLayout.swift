@@ -336,6 +336,7 @@ public struct PhoneLoungeKeeper: Sendable {
 
     private let file: DurableFile
     private var stored: Stored?
+    private var discardingRoom = false
     public enum StorageProblem: Sendable, Equatable {
         case unreadable, damaged, unsaved
     }
@@ -385,7 +386,7 @@ public struct PhoneLoungeKeeper: Sendable {
         let next = Stored(registration: registration, room: room)
         do {
             // Preserve an undecodable file before replacing it with the registered Mac's room.
-            if storageProblem == .damaged, let bytes = try file.read() {
+            if !discardingRoom, storageProblem == .damaged, let bytes = try file.read() {
                 try backup.write(bytes)
             }
             try file.write(JSONEncoder().encode(next))
@@ -394,6 +395,7 @@ public struct PhoneLoungeKeeper: Sendable {
             return nil
         }
         stored = next
+        discardingRoom = false
         storageProblem = nil
         return room
     }
@@ -422,14 +424,25 @@ public struct PhoneLoungeKeeper: Sendable {
         return "\(inode.stringValue)-\(created.timeIntervalSinceReferenceDate.bitPattern)"
     }
 
+    // Only a confirmed absence needs no retry. A failed lookup is never permission
+    // to delete whatever the same path contains after another Mac registers.
+    private static let unverified = "unverified"
+
     public func cleanupIdentity(for item: RoomFile) -> String? {
-        try? identity(of: item)
+        do { return try identity(of: item) ?? Self.unverified }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        } catch { return Self.unverified }
     }
 
     public mutating func removeForgotten(_ item: RoomFile, matching token: String) -> Bool {
+        if item == .room { discardingRoom = true }
         do {
-            guard let current = try identity(of: item) else { return false }
-            guard current == token else { return true }
+            guard let current = try identity(of: item), token != Self.unverified else { return false }
+            guard current == token else {
+                if item == .room { discardingRoom = false }
+                return true
+            }
             try (item == .room ? file : backup).remove()
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             // Already removed on a previous attempt.
@@ -437,6 +450,7 @@ public struct PhoneLoungeKeeper: Sendable {
             return false
         }
         if item == .room {
+            discardingRoom = false
             stored = nil
             storageProblem = nil
         }
@@ -447,11 +461,13 @@ public struct PhoneLoungeKeeper: Sendable {
     @discardableResult
     public mutating func forget() -> Bool {
         stored = nil
+        discardingRoom = true
         storageProblem = nil
         var removed = true
         for item in [backup, file] {
             do { try item.remove() } catch { removed = false }
         }
+        if removed { discardingRoom = false }
         return removed
     }
 }

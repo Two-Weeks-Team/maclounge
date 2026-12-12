@@ -28,8 +28,8 @@ import lounge_actions as A
 
 args = sys.argv[sys.argv.index("--") + 1:]
 ART, FRAMES = Path(args[0]), Path(args[1])
-QUICK = "quick" in args
-ONLY = next((a.split("=", 1)[1].split(",") for a in args if a.startswith("only=")), None)
+QUICK = "quick" in args[2:]
+ONLY = next((a.split("=", 1)[1].split(",") for a in args[2:] if a.startswith("only=")), None)
 ART.mkdir(parents=True, exist_ok=True)
 FRAMES.mkdir(parents=True, exist_ok=True)
 scene = bpy.context.scene

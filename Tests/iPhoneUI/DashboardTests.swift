@@ -542,8 +542,10 @@ final class DashboardTests: XCTestCase {
 
     func testAccessibilityTextKeepsLoungeAndMacActionsReachable() throws {
         let app = XCUIApplication()
-        // Keep registration and the live dashboard in one accessibility-sized session.
-        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        // Keep the same registration while checking the largest controls. A slow accessibility query
+        // can outlast the stale interval. The separate recovery test exercises the live clock.
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestFrozenClock",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
         let key = try registerTestMac(in: app)
 
@@ -554,7 +556,7 @@ final class DashboardTests: XCTestCase {
             receipt: nil
         )
         let cat = app.buttons["loungeCat"]
-        // A single poll lets the paused-readings notice move the controls mid-gesture on slow devices.
+        // Keep polling while navigating the live dashboard and changing the history range.
         try withDashboardUpdates(sample, key: key) {
             let status = app.descendants(matching: .any)["linkStatus"]
             XCTAssertTrue(waitFor(status, label: "Connected via USB", timeout: 5))
@@ -589,11 +591,10 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(cat.isHittable)
             saveScreenshot(app, named: "Largest text - lounge")
         }
-        let request = try XCTUnwrap(withDashboardUpdates(sample, key: key, expecting: .captureScreen,
-                                                         reply: { self.deniedReply(to: $0, with: sample.metrics) }) {
-            reveal(app.buttons["managementMenu"], in: app)
-            tapMacAction("Capture Screen", in: app)
-        })
+        // No background poll can relayout the menu or consume the one-shot request during the tap.
+        reveal(app.buttons["managementMenu"], in: app)
+        tapMacAction("Capture Screen", in: app)
+        let request = try XCTUnwrap(poll(sample, key: key).action)
         XCTAssertEqual(request.action, .captureScreen)
 
         let denied = MacPoll(metrics: sample.metrics,

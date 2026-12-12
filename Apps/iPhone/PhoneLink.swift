@@ -12,7 +12,16 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var actionQueue = ActionQueue()
     @Published private(set) var pairingCode: String?
     @Published private(set) var isPaired = false
-    @Published private(set) var errorMessage: String?
+    @Published private var registrationError: String?
+    @Published private var usbUnavailable = false
+    @Published private var roomCleanupPending = false
+
+    var errorMessage: String? {
+        if let registrationError { return registrationError }
+        if usbUnavailable { return "USB reception could not start. Trying again…" }
+        if roomCleanupPending { return "This iPhone couldn’t remove the previous room." }
+        return nil
+    }
     @Published private(set) var visit = PhoneVisit()
     @Published private(set) var storage = StorageFlow()
     /// The room the Mac decorated, or the standard room in the theme an earlier app chose.
@@ -229,11 +238,11 @@ final class PhoneLink: ObservableObject {
                 key = storedKey
                 isPaired = key != nil
                 storageAvailable = true
-                errorMessage = nil
+                registrationError = nil
                 retryRoomCleanup()
             } catch {
                 storageAvailable = false
-                errorMessage = "MacLounge could not read the saved registration."
+                registrationError = "MacLounge could not read the saved registration."
             }
             showLounge()
             if isPaired {
@@ -303,14 +312,14 @@ final class PhoneLink: ObservableObject {
     private func retryRoomCleanup() {
         guard storageAvailable else { return }
         let defaults = UserDefaults.standard
-        let warning = "This iPhone couldn’t remove the previous room."
+        roomCleanupPending = false
         if key != nil {
             for (item, name) in Self.forgottenFiles {
                 guard let token = defaults.string(forKey: name) else { continue }
                 if loungeKeeper.removeForgotten(item, matching: token) {
                     defaults.removeObject(forKey: name)
                 } else {
-                    errorMessage = warning
+                    roomCleanupPending = true
                 }
             }
             return
@@ -323,18 +332,16 @@ final class PhoneLink: ObservableObject {
         if !loungeKeeper.forget() {
             // Saved rooms are scoped to their registration. A file error should
             // not prevent a new registration or access to Mac status.
-            errorMessage = warning
+            roomCleanupPending = true
         } else {
             for (_, name) in Self.forgottenFiles { defaults.removeObject(forKey: name) }
-            if errorMessage == warning { errorMessage = nil }
         }
     }
 
     func forgetMac() {
-        let removalError = "MacLounge could not remove the saved registration."
         do {
             try store.remove()
-            if errorMessage == removalError { errorMessage = nil }
+            registrationError = nil
             key = nil
             stopListener(on: .wifi)
             storageAvailable = true
@@ -348,7 +355,7 @@ final class PhoneLink: ObservableObject {
             showLounge()
             if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }
         } catch {
-            errorMessage = removalError
+            registrationError = "MacLounge could not remove the saved registration."
         }
     }
 
@@ -464,12 +471,10 @@ final class PhoneLink: ObservableObject {
                     switch state {
                     case .failed, .cancelled:
                         self.stopListener(on: route)
-                        if route == .usb { self.errorMessage = "USB reception could not start. Trying again…" }
+                        if route == .usb { self.usbUnavailable = true }
                     case .ready:
                         if route == .wifi { self.logger.notice("Wi-Fi listener ready on port \(Wire.wifiPort, privacy: .public).") }
-                        if route == .usb, self.errorMessage == "USB reception could not start. Trying again…" {
-                            self.errorMessage = nil
-                        }
+                        if route == .usb { self.usbUnavailable = false }
                     default: break
                     }
                 }
@@ -485,7 +490,7 @@ final class PhoneLink: ObservableObject {
             }
             opened.start(queue: .main)
         } catch {
-            if route == .usb { errorMessage = "USB reception could not start. Trying again…" }
+            if route == .usb { usbUnavailable = true }
         }
     }
 
@@ -584,10 +589,11 @@ final class PhoneLink: ObservableObject {
             do {
                 try store.save(offeredKey)
             } catch {
-                errorMessage = "MacLounge could not save the registration."
+                registrationError = "MacLounge could not save the registration."
                 return .rejected
             }
             key = offeredKey
+            registrationError = nil
             isPaired = true
             pairingCode = nil
             challenge = nil

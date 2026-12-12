@@ -301,5 +301,7 @@ scene["Lounge"] = {"room_width": ROOM_WIDTH, "spots": list(SPOTS), "prop_line": 
 scene.render.engine = "BLENDER_EEVEE"
 scene.render.fps = 12
 bpy.context.preferences.filepaths.save_version = 0
-bpy.ops.wm.save_as_mainfile(filepath=str(OUT))
+status = bpy.ops.wm.save_as_mainfile(filepath=str(OUT))
+if "FINISHED" not in status or not OUT.is_file() or not OUT.stat().st_size:
+    raise RuntimeError(f"Working scene was not saved to {OUT}: {status}")
 print("LOUNGE_SCENE_SAVED", OUT)
