@@ -48,6 +48,11 @@ public struct LoungeStage: Sendable {
 
         public var restFacesLeft: Bool { start.clip.hasSuffix("-from-r") }
 
+        /// Relative to the next plan. The landing ends at zero on the motion clock.
+        public static func motionTime(_ time: TimeInterval, pausedAt: TimeInterval?) -> TimeInterval {
+            min(time, pausedAt ?? time)
+        }
+
         public func keepsTarget(from oldItems: [LoungeItem], to layout: LoungeLayout) -> Bool {
             let item: LoungeItem = start.clip.hasPrefix("box-") ? .box
                 : (start.clip.hasPrefix("cushion-") ? .cushion : .toy)
@@ -425,7 +430,7 @@ public struct CatPlan: Sendable {
 
     /// Time relative to the start of the plan is negative while a previous reach finishes.
     public func toyNudge(at time: TimeInterval, landing: LoungeStage.Landing?, pausedAt: TimeInterval?) -> Double {
-        let elapsed = min(time, pausedAt ?? time)
+        let elapsed = LoungeStage.Landing.motionTime(time, pausedAt: pausedAt)
         if let landing, elapsed < 0 { return landing.toyNudge(at: elapsed + landing.duration) }
         return toyNudge(at: elapsed)
     }

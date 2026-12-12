@@ -316,7 +316,8 @@ struct LoungeScene: View {
         toyTappedAt = nil
         // If only the other props changed, finish the current motion on its
         // original path before starting the route through the rearranged room.
-        if !reduceMotion, let landing, time < planStart, landing.keepsTarget(from: oldItems, to: layout) {
+        let motionTime = LoungeStage.Landing.motionTime(time, pausedAt: petting?.at)
+        if !reduceMotion, let landing, motionTime < planStart, landing.keepsTarget(from: oldItems, to: layout) {
             // Keep the original timing, including petting scheduled for touchdown.
             plan = homePlan(from: landing.place)
             plan?.initialRestFacesLeft = landing.restFacesLeft

@@ -194,12 +194,51 @@ def render_action(act, destination):
         **path_of(act),
     }
     if act.name in A.CONTACTS:
-        entry["contacts"] = [frames.index(f) for f in A.CONTACTS[act.name] if f in frames]
+        entry["contacts"] = contact_frames(act)
     return tag, entry
 
 
-def partial_actions(actions, requested, saved):
+def contact_frames(act):
+    frames = action_frames(act)
+    return [frames.index(f) for f in A.CONTACTS.get(act.name, ()) if f in frames]
+
+
+def validate_room(data):
+    """Check the layers and timing that a partial render inherits without rebuilding."""
+    def number(value, positive=False):
+        if type(value) not in (int, float) or not math.isfinite(value) or (positive and value <= 0):
+            raise ValueError("Invalid room dimensions or timing. Render all actions.")
+
+    room = data["room"]
+    for value in (data["fps"], data["walk"]["speed"], room["width"], room["height"]):
+        number(value, positive=True)
+    number(room["walkLine"])
+    number(room["exit"])
+    if not isinstance(room["spots"], list) or len(room["spots"]) != 3:
+        raise ValueError("The lounge requires three spots. Render all actions.")
+    for point in room["spots"]:
+        number(point["x"])
+        number(point["y"])
+    props = data["props"]
+    if set(props) != {"box", "boxFront", "cushion", "yarn"}:
+        raise ValueError("Unexpected lounge props. Render all actions.")
+    for tag, prop in props.items():
+        expected = "prop-box-front" if tag == "boxFront" else f"prop-{tag}"
+        if prop["image"] != expected:
+            raise ValueError(f"Invalid prop image for {tag}. Render all actions.")
+        for field in ("x", "y", "w", "h"):
+            number(prop[field], positive=field in ("w", "h"))
+
+
+def partial_actions(actions, requested, data):
     """Validate the entire selection before rendering any files."""
+    try:
+        validate_room(data)
+        saved = data["actions"]
+    except (KeyError, TypeError, OverflowError) as error:
+        raise ValueError("Incomplete lounge manifest. Render all actions.") from error
+    if not isinstance(saved, dict):
+        raise ValueError("Expected a dictionary of lounge actions.")
     by_tag = {act.name.split("· ")[1].replace(" ", "-"): act for act in actions}
     missing = set(requested) - by_tag.keys()
     if missing:
@@ -219,6 +258,10 @@ def partial_actions(actions, requested, saved):
         if entry["frames"] != len(action_frames(act)):
             raise ValueError(f"Frame count changed for {tag}. Match the original quick setting or render all actions.")
         if tag not in requested:
+            contacts = entry.get("contacts", [])
+            if (not isinstance(contacts, list) or any(type(i) is not int for i in contacts)
+                    or contacts != contact_frames(act)):
+                raise ValueError(f"Invalid contacts for {tag}. Include it or render all actions.")
             for field in ("cyclic", "inBox"):
                 if type(entry.get(field)) is not bool:
                     raise ValueError(f"Invalid {field} for {tag}. Include it or render all actions.")
@@ -265,7 +308,7 @@ def publish_render(stage, files):
 
 
 if ONLY:
-    selected = partial_actions(actions, ONLY, existing["actions"])
+    selected = partial_actions(actions, ONLY, existing)
     scene.render.film_transparent = True
     with TemporaryDirectory(dir=ART.parent) as folder:
         stage = Path(folder)
@@ -278,7 +321,7 @@ if ONLY:
             tag = act.name.split("· ")[1].replace(" ", "-")
             if tag not in ONLY:
                 existing["actions"][tag].update(path_of(act))
-        partial_actions(actions, [], existing["actions"])
+        partial_actions(actions, [], existing)
         (stage / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
         publish_render(stage, outputs + ["lounge-art.json"])
     print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))

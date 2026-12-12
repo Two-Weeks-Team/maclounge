@@ -112,6 +112,8 @@ final class CatRoutineTests: XCTestCase {
                 let held = landing.toyNudge(at: 0.08)
                 XCTAssertNotEqual(held, 0)
                 for elapsed in [0.0, 0.3, 2.6] {
+                    XCTAssertEqual(LoungeStage.Landing.motionTime(stopped + elapsed, pausedAt: stopped), stopped)
+                    XCTAssertEqual(LoungeStage.Landing.motionTime(elapsed, pausedAt: nil), elapsed)
                     XCTAssertEqual(plan.toyNudge(at: stopped + elapsed, landing: landing, pausedAt: stopped),
                                    held, accuracy: 1e-8)
                 }
