@@ -38,6 +38,9 @@ def check_binary(binary, platform, deployment):
     if not slices or any(len(row) < 5 or row[0] != "MH_MAGIC_64" or row[4] != "EXECUTE"
                          for row in slices):
         raise ValueError(f"Expected a 64-bit Mach-O executable in {binary}")
+    supported = {"ARM64"} if platform == "IOS" else {"ARM64", "X86_64"}
+    if any(row[1] not in supported for row in slices):
+        raise ValueError(f"Unsupported {platform} architecture in {binary}")
 
     builds = subprocess.check_output(["xcrun", "vtool", "-show-build", str(binary)])
     commands = builds.decode().split("Load command ")[1:]
@@ -84,6 +87,9 @@ def check_archives(root, version, build):
             raise ValueError(f"Missing execute permission on {binary}")
         check_binary(binary, "MACOS" if target == "Mac" else "IOS", deployment)
         if target == "Phone":
+            family = info.get("UIDeviceFamily")
+            if not isinstance(family, list) or not any(type(item) is int and item == 1 for item in family):
+                raise ValueError("UIDeviceFamily must include iPhone")
             require_file(bundle / "Assets.car")
             icons = info.get("CFBundleIcons")
             icon = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None

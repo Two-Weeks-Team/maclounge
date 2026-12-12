@@ -39,6 +39,7 @@ class ArchiveTests(unittest.TestCase):
             else:
                 self.phone = app
                 executable = app / name
+                info["UIDeviceFamily"] = [1]
                 info["CFBundleIcons"] = {"CFBundlePrimaryIcon": {
                     "CFBundleIconName": "AppIcon", "CFBundleIconFiles": ["AppIcon60x60"]}}
             executable.parent.mkdir(parents=True)
@@ -62,11 +63,20 @@ class ArchiveTests(unittest.TestCase):
         for key, value in [("CFBundleVersion", "10"), ("CFBundleShortVersionString", "0.2"),
                            ("MinimumOSVersion", "18.0"), ("DTPlatformName", "iphonesimulator"),
                            ("DTXcodeBuild", "other"), ("CFBundleIdentifier", "org.example.app"),
-                           ("CFBundleIcons", {})]:
+                           ("CFBundleIcons", {}), ("UIDeviceFamily", [2]), ("UIDeviceFamily", [True]),
+                           ("UIDeviceFamily", "1")]:
             with self.subTest(key=key):
                 path.write_bytes(plistlib.dumps({**original, key: value}))
                 with self.assertRaises(ValueError):
                     self.check()
+
+    def test_rejects_missing_iphone_device_family(self):
+        path = self.phone / "Info.plist"
+        info = plistlib.loads(path.read_bytes())
+        del info["UIDeviceFamily"]
+        path.write_bytes(plistlib.dumps(info))
+        with self.assertRaises(ValueError):
+            self.check()
 
     def test_missing_or_empty_product(self):
         for name in ["MacLoungePhone", "AppIcon60x60@2x.png", "Assets.car"]:
@@ -127,6 +137,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_macho_matches_all_slices(self):
         for header, target in [(b"", b""), (MAC, MAC_TARGET),
+                               (PHONE.replace(b"ARM64", b"X86_64"), IOS_TARGET),
                                (PHONE, IOS_TARGET.replace(b"IOS", b"IOSSIMULATOR")),
                                (PHONE, IOS_TARGET.replace(b"17", b"18")),
                                (PHONE.replace(b"EXECUTE", b"DYLIB"), IOS_TARGET),
