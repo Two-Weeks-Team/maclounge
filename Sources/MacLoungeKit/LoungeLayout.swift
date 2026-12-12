@@ -149,7 +149,9 @@ public struct LoungeAcknowledgement: Codable, Equatable, Sendable {
                                                    debugDescription: "The revision is out of range.")
         }
         candidate = try? container.decodeIfPresent(LoungeLayout.self, forKey: .candidate)
-        layout = try? container.decodeIfPresent(LoungeLayout.self, forKey: .layout)
+        // Only a missing key is a legacy acknowledgement. Reject an invalid room with the optional
+        // acknowledgement so the rest of the status can still be used.
+        layout = container.contains(.layout) ? try container.decode(LoungeLayout.self, forKey: .layout) : nil
     }
 }
 
@@ -176,15 +178,22 @@ public struct MacLoungeKeeper: Sendable {
     private let file: DurableFile
     private var stored: Stored
 
+    private var needsWrite = false
+
     public init(file: DurableFile) {
         self.file = file
-        let saved = (try? file.read()).flatMap { $0 }.flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
-        stored = saved ?? Stored(room: nil, registration: nil, phoneApplied: 0, phoneLayout: nil, highest: 0)
-        switch Result(catching: { try file.read() }) {
-        case let .success(data?) where saved == nil:
-            problem = data.isEmpty ? nil : .unreadable
-        case .success: problem = nil
-        case .failure: problem = .unreadable
+        stored = Stored(room: nil, registration: nil, phoneApplied: 0, phoneLayout: nil, highest: 0)
+        do {
+            guard let data = try file.read(), !data.isEmpty else { return }
+            let saved = try JSONDecoder().decode(Stored.self, from: data)
+            guard (0...LoungeRoom.revisions.upperBound).contains(saved.highest),
+                  (0...saved.highest).contains(saved.phoneApplied) else {
+                problem = .unreadable
+                return
+            }
+            stored = saved
+        } catch {
+            problem = .unreadable
         }
     }
 
@@ -255,7 +264,8 @@ public struct MacLoungeKeeper: Sendable {
         if problem != nil {
             next.room = stored.room
         }
-        guard next != stored else { return false }
+        let changed = next != stored
+        guard changed || needsWrite else { return false }
         guard problem == nil else {
             stored = next
             return true
@@ -267,8 +277,9 @@ public struct MacLoungeKeeper: Sendable {
             // adopted from the phone needs storage first.
             guard stored.room != nil || next.room == nil else { return false }
             stored = next
+            needsWrite = true
         }
-        return true
+        return changed
     }
 
     /// Forgets the phone's confirmation when the Mac is removed. The Mac keeps its own room.
@@ -277,7 +288,7 @@ public struct MacLoungeKeeper: Sendable {
         next.registration = nil
         next.phoneApplied = 0
         next.phoneLayout = nil
-        guard next != stored else { return }
+        guard next != stored || needsWrite else { return }
         guard problem == nil else {
             stored = next
             return
@@ -286,12 +297,14 @@ public struct MacLoungeKeeper: Sendable {
             try write(next)
         } catch {
             stored = next
+            needsWrite = true
         }
     }
 
     private mutating func write(_ next: Stored) throws {
         try file.write(JSONEncoder().encode(next))
         stored = next
+        needsWrite = false
     }
 }
 

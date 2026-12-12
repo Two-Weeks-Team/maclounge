@@ -593,9 +593,9 @@ final class DashboardTests: XCTestCase {
             let movedTheme = try XCTUnwrap(LoungeTheme(rawValue: theme.lowercased()))
             let moved = LoungeRoom(revision: 1, layout: try XCTUnwrap(LoungeLayout(theme: movedTheme,
                                                                                   items: [.toy, .box, .cushion])))
-            host.state.withLock { $0.lounge = moved }
             let toy = app.buttons["loungeToy"]
             let toyBefore = toy.frame.midX
+            host.state.withLock { $0.lounge = moved }
             let movedBy = Date().addingTimeInterval(10)
             while toy.frame.midX > toyBefore - 100, Date() < movedBy { Thread.sleep(forTimeInterval: 0.25) }
             XCTAssertLessThan(toy.frame.midX, toyBefore - 100, "The yarn ball moves to the left at once.")

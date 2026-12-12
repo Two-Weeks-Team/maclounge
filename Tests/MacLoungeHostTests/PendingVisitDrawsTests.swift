@@ -15,6 +15,7 @@ final class PendingVisitDrawsTests: XCTestCase {
                     release = continuation
                     started.fulfill()
                 }
+                XCTAssertTrue(Task.isCancelled)
                 return "row"
             }
         }
@@ -32,7 +33,10 @@ final class PendingVisitDrawsTests: XCTestCase {
         let id = UUID()
         draws.begin(id)
         draws.cancel(nil)
-        let answer = await draws.resolve(id) { "row" }
+        let answer = await draws.resolve(id) {
+            XCTFail("A cancelled visit must not start looking in Finder")
+            return "row"
+        }
         XCTAssertNil(answer)
     }
 

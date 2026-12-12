@@ -60,7 +60,7 @@ final class VisitOverlay {
     /// Draws the visit beside `target`, or in the corner when there is none. A visit beside a file asks
     /// `recheck` for the file's row again while the cat is on screen beside it; when the row is gone or has moved,
     /// the visit is withdrawn instead of pointing at the place where the file was.
-    func show(_ id: UUID, at target: FinderPointing? = nil, recheck: (@Sendable () async -> FinderPointing?)? = nil) {
+    func show(_ id: UUID, at target: FinderPointing? = nil, recheck: (@MainActor @Sendable () async -> FinderPointing?)? = nil) {
         dismiss(nil)
         guard frames.count == 4, let screen = NSScreen.screens.first else {
             onFailed?(id)
@@ -187,7 +187,7 @@ final class VisitOverlay {
 
     /// Takes back a visit whose file row is gone or moved. A visit already on screen ends as a finished one,
     /// so the cat comes home; one not yet reported never counted as shown.
-    private func withdraw(_ id: UUID) {
+    func withdraw(_ id: UUID) {
         guard visit == id else { return }
         if reportedShown == id {
             finish(id)

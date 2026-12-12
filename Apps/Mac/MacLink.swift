@@ -20,6 +20,11 @@ final class MacLink: ObservableObject {
             UserDefaults.standard.set(sharesDiskSpace, forKey: "sharesDiskSpace")
             // A request that arrives after sharing stopped is refused, even while a poll is under way.
             storageSession.sharing = sharesDiskSpace
+            if !sharesDiskSpace, let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {
+                pendingShows.cancel(id)
+                overlay.withdraw(id)
+                visits.drawingSkipped(id)
+            }
         }
     }
     /// The open or last resolved low-space suggestion.
@@ -367,7 +372,7 @@ final class MacLink: ObservableObject {
                 // A visit started for a file Finder confirmed points at that file, once, only while Finder still
                 // shows exactly that file selected. When it cannot, it ends quietly rather than appearing
                 // somewhere else as if it had found the file.
-                guard let pointer = storageSession.pointer, pointer.visit == id,
+                guard storageSession.sharing, let pointer = storageSession.pointer, pointer.visit == id,
                       let file = storageAssistant.fileToPointAt(reveal: pointer.reveal) else {
                     skipDrawing(id, because: "the file is no longer the one Finder confirmed")
                     continue
@@ -380,7 +385,7 @@ final class MacLink: ObservableObject {
                     let assistant = storageAssistant
                     guard let (confirmed, found) = await pendingShows.resolve(id, {
                         let confirmed = await assistant.confirmSelection(file)
-                        let found = confirmed == nil ? nil : await FinderTarget.locate(file: file)
+                        let found = confirmed == nil || Task.isCancelled ? nil : await FinderTarget.locate(file: file)
                         return (confirmed, found)
                     }) else { return }
                     // Sharing, quiet visits and the screen can change while Finder answers: they are checked again.
@@ -394,7 +399,7 @@ final class MacLink: ObservableObject {
                         skipDrawing(id, because: "visits are quiet or the screen cannot show one now")
                         return
                     }
-                    guard let identity = confirmed else {
+                    guard let identity = confirmed, FileIdentity(file) == identity else {
                         skipDrawing(id, because: "Finder no longer shows the file selected")
                         return
                     }
@@ -410,9 +415,14 @@ final class MacLink: ObservableObject {
                     logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public) beside the file selected in Finder")
                     // While the cat is beside the row, Finder must still select this same file, by path and identity,
                     // not another file with its name in another tab, and show it in the same place.
-                    overlay.show(id, at: target, recheck: {
-                        guard await assistant.finderStillShows(file, identity: identity) else { return nil }
-                        return await FinderTarget.locate(file: file)
+                    overlay.show(id, at: target, recheck: { [weak self] in
+                        guard let self, storageSession.sharing, storageSession.pointer == pointer,
+                              await assistant.finderStillShows(file, identity: identity),
+                              !Task.isCancelled, storageSession.sharing, storageSession.pointer == pointer else { return nil }
+                        let current = await FinderTarget.locate(file: file)
+                        guard !Task.isCancelled, storageSession.sharing, storageSession.pointer == pointer,
+                              FileIdentity(file) == identity else { return nil }
+                        return current
                     })
                     logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
                 }

@@ -72,7 +72,7 @@ public struct PhoneVisit: Equatable, Sendable {
     public private(set) var accepted = false
     public private(set) var outcome: Outcome?
     public private(set) var stageStartedAt: TimeInterval = 0
-    private var stageEndsAt: TimeInterval = 0
+    public private(set) var stageEndsAt: TimeInterval = 0
     private var offeredUntil: TimeInterval = 0
     private var lastOfferAt: TimeInterval?
     private var homecoming: TimeInterval = 0

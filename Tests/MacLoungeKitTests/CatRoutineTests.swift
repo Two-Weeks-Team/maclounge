@@ -14,11 +14,26 @@ final class CatRoutineTests: XCTestCase {
         let clips = actions.mapValues { action in
             LoungeStage.Clip(frames: action["frames"] as! Int, cyclic: action["cyclic"] as! Bool,
                              start: (action["start"] as! [Double])[0], end: (action["end"] as! [Double])[0],
-                             contacts: action["contacts"] as? [Int] ?? [])
+                             contacts: action["contacts"] as? [Int] ?? [],
+                             ground: action["ground"] as? [[Double]] ?? [])
         }
         return LoungeStage(spots: spots, clips: clips, fps: json["fps"] as! Double,
                            walkSpeed: (json["walk"] as! [String: Double])["speed"]!)
     }()
+
+    func testInterruptedEntranceKeepsTheDrawnPositionAndDirection() {
+        let stage = Self.stage
+        for side in ["l", "r"] {
+            let name = "box-enter-from-" + side
+            let plan = CatPlan(stage: stage, prefix: [.slide(name, x: 0.5, from: 0, to: 0, activity: .walking)], loop: [])
+            let time = 14.1 / stage.fps
+            let frame = plan.frames(at: time)[0]
+            XCTAssertEqual(frame.frame, 14)
+            guard case let .floor(x, facing) = plan.place(at: time) else { return XCTFail() }
+            XCTAssertEqual(x, frame.x + (side == "l" ? -0.21538 : 0.21538), accuracy: 0.00001)
+            XCTAssertEqual(facing, frame.companion.mirrored ? -1 : 1)
+        }
+    }
 
     func testEveryRoomPoseUsesTheCompanionArtAndReachesAtTheToyContacts() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

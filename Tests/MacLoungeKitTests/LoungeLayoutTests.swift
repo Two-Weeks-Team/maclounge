@@ -198,6 +198,42 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(MacLoungeKeeper(file: file("Mac.json")).room?.layout.theme, .sage)
     }
 
+    func testInvalidLayoutIsNotALegacyAcknowledgement() throws {
+        let decoder = JSONDecoder()
+        let old = try decoder.decode(LoungeAcknowledgement.self, from: Data(#"{"applied":1}"#.utf8))
+        XCTAssertNil(old.layout)
+        for layout in ["null", "{}", #"{"theme":"unknown","items":["toy","box","cushion"]}"#] {
+            let data = Data((#"{"applied":1,"layout":"# + layout + "}").utf8)
+            XCTAssertThrowsError(try decoder.decode(LoungeAcknowledgement.self, from: data))
+        }
+    }
+
+    func testInvalidStoredRevisionRequiresExplicitReplacement() throws {
+        let disk = file("Mac.json")
+        for json in [#"{"phoneApplied":0,"highest":9223372036854775807}"#, #"{"phoneApplied":-1,"highest":0}"#] {
+            try disk.write(Data(json.utf8))
+            var mac = MacLoungeKeeper(file: disk)
+            XCTAssertEqual(mac.problem, .unreadable)
+            guard mac.problem == .unreadable else { continue }
+            XCTAssertEqual(try mac.save(.standard()).revision, 1)
+            XCTAssertNil(mac.problem)
+        }
+    }
+
+    func testIdenticalAcknowledgementRetriesAfterTemporaryWriteFailure() throws {
+        let disk = file("Mac.json")
+        var mac = MacLoungeKeeper(file: disk)
+        try mac.save(.standard())
+        try disk.remove()
+        try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
+        let answer = LoungeAcknowledgement(applied: 1, layout: .standard())
+        XCTAssertTrue(mac.receive(answer, registration: "a"))
+        XCTAssertEqual(mac.sync(registration: "a"), .appliedOnPhone(revision: 1))
+        try FileManager.default.removeItem(at: disk.url)
+        XCTAssertFalse(mac.receive(answer, registration: "a"))
+        XCTAssertEqual(MacLoungeKeeper(file: disk).sync(registration: "a"), .appliedOnPhone(revision: 1))
+    }
+
     func testOutOfRangeRevisionsAreIgnoredAndTheLastOneCannotOverflow() throws {
         var mac = MacLoungeKeeper(file: file("Mac.json"))
         try mac.save(.standard())

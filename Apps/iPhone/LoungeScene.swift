@@ -48,7 +48,7 @@ extension LoungeArt {
     var stage: LoungeStage {
         var clips = actions.mapValues { action in
             LoungeStage.Clip(frames: action.frames, cyclic: action.cyclic, start: action.start[0],
-                             end: action.end[0], contacts: action.contacts ?? [])
+                             end: action.end[0], contacts: action.contacts ?? [], ground: action.ground ?? [])
         }
         #if DEBUG
         // Only lengthen the stay after the cat naturally reaches the box. XCUITest
@@ -77,6 +77,7 @@ struct LoungeScene: View {
     let invite: () -> Void
     let callHome: () -> Void
     var announcement: CatAnnouncement? = nil
+    let isPointingVisit: Bool
 
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var plan: CatPlan?
@@ -120,7 +121,10 @@ struct LoungeScene: View {
             case .leaving:
                 notice = nil
                 startLeaving()
-            case .coming: notice = Self.notice(for: visit.outcome)
+            case .coming:
+                notice = isPointingVisit && visit.outcome == .declined
+                    ? "The cat couldn’t point to the file. Check Finder and MacLounge’s Accessibility access on your Mac."
+                    : Self.notice(for: visit.outcome)
             case .home:
                 restartAtHome()
                 announceIfHome()
@@ -287,7 +291,7 @@ struct LoungeScene: View {
         guard visit.stage == .home, petting == nil, let stage else { return }
         let time = now
         let place = currentPlace
-        let chase = toyTappedAt.map { time - $0 < 4 } == true && (place == .cushion || place == .box)
+        let chase = toyTappedAt.map { time - $0 < 4 } == true
         if chase {
             toyTappedAt = nil
             plan = .home(stage, layout: layout, from: place, toyFirst: true, seed: Self.nextSeed())
@@ -336,7 +340,7 @@ struct LoungeScene: View {
             if reduceMotion || leavePlan == nil {
                 // The still pose on screen when the visit started fades out where it is.
                 let pose = leaveStill ?? [CatFrame(clip: "rest", frame: 0, x: cushion)]
-                let left = max(0, min(1, (CatChoreography.departure - elapsed) / 0.4))
+                let left = max(0, min(1, (visit.stageEndsAt - time) / 0.4))
                 return pose.map { var frame = $0; frame.opacity *= left; return frame }
             }
             return leavePlan?.frames(at: elapsed) ?? []
@@ -434,7 +438,7 @@ struct LoungeScene: View {
     private func accessibilityTitle(at time: TimeInterval) -> String {
         switch visit.stage {
         case .home: petting != nil || activity(at: time) == .resting ? "Resting cat" : "Cat"
-        case .leaving: "Cat leaving the cushion"
+        case .leaving: "Cat heading to your Mac"
         case .away, .recalling: "Empty cushion"
         case .coming: "Cat coming home"
         }

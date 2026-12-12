@@ -172,15 +172,24 @@ def render_action(act):
     return tag, entry
 
 
+def partial_actions(actions, requested, saved):
+    """Validate the entire selection before rendering any files."""
+    by_tag = {act.name.split("· ")[1].replace(" ", "-"): act for act in actions}
+    missing = set(requested) - by_tag.keys()
+    if missing:
+        raise ValueError(f"Unknown lounge actions: {sorted(missing)}")
+    for tag, act in by_tag.items():
+        if tag in saved and saved[tag]["frames"] != len(action_frames(act)):
+            raise ValueError(f"Frame count changed for {tag}. Match the original quick setting or render all actions.")
+    return [act for tag, act in by_tag.items() if tag in requested]
+
+
 if ONLY:
+    selected = partial_actions(actions, ONLY, existing["actions"])
     scene.render.film_transparent = True
-    for act in actions:
-        tag = act.name.split("· ")[1].replace(" ", "-")
-        if tag in ONLY:
-            existing["actions"][tag] = render_action(act)[1]
-        elif tag in existing["actions"]:
-            # Ground points need no render, so every action gets them.
-            existing["actions"][tag]["ground"] = ground_of(act)
+    for act in selected:
+        tag, entry = render_action(act)
+        existing["actions"][tag] = entry
     (ART / "lounge-art.json").write_text(json.dumps(existing, indent=1, sort_keys=True))
     print("LOUNGE_RENDERED_ONLY", ",".join(ONLY))
     raise SystemExit(0)

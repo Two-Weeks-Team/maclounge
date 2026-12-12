@@ -28,6 +28,7 @@ final class PhoneLink: ObservableObject {
     private var pendingCue: CatCue?
     /// The visit started for a file Finder confirmed, so the Mac points only that visit at it.
     private var pointing: StoragePointer?
+    var isPointingVisit: Bool { pointing != nil && pointing?.visit == visit.id }
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false

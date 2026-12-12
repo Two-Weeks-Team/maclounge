@@ -45,7 +45,8 @@ struct DashboardView: View {
                         Spacer(minLength: 16)
                         LoungeScene(layout: link.loungeLayout, visit: link.visit, canInvite: link.canInviteCat,
                                     invite: { link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction) },
-                                    callHome: { link.callCatHome() }, announcement: announcement)
+                                    callHome: { link.callCatHome() }, announcement: announcement,
+                                    isPointingVisit: link.isPointingVisit)
                             .frame(height: min(viewport.size.height * 0.42, loungeWidth * 0.85))
                     } else {
                         pairing

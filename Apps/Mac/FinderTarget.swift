@@ -24,7 +24,13 @@ enum FinderTarget {
     /// Looks for the row without holding up the main thread.
     @MainActor static func locate(file: URL) async -> FinderPointing? {
         let height = NSScreen.screens.first?.frame.height ?? 0
-        return await Task.detached(priority: .userInitiated) { find(file: file, screenHeight: height) }.value
+        guard !Task.isCancelled else { return nil }
+        let search = Task.detached(priority: .userInitiated) { find(file: file, screenHeight: height) }
+        return await withTaskCancellationHandler {
+            await search.value
+        } onCancel: {
+            search.cancel()
+        }
     }
 
     /// Window bounds come without Screen Recording permission. Window titles are not read.
@@ -53,12 +59,13 @@ enum FinderTarget {
         let path = canonicalPath(file)
         var queue: [AXUIElement] = [window]
         var visited = 0
-        while !queue.isEmpty, visited < 800 {
+        while !Task.isCancelled, !queue.isEmpty, visited < 800 {
             let element = queue.removeFirst()
             visited += 1
             for attribute in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute] {
                 guard let selected: [AXUIElement] = value(element, attribute) else { continue }
                 for item in selected {
+                    guard !Task.isCancelled else { return nil }
                     guard let rect = frame(of: item), bounds.contains(CGPoint(x: rect.midX, y: rect.midY)),
                           shows(path, in: item) else { continue }
                     return rect.intersection(bounds)
@@ -72,6 +79,7 @@ enum FinderTarget {
     /// Whether the element or one of its first few descendants carries the file's URL. In icon view the name
     /// field inside the selected group has it; list and column rows keep it in their cells.
     private static func shows(_ path: String, in element: AXUIElement, depth: Int = 0) -> Bool {
+        guard !Task.isCancelled else { return false }
         if let url: URL = value(element, kAXURLAttribute), canonicalPath(url) == path { return true }
         guard depth < 4, let children: [AXUIElement] = value(element, kAXChildrenAttribute) else { return false }
         return children.prefix(16).contains { shows(path, in: $0, depth: depth + 1) }
@@ -83,6 +91,7 @@ enum FinderTarget {
     }
 
     private static func value<T>(_ element: AXUIElement, _ attribute: String) -> T? {
+        guard !Task.isCancelled else { return nil }
         var result: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &result) == .success else { return nil }
         return result as? T

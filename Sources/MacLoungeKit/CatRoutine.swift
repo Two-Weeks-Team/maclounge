@@ -10,13 +10,15 @@ public struct LoungeStage: Sendable {
         public let end: Double
         /// Frames where a paw touches the yarn ball.
         public let contacts: [Int]
+        let ground: [[Double]]
 
-        public init(frames: Int, cyclic: Bool, start: Double, end: Double, contacts: [Int] = []) {
+        public init(frames: Int, cyclic: Bool, start: Double, end: Double, contacts: [Int] = [], ground: [[Double]] = []) {
             self.frames = frames
             self.cyclic = cyclic
             self.start = start
             self.end = end
             self.contacts = contacts
+            self.ground = ground
         }
     }
 
@@ -291,30 +293,27 @@ public struct CatPlan: Sendable {
     /// Where the cat is at `time`, to start another plan from there.
     public func place(at time: TimeInterval) -> Place {
         let (segment, local) = locate(time)
-        switch segment {
-        case let .clip(name, x, _, _):
+        if case let .clip(name, _, _, _) = segment {
             if name == "rest" || name == "pet" || name.hasPrefix("cushion-look") { return .cushion }
             if ["box-rest", "box-peek", "box-pet"].contains(name) || name.hasPrefix("box-look") { return .box }
-            let clip = stage.clips[name]
-            let progress = min(1, local / max(0.001, stage.duration(name)))
-            let offset = (clip?.start ?? 0) + ((clip?.end ?? 0) - (clip?.start ?? 0)) * progress
-            return .floor(x: x + offset, facing: name.hasSuffix("-l") || name.hasSuffix("from-r") ? -1 : 1)
-        case let .slide(name, x, from, to, _):
-            let clip = stage.clips[name]
-            let progress = min(1, local / max(0.001, stage.duration(name)))
-            let offset = (clip?.start ?? 0) + ((clip?.end ?? 0) - (clip?.start ?? 0)) * progress
-            if ["box-enter-from-l", "box-enter-from-r"].contains(name), progress >= 1 { return .box }
-            if name.hasPrefix("cushion-settle"), progress >= 1 { return .cushion }
-            return .floor(x: x + from + (to - from) * progress + offset,
-                          facing: name.hasSuffix("-l") || name.hasSuffix("from-r") ? -1 : 1)
-        case let .walk(from, to):
-            let x = from + (to - from) * min(1, local / max(0.001, abs(to - from) / stage.walkSpeed))
-            return .floor(x: x, facing: to >= from ? 1 : -1)
-        case let .turn(x, to):
-            return .floor(x: x, facing: to)
-        case let .hold(name, _, x, _, _):
-            return .floor(x: x, facing: name.hasSuffix("-l") ? -1 : 1)
         }
+        // Travel can stop between two paw contacts. Continue from the very same drawing
+        // and ground sample used to display it, including slides and turns.
+        guard let frame = draw(segment, at: local).first else { return .cushion }
+        return floorPlace(frame)
+    }
+
+    private func floorPlace(_ frame: CatFrame) -> Place {
+        let clip = stage.clips[frame.clip]
+        let offset: Double
+        if let path = clip?.ground, path.indices.contains(frame.frame), path[frame.frame].count == 2 {
+            offset = path[frame.frame][0]
+        } else {
+            offset = clip?.start ?? 0
+        }
+        let cel = frame.companion
+        let left = cel.name.hasPrefix("reach-") ? !cel.mirrored : cel.mirrored
+        return .floor(x: frame.x + offset, facing: left ? -1 : 1)
     }
 
     /// How far the yarn ball is pushed at `time`, in room widths: a paw touch rolls it a little and it settles back.
@@ -432,8 +431,8 @@ public struct CatPlan: Sendable {
                 return (CatFrame(clip: name, frame: frame, x: x), activity, name.hasPrefix("box") ? .box : .cushion)
             }
             if Self.touchesToy(name), let clip = stage.clips[name] {
-                return (CatFrame(clip: name, frame: clip.contacts.first ?? clip.frames / 2, x: x), activity,
-                        .floor(x: x + clip.start, facing: name.hasSuffix("-l") ? -1 : 1))
+                let frame = CatFrame(clip: name, frame: clip.contacts.first ?? clip.frames / 2, x: x)
+                return (frame, activity, floorPlace(frame))
             }
             return nil
         case let .hold(name, frame, x, _, activity):

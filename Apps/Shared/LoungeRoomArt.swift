@@ -85,10 +85,17 @@ struct LoungeArt: Decodable {
 
     /// Ground is measured in room widths from the anchor, even on the vertical axis.
     func ground(_ frame: CatFrame, in size: CGSize) -> CGPoint {
-        let action = actions[frame.clip]
-        let offset = action?.ground.flatMap { $0.indices.contains(frame.frame) ? $0[frame.frame] : nil }
-            ?? action?.start ?? [0, room.walkLine]
-        return CGPoint(x: (frame.x + offset[0]) * size.width, y: room.spots[1].y * size.height + offset[1] * size.width)
+        let offset: [Double]
+        if let path = actions[frame.clip]?.ground, path.indices.contains(frame.frame), path[frame.frame].count == 2 {
+            offset = path[frame.frame]
+        } else if let start = actions[frame.clip]?.start, start.count == 2 {
+            offset = start
+        } else {
+            offset = [0.0, room.walkLine]
+        }
+        let x = CGFloat(frame.x + offset[0]) * size.width
+        let y = CGFloat(room.spots[1].y) * size.height + CGFloat(offset[1]) * size.width
+        return CGPoint(x: x, y: y)
     }
 
     func cat(_ frame: CatFrame, in size: CGSize) -> LoungeLayerImage {
