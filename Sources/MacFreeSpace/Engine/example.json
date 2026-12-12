@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "free": 128000000000,
+  "capacity": 512000000000,
+  "projectedFree": 128000000000,
+  "conditionalBytes": 0,
+  "files": 22876,
+  "private": 68500000000,
+  "allocated": 72000000000,
+  "logical": 78000000000,
+  "partial": true,
+  "skipped": 12,
+  "exclusions": {
+    "privateFolder": 12
+  },
+  "groups": [
+    {
+      "id": "app-cache",
+      "files": 13252,
+      "private": 18200000000,
+      "decision": "review",
+      "reason": "needs-check"
+    },
+    {
+      "id": "backups",
+      "files": 93,
+      "private": 14600000000,
+      "decision": "protect",
+      "reason": "protected"
+    },
+    {
+      "id": "android",
+      "files": 3261,
+      "private": 11500000000,
+      "decision": "keep",
+      "reason": "reuse"
+    },
+    {
+      "id": "docker",
+      "files": 552,
+      "private": 8900000000,
+      "decision": "protect",
+      "reason": "protected"
+    },
+    {
+      "id": "downloads",
+      "files": 84,
+      "private": 5100000000,
+      "decision": "review",
+      "reason": "needs-check"
+    },
+    {
+      "id": "other-home",
+      "files": 499,
+      "private": 4400000000,
+      "decision": "hold",
+      "reason": "unknown"
+    },
+    {
+      "id": "ci",
+      "files": 566,
+      "private": 3500000000,
+      "decision": "review",
+      "reason": "needs-check"
+    },
+    {
+      "id": "workspaces",
+      "files": 4569,
+      "private": 2300000000,
+      "decision": "protect",
+      "reason": "protected"
+    }
+  ]
+}

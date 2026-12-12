@@ -1,0 +1,310 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// A compatibility probe executes the interpreter too. Resolve Homebrew and
+// framework links before the probe, then use only the checked absolute path.
+struct InspectionRuntime: Equatable, Sendable {
+    let path: String
+    private let device: dev_t
+    private let inode: ino_t
+    private let seconds: Int
+    private let nanoseconds: Int
+
+    static func managed(owner: uid_t, group: gid_t, mode: mode_t) -> Bool {
+        // Homebrew uses group admin (80) for its shared Cellar. Group wheel is 0.
+        (owner == 0 || owner == getuid()) && mode & 0o002 == 0 &&
+            (mode & 0o020 == 0 || group == 0 || group == 80)
+    }
+
+    private static func noExtraGrants(_ path: String) -> Bool {
+        guard let acl = acl_get_file(path, ACL_TYPE_EXTENDED) else { return errno == ENOENT }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var entry: acl_entry_t?
+        return acl_valid(acl) == 0 && acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) != 0
+    }
+
+    init?(_ candidate: String) {
+        guard candidate.hasPrefix("/"), let buffer = realpath(candidate, nil) else { return nil }
+        defer { free(buffer) }
+        let resolved = String(cString: buffer)
+        let prefixes = ["/opt/homebrew/Cellar/python@3.14/", "/usr/local/Cellar/python@3.14/",
+                        "/Library/Frameworks/Python.framework/Versions/3.14/"]
+        guard prefixes.contains(where: { resolved.hasPrefix($0) }),
+              resolved.hasSuffix("/bin/python3.14") else { return nil }
+        var cursor = "/"
+        var info = stat()
+        for entry in resolved.split(separator: "/") {
+            cursor = (cursor as NSString).appendingPathComponent(String(entry))
+            let executable = cursor == resolved
+            guard lstat(cursor, &info) == 0,
+                  info.st_mode & S_IFMT == (executable ? S_IFREG : S_IFDIR),
+                  Self.managed(owner: info.st_uid, group: info.st_gid, mode: info.st_mode),
+                  Self.noExtraGrants(cursor) else { return nil }
+        }
+        guard info.st_mode & 0o6000 == 0, access(resolved, X_OK) == 0 else { return nil }
+        path = resolved
+        device = info.st_dev
+        inode = info.st_ino
+        seconds = info.st_ctimespec.tv_sec
+        nanoseconds = info.st_ctimespec.tv_nsec
+    }
+}
+
+@MainActor
+final class Inspector: ObservableObject {
+    static let runtimes = [
+        "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "/opt/homebrew/bin/python3.14",
+        "/usr/local/opt/python@3.14/bin/python3.14",
+        "/usr/local/bin/python3.14"
+    ]
+    private let runtimePaths: [String]
+    private let preferences: UserDefaults
+    let engine: URL? = {
+        // The synthesized accessor traps on a missing bundle. In an installed
+        // app, accept only the target bundled with that app.
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            return Bundle.main.url(forResource: "MacLounge_MacFreeSpace", withExtension: "bundle")
+                .flatMap(Bundle.init(url:))?.url(forResource: "Engine", withExtension: nil)
+        }
+        return Bundle.module.url(forResource: "Engine", withExtension: nil)
+    }()
+    var moving = false
+    @Published var korean: Bool {
+        didSet { preferences.set(korean, forKey: "diskSpaceKorean") }
+    }
+    @Published var developer = false
+    @Published var contentInspection = ContentInspection.off {
+        didSet { if oldValue != contentInspection && !fixture && !imported { report = nil; generation = UUID() } }
+    }
+    @Published var inspectDeveloper = false {
+        didSet { if oldValue != inspectDeveloper && !fixture && !imported { report = nil; generation = UUID() } }
+    }
+    @Published var folder: URL? {
+        didSet {
+            selectedIdentity = nil
+            guard let folder else { return }
+            var info = stat()
+            if lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR {
+                selectedIdentity = "\(UInt32(bitPattern: info.st_dev)):\(info.st_ino)"
+            }
+        }
+    }
+    private var selectedIdentity: String?
+    @Published var report: Report? {
+        didSet { liveData = nil; localGroups = [] }
+    }
+    private(set) var liveData: Data?
+    private var localGroups: [[String]] = []
+    @Published var error: String?
+    @Published var running = false
+    @Published var finished: Date?
+    private var process: Process?
+    private var request = UUID()
+    @Published var fixture = false
+    @Published var imported = false
+    @Published var generation = UUID()
+
+    init(runtimePaths: [String]? = nil, preferences: UserDefaults = .standard) {
+        self.runtimePaths = runtimePaths ?? Self.runtimes
+        self.preferences = preferences
+        korean = preferences.bool(forKey: "diskSpaceKorean")
+    }
+
+    func copies(at index: Int) -> [URL]? {
+        guard let folder, localGroups.indices.contains(index),
+              let matches = report?.duplicates?.matches, matches.indices.contains(index),
+              matches[index].copies == localGroups[index].count else { return nil }
+        let names = localGroups[index]
+        guard names.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.contains("/") && !$0.contains("\0") })
+        else { return nil }
+        return names.map { folder.appendingPathComponent($0, isDirectory: false) }
+    }
+
+    private func receive(_ data: Data) throws {
+        // The engine emits a single-line report and an optional, transient Finder index.
+        let records = data.split(separator: 0x0A, omittingEmptySubsequences: false)
+        guard let aggregate = records.first else { throw CocoaError(.fileReadCorruptFile) }
+        report = try Report.read(aggregate)
+        liveData = Data(aggregate)
+        if records.count > 1, let names = try? JSONDecoder().decode([[String]].self, from: records[1]) {
+            localGroups = names
+        }
+        finished = Date()
+    }
+
+    func saveSnapshot() {
+        guard let liveData else { return }
+        guard liveData.count <= Report.snapshotLimit else {
+            error = t("보고서가 8MB를 초과했습니다. 더 작은 폴더를 검사하세요.",
+                      "This report exceeds 8 MB. Inspect a smaller folder to save a report.")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "Disk Space.json"
+        panel.message = t("파일 이름 없이 검사 범위 식별자와 집계 결과를 저장합니다.",
+                          "Save the scope identifier and aggregate measurements without filenames.")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try liveData.write(to: url, options: .atomic)
+            error = nil
+        } catch {
+            self.error = t("보고서를 저장할 수 없습니다.", "Could not save the report.")
+        }
+    }
+
+    func t(_ ko: String, _ en: String) -> String { korean ? ko : en }
+    func showExample() {
+        guard let url = engine?.appendingPathComponent("example.json"),
+              let data = try? Data(contentsOf: url), let sample = try? Report.read(data) else {
+            error = t("예시 보고서를 열 수 없습니다.", "Sample unavailable.")
+            return
+        }
+        folder = nil; imported = false; fixture = true; error = nil; finished = nil
+        report = sample; generation = UUID()
+    }
+    func cancelPendingImport() {
+        if !running { request = UUID() }
+    }
+    func loadSnapshot() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let path = panel.url else { return }
+        let token = UUID()
+        request = token
+        let original = generation
+        DispatchQueue.global(qos: .userInitiated).async {
+            let saved = try? Report.snapshot(at: path)
+            DispatchQueue.main.async {
+                guard self.request == token, self.generation == original else { return }
+                guard let saved else {
+                    self.error = self.t("8MB 이하의 검사 결과 JSON을 선택하세요.", "Choose a valid inspection report in JSON format up to 8 MB.")
+                    return
+                }
+                self.folder = nil; self.imported = true; self.fixture = false
+                self.finished = nil; self.report = saved; self.error = nil; self.generation = UUID()
+            }
+        }
+    }
+    func target(_ url: URL) {
+        fixture = false; imported = false; folder = url
+        report = nil; finished = nil; error = nil; generation = UUID()
+        contentInspection = .off; inspectDeveloper = false
+    }
+    func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK { if let url = panel.url { target(url) } }
+    }
+    func cancel() {
+        guard running else { return }
+        request = UUID()
+        process?.terminate()
+        process = nil
+        running = false
+        report = nil
+        error = t("검사를 취소했습니다. 결과를 확정하지 않았습니다.", "Inspection cancelled. Results were not finalized.")
+    }
+    func scan() {
+        guard !running, folder != nil else { return }
+        report = nil; error = nil; finished = nil; generation = UUID()
+        guard let root = engine, FileManager.default.fileExists(atPath: root.appendingPathComponent("report.py").path) else {
+            error = t("검사 엔진이 누락되었습니다. MacLounge를 다시 설치하세요.", "Missing inspection engine. Reinstall MacLounge.")
+            return
+        }
+        let candidates = runtimePaths.filter(FileManager.default.isExecutableFile(atPath:))
+        guard !candidates.isEmpty else {
+            error = t("실시간 검사에는 Python 3.14가 필요합니다. python.org 또는 Homebrew로 설치하고 다시 시도하세요.",
+                      "Install Python 3.14 from python.org or Homebrew, then try again.")
+            return
+        }
+        let token = UUID(); request = token
+        let compression = contentInspection == .logs || contentInspection == .documents
+        running = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let runtime = candidates.compactMap(InspectionRuntime.init).first {
+                Self.supportsInspection($0.path, compression: compression)
+            }
+            DispatchQueue.main.async {
+                guard self.request == token else { return }
+                guard let runtime, InspectionRuntime(runtime.path) == runtime, let folder = self.folder else {
+                    self.running = false
+                    self.error = self.t("Python 3.14 설치와 권한을 확인하세요. 이 계정의 Homebrew 또는 python.org 설치본이 필요합니다.",
+                                        "Check Python 3.14 and its permissions. Use your own Homebrew installation or the python.org installer.")
+                    return
+                }
+                self.run(python: runtime.path, root: root, folder: folder, token: token)
+            }
+        }
+    }
+
+    private nonisolated static func supportsInspection(_ path: String, compression: Bool) -> Bool {
+        let probe = Process()
+        probe.executableURL = URL(fileURLWithPath: path)
+        let code = "import sys; sys.version_info[:2] == (3, 14) or sys.exit(1); import ctypes, hashlib"
+            + (compression ? "; from compression import zstd; zstd.compress(b'probe')" : "")
+        probe.arguments = ["-I", "-B", "-S", "-c", code]
+        probe.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
+        probe.standardOutput = FileHandle.nullDevice
+        probe.standardError = FileHandle.nullDevice
+        let finished = DispatchSemaphore(value: 0)
+        probe.terminationHandler = { _ in finished.signal() }
+        do { try probe.run() } catch { return false }
+        guard finished.wait(timeout: .now() + 4) == .success else {
+            if probe.isRunning { probe.terminate() }
+            return false
+        }
+        return probe.terminationReason == .exit && probe.terminationStatus == 0
+    }
+
+    private func run(python: String, root: URL, folder: URL, token: UUID) {
+        guard let selectedIdentity else {
+            running = false
+            error = t("폴더를 확인할 수 없습니다. 다시 선택하세요.", "Could not verify the folder. Select it again.")
+            return
+        }
+        let task = Process(); let output = Pipe()
+        task.executableURL = URL(fileURLWithPath: python)
+        // Only the packaged engine can supply imports. The inspected directory is data.
+        let bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); import report; report.main(live_window=True)"
+        task.arguments = ["-I", "-S", "-B", "-c", bootstrap, root.path, folder.path,
+                          "--selected-identity", selectedIdentity]
+        task.arguments?.append(contentsOf: contentInspection.arguments)
+        if folder.path == "/System/Volumes/Data" {
+            task.arguments?.append("--skip-private")
+        } else if inspectDeveloper {
+            task.arguments?.append("--developer")
+        }
+        task.currentDirectoryURL = root
+        task.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
+        task.standardOutput = output; task.standardError = FileHandle.nullDevice
+        do { try task.run() } catch { running = false; self.error = error.localizedDescription; return }
+        process = task
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            DispatchQueue.main.async {
+                guard self.request == token else { return }
+                self.running = false; self.process = nil
+                guard task.terminationReason == .exit, task.terminationStatus == 0 else {
+                    switch task.terminationStatus {
+                    case 20: self.error = self.t("압축 검증 한도 128MiB를 초과했습니다. 더 작은 폴더를 선택하세요.", "Compression verification exceeded 128 MiB. Select a smaller folder.")
+                    case 21: self.error = self.t("검사 중 폴더가 바뀌었습니다. 다시 선택하세요.", "The folder changed during inspection. Select it again.")
+                    case 22: self.error = self.t("압축 모듈을 포함한 Python 3.14를 설치하세요.", "Install Python 3.14 with compression support.")
+                    case 23: self.error = self.t("폴더를 읽을 수 없습니다. 접근 권한을 확인하세요.", "Cannot read this folder. Check access permissions.")
+                    case 24: self.error = self.t("내용 검사 한도 25만 개를 초과했습니다. 더 작은 폴더를 선택하세요.", "Content inspection exceeded 250,000 files. Select a smaller folder.")
+                    default: self.error = self.t("검사를 마치지 못했습니다. 내장 디스크에서 보호·동기화 경로 밖의 폴더를 선택하세요.", "Inspection stopped. Try a local folder outside protected or synced locations.")
+                    }
+                    return
+                }
+                do { try self.receive(data) }
+                catch { self.error = self.t("보고서 형식이 잘못되었습니다.", "Invalid report format.") }
+            }
+        }
+    }
+}

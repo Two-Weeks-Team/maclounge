@@ -28,11 +28,16 @@ targets:
       - package: MacLoungeKit
       - package: MacLoungeKit
         product: MacLoungeHost
+      - package: MacLoungeKit
+        product: MacFreeSpace
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.mac
         INFOPLIST_KEY_CFBundleDisplayName: MacLounge
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSDownloadsFolderUsageDescription: MacLounge checks downloads you ask to compare and can move a confirmed copy to Trash.
+        INFOPLIST_KEY_NSDesktopFolderUsageDescription: MacLounge inspects the Desktop folder you select on this Mac.
+        INFOPLIST_KEY_NSDocumentsFolderUsageDescription: MacLounge inspects the Documents folder you select on this Mac.
         INFOPLIST_KEY_NSAppleEventsUsageDescription: MacLounge reads which file Finder has selected, so it moves only the file you chose.
         INFOPLIST_KEY_NSFocusStatusUsageDescription: MacLounge reads only whether a Focus is on, so the cat stays on the iPhone during it.
         INFOPLIST_FILE: Supporting/LocalNetworkInfo.plist

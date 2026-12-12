@@ -1,4 +1,5 @@
 import AppKit
+import MacFreeSpace
 import MacLoungeKit
 import SwiftUI
 
@@ -51,13 +52,15 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        DiskSpaceWindow.cancelInspection()
         polling?.cancel()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        LoungeEditor.confirmQuit { closed in sender.reply(toApplicationShouldTerminate: closed) }
+        guard DiskSpaceWindow.canQuit else { return .terminateCancel }
+        return LoungeEditor.confirmQuit { closed in sender.reply(toApplicationShouldTerminate: closed) }
             ? .terminateNow : .terminateLater
     }
 }
@@ -73,6 +76,7 @@ private struct MacMenu: View {
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
         if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
+        Button("Inspect Disk Space…") { DiskSpaceWindow.show() }
         Divider()
         Button("Open MacLounge") {
             openWindow(id: "dashboard")
@@ -161,7 +165,12 @@ private struct MacView: View {
                 Text("USB readings received: \(link.pollCount)").monospacedDigit()
                 Button("Remove Registered iPhone", role: .destructive) { confirmReset = true }
             }
-            Toggle("Show Disk Space on iPhone", isOn: $link.sharesDiskSpace)
+            HStack {
+                Toggle("Show Disk Space on iPhone", isOn: $link.sharesDiskSpace)
+                Spacer()
+                Button("Inspect Disk Space…") { DiskSpaceWindow.show() }
+                    .help("Review storage locally on this Mac. File details stay here.")
+            }
             LowSpaceSettings(link: link)
             if let free = link.metrics?.diskFree {
                 Text("Mac disk free: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: free), countStyle: .decimal))")
