@@ -66,6 +66,11 @@ def local_root(root: Path, *, contents: bool = False) -> Path:
     if any(reject(p) for p in local.parts) or (contents and path in (Path("/"), Path.home(),
             Path("/Users"), Path("/System/Volumes/Data"), Path("/System/Volumes/Data/Users"))):
         raise ValueError("Unsupported scan scope")
+    if contents:
+        identity = path.lstat()
+        for protected in (Path.home(), Path("/Users"), Path("/System/Volumes/Data")):
+            if protected.exists() and os.path.samestat(identity, protected.stat()):
+                raise ValueError("Unsupported scan scope")
     if path.resolve(strict=True) != path:
         raise ValueError("Scan path crosses a symbolic link")
     info = path.lstat()
@@ -154,7 +159,26 @@ def volume_info(path: str) -> dict[str, int]:
     return result
 
 
-def scan(root: Path, *, skip_private: bool = False) -> dict[str, object]:
+class Observations:
+    """Bind optional content reads to the preceding metadata inventory."""
+    def __init__(self, root: Path, recursive: bool):
+        self.root = str(root)
+        self.recursive = recursive
+        self.files: dict[tuple[int, int], tuple[int, int, int]] = {}
+
+    def record(self, base: str, info: os.stat_result) -> None:
+        if info.st_nlink != 1 or (not self.recursive and base != self.root):
+            return
+        if len(self.files) >= 250_000:
+            raise ValueError("Content inventory limit exceeded")
+        self.files[info.st_dev, info.st_ino] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def check(self, info: os.stat_result) -> None:
+        if self.files.get((info.st_dev, info.st_ino)) != (info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+            raise ValueError("Folder changed")
+
+
+def scan(root: Path, *, skip_private: bool = False, observations: Observations | None = None) -> dict[str, object]:
     started = datetime.now(timezone.utc)
     clock = time.monotonic()
     path = str(local_root(root))
@@ -218,6 +242,8 @@ def scan(root: Path, *, skip_private: bool = False) -> dict[str, object]:
                             skipped["duplicateLink"] += 1
                             continue
                         hardlinks.add(info.st_ino)
+                    if observations is not None:
+                        observations.record(base, info)
                     group = groups[category(full.removeprefix("/System/Volumes/Data"), home)]
                     group["files"] += 1
                     group["logical"] += info.st_size

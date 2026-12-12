@@ -9,7 +9,7 @@ from pathlib import Path
 
 from compression import zstd
 
-from disk_audit import DATALESS, content_excluded, local_root, private_reader
+from disk_audit import DATALESS, Observations, content_excluded, local_root, private_reader
 from policy import evaluate
 
 SUFFIXES = frozenset({".py", ".ts", ".md", ".js", ".tsx", ".jsx", ".rst", ".css"})
@@ -27,7 +27,7 @@ def signature(s: os.stat_result) -> tuple[int, ...]:
 
 
 def review(root: Path, *, logs: bool = False, days: int = 30,
-           verify_paths: bool = False) -> dict[str, object]:
+           verify_paths: bool = False, observations: Observations | None = None) -> dict[str, object]:
     path = str(local_root(root, contents=True))
     local = Path(path)
     if local.is_relative_to("/System/Volumes/Data"):
@@ -49,24 +49,53 @@ def review(root: Path, *, logs: bool = False, days: int = 30,
     def error(exc: OSError) -> None:
         skipped[f"errno{exc.errno}"] += 1
 
-    for base, dirs, files, parent in os.fwalk(path, follow_symlinks=False, onerror=error):
-        if ".git" in dirs or ".git" in files:
-            skipped["gitTree"] += 1
-            dirs.clear()
-            continue
-        accepted = []
-        for name in sorted(dirs):
-            try:
-                d = os.stat(name, dir_fd=parent, follow_symlinks=False)
-                if (not logs and eligible(name) and d.st_dev == top.st_dev
-                        and d.st_uid == top.st_uid and stat.S_ISDIR(d.st_mode)
-                        and not getattr(d, "st_flags", 0) & DATALESS):
-                    accepted.append(name)
+    def walk(base: str, parent: int):
+        dirs, files = [], []
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.name == ".git":
+                    skipped["gitTree"] += 1
+                    return
+                if entry.is_symlink():
+                    skipped["link"] += 1
+                elif entry.is_dir(follow_symlinks=False):
+                    dirs.append(entry.name)
                 else:
+                    files.append(entry.name)
+        yield base, files, parent
+        for name in sorted(dirs):
+            if logs or not eligible(name):
+                skipped["directory"] += 1
+                continue
+            try:
+                prior = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                if (prior.st_dev != top.st_dev or prior.st_uid != top.st_uid
+                        or not stat.S_ISDIR(prior.st_mode) or getattr(prior, "st_flags", 0) & DATALESS):
                     skipped["directory"] += 1
+                    continue
+                child = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=parent)
+                try:
+                    info = os.fstat(child)
+                    if (os.path.samestat(prior, info) and info.st_uid == top.st_uid
+                            and not getattr(info, "st_flags", 0) & DATALESS):
+                        yield from walk(os.path.join(base, name), child)
+                    else:
+                        skipped["directory"] += 1
+                finally:
+                    os.close(child)
             except OSError as exc:
                 error(exc)
-        dirs[:] = accepted
+
+    def directories():
+        parent = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            if not os.path.samestat(top, os.fstat(parent)):
+                raise ValueError("Folder changed")
+            yield from walk(path, parent)
+        finally:
+            os.close(parent)
+
+    for base, files, parent in directories():
         for name in sorted(files):
             suffix = os.path.splitext(name)[1].lower()
             if not eligible(name) or (suffix != ".log" if logs else suffix not in SUFFIXES):
@@ -79,6 +108,8 @@ def review(root: Path, *, logs: bool = False, days: int = 30,
                         or s.st_mtime > limit or getattr(s, "st_flags", 0) & DATALESS):
                     skipped["ineligible"] += 1
                     continue
+                if observations is not None:
+                    observations.check(s)
                 full = os.path.join(base, name)
                 private = get_private(os.fsencode(full), s.st_ino)
                 if private is None:

@@ -160,15 +160,18 @@ struct Report: Decodable {
         }
         if let duplicate = report.duplicates {
             var compared = duplicate.hashed ?? report.files
+            var logical = report.logical
             guard compared <= report.files, duplicate.extraCopies <= compared,
                   duplicate.extraLogical <= report.logical else { throw CocoaError(.fileReadCorruptFile) }
             if let matches = duplicate.matches {
                 var copies = duplicate.extraCopies
                 var bytes = duplicate.extraLogical
                 for group in matches {
-                    guard group.copies >= 2, group.copies <= compared, group.size > 0, group.copies - 1 <= copies,
+                    guard group.copies >= 2, group.copies <= compared, group.size > 0,
+                          group.copies <= logical / group.size, group.copies - 1 <= copies,
                           (group.copies - 1) <= bytes / group.size else { throw NSError(domain: "Report", code: 8) }
                     compared -= group.copies
+                    logical -= group.copies * group.size
                     copies -= group.copies - 1
                     bytes -= (group.copies - 1) * group.size
                 }
@@ -189,6 +192,15 @@ struct Report: Decodable {
                   archive.measurements.values.allSatisfy({ $0 >= 0 }), archive.estimatedAllocation >= 0, archive.reserve >= 0, !archive.eligibleToReplace else { throw NSError(domain: "Report", code: 4) }
             let source = archive.measurements["private"] ?? 0
             let cost = archive.estimatedAllocation + archive.reserve
+            let files = archive.measurements["files"] ?? 0
+            let frames = archive.measurements["frameBytes"] ?? 0
+            let index = archive.measurements["indexBytes"] ?? 0
+            guard (archive.measurements["verifiedPaths"] ?? 0) == files,
+                  archive.reserve == (files > 0 ? 1_048_576 : 0),
+                  frames <= archive.estimatedAllocation, index <= archive.estimatedAllocation - frames,
+                  files > 0 ? (frames > 0 && index > 0) : (source == 0 && cost == 0) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
             guard source <= report.private, (archive.measurements["files"] ?? 0) <= report.files,
                   (archive.measurements["logical"] ?? 0) <= report.logical,
                   report.conditionalBytes == max(0, source - cost),

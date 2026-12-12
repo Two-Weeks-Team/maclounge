@@ -97,6 +97,14 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testIncompatibleInterpreterFallsBackBeforeReadingFolder() async throws {
+        let model = Inspector(runtimePaths: ["/usr/bin/false"] + Inspector.runtimes)
+        model.target(try makeFolder())
+        let report = try await scan(model)
+        XCTAssertEqual(report.files, 0)
+    }
+
+    @MainActor
     func testMissingRuntimeStillAllowsSample() throws {
         let model = Inspector(runtimePaths: [])
         model.target(try makeFolder())
@@ -133,20 +141,18 @@ final class InspectorTests: XCTestCase {
         let keep = root.appendingPathComponent("keep.txt")
         let copy = root.appendingPathComponent("copy.txt")
         let trash = root.appendingPathComponent("trash.txt")
-        let original = root.appendingPathComponent("original.txt")
         let bytes = Data("confirmed".utf8)
         for file in [keep, copy] { try bytes.write(to: file) }
         let pair = try DuplicatePair.inspect(keeper: keep, discard: copy, root: root)
         XCTAssertThrowsError(try pair.moveToTrash(confirmed: true) { source in
-            try FileManager.default.moveItem(at: source, to: original)
-            try Data("replacement".utf8).write(to: source)
+            XCTAssertNotEqual(source, copy)
+            try Data("replacement".utf8).write(to: copy, options: .atomic)
             try FileManager.default.moveItem(at: source, to: trash)
             return trash
         })
         XCTAssertEqual(try Data(contentsOf: keep), bytes)
-        XCTAssertEqual(try Data(contentsOf: original), bytes)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
-        XCTAssertEqual(try Data(contentsOf: trash), Data("replacement".utf8))
+        XCTAssertEqual(try Data(contentsOf: copy), Data("replacement".utf8))
+        XCTAssertEqual(try Data(contentsOf: trash), bytes)
     }
 
     func testChangedTrashItemIsNotRestoredOrReportedAsSuccess() throws {
@@ -268,7 +274,8 @@ final class InspectorTests: XCTestCase {
         let copy = try XCTUnwrap(BuildCopy.scan(in: root).first)
         let mockTrash = root.appendingPathComponent("trash")
         try copy.execute { url in
-            XCTAssertEqual(url.path, older.path)
+            XCTAssertNotEqual(url.path, older.path)
+            XCTAssertEqual(url.lastPathComponent, older.lastPathComponent)
             try fm.moveItem(at: url, to: mockTrash)
             return mockTrash
         }

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-from disk_audit import DATALESS, content_excluded, local_root
+from disk_audit import DATALESS, Observations, content_excluded, local_root
 
 BLOCK = 1024 * 1024
 MAX_BYTES = 2_000_000_000
@@ -58,7 +58,8 @@ def identical(parent: int, a: Item, b: Item) -> bool:
         return True
 
 
-def inspect_files(root: Path, *, local_groups: list[list[str]] | None = None) -> dict[str, object]:
+def inspect_files(root: Path, *, local_groups: list[list[str]] | None = None,
+                  observations: Observations | None = None) -> dict[str, object]:
     path = local_root(root, contents=True)
     parent = os.open(path, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     skipped: Counter[str] = Counter()
@@ -81,6 +82,8 @@ def inspect_files(root: Path, *, local_groups: list[list[str]] | None = None) ->
                         getattr(info, "st_flags", 0) & DATALESS or not 0 < info.st_size <= MAX_BYTES):
                     skipped["unsupported"] += 1
                     continue
+                if observations is not None:
+                    observations.check(info)
                 sizes[info.st_size].append((name, info))
         for size, items in sorted(sizes.items()):
             if len(items) < 2:

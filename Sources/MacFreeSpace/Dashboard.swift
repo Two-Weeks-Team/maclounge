@@ -369,7 +369,13 @@ struct ContentView: View {
                 pair(t("보관본 예상 크기", "Estimated archive"), bytes(archive.estimatedAllocation))
                 pair(t("원본도 보관하면", "Keeping originals"),
                      "−" + bytes(archive.estimatedAllocation + archive.reserve))
-                pair(t("검증 후 교체 시 여유", "Free after replacement"), bytes(report.free + report.conditionalBytes))
+                let cost = archive.estimatedAllocation + archive.reserve
+                let original = archive.measurements["private"] ?? 0
+                if cost > original {
+                    pair(t("교체 시 여유 공간 감소", "Less free after replacement"), bytes(cost - original))
+                } else {
+                    pair(t("검증 후 교체 시 여유", "Free after replacement"), bytes(report.free + report.conditionalBytes))
+                }
                 Text(t("약 \(bytes(report.conditionalBytes)) 절감 예상. 복원 검증 전이며 원본은 그대로입니다.", "Potential saving of \(bytes(report.conditionalBytes)). Restore unverified. Originals unchanged."))
                     .foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             }

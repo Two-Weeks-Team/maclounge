@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TypedDict, cast
 
-from disk_audit import DATALESS, scan
+from disk_audit import DATALESS, Observations, scan
 from preview import project
 
 PROTECTED = frozenset({
@@ -141,7 +141,7 @@ def main(*, live_window: bool = False) -> None:
             parser.error("Run duplicate comparison and archive analysis separately.")
         if args.archive or args.duplicates:
             from disk_audit import local_root
-            local_root(args.root, contents=True)
+            args.root = local_root(args.root, contents=True)
         if args.skip_private and (args.root != Path("/System/Volumes/Data")
                                   or args.duplicates or args.archive or args.developer):
             parser.error("Excluding personal folders requires a metadata scan of the Data volume.")
@@ -151,7 +151,9 @@ def main(*, live_window: bool = False) -> None:
             if not os.path.samestat(identity, args.root.lstat()):
                 raise ValueError("Scan root changed")
 
-        report = summarize(scan(args.root, skip_private=args.skip_private))
+        observations = (Observations(args.root, recursive=args.archive == "documents")
+                        if args.duplicates or args.archive else None)
+        report = summarize(scan(args.root, skip_private=args.skip_private, observations=observations))
         check_scope()
         if args.compare:
             report["change"] = compare(report, previous(args.compare))
@@ -162,12 +164,13 @@ def main(*, live_window: bool = False) -> None:
         local_groups = [] if live_window and args.duplicates else None
         if args.duplicates:
             from duplicates import inspect_files
-            report["duplicates"] = inspect_files(args.root, local_groups=local_groups)
+            report["duplicates"] = inspect_files(args.root, local_groups=local_groups, observations=observations)
             check_scope()
         if args.archive:
             from archive_review import review
             logs = args.archive == "logs"
-            archive = review(args.root, logs=logs, days=90 if logs else 30, verify_paths=True)
+            archive = review(args.root, logs=logs, days=90 if logs else 30, verify_paths=True,
+                             observations=observations)
             report["archive"] = archive
             check_scope()
             net = cast(dict[str, int], archive["review"]).get("archiveNet", 0)
@@ -182,6 +185,8 @@ def main(*, live_window: bool = False) -> None:
                 sys.exit(22)
             if isinstance(error, PermissionError):
                 sys.exit(23)
+            if str(error) == "Content inventory limit exceeded":
+                sys.exit(24)
             if str(error) == "In-memory verification limit exceeded":
                 sys.exit(20)
             if str(error) in ("Scan root changed", "Folder changed"):

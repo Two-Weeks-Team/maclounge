@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class Inspector: ObservableObject {
-    private static let runtimes = [
+    static let runtimes = [
         "/Library/Frameworks/Python.framework/Versions/3.14/bin/python3",
         "/opt/homebrew/opt/python@3.14/bin/python3.14",
         "/opt/homebrew/bin/python3.14",
@@ -149,18 +149,56 @@ final class Inspector: ObservableObject {
         error = t("검사를 취소했습니다. 결과를 확정하지 않았습니다.", "Inspection cancelled. Results were not finalized.")
     }
     func scan() {
-        guard !running, let folder else { return }
+        guard !running, folder != nil else { return }
         report = nil; error = nil; finished = nil; generation = UUID()
         guard let root = engine, FileManager.default.fileExists(atPath: root.appendingPathComponent("report.py").path) else {
             error = t("검사 엔진이 누락되었습니다. MacLounge를 다시 설치하세요.", "Missing inspection engine. Reinstall MacLounge.")
             return
         }
-        guard let python = runtimePaths.first(where: FileManager.default.isExecutableFile(atPath:)) else {
+        let candidates = runtimePaths.filter(FileManager.default.isExecutableFile(atPath:))
+        guard !candidates.isEmpty else {
             error = t("실시간 검사에는 Python 3.14가 필요합니다. python.org 또는 Homebrew로 설치하고 다시 시도하세요.",
                       "Install Python 3.14 from python.org or Homebrew, then try again.")
             return
         }
         let token = UUID(); request = token
+        let compression = contentInspection == .logs || contentInspection == .documents
+        running = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let runtime = candidates.first { Self.supportsInspection($0, compression: compression) }
+            DispatchQueue.main.async {
+                guard self.request == token else { return }
+                guard let runtime, let folder = self.folder else {
+                    self.running = false
+                    self.error = self.t("검사에 필요한 Python 3.14 모듈을 찾을 수 없습니다. 설치를 확인하세요.",
+                                        "No compatible Python 3.14 runtime was found. Check your installation.")
+                    return
+                }
+                self.run(python: runtime, root: root, folder: folder, token: token)
+            }
+        }
+    }
+
+    private nonisolated static func supportsInspection(_ path: String, compression: Bool) -> Bool {
+        let probe = Process()
+        probe.executableURL = URL(fileURLWithPath: path)
+        let code = "import sys; sys.version_info[:2] == (3, 14) or sys.exit(1); import ctypes, hashlib"
+            + (compression ? "; from compression import zstd; zstd.compress(b'probe')" : "")
+        probe.arguments = ["-I", "-B", "-S", "-c", code]
+        probe.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
+        probe.standardOutput = FileHandle.nullDevice
+        probe.standardError = FileHandle.nullDevice
+        let finished = DispatchSemaphore(value: 0)
+        probe.terminationHandler = { _ in finished.signal() }
+        do { try probe.run() } catch { return false }
+        guard finished.wait(timeout: .now() + 4) == .success else {
+            if probe.isRunning { probe.terminate() }
+            return false
+        }
+        return probe.terminationReason == .exit && probe.terminationStatus == 0
+    }
+
+    private func run(python: String, root: URL, folder: URL, token: UUID) {
         let task = Process(); let output = Pipe()
         task.executableURL = URL(fileURLWithPath: python)
         // Only the packaged engine can supply imports. The inspected directory is data.
@@ -175,8 +213,8 @@ final class Inspector: ObservableObject {
         task.currentDirectoryURL = root
         task.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         task.standardOutput = output; task.standardError = FileHandle.nullDevice
-        do { try task.run() } catch { self.error = error.localizedDescription; return }
-        process = task; running = true
+        do { try task.run() } catch { running = false; self.error = error.localizedDescription; return }
+        process = task
         DispatchQueue.global(qos: .userInitiated).async {
             let data = output.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
@@ -189,6 +227,7 @@ final class Inspector: ObservableObject {
                     case 21: self.error = self.t("검사 중 폴더가 바뀌었습니다. 다시 선택하세요.", "The folder changed during inspection. Select it again.")
                     case 22: self.error = self.t("압축 모듈을 포함한 Python 3.14를 설치하세요.", "Install Python 3.14 with compression support.")
                     case 23: self.error = self.t("폴더를 읽을 수 없습니다. 접근 권한을 확인하세요.", "Cannot read this folder. Check access permissions.")
+                    case 24: self.error = self.t("내용 검사 한도 25만 개를 초과했습니다. 더 작은 폴더를 선택하세요.", "Content inspection exceeded 250,000 files. Select a smaller folder.")
                     default: self.error = self.t("검사를 마치지 못했습니다. 내장 디스크에서 보호·동기화 경로 밖의 폴더를 선택하세요.", "Inspection stopped. Try a local folder outside protected or synced locations.")
                     }
                     return
