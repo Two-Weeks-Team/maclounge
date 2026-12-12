@@ -207,9 +207,12 @@ private struct MacView: View {
 
     private var pairing: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("Open MacLounge on the iPhone and enter the code it shows. This lets the iPhone display Mac readings and run the actions below.")
-                .foregroundStyle(.secondary)
-            if !link.devices.isEmpty {
+            if link.devices.isEmpty {
+                Label("Connect your unlocked iPhone with a USB data cable. Tap Trust if prompted, then open MacLounge on the iPhone.", systemImage: "cable.connector")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("On your iPhone, tap Show Registration Code. Enter the code here to share Mac readings and allow Mac actions.")
+                    .fixedSize(horizontal: false, vertical: true)
                 Picker("USB Device", selection: $selectedDevice) {
                     ForEach(link.devices) { device in Text(device.label).tag(device.id) }
                 }

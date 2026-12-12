@@ -20,6 +20,58 @@ final class CatRoutineTests: XCTestCase {
                            walkSpeed: (json["walk"] as! [String: Double])["speed"]!)
     }()
 
+    func testEveryRoomPoseUsesTheCompanionArtAndReachesAtTheToyContacts() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Apps")
+        var names = Set<String>()
+        for (name, clip) in Self.stage.clips {
+            for index in 0..<clip.frames {
+                let cel = CatFrame(clip: name, frame: index, x: 0.5).companion
+                names.insert(cel.name)
+                XCTAssertEqual(cel.name == "reach-3", clip.contacts.contains(index), "\(name) frame \(index)")
+                if clip.contacts.contains(index) { XCTAssertEqual(cel.mirrored, name.hasSuffix("-r")) }
+            }
+        }
+        let shipped = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Shared/Cat"),
+                                                                   includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "webp" }.map { $0.deletingPathExtension().lastPathComponent }
+        XCTAssertEqual(names, Set(shipped))
+        XCTAssertEqual(names.count, 22)
+    }
+
+    func testCompanionWalkFollowsMeasuredPawSpacingInBothDirections() {
+        let stage = Self.stage
+        for sign in [-1.0, 1.0] {
+            let plan = CatPlan(stage: stage, prefix: [.walk(from: 0.5, to: 0.5 + sign * 0.3)], loop: [])
+            var pixels = 0.0
+            for (index, step) in [18.0, 19, 15, 11, 18, 13, 18].enumerated() {
+                let distance = pixels * CompanionCel.walkWidth / 370
+                let pose = plan.frames(at: (distance + 0.00001) / stage.walkSpeed)[0]
+                XCTAssertEqual(pose.x, 0.5 + sign * distance, accuracy: 1e-8)
+                XCTAssertEqual(pose.companion.name, "walk-\(index % 6)")
+                XCTAssertEqual(pose.companion.mirrored, sign < 0)
+                pixels += step
+            }
+        }
+    }
+
+    func testLookingTowardYarnAndFollowingItFromEitherBed() throws {
+        for layout in Self.layouts {
+            for place in [CatPlan.Place.cushion, .box] {
+                let first = CatPlan.toyTapped(Self.stage, layout: layout, from: place)
+                let look = try XCTUnwrap(first.still(at: 0.5))
+                XCTAssertEqual(look.activity, .watching)
+                let toy = Self.stage.x(of: .toy, in: layout)
+                XCTAssertEqual(look.frame.companion.mirrored, toy < look.frame.x, "Look at the ball")
+                let play = CatPlan.home(Self.stage, layout: layout, from: look.place, toyFirst: true)
+                let contact = try XCTUnwrap(play.contactTimes.first)
+                XCTAssertLessThan(contact.time, play.prefixDuration)
+                XCTAssertEqual(contact.x, toy)
+                XCTAssertEqual(play.activity(at: play.prefixDuration + 0.5), .resting)
+            }
+        }
+    }
+
     private static let layouts: [LoungeLayout] = {
         let orders: [[LoungeItem]] = [[.cushion, .box, .toy], [.cushion, .toy, .box], [.box, .cushion, .toy],
                                       [.box, .toy, .cushion], [.toy, .cushion, .box], [.toy, .box, .cushion]]

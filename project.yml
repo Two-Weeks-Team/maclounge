@@ -19,6 +19,7 @@ targets:
     platform: macOS
     sources:
       - Apps/Mac
+      - Apps/Shared/Cat
       - path: Apps/Shared/LoungeRoomArt.swift
       - path: Apps/Shared/LoungeArt
         type: folder
@@ -45,6 +46,7 @@ targets:
     platform: iOS
     sources:
       - Apps/iPhone
+      - Apps/Shared/Cat
       - path: Apps/Shared/LoungeRoomArt.swift
       - path: Apps/Shared/LoungeArt
         type: folder

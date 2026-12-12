@@ -1,3 +1,4 @@
+import ApplicationServices
 import Intents
 import Security
 import SwiftUI
@@ -46,6 +47,8 @@ final class FocusStatus: ObservableObject {
 struct CatVisitSettings: View {
     @ObservedObject var link: MacLink
     @ObservedObject var focus: FocusStatus
+    @State private var canReadFinder = false
+    @State private var settingsUnavailable = false
 
     var body: some View {
         Form {
@@ -59,11 +62,37 @@ struct CatVisitSettings: View {
             Section("Focus") {
                 focusSetting
             }
+            Section("Point to Files in Finder") {
+                Label(canReadFinder ? "Accessibility access allowed" : "Accessibility access off",
+                      systemImage: canReadFinder ? "checkmark.circle" : "lock")
+                    .accessibilityIdentifier("finderPointingAccess")
+                Text("After you choose Show in Finder, the cat can point to the selected file. MacLounge uses Accessibility to locate its row. You can still reveal files without this permission.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Accessibility Settings…") {
+                    let path = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+                    settingsUnavailable = URL(string: path).map { !NSWorkspace.shared.open($0) } ?? true
+                }
+                if settingsUnavailable {
+                    Text("In System Settings, open Privacy & Security, then Accessibility.")
+                        .font(.footnote)
+                }
+                if !canReadFinder {
+                    Button("Show MacLounge in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
-        .onAppear { focus.refresh() }
+        .frame(width: 460, height: 440)
+        .onAppear {
+            canReadFinder = AXIsProcessTrusted()
+            focus.refresh()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            canReadFinder = AXIsProcessTrusted()
             focus.refresh()
         }
     }

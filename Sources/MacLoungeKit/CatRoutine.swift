@@ -378,10 +378,9 @@ public struct CatPlan: Sendable {
                              x: x + from + (to - from) * progress)]
         case let .walk(from, to):
             let facing = to >= from ? 1 : -1
-            let length = abs(to - from) / stage.walkSpeed
-            let x = from + (to - from) * min(1, local / max(0.001, length))
-            let frames = stage.clips[Self.walkClip(facing)]?.frames ?? 1
-            return [CatFrame(clip: Self.walkClip(facing), frame: Int(local * stage.fps) % frames, x: x)]
+            let step = CompanionCel.step(distance: min(abs(to - from), local * stage.walkSpeed))
+            return [CatFrame(clip: Self.walkClip(facing), frame: step.frame,
+                             x: from + Double(facing) * step.distance)]
         case let .hold(name, frame, x, _, _):
             return [CatFrame(clip: name, frame: frame, x: x)]
         case let .turn(x, to):

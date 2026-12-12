@@ -41,10 +41,6 @@ struct LoungeArt: Decodable {
         let frames: Int
         let cyclic: Bool
         let inBox: Bool
-        let x: Double
-        let y: Double
-        let w: Double
-        let h: Double
         /// Where the cat stands at the first and last frame, relative to the spot, in room widths.
         let start: [Double]
         let end: [Double]
@@ -52,8 +48,6 @@ struct LoungeArt: Decodable {
         let contacts: [Int]?
         /// Where the cat stands on each frame, relative to the middle spot, in room widths.
         let ground: [[Double]]?
-
-        var layer: Layer { Layer(image: nil, x: x, y: y, w: w, h: h) }
     }
 
     struct Walk: Decodable {
@@ -61,22 +55,11 @@ struct LoungeArt: Decodable {
         let speed: Double
     }
 
-    struct MacVisit: Decodable {
-        let fps: Double
-        let frames: Int
-        let width: Double
-        let height: Double
-        /// The paw's tip as a fraction of a frame.
-        let paw: [Double]
-        let touching: [Int]
-    }
-
     let fps: Double
     let room: Room
     let walk: Walk
     let props: [String: Layer]
     let actions: [String: Action]
-    let mac: MacVisit
 
     var aspectRatio: Double { room.width / room.height }
 
@@ -100,11 +83,26 @@ struct LoungeArt: Decodable {
                       width: layer.w * width, height: layer.h * width)
     }
 
-    func frameName(_ action: String, _ frame: Int) -> String {
-        String(format: "cat-%@-%02d", action, frame)
+    /// Ground is measured in room widths from the anchor, even on the vertical axis.
+    func ground(_ frame: CatFrame, in size: CGSize) -> CGPoint {
+        let action = actions[frame.clip]
+        let offset = action?.ground.flatMap { $0.indices.contains(frame.frame) ? $0[frame.frame] : nil }
+            ?? action?.start ?? [0, room.walkLine]
+        return CGPoint(x: (frame.x + offset[0]) * size.width, y: room.spots[1].y * size.height + offset[1] * size.width)
     }
 
-    static func macFrameName(_ frame: Int) -> String { String(format: "mac-point-%02d", frame) }
+    func cat(_ frame: CatFrame, in size: CGSize) -> LoungeLayerImage {
+        let cel = frame.companion
+        let feet = ground(frame, in: size)
+        let width = cel.width * size.width * frame.squeeze
+        let rect = CGRect(x: feet.x - width / 2, y: feet.y - cel.baseline * size.width,
+                          width: width, height: cel.height * size.width)
+        return LoungeLayerImage(name: cel.name, rect: rect, mirrored: cel.mirrored)
+    }
+
+    func restingCat(in layout: LoungeLayout, size: CGSize) -> LoungeLayerImage {
+        cat(CatFrame(clip: "rest", frame: 0, x: spot(layout.spot(of: .cushion)).x), in: size)
+    }
 }
 
 extension LoungeItem {
@@ -121,8 +119,8 @@ extension LoungeItem {
 /// cache stays under a fixed number of bytes: the room, the props and the frames of the current action fit, and
 /// frames not drawn for a while are dropped and read again when needed.
 enum LoungeImages {
-    /// Decoded RGBA bytes kept at most. The largest single action decodes to about 77 MB on the iPhone at full size.
-    static let byteLimit = 96 * 1024 * 1024
+    /// Allow room for both themes, props and the 22 companion drawings.
+    static let byteLimit = 24 * 1024 * 1024
 
     private static let cache: NSCache<NSString, LoungePlatformImage> = {
         let cache = NSCache<NSString, LoungePlatformImage>()
@@ -133,7 +131,8 @@ enum LoungeImages {
     static func image(_ name: String) -> LoungePlatformImage? {
         if let image = cache.object(forKey: name as NSString) { return image }
         let ext = name.hasPrefix("room-") ? "jpg" : "webp"
-        guard let url = LoungeArt.folder?.appendingPathComponent("\(name).\(ext)"),
+        guard let url = Bundle.main.url(forResource: name, withExtension: ext)
+                ?? LoungeArt.folder?.appendingPathComponent("\(name).\(ext)"),
               let loaded = LoungePlatformImage(contentsOfFile: url.path) else { return nil }
         #if canImport(UIKit)
         // Decoded now, so drawing a frame never decodes it again and its cost is what it holds.
@@ -161,6 +160,7 @@ enum LoungeImages {
 struct LoungeLayerImage: View {
     let name: String
     let rect: CGRect
+    var mirrored = false
 
     var body: some View {
         if let image = LoungeImages.swiftUI(name) {
@@ -168,6 +168,7 @@ struct LoungeLayerImage: View {
                 .resizable()
                 .interpolation(.high)
                 .frame(width: rect.width, height: rect.height)
+                .scaleEffect(x: mirrored ? -1 : 1, y: 1)
                 .position(x: rect.midX, y: rect.midY)
                 .accessibilityHidden(true)
         }
@@ -188,13 +189,15 @@ struct LoungeRoomLayers<Cat: View>: View {
         GeometryReader { proxy in
             let size = proxy.size
             ZStack(alignment: .topLeading) {
-                LoungeLayerImage(name: "room-\(layout.theme.rawValue)", rect: CGRect(origin: .zero, size: size))
+                LoungeLayerImage(name: "room-sunlit-\(layout.theme.rawValue)", rect: CGRect(origin: .zero, size: size))
                 ForEach(LoungeSpot.allCases) { spot in
                     let item = layout.item(at: spot)
                     if let layer = art.prop(item), let image = layer.image {
                         let nudge = nudges[item] ?? .zero
                         LoungeLayerImage(name: image, rect: art.rect(layer, at: spot, dx: nudge.width, in: size)
                             .offsetBy(dx: 0, dy: nudge.height * size.width))
+                            .shadow(color: .black.opacity(0.17), radius: size.width * 0.009,
+                                    x: size.width * 0.004, y: size.width * 0.008)
                     }
                 }
                 cat(size)

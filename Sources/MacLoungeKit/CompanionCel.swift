@@ -1,0 +1,85 @@
+import Foundation
+
+/// One drawing registered to the feet on the original 370-pixel canvas.
+public struct CompanionCel: Equatable, Sendable {
+    public let name: String
+    public let mirrored: Bool
+    public let width: Double
+    public let height: Double
+    public let baseline: Double
+
+    private init(_ name: String, mirror: Bool, width: Double, height: Double, feet: Double) {
+        self.name = name
+        mirrored = mirror
+        self.width = width
+        self.height = width * height / 370
+        baseline = width * feet / 370
+    }
+
+    static let walkWidth = 0.38
+
+    /// Contact changes measured on the far forepaw, then the near forepaw. Hold each
+    /// drawing and its position together so the supporting paw stays planted.
+    static func step(distance: Double) -> (frame: Int, distance: Double) {
+        let pixels = distance * 370 / walkWidth
+        let stride = floor(pixels / 94) * 94
+        let offsets = [0.0, 18, 37, 52, 63, 81]
+        let index = offsets.lastIndex { $0 <= pixels - stride } ?? 0
+        return (index, (stride + offsets[index]) * walkWidth / 370)
+    }
+
+    static func rest(_ index: String, mirror: Bool = false) -> Self {
+        Self("repose-\(index)", mirror: mirror, width: 0.365, height: 272, feet: 270)
+    }
+
+    static func rise(_ index: Int, left: Bool) -> Self {
+        Self("rise-\(index)", mirror: left, width: 0.365, height: 255, feet: 252)
+    }
+
+    static func walk(_ index: Int, left: Bool) -> Self {
+        Self("walk-\(index % 6)", mirror: left, width: walkWidth, height: 214, feet: 213)
+    }
+
+    static func reach(_ index: Int, left: Bool) -> Self {
+        Self("reach-\(index)", mirror: !left, width: 0.37, height: 325, feet: 302)
+    }
+}
+
+extension CatFrame {
+    /// Use the room rig for travel and the companion's drawings for every pose.
+    public var companion: CompanionCel {
+        let left = clip.hasSuffix("-l")
+        if clip.hasPrefix("walk-") { return .walk(frame, left: left) }
+        if clip == "pet" || clip == "box-pet" {
+            let blink = [2, 3, 5, 13, 15, 17, 19, 26, 28, 30]
+            let index = blink.prefix { frame >= $0 }.count
+            return .rest(String(min(index, 10 - index)))
+        }
+        if clip.contains("-look-") || clip == "box-peek" {
+            let end = clip == "box-peek" ? 35 : (clip.hasPrefix("box") ? 27 : 25)
+            let lift = max(0, min(3, frame / 2, (end - frame) / 2))
+            return .rest(String(lift), mirror: lift > 0 && left)
+        }
+        if clip.hasPrefix("play-") || clip.hasPrefix("tap-") {
+            let twice = clip.hasPrefix("play-")
+            let distance = twice ? min(abs(frame - 10), abs(frame - 15)) : abs(frame - 9)
+            if distance >= 7 { return .walk(0, left: twice && frame > 15 ? !left : left) }
+            return .reach(max(0, 3 - distance), left: left)
+        }
+        if clip.contains("-leave-") {
+            if frame == 0 { return .rest("0") }
+            if frame < 10 { return .rise(min(3, (frame - 1) / 2), left: left) }
+            return .walk(frame - 10, left: left)
+        }
+        if clip.contains("-from-") {
+            // The cat faces right on entry from the left. It lands before settling.
+            let remaining = (clip.hasPrefix("box") ? 41 : 27) - frame
+            if remaining <= 1 { return .rest("0") }
+            if remaining < 15 { return .rise(min(3, (remaining - 2) / 3), left: !left) }
+            return .walk(frame, left: !left)
+        }
+        if (13...20).contains(frame) { return .rest("breath") }
+        if (27...28).contains(frame) { return .rest("ear") }
+        return .rest("0")
+    }
+}

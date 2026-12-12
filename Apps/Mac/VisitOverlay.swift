@@ -22,23 +22,15 @@ final class VisitOverlay {
     private var animation: Task<Void, Never>?
     private var checking: Task<Void, Never>?
     private var reportedShown: UUID?
-    /// The pointing clip rendered from the same cat as the iPhone room, with where its paw touches.
-    private let art: LoungeArt.MacVisit?
-    private lazy var frames: [NSImage] = (0..<(art?.frames ?? 0)).compactMap { index in
-        LoungeImages.image(LoungeArt.macFrameName(index))
-    }
-    /// About 35 points wide beside a Finder item: small enough that the file name and buttons stay readable.
-    static let catWidth: CGFloat = 35
+    /// The outstretched paw on reach-3, measured from the upper left.
+    private let paw = NSPoint(x: 0.12, y: 0.93)
+    private lazy var frames = (0..<4).compactMap { LoungeImages.image("reach-\($0)") }
     private static let margin: CGFloat = 6
 
-    init(art: LoungeArt.MacVisit? = LoungeArt.shared?.mac) {
-        self.art = art
-    }
-
-    private var panelSize: NSSize {
-        guard let art else { return .zero }
-        return NSSize(width: Self.catWidth + Self.margin * 2,
-                      height: Self.catWidth * art.height / art.width + Self.margin * 2)
+    /// A compact visit beside the selected row leaves Finder's controls readable.
+    private func panelSize(forFile: Bool) -> NSSize {
+        let width: CGFloat = forFile ? 35 : 190
+        return NSSize(width: width + Self.margin * 2, height: width * 325 / 370 + Self.margin * 2)
     }
 
     /// A visit waits for a later invitation while the display sleeps, the session is locked,
@@ -70,11 +62,11 @@ final class VisitOverlay {
     /// the visit is withdrawn instead of pointing at the place where the file was.
     func show(_ id: UUID, at target: FinderPointing? = nil, recheck: (@Sendable () async -> FinderPointing?)? = nil) {
         dismiss(nil)
-        guard let art, frames.count == art.frames, frames.count > 0, let screen = NSScreen.screens.first else {
+        guard frames.count == 4, let screen = NSScreen.screens.first else {
             onFailed?(id)
             return
         }
-        let size = panelSize
+        let size = panelSize(forFile: target != nil)
         let area = screen.visibleFrame
         var frame = NSRect(x: area.maxX - size.width - 28, y: area.minY + 20, width: size.width, height: size.height)
         placement = "corner"
@@ -89,7 +81,7 @@ final class VisitOverlay {
         }
         let panel = VisitPanel(contentRect: frame)
         let view = VisitCatView(frame: NSRect(origin: .zero, size: size), margin: Self.margin,
-                                paw: NSPoint(x: art.paw[0], y: art.paw[1]))
+                                paw: paw)
         view.image = frames[0]
         view.onPress = { [weak self] in self?.finish(id) }
         panel.contentView = view
@@ -99,8 +91,6 @@ final class VisitOverlay {
         visit = id
 
         let reduceMotion = prefersReducedMotion()
-        let touching = Set(art.touching)
-        let fps = art.fps
         // The row is checked for as long as the cat is on screen beside it, so a closed window or a changed
         // selection sends the cat home at once, also after the paw has touched it.
         let shownUntil = reduceMotion ? 3.5 : 4.7
@@ -112,23 +102,24 @@ final class VisitOverlay {
             }
             if reduceMotion {
                 // The same visit as a still pose: the paw already touches, then the cat leaves.
-                let still = art.touching[art.touching.count / 2]
-                view.image = frames[still]
+                view.image = frames[3]
                 view.touching = true
                 panel.alphaValue = 1
                 self?.reportIfShown(id, panel: panel)
                 try? await Task.sleep(for: .seconds(3.5))
             } else {
                 // The cat fades in, plays the pointing clip once at its own frame rate, rests, and fades out.
-                let clipStart = 0.3
+                let cue: [(until: Double, frame: Int)] = [
+                    (0.82, 0), (1.08, 1), (1.33, 2), (2.25, 3), (2.49, 2), (2.72, 1)
+                ]
                 while !Task.isCancelled {
                     let time = elapsed()
                     if time >= 4.7 { break }
                     panel.alphaValue = min(1, time / 0.3, max(0, (4.7 - time) / 0.4))
                     self?.reportIfShown(id, panel: panel)
-                    let index = min(frames.count - 1, max(0, Int((time - clipStart) * fps)))
+                    let index = cue.first { time < $0.until }?.frame ?? 0
                     if view.image !== frames[index] { view.image = frames[index] }
-                    view.touching = touching.contains(index)
+                    view.touching = index == 3
                     try? await Task.sleep(for: .milliseconds(33))
                 }
             }
@@ -156,12 +147,13 @@ final class VisitOverlay {
     /// Where the forepaw touches, from the panel's top-left corner, as `VisitCatView` draws the reaching pose.
     private func pawPoint(in size: NSSize) -> NSPoint {
         VisitCatView.pawPoint(in: NSRect(origin: .zero, size: size), margin: Self.margin,
-                              image: frames.first?.size ?? size, paw: NSPoint(x: art?.paw[0] ?? 0, y: art?.paw[1] ?? 0))
+                              image: frames.first?.size ?? size, paw: paw)
     }
 
     /// Whether a visit for this file can appear with its paw on the file's edge.
     func canPoint(at target: FinderPointing) -> Bool {
-        guard art != nil, !frames.isEmpty else { return false }
+        guard frames.count == 4 else { return false }
+        let panelSize = panelSize(forFile: true)
         return Self.frame(size: panelSize, pointingAt: target, paw: pawPoint(in: panelSize)) != nil
     }
 

@@ -14,7 +14,7 @@ struct DashboardView: View {
     private enum LCDPage { case readings, storage }
 
     private enum ManagementPage: String, Identifiable {
-        case decorate, settings
+        case decorate, settings, connectionHelp
 
         var id: Self { self }
 
@@ -22,6 +22,7 @@ struct DashboardView: View {
             switch self {
             case .decorate: "Decorate Lounge"
             case .settings: "Settings"
+            case .connectionHelp: "Connection Help"
             }
         }
     }
@@ -92,6 +93,7 @@ struct DashboardView: View {
                     case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
                                                        catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
+                    case .connectionHelp: ConnectionHelpView(link: link)
                     }
                 }
                 .navigationTitle(current.title)
@@ -107,7 +109,7 @@ struct DashboardView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "cable.connector")
+            Image(systemName: link.activeRoute == .wifi ? "wifi" : "cable.connector")
                 .font(.caption.weight(.semibold))
                 .accessibilityHidden(true)
             Text("MacLounge")
@@ -115,6 +117,15 @@ struct DashboardView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if link.isPaired {
+                if link.status != .live {
+                    Button { page = .connectionHelp } label: {
+                        Image(systemName: "questionmark.circle")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Connection Help")
+                    .accessibilityIdentifier("connectionHelp")
+                }
                 managementMenu
             }
         }
@@ -154,16 +165,21 @@ struct DashboardView: View {
                 .accessibilityHidden(true)
             Text("Register Your Mac")
                 .font(.title.bold())
-            Text("Connect your iPhone with a USB cable and open MacLounge on your Mac.")
+            Text("Registration lets this iPhone see Mac readings and run Mac actions.")
                 .foregroundStyle(DeviceFinish.screenInk)
                 .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("registrationAccess")
+            Label("Connect your unlocked iPhone to your Mac with a USB data cable.", systemImage: "cable.connector")
+            Label("Open MacLounge on your Mac and select this iPhone.", systemImage: "macbook")
             if let code = link.pairingCode {
                 Text(code)
                     .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .foregroundStyle(DeviceFinish.signal)
                     .accessibilityLabel(code.map(String.init).joined(separator: " "))
                     .accessibilityIdentifier("pairingCode")
-                Text("Enter this code on your Mac within two minutes.")
+                Text("Enter this code on your Mac within two minutes, then click Register.")
                     .foregroundStyle(DeviceFinish.screenInk)
             }
             Button(link.pairingCode == nil ? "Show Registration Code" : "Generate New Code") {
@@ -182,7 +198,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Label(statusTitle, systemImage: link.status == .live ? "cable.connector" : "clock")
+                    Label(statusTitle, systemImage: statusIcon)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(link.status == .live ? DeviceFinish.signal : DeviceFinish.warning)
                         .accessibilityIdentifier("linkStatus")
@@ -331,6 +347,11 @@ struct DashboardView: View {
         }
     }
 
+    private var statusIcon: String {
+        guard link.status == .live else { return "clock" }
+        return link.activeRoute == .wifi ? "wifi" : "cable.connector"
+    }
+
     private var statusTitle: String {
         switch link.status {
         case .waiting: link.isPaired ? "Waiting for USB or Wi-Fi" : "Waiting for USB"
@@ -355,6 +376,34 @@ struct DashboardView: View {
     }
 }
 
+private struct ConnectionHelpView: View {
+    @ObservedObject var link: PhoneLink
+
+    var body: some View {
+        List {
+            Section {
+                if link.status == .live {
+                    Label("Connected via \(link.activeRoute?.displayName ?? "MacLounge")", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } else {
+                    Text("Your Mac is registered. Open MacLounge on your Mac and keep this app in the foreground. Readings resume automatically.")
+                }
+            }
+            Section("USB") {
+                Text("Use a cable that supports data. Unlock your iPhone and tap Trust if prompted.")
+                    .accessibilityIdentifier("usbRecovery")
+            }
+            Section("Wi-Fi") {
+                Text("Join the same Wi-Fi network as your Mac. Allow Local Network access for MacLounge on your iPhone and on your Mac if prompted.")
+                    .accessibilityIdentifier("wifiRecovery")
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    Link("Open iPhone Settings", destination: url)
+                }
+            }
+        }
+    }
+}
+
 private struct MacSettingsView: View {
     @ObservedObject var link: PhoneLink
     @Environment(\.dismiss) private var dismiss
@@ -365,6 +414,10 @@ private struct MacSettingsView: View {
             Section("Connection") {
                 if let error = link.errorMessage {
                     Text(error).foregroundStyle(.red)
+                }
+                NavigationLink("Connection Help") {
+                    ConnectionHelpView(link: link)
+                        .navigationTitle("Connection Help")
                 }
                 Button("Remove Registered Mac", role: .destructive) { confirmReset = true }
             }

@@ -11,6 +11,10 @@ enum CatChoreography {
 }
 
 enum MotionPreference {
+    #if DEBUG
+    static let holdsBox = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestHoldBoxRest")
+    #endif
+
     /// UI tests can request the Reduce Motion presentation without changing the simulator's settings.
     static let forcedReduction: Bool = {
         #if DEBUG
@@ -42,12 +46,19 @@ enum MotionPreference {
 extension LoungeArt {
     /// The parts of the manifest the cat's routine needs.
     var stage: LoungeStage {
-        LoungeStage(spots: room.spots.map(\.x),
-                    clips: actions.mapValues { action in
-                        LoungeStage.Clip(frames: action.frames, cyclic: action.cyclic, start: action.start[0],
-                                         end: action.end[0], contacts: action.contacts ?? [])
-                    },
-                    fps: fps, walkSpeed: walk.speed)
+        var clips = actions.mapValues { action in
+            LoungeStage.Clip(frames: action.frames, cyclic: action.cyclic, start: action.start[0],
+                             end: action.end[0], contacts: action.contacts ?? [])
+        }
+        #if DEBUG
+        // Only lengthen the stay after the cat naturally reaches the box. XCUITest
+        // may spend a minute waiting for the system menu to settle before inviting it.
+        if MotionPreference.holdsBox, let rest = clips["box-rest"] {
+            clips["box-rest"] = LoungeStage.Clip(frames: Int(150 * fps), cyclic: rest.cyclic,
+                                                 start: rest.start, end: rest.end)
+        }
+        #endif
+        return LoungeStage(spots: room.spots.map(\.x), clips: clips, fps: fps, walkSpeed: walk.speed)
     }
 }
 
@@ -184,37 +195,20 @@ struct LoungeScene: View {
     @ViewBuilder
     private func catPicture(_ frame: CatFrame, art: LoungeArt, size: CGSize) -> some View {
         if let action = art.actions[frame.clip] {
-            let dx = frame.x - art.room.spots[1].x
-            let full = art.rect(action.layer, at: .middle, dx: dx, in: size)
-            // A turning cat narrows around where it stands.
-            let anchor = frame.x * size.width
-            let rect = CGRect(x: anchor - (anchor - full.minX) * frame.squeeze, y: full.minY,
-                              width: full.width * frame.squeeze, height: full.height)
+            let feet = art.ground(frame, in: size)
             ZStack(alignment: .topLeading) {
-                if !action.inBox, !frame.clip.hasPrefix("rest"), !frame.clip.hasPrefix("pet"),
-                   !frame.clip.contains("cushion") {
+                if !action.inBox {
                     // A soft contact shadow under a cat standing on the floor.
                     Ellipse()
                         .fill(.black.opacity(0.13))
                         .frame(width: size.width * 0.17, height: size.width * 0.028)
                         .blur(radius: size.width * 0.008)
-                        .position(x: ground(frame, action: action, art: art).x * size.width,
-                                  y: art.room.spots[1].y * size.height + ground(frame, action: action, art: art).y * size.width)
+                        .position(feet)
                 }
-                LoungeLayerImage(name: art.frameName(frame.clip, frame.frame), rect: rect)
+                art.cat(frame, in: size)
             }
             .opacity(frame.opacity)
         }
-    }
-
-    /// Where the cat stands on this frame, in room widths: across from the left edge, and down from the middle spot,
-    /// from the rendered rig. A cat crouching toward the ball stands deeper in the room than the walking line.
-    private func ground(_ frame: CatFrame, action: LoungeArt.Action, art: LoungeArt) -> (x: Double, y: Double) {
-        if let ground = action.ground, ground.indices.contains(frame.frame), ground[frame.frame].count == 2 {
-            return (frame.x + ground[frame.frame][0], ground[frame.frame][1])
-        }
-        let progress = action.frames > 1 ? Double(frame.frame) / Double(action.frames - 1) : 0
-        return (frame.x + action.start[0] + (action.end[0] - action.start[0]) * progress, art.room.walkLine)
     }
 
     /// The yarn ball, a button of its own so VoiceOver reaches the cat and the toy separately.
@@ -230,7 +224,7 @@ struct LoungeScene: View {
         .buttonStyle(.plain)
         .position(x: origin.x + rect.midX, y: origin.y + rect.midY)
         .accessibilityLabel("Yarn ball")
-        .accessibilityHint(visit.stage == .home ? "Rolls the ball for the cat." : "")
+        .accessibilityHint(visit.stage == .home ? "Rolls the ball. Tap again to invite the cat to play." : "")
         .accessibilityIdentifier("loungeToy")
     }
 
@@ -254,6 +248,7 @@ struct LoungeScene: View {
 
     private func restartAtHome() {
         guard visit.stage == .home else { return }
+        toyTappedAt = nil
         plan = homePlan()
         planStart = now
         petting = nil
@@ -275,6 +270,7 @@ struct LoungeScene: View {
         let place = currentPlace
         petting = nil
         // The plan reads the new layout, which the view already has.
+        toyTappedAt = nil
         plan = homePlan(from: place)
         planStart = time
     }
@@ -291,6 +287,13 @@ struct LoungeScene: View {
         guard visit.stage == .home, petting == nil, let stage else { return }
         let time = now
         let place = currentPlace
+        let chase = toyTappedAt.map { time - $0 < 4 } == true && (place == .cushion || place == .box)
+        if chase {
+            toyTappedAt = nil
+            plan = .home(stage, layout: layout, from: place, toyFirst: true, seed: Self.nextSeed())
+            planStart = time
+            return
+        }
         toyTappedAt = time
         // The answer starts from the pose on screen, so it needs no cross-fade.
         plan = .toyTapped(stage, layout: layout, from: place, staysOnCushion: MotionPreference.catStaysOnCushion,
@@ -340,7 +343,7 @@ struct LoungeScene: View {
         case .away, .recalling:
             return []
         case .coming:
-            if reduceMotion { return [CatFrame(clip: "cushion-settle-from-r", frame: 0, x: cushion)] }
+            if reduceMotion { return [CatFrame(clip: "rest", frame: 0, x: cushion)] }
             // Coming home always goes to the latest room.
             return CatPlan.coming(stage, layout: layout, duration: CatChoreography.homecoming).frames(at: elapsed)
         }
@@ -430,7 +433,7 @@ struct LoungeScene: View {
 
     private func accessibilityTitle(at time: TimeInterval) -> String {
         switch visit.stage {
-        case .home: petting != nil || activity(at: time) == .resting ? "Sleeping cat" : "Cat"
+        case .home: petting != nil || activity(at: time) == .resting ? "Resting cat" : "Cat"
         case .leaving: "Cat leaving the cushion"
         case .away, .recalling: "Empty cushion"
         case .coming: "Cat coming home"
@@ -469,10 +472,7 @@ struct DecorateLoungeView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if let art = LoungeArt.shared {
                     LoungeRoomLayers(art: art, layout: layout) { size in
-                        if catIsHome, let rest = art.actions["rest"] {
-                            LoungeLayerImage(name: art.frameName("rest", 0),
-                                             rect: art.rect(rest.layer, at: layout.spot(of: .cushion), in: size))
-                        }
+                        if catIsHome { art.restingCat(in: layout, size: size) }
                     }
                     .clipShape(.rect(cornerRadius: 16))
                     .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.black.opacity(0.14), lineWidth: 1) }
@@ -486,6 +486,8 @@ struct DecorateLoungeView: View {
                         .font(.headline)
                     Text("On the Mac, choose Decorate Lounge… from the MacLounge menu. After you save, the room arrives here the next time the iPhone and Mac connect.")
                         .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Tap the cat to pet it. Tap the yarn ball to catch its attention, then tap again to play.")
                         .fixedSize(horizontal: false, vertical: true)
                     Text(fromMac ? "This room was saved on your Mac." : "Your Mac has not sent a room yet.")
                         .font(.footnote)

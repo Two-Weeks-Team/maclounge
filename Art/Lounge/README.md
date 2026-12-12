@@ -1,8 +1,6 @@
 # Lounge art
 
-The room, props, and transparent cat frames in `Apps/Shared/LoungeArt` come from Blender. The lounge character
-keeps the Terracotta A armature and uses editable skinned meshes and keyframed actions. The commands below
-rebuild the room and the animation frames from that source.
+The app uses Blender's prop layers and movement paths. The original Terracotta A character is the reference rig for this room. The app draws the [MacLounge companion](../../docs/cat-companion-art.md) on the paths using 22 shared drawings and two sunlit room backgrounds. The original rig renders stay in the build directory.
 
 ## Sources
 
@@ -35,7 +33,7 @@ Blender 5.2 runs in the background only; an open Blender window is never touched
 ```sh
 BLENDER=/Applications/Blender.app/Contents/MacOS/Blender
 $BLENDER -b Art/Lounge/source/Terracotta-A.blend --python Art/Lounge/lounge_scene.py -- .build/art/Terracotta-A-lounge.blend
-$BLENDER -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_lounge.py -- Apps/Shared/LoungeArt .build/art/frames
+$BLENDER -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_lounge.py -- .build/art/reference .build/art/frames
 ```
 
 The first command writes a working copy and leaves the source file as it is. Adding `quick` after the frames folder
@@ -43,7 +41,11 @@ renders a quarter of the frames for a fast check. Adding `only=cushion-look-r,ta
 existing folder and refreshes every action's `ground` points, leaving the other files as they are; the look and tap
 actions were added this way.
 
-## How the layers fit
+## Runtime export
+
+Copy only the four `prop-*.webp` files from the reference output. Keep the reference manifest’s room, prop rectangles, timing, contacts and ground coordinates. Omit the `mac` entry and the obsolete character crop fields `x`, `y`, `w`, `h` on each action. The Mac uses the companion’s measured contact point. The phone uses `CompanionCel` to register each drawing at its feet and selects walk frames by distance traveled. The box front is drawn over a cat inside.
+
+## Reference render layers
 
 - The room camera is orthographic, so a prop or a cat frame looks the same on every spot. Each layer is rendered once
   on the middle spot and placed by its offset from the spot's anchor.

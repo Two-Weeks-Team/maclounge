@@ -127,6 +127,7 @@ final class LoungeEditorModel: ObservableObject {
 final class LoungeEditorWindow: NSObject, NSWindowDelegate {
     let model: LoungeEditorModel
     let window: NSWindow
+    private var shortcutMonitor: Any?
 
     init(model: LoungeEditorModel) {
         self.model = model
@@ -152,6 +153,31 @@ final class LoungeEditorWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { model.undoManager }
+
+    /// The app's SwiftUI Edit menu manages the WindowGroup, while this editor is
+    /// hosted separately. Handle its two history keys only while it is the key window.
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard shortcutMonitor == nil else { return }
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, self.window.isKeyWindow, self.window.attachedSheet == nil,
+                  event.charactersIgnoringModifiers?.lowercased() == "z" else { return event }
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            let history = self.model.undoManager
+            if modifiers == [.command], history.canUndo {
+                history.undo()
+            } else if modifiers == [.command, .shift], history.canRedo {
+                history.redo()
+            } else {
+                return event
+            }
+            return nil
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+        shortcutMonitor = nil
+    }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard model.hasChanges else { return true }
@@ -197,6 +223,16 @@ struct LoungeEditorView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .toolbar {
+            ToolbarItemGroup(placement: .automatic) {
+                Button("Undo", systemImage: "arrow.uturn.backward") { model.undoManager.undo() }
+                    .disabled(!model.undoManager.canUndo)
+                    .help("Undo (⌘Z)")
+                    .accessibilityIdentifier("loungeUndo")
+                Button("Redo", systemImage: "arrow.uturn.forward") { model.undoManager.redo() }
+                    .disabled(!model.undoManager.canRedo)
+                    .help("Redo (⇧⌘Z)")
+                    .accessibilityIdentifier("loungeRedo")
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button("Save") { model.save() }
                     .keyboardShortcut("s")
@@ -304,10 +340,7 @@ private struct LoungeEditorPreview: View {
     /// The cat rests on the cushion, as it does on the iPhone between visits.
     @ViewBuilder
     private func restingCat(_ art: LoungeArt, size: CGSize) -> some View {
-        if let rest = art.actions["rest"] {
-            LoungeLayerImage(name: art.frameName("rest", 0),
-                             rect: art.rect(rest.layer, at: model.draft.spot(of: .cushion), in: size))
-        }
+        art.restingCat(in: model.draft, size: size)
     }
 
     private func target(_ spot: LoungeSpot, art: LoungeArt, size: CGSize) -> some View {
