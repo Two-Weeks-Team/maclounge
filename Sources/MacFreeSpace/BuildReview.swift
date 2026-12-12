@@ -32,24 +32,30 @@ struct BuildReview: View {
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             let before = DiskUsage.current()?.free
-            let result = Result { try item.execute() }
+            let result: Result<URL, Error> = Result { try item.execute() }
             let after = DiskUsage.current()?.free
             DispatchQueue.main.async {
-                selected = nil; copies = []; busy = false
-                setMoving(false)
-                switch result {
-                case .success(let destination): receipt = (item, destination, before, after)
-                case .failure(BuildCopy.Failure.busy):
-                    message = t("사용 중이거나 상태를 확인하지 못했습니다. 정리를 중단했습니다.", "A file may be in use. Cleanup stopped.")
-                case .failure(TrashMove.Failure.inspectTrash(let path)):
-                    message = t("이동 결과를 확인할 수 없습니다. 원래 위치와 그 옆의 MacLounge Recovery 폴더, 휴지통을 확인하세요. ", "Move unverified. Check the original location, the adjacent MacLounge Recovery folder and Trash. ") + path.path
-                        + "\n" + t("이동 전 위치 ", "Original location ") + item.remove.url.path
-                        + "\n" + t("보존 대상 ", "File to keep ") + item.keep.url.path
-                case .failure: message = t("파일이 바뀌었거나 접근할 수 없어 중단했습니다.", "A file changed or became unavailable. Cleanup stopped.")
-                }
+                finish(item, result: result, before: before, after: after)
             }
         }
     }
+
+    private func finish(_ item: BuildCopy, result: Result<URL, Error>, before: Int64?, after: Int64?) {
+        selected = nil; copies = []; busy = false
+        setMoving(false)
+        switch result {
+        case .success(let destination): receipt = (item, destination, before, after)
+        case .failure(BuildCopy.Failure.busy):
+            message = t("사용 중이거나 상태를 확인하지 못했습니다. 정리를 중단했습니다.", "A file may be in use. Cleanup stopped.")
+        case .failure(TrashMove.Failure.inspectTrash(let path)):
+            let reason = t("이동 결과를 확인할 수 없습니다. 원래 위치와 그 옆의 MacLounge Recovery 폴더, 휴지통을 확인하세요. ", "Move unverified. Check the original location, the adjacent MacLounge Recovery folder and Trash. ")
+            let original = t("이동 전 위치 ", "Original location ") + item.remove.url.path
+            let kept = t("보존 대상 ", "File to keep ") + item.keep.url.path
+            message = [reason + path.path, original, kept].joined(separator: "\n")
+        case .failure: message = t("파일이 바뀌었거나 접근할 수 없어 중단했습니다.", "A file changed or became unavailable. Cleanup stopped.")
+        }
+    }
+
     private func location(_ label: String, _ entry: BuildCopy.Entry) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.headline)
