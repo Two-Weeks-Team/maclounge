@@ -111,16 +111,20 @@ final class Inspector: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let path = panel.url else { return }
-        do {
-            let info = try path.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
-            guard info.isRegularFile == true, info.isSymbolicLink == false, let size = info.fileSize, size <= Report.snapshotLimit else {
-                throw CocoaError(.fileReadTooLarge)
+        let token = UUID()
+        request = token
+        let original = generation
+        DispatchQueue.global(qos: .userInitiated).async {
+            let saved = try? Report.snapshot(at: path)
+            DispatchQueue.main.async {
+                guard self.request == token, self.generation == original else { return }
+                guard let saved else {
+                    self.error = self.t("8MB 이하의 검사 결과 JSON을 선택하세요.", "Choose a valid inspection report in JSON format up to 8 MB.")
+                    return
+                }
+                self.folder = nil; self.imported = true; self.fixture = false
+                self.finished = nil; self.report = saved; self.error = nil; self.generation = UUID()
             }
-            let saved = try Report.read(Data(contentsOf: path))
-            folder = nil; imported = true; fixture = false
-            finished = nil; report = saved; error = nil; generation = UUID()
-        } catch {
-            self.error = t("이 보고서를 열 수 없습니다. 검사 결과 JSON을 선택하세요.", "Choose a valid inspection report in JSON format.")
         }
     }
     func target(_ url: URL) {

@@ -7,6 +7,8 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
+from disk_audit import excluded as excluded_name
+
 MAX_DIRECTORIES = 5000
 PROTECTED = {".android", "Android", ".ollama", ".lmstudio", ".codex", ".claude",
              ".hermes", ".ssh", ".aws", ".gnupg", "huggingface",
@@ -19,9 +21,14 @@ LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "bun.lock", "uv.lock",
 OFFLINE_FLAGS = getattr(stat, "SF_DATALESS", 0x40000000) | getattr(stat, "UF_OFFLINE", 0x40000000)
 
 
+PROTECTED_FOLDED = {name.casefold() for name in PROTECTED}
+
+
 def _protected(path: Path) -> bool:
-    return any(part in PROTECTED or part.casefold() == "backups"
-               or part.casefold().endswith("-backups") or part.startswith(("OneDrive -", "GoogleDrive-"))
+    if path.is_relative_to("/System/Volumes/Data"):
+        path = path.relative_to("/System/Volumes/Data")
+    return any(excluded_name(part) or part.casefold() in PROTECTED_FOLDED or part.casefold() == "backups"
+               or part.casefold().endswith("-backups") or part.casefold().startswith(("onedrive -", "googledrive-"))
                for part in path.parts)
 
 

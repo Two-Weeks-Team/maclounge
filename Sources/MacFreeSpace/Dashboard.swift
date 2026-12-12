@@ -387,7 +387,7 @@ struct ContentView: View {
         }
         if let dev = report.developer {
             pair(t("Git 저장소", "Git repositories"), dev.git.count.formatted())
-            pair(t("조사 폴더 / 실패 / 제외", "Inspected / failed / excluded"), "\(dev.directories_observed) / \(dev.failures) / \(dev.excluded)")
+            pair(t("조사 폴더 / 실패 / 제외", "Inspected / failed / excluded"), "\(dev.directories_observed) / \(dev.failures) / \(dev.totalExcluded)")
             Text(t("실행 중이거나 예약된 작업은 확인하지 못했습니다.", "Active and scheduled tasks are unverified.")).foregroundStyle(muted)
             Divider()
         }
@@ -486,7 +486,7 @@ struct ContentView: View {
                 if let dev = report.developer {
                     Divider()
                     pair(t("Git 저장소", "Git repositories"), dev.git.count.formatted())
-                    pair(t("조사 폴더 / 실패 / 제외", "Inspected / failed / excluded"), "\(dev.directories_observed) / \(dev.failures) / \(dev.excluded)")
+                    pair(t("조사 폴더 / 실패 / 제외", "Inspected / failed / excluded"), "\(dev.directories_observed) / \(dev.failures) / \(dev.totalExcluded)")
                     Text(t("실행 중이거나 예약된 작업은 확인하지 못했습니다.", "Active and scheduled tasks are unverified.")).foregroundStyle(muted)
                 }
             }.padding(.horizontal, 32).padding(.vertical, 22)
@@ -617,7 +617,7 @@ struct ContentView: View {
                                 pair(t("내용 검사 제외", "Skipped in content analysis"), report.analysisSkipped.formatted())
                             }
                             if let dev = report.developer {
-                                pair(t("개발 검사 실패 / 제외", "Developer errors / exclusions"), "\(dev.failures) / \(dev.excluded)")
+                                pair(t("개발 검사 실패 / 제외", "Developer errors / exclusions"), "\(dev.failures) / \(dev.totalExcluded)")
                                 if dev.truncated == true { Text(t("개발 도구 조사 한도에 도달했습니다.", "Developer inspection reached its limit.")) }
                             }
                             if let x = report.exclusions {

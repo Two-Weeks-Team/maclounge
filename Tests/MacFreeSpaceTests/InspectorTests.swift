@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import MacFreeSpace
 
 final class InspectorTests: XCTestCase {
@@ -144,7 +145,40 @@ final class InspectorTests: XCTestCase {
         })
         XCTAssertEqual(try Data(contentsOf: keep), bytes)
         XCTAssertEqual(try Data(contentsOf: original), bytes)
-        XCTAssertEqual(try Data(contentsOf: copy), Data("replacement".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertEqual(try Data(contentsOf: trash), Data("replacement".utf8))
+    }
+
+    func testChangedTrashItemIsNotRestoredOrReportedAsSuccess() throws {
+        let root = try makeFolder()
+        let source = root.appendingPathComponent("source")
+        let trash = root.appendingPathComponent("trash")
+        let bytes = Data("original".utf8)
+        try bytes.write(to: source)
+        var info = stat()
+        XCTAssertEqual(lstat(source.path, &info), 0)
+        XCTAssertThrowsError(try TrashMove.perform(source, volume: info.st_dev, inode: info.st_ino,
+                                                   size: info.st_size, changed: info.st_ctimespec,
+                                                   digest: Data(SHA256.hash(data: bytes))) { url in
+            try FileManager.default.moveItem(at: url, to: trash)
+            try Data("unrelated".utf8).write(to: trash, options: .atomic)
+            return trash
+        })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertEqual(try Data(contentsOf: trash), Data("unrelated".utf8))
+    }
+
+    @MainActor
+    func testDeveloperInspectionSkipsProtectedSubtrees() async throws {
+        let root = try makeFolder()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("secrets/.git"),
+                                               withIntermediateDirectories: true)
+        let model = Inspector()
+        model.target(root)
+        model.inspectDeveloper = true
+        let report = try await scan(model)
+        XCTAssertEqual(report.developer?.git.count, 0)
+        XCTAssertTrue(report.incomplete)
     }
 
     @MainActor
@@ -152,6 +186,14 @@ final class InspectorTests: XCTestCase {
         let model = Inspector()
         model.showExample()
         let sample = try XCTUnwrap(model.engine?.appendingPathComponent("example.json"))
+        XCTAssertEqual(try Report.snapshot(at: sample).free, model.report?.free)
+        let root = try makeFolder()
+        let link = root.appendingPathComponent("link.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: sample)
+        XCTAssertThrowsError(try Report.snapshot(at: link))
+        let large = root.appendingPathComponent("large.json")
+        try Data(repeating: 32, count: Report.snapshotLimit + 1).write(to: large)
+        XCTAssertThrowsError(try Report.snapshot(at: large))
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: sample))
         var report = try XCTUnwrap(json as? [String: Any])
         let groups = try XCTUnwrap(report["groups"] as? [[String: Any]])
@@ -164,6 +206,10 @@ final class InspectorTests: XCTestCase {
         report["conditionalBytes"] = Int64.max / 2
         XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
         report["conditionalBytes"] = 0
+        report["duplicates"] = ["hashed": 0, "extraCopies": 1, "extraLogical": 1,
+                                "reclaimable": 0, "selected": 0, "matches": [["copies": 2, "size": 1]]] as [String: Any]
+        XCTAssertThrowsError(try Report.read(JSONSerialization.data(withJSONObject: report)))
+        report.removeValue(forKey: "duplicates")
         report["groups"] = groups + (0..<300).map {
             ["id": "extra-\($0)", "files": 0, "private": 0, "decision": "hold", "reason": "unknown"] as [String: Any]
         }

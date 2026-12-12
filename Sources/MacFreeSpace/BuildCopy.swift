@@ -120,9 +120,14 @@ struct BuildCopy: Identifiable {
         task.arguments = ["-nP", "-Fp", remove.url.path, keep.url.path]
         task.standardOutput = output
         task.standardError = output
+        let finished = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in finished.signal() }
         try task.run()
+        guard finished.wait(timeout: .now() + 8) == .success else {
+            if task.isRunning { task.terminate() }
+            throw Failure.busy
+        }
         let status = output.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
         guard task.terminationReason == .exit, task.terminationStatus == 1,
               remove.volume == keep.volume, Self.noOpenFiles(status, volume: remove.volume) else { throw Failure.busy }
         let (current, bytes) = try Self.read(remove.url, marker: marker)
@@ -131,7 +136,7 @@ struct BuildCopy: Identifiable {
         let changed = timespec(tv_sec: Int(remove.changed / 1_000_000_000),
                                tv_nsec: Int(remove.changed % 1_000_000_000))
         let destination = try TrashMove.perform(remove.url, volume: remove.volume, inode: remove.inode,
-                                                size: remove.size, changed: changed, mover: mover)
+                                                size: remove.size, changed: changed, digest: remove.hash, mover: mover)
         guard let (last, retained) = try? Self.read(keep.url, marker: marker),
               last == keep, retained == bytes else { throw TrashMove.Failure.inspectTrash(destination) }
     }

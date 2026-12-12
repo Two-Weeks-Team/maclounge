@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 enum ContentInspection: String, CaseIterable {
     case off, duplicates, logs, documents
@@ -50,6 +51,8 @@ struct DuplicateSummary: Decodable {
 struct GitObservation: Decodable { let decision: String }
 struct DeveloperSummary: Decodable {
     let truncated: Bool?
+    let protected_tool_directories: Int64?
+    var totalExcluded: Int64 { excluded + (protected_tool_directories ?? 0) }
     let git: [GitObservation]
     let directories_observed: Int64
     let failures: Int64
@@ -75,7 +78,7 @@ struct Report: Decodable {
     }
     var incomplete: Bool {
         partial || analysisSkipped > 0 || developer?.truncated == true ||
-            (developer?.failures ?? 0) > 0 || (developer?.excluded ?? 0) > 0
+            (developer?.failures ?? 0) > 0 || (developer?.totalExcluded ?? 0) > 0
     }
     let schema: Int
     let free: Int64
@@ -97,6 +100,23 @@ struct Report: Decodable {
     let volumeUsed: Int64?
     let unattributed: Int64?
     let unknownFiles: Int64?
+
+    static func snapshot(at url: URL) throws -> Report {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var before = stat(), after = stat()
+        guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG,
+              before.st_size > 0, before.st_size <= snapshotLimit,
+              let data = try file.read(upToCount: snapshotLimit + 1), data.count == before.st_size,
+              fstat(fd, &after) == 0, after.st_size == before.st_size,
+              after.st_ctimespec.tv_sec == before.st_ctimespec.tv_sec,
+              after.st_ctimespec.tv_nsec == before.st_ctimespec.tv_nsec else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try read(data)
+    }
 
     static func read(_ data: Data) throws -> Report {
         let report = try JSONDecoder().decode(Report.self, from: data)
@@ -139,12 +159,16 @@ struct Report: Decodable {
             guard remaining == 0 else { throw NSError(domain: "Report", code: 7) }
         }
         if let duplicate = report.duplicates {
+            var compared = duplicate.hashed ?? report.files
+            guard compared <= report.files, duplicate.extraCopies <= compared,
+                  duplicate.extraLogical <= report.logical else { throw CocoaError(.fileReadCorruptFile) }
             if let matches = duplicate.matches {
                 var copies = duplicate.extraCopies
                 var bytes = duplicate.extraLogical
                 for group in matches {
-                    guard group.copies >= 2, group.size > 0, group.copies - 1 <= copies,
+                    guard group.copies >= 2, group.copies <= compared, group.size > 0, group.copies - 1 <= copies,
                           (group.copies - 1) <= bytes / group.size else { throw NSError(domain: "Report", code: 8) }
+                    compared -= group.copies
                     copies -= group.copies - 1
                     bytes -= (group.copies - 1) * group.size
                 }
@@ -155,7 +179,9 @@ struct Report: Decodable {
             }
         }
         if let developer = report.developer {
-            guard [developer.directories_observed, developer.failures, developer.excluded].allSatisfy({ $0 >= 0 }) else { throw NSError(domain: "Report", code: 3) }
+            let protectedCount = developer.protected_tool_directories ?? 0
+            guard [developer.directories_observed, developer.failures, developer.excluded, protectedCount].allSatisfy({ $0 >= 0 }),
+                  !developer.excluded.addingReportingOverflow(protectedCount).overflow else { throw NSError(domain: "Report", code: 3) }
         }
         if let archive = report.archive {
             guard report.duplicates == nil,
@@ -163,7 +189,9 @@ struct Report: Decodable {
                   archive.measurements.values.allSatisfy({ $0 >= 0 }), archive.estimatedAllocation >= 0, archive.reserve >= 0, !archive.eligibleToReplace else { throw NSError(domain: "Report", code: 4) }
             let source = archive.measurements["private"] ?? 0
             let cost = archive.estimatedAllocation + archive.reserve
-            guard report.conditionalBytes == max(0, source - cost),
+            guard source <= report.private, (archive.measurements["files"] ?? 0) <= report.files,
+                  (archive.measurements["logical"] ?? 0) <= report.logical,
+                  report.conditionalBytes == max(0, source - cost),
                   report.conditionalBytes == 0 || (archive.measurements["files"] ?? 0) > 0 else {
                 throw CocoaError(.fileReadCorruptFile)
             }

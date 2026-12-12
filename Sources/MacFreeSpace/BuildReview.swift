@@ -95,7 +95,10 @@ struct BuildReview: View {
                 Text(message).textSelection(.enabled)
                 Button(t("다시 확인", "Check again"), action: refresh)
             } else if copies.isEmpty {
-                Label(t("정리할 중복 실행 파일이 없습니다.", "No duplicate test binaries found."), systemImage: "checkmark.circle")
+                Label(t("확인된 중복 테스트 빌드가 없습니다.", "No verified duplicate test builds."), systemImage: "info.circle")
+                Text(t("읽을 수 없거나 조건에 맞지 않는 파일은 제외합니다.", "Unreadable and unsupported files are skipped."))
+                    .foregroundStyle(.secondary)
+                Button(t("다시 확인", "Check again"), action: refresh)
             } else {
                 Text(t("이전 사본 \(copies.count)개 · 한 번에 한 항목씩 확인합니다.", "\(copies.count) older copies · Review one file at a time.")).font(.headline)
                 ScrollView {

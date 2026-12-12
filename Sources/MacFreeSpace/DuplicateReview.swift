@@ -91,7 +91,7 @@ struct DuplicatePair {
         return DuplicateIdentity(value)
     }
 
-    private static func xattrs(_ fd: Int32) throws -> [String: Data] {
+    static func xattrs(_ fd: Int32) throws -> [String: Data] {
         let size = flistxattr(fd, nil, 0, 0)
         guard size >= 0, size <= 64 * 1024 else { throw DuplicateReviewError.unsafe }
         if size == 0 { return [:] }
@@ -169,7 +169,8 @@ struct DuplicatePair {
                       latest.digest == digest, latest.attributes == attributes else { throw DuplicateReviewError.changed }
                 let target = try TrashMove.perform(discardURL, volume: discardIdentity.device,
                                                    inode: discardIdentity.inode, size: bytes,
-                                                   changed: discardIdentity.changed, mover: mover)
+                                                   changed: discardIdentity.changed, digest: digest,
+                                                   attributes: attributes, mover: mover)
                 guard let fd = try? Self.openFile(keepURL, root: root) else {
                     throw TrashMove.Failure.inspectTrash(target)
                 }

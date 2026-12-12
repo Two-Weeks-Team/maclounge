@@ -190,7 +190,8 @@ def scan(root: Path, *, skip_private: bool = False) -> dict[str, object]:
                         continue
                     if skip_private:
                         candidate = os.path.join(base, entry.name).removeprefix("/System/Volumes/Data")
-                        if (candidate.casefold() in private_folders
+                        if ((os.path.dirname(candidate) == "/Users" and candidate != home)
+                                or candidate.casefold() in private_folders
                                 or entry.name.casefold().endswith((".photoslibrary", ".musiclibrary"))):
                             skipped["privateFolder"] += 1
                             continue
