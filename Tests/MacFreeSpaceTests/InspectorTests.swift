@@ -120,6 +120,22 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testOnlyLocallyManagedRuntimesAreProbed() throws {
+        let runtime = try XCTUnwrap(Inspector.runtimes.compactMap(InspectionRuntime.init).first)
+        XCTAssertEqual(InspectionRuntime(runtime.path), runtime)
+        XCTAssertTrue(InspectionRuntime.managed(owner: getuid(), group: 80, mode: 0o775))
+        XCTAssertTrue(InspectionRuntime.managed(owner: 0, group: 0, mode: 0o755))
+        XCTAssertFalse(InspectionRuntime.managed(owner: getuid() + 1, group: 80, mode: 0o755))
+        XCTAssertFalse(InspectionRuntime.managed(owner: getuid(), group: 20, mode: 0o775))
+        XCTAssertFalse(InspectionRuntime.managed(owner: getuid(), group: 80, mode: 0o777))
+        let root = try makeFolder()
+        let fake = root.appendingPathComponent("python3.14")
+        try Data("#!/bin/sh\nexit 0".utf8).write(to: fake)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        XCTAssertNil(InspectionRuntime(fake.path))
+    }
+
+    @MainActor
     func testIncompatibleInterpreterFallsBackBeforeReadingFolder() async throws {
         let model = Inspector(runtimePaths: ["/usr/bin/false"] + Inspector.runtimes)
         model.target(try makeFolder())

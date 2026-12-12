@@ -2,6 +2,55 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+// A compatibility probe executes the interpreter too. Resolve Homebrew and
+// framework links before the probe, then use only the checked absolute path.
+struct InspectionRuntime: Equatable, Sendable {
+    let path: String
+    private let device: dev_t
+    private let inode: ino_t
+    private let seconds: Int
+    private let nanoseconds: Int
+
+    static func managed(owner: uid_t, group: gid_t, mode: mode_t) -> Bool {
+        // Homebrew uses group admin (80) for its shared Cellar. Group wheel is 0.
+        (owner == 0 || owner == getuid()) && mode & 0o002 == 0 &&
+            (mode & 0o020 == 0 || group == 0 || group == 80)
+    }
+
+    private static func noExtraGrants(_ path: String) -> Bool {
+        guard let acl = acl_get_file(path, ACL_TYPE_EXTENDED) else { return errno == ENOENT }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var entry: acl_entry_t?
+        return acl_valid(acl) == 0 && acl_get_entry(acl, ACL_FIRST_ENTRY.rawValue, &entry) != 0
+    }
+
+    init?(_ candidate: String) {
+        guard candidate.hasPrefix("/"), let buffer = realpath(candidate, nil) else { return nil }
+        defer { free(buffer) }
+        let resolved = String(cString: buffer)
+        let prefixes = ["/opt/homebrew/Cellar/python@3.14/", "/usr/local/Cellar/python@3.14/",
+                        "/Library/Frameworks/Python.framework/Versions/3.14/"]
+        guard prefixes.contains(where: { resolved.hasPrefix($0) }),
+              resolved.hasSuffix("/bin/python3.14") else { return nil }
+        var cursor = "/"
+        var info = stat()
+        for entry in resolved.split(separator: "/") {
+            cursor = (cursor as NSString).appendingPathComponent(String(entry))
+            let executable = cursor == resolved
+            guard lstat(cursor, &info) == 0,
+                  info.st_mode & S_IFMT == (executable ? S_IFREG : S_IFDIR),
+                  Self.managed(owner: info.st_uid, group: info.st_gid, mode: info.st_mode),
+                  Self.noExtraGrants(cursor) else { return nil }
+        }
+        guard info.st_mode & 0o6000 == 0, access(resolved, X_OK) == 0 else { return nil }
+        path = resolved
+        device = info.st_dev
+        inode = info.st_ino
+        seconds = info.st_ctimespec.tv_sec
+        nanoseconds = info.st_ctimespec.tv_nsec
+    }
+}
+
 @MainActor
 final class Inspector: ObservableObject {
     static let runtimes = [
@@ -178,16 +227,18 @@ final class Inspector: ObservableObject {
         let compression = contentInspection == .logs || contentInspection == .documents
         running = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let runtime = candidates.first { Self.supportsInspection($0, compression: compression) }
+            let runtime = candidates.compactMap(InspectionRuntime.init).first {
+                Self.supportsInspection($0.path, compression: compression)
+            }
             DispatchQueue.main.async {
                 guard self.request == token else { return }
-                guard let runtime, let folder = self.folder else {
+                guard let runtime, InspectionRuntime(runtime.path) == runtime, let folder = self.folder else {
                     self.running = false
-                    self.error = self.t("검사에 필요한 Python 3.14 모듈을 찾을 수 없습니다. 설치를 확인하세요.",
-                                        "No compatible Python 3.14 runtime was found. Check your installation.")
+                    self.error = self.t("Python 3.14 설치와 권한을 확인하세요. 이 계정의 Homebrew 또는 python.org 설치본이 필요합니다.",
+                                        "Check Python 3.14 and its permissions. Use your own Homebrew installation or the python.org installer.")
                     return
                 }
-                self.run(python: runtime, root: root, folder: folder, token: token)
+                self.run(python: runtime.path, root: root, folder: folder, token: token)
             }
         }
     }
