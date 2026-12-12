@@ -236,6 +236,9 @@ def validate_room(data):
     for point, current in zip(room["spots"], manifest["room"]["spots"], strict=True):
         for axis in ("x", "y"):
             coordinate(point[axis], current[axis])
+    left, middle, right = (point["x"] for point in room["spots"])
+    if not left < middle < right:
+        raise ValueError("Place the three lounge spots in order from left to right.")
     props = data["props"]
     if not isinstance(props, dict) or set(props) != {"box", "boxFront", "cushion", "yarn"}:
         raise ValueError("Unexpected lounge props. Render all actions.")

@@ -236,6 +236,63 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testMovingTheSeatDuringArrivalKeepsTheLookFromVisibleFeet() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            var moved = layout
+            moved.move(.toy, to: layout.spot(of: .box))
+            for (item, clip) in [(LoungeItem.cushion, "cushion-settle-from-"), (.box, "box-enter-from-")] {
+                // Approach an edge seat from inside the room.
+                let sides = [["r"], ["l", "r"], ["l"]][layout.spot(of: item).rawValue]
+                for side in sides {
+                    let frame = CatFrame(clip: clip + side, frame: 1, x: stage.x(of: item, in: layout))
+                    let landing = try XCTUnwrap(stage.landing(from: frame, layout: layout))
+                    let plan = CatPlan.toyTapped(stage, layout: layout, from: landing.place)
+                    let time = -landing.duration / 2
+                    let feet = plan.seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing)
+                    guard case let .floor(x, facing) = feet else { return XCTFail("Expected visible feet") }
+                    XCTAssertNil(plan.continuingApproach(at: time, from: layout.items, to: moved, seed: 1, landing: landing))
+                    let result = try XCTUnwrap(plan.continuingApproach(at: time, from: layout.items, to: swapped,
+                                                                       seed: 1, landing: landing))
+                    XCTAssertTrue(result.restart)
+                    checkContinuity(result.plan.prefix, from: (x, facing), frame.clip)
+                    let look = try XCTUnwrap(result.plan.frames(at: CatPlan.turnTime + 0.01).last)
+                    XCTAssertEqual(result.plan.activity(at: CatPlan.turnTime + 0.01), .watching)
+                    XCTAssertEqual(look.x, x, accuracy: 0.0001)
+                    XCTAssertEqual(look.companion.mirrored, stage.x(of: .toy, in: swapped) < x)
+                    XCTAssertEqual(result.plan.frames(at: result.plan.prefixDuration + 0.1).last?.x,
+                                   stage.x(of: .cushion, in: swapped))
+                }
+            }
+        }
+    }
+
+    func testReducingMotionDuringLandingKeepsOnlyTheRemainingLookAcrossEdits() throws {
+        let stage = Self.stage
+        for layout in Self.layouts where layout.items[1] != .toy {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            let right = layout.items.last == .toy
+            let seat = right ? layout.items.first! : layout.items.last!
+            let clip = (seat == .box ? "box" : "cushion") + (right ? "-leave-r" : "-leave-l")
+            let frame = CatFrame(clip: clip, frame: 0, x: stage.x(of: seat, in: layout))
+            let landing = try XCTUnwrap(stage.landing(from: frame, layout: layout))
+            let plan = CatPlan.toyTapped(stage, layout: layout, from: landing.place)
+            let time = -landing.duration / 2
+            let visible = try XCTUnwrap(plan.still(at: time))
+            XCTAssertEqual(visible.activity, .watching)
+            XCTAssertNil(plan.continuingStillPlay(at: time, from: layout.items, to: swapped, seed: 1))
+            let result = try XCTUnwrap(plan.continuingStillPlay(at: time, from: layout.items, to: swapped,
+                                                                seed: 1, landing: landing))
+            let again = try XCTUnwrap(result.continuingStillPlay(at: 0.05, from: swapped.items, to: layout, seed: 2))
+            let remaining = CatPlan.watchTime - time - 0.05
+            XCTAssertEqual(again.still(at: remaining - 0.01)?.frame, visible.frame)
+            XCTAssertEqual(again.still(at: remaining + 0.01)?.frame.x, stage.x(of: .cushion, in: layout))
+        }
+    }
+
     func testMovingTheSeatDuringLandingKeepsAQueuedDistantLook() throws {
         let stage = Self.stage
         for layout in Self.layouts where layout.items[1] != .toy {

@@ -440,12 +440,15 @@ public struct CatPlan: Sendable {
     /// With Reduce Motion the contact pose is visible during the approach, too.
     /// Keep only its remaining time so repeated edits can't restart a tap or chase.
     public func continuingStillPlay(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
-                                    seed: UInt64) -> CatPlan? {
-        guard time >= 0, oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue,
+                                    seed: UInt64, landing: LoungeStage.Landing? = nil) -> CatPlan? {
+        guard time >= 0 || landing != nil, oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue,
               let (pose, remaining) = visibleStill(at: time), case .floor = pose.place,
               Self.touchesToy(pose.frame.clip) || pose.activity == .watching else { return nil }
         let frame = pose.frame
-        let hold = Segment.hold(frame.clip, frame: frame.frame, x: frame.x, duration: remaining, activity: pose.activity)
+        // Reduce Motion shows the destination pose even before touchdown.
+        // visibleStill counts from zero, so include the time until the plan starts.
+        let hold = Segment.hold(frame.clip, frame: frame.frame, x: frame.x,
+                                duration: remaining + max(0, -time), activity: pose.activity)
         let home = Self.home(stage, layout: layout, from: pose.place, seed: seed)
         return CatPlan(stage: stage, prefix: [hold] + home.prefix, loop: home.loop)
     }
@@ -497,16 +500,17 @@ public struct CatPlan: Sendable {
     public func continuingApproach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
                                    seed: UInt64, landing: LoungeStage.Landing? = nil) -> (plan: CatPlan, restart: Bool)? {
         guard oldItems.firstIndex(of: .toy) == layout.spot(of: .toy).rawValue else { return nil }
+        // A seat can move while the cat is jumping onto it or leaving it.
+        // Keep either kind of queued look from the visible feet.
+        if time < 0, let landing, !landing.keepsTarget(from: oldItems, to: layout),
+           still(at: 0)?.activity == .watching,
+           case let .floor(x, facing) = seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing) {
+            let toward = stage.x(of: .toy, in: layout) >= x ? 1 : -1
+            let watch = Self.floorWatch(x: x, facing: facing, toward: toward)
+            let home = Self.home(stage, layout: layout, from: .floor(x: x, facing: toward), seed: seed)
+            return (CatPlan(stage: stage, prefix: watch + home.prefix, loop: home.loop), true)
+        }
         if let look = floorLook(at: time < 0 && landing != nil ? 0 : time) {
-            // The seat under a departing cat moved. Honor the queued look from
-            // its visible feet without reclassifying the tap by distance.
-            if time < 0, let landing, !landing.keepsTarget(from: oldItems, to: layout),
-               case let .floor(x, facing) = seenPlace(at: time, petted: nil, reduceMotion: false, landing: landing) {
-                let toward = stage.x(of: .toy, in: layout) >= x ? 1 : -1
-                let watch = Self.floorWatch(x: x, facing: facing, toward: toward)
-                let home = Self.home(stage, layout: layout, from: .floor(x: x, facing: toward), seed: seed)
-                return (CatPlan(stage: stage, prefix: watch + home.prefix, loop: home.loop), true)
-            }
             let home = Self.home(stage, layout: layout, from: look.place, seed: seed)
             return (CatPlan(stage: stage, prefix: Array(prefix[...look.index]) + home.prefix, loop: home.loop), false)
         }

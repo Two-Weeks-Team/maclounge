@@ -318,7 +318,7 @@ struct LoungeScene: View {
         // original path before starting the route through the rearranged room.
         let motionTime = LoungeStage.Landing.motionTime(time, pausedAt: petting?.at)
         if reduceMotion, let still = plan?.continuingStillPlay(
-            at: motionTime - planStart, from: oldItems, to: layout, seed: Self.nextSeed()
+            at: motionTime - planStart, from: oldItems, to: layout, seed: Self.nextSeed(), landing: landing
         ) {
             landing = nil
             plan = still
