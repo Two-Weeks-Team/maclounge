@@ -428,6 +428,19 @@ public struct CatPlan: Sendable {
         return .floor(x: frame.x + offset, facing: frame.companion.facesLeft ? -1 : 1)
     }
 
+    /// Keep the full reach on its original clock when only the route home changed.
+    /// Restarting from a single drawing would discard the ball's motion between contacts.
+    public func continuingReach(at time: TimeInterval, from oldItems: [LoungeItem], to layout: LoungeLayout,
+                                seed: UInt64) -> (plan: CatPlan, elapsed: TimeInterval)? {
+        let (segment, local, _) = locate(time)
+        guard time >= 0, case let .clip(name, _, _, _) = segment, Self.touchesToy(name),
+              let frame = draw(segment, at: local).last,
+              let reach = stage.landing(from: frame, layout: layout),
+              reach.keepsTarget(from: oldItems, to: layout) else { return nil }
+        let home = Self.home(stage, layout: layout, from: reach.place, seed: seed)
+        return (CatPlan(stage: stage, prefix: [segment] + home.prefix, loop: home.loop), local)
+    }
+
     /// Time relative to the start of the plan is negative while a previous reach finishes.
     public func toyNudge(at time: TimeInterval, landing: LoungeStage.Landing?, pausedAt: TimeInterval?) -> Double {
         let elapsed = LoungeStage.Landing.motionTime(time, pausedAt: pausedAt)

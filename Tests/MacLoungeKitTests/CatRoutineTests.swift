@@ -94,6 +94,30 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testChangingOtherPropsKeepsAPettedReachThroughTheSecondContact() throws {
+        let stage = Self.stage
+        for layout in Self.layouts {
+            var swapped = layout
+            swapped.move(.box, to: layout.spot(of: .cushion))
+            let original = CatPlan.home(stage, layout: layout, toyFirst: true)
+            let first = try XCTUnwrap(original.contactTimes.first).time
+            let second = original.contactTimes[1].time
+            let held = first + 0.1
+            let resumed = try XCTUnwrap(original.continuingReach(at: held, from: layout.items, to: swapped, seed: 42))
+            for delta in [0.0, second - held + 0.01, second - held + 0.1] {
+                XCTAssertEqual(resumed.plan.frames(at: resumed.elapsed + delta), original.frames(at: held + delta))
+                XCTAssertEqual(resumed.plan.toyNudge(at: resumed.elapsed + delta),
+                               original.toyNudge(at: held + delta), accuracy: 1e-8)
+            }
+            let rest = try XCTUnwrap(resumed.plan.frames(at: resumed.plan.prefixDuration + 0.1).last)
+            XCTAssertEqual(rest.x, stage.x(of: .cushion, in: swapped))
+            var moved = layout
+            moved.move(.toy, to: layout.spot(of: .box))
+            XCTAssertNil(original.continuingReach(at: held, from: layout.items, to: moved, seed: 42))
+            XCTAssertNil(original.continuingReach(at: 0, from: layout.items, to: swapped, seed: 42))
+        }
+    }
+
     func testPawAndYarnPauseTogetherEvenDuringAnInterruptedReach() throws {
         let stage = Self.stage
         for layout in Self.layouts {

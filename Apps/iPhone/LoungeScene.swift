@@ -323,6 +323,14 @@ struct LoungeScene: View {
             plan?.initialRestFacesLeft = landing.restFacesLeft
             return
         }
+        if !reduceMotion, let petting, case .floor = petting.place,
+           let resumed = plan?.continuingReach(at: motionTime - planStart, from: oldItems,
+                                               to: layout, seed: Self.nextSeed()) {
+            landing = nil
+            plan = resumed.plan
+            planStart = motionTime - resumed.elapsed
+            return
+        }
         if !reduceMotion, petting == nil, let frame = homeFrames(art, at: time).last,
            let remaining = art.stage.landing(from: frame, layout: layout),
            remaining.keepsTarget(from: oldItems, to: layout) {
