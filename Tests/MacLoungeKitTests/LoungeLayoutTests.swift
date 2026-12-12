@@ -114,6 +114,20 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(try mac.save(.standard()).revision, 8)
     }
 
+    func testOneShotActionDefersRoomIOAndConfirmsOnlyTheLastDurableRevision() throws {
+        let disk = file("Phone.json")
+        var phone = PhoneLoungeKeeper(file: disk)
+        let first = LoungeRoom(revision: 1, layout: .standard())
+        let next = LoungeRoom(revision: 2, layout: .standard(theme: .sage))
+        XCTAssertEqual(phone.receive(first, registration: "a"), first)
+        let before = try disk.read()
+        XCTAssertNil(phone.receive(next, registration: "a", deliveringAction: true))
+        XCTAssertEqual(try disk.read(), before)
+        XCTAssertEqual(phone.acknowledgement(registration: "a", offered: true, earlierTheme: nil).applied, 1)
+        XCTAssertEqual(phone.receive(next, registration: "a"), next)
+        XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "a"), next)
+    }
+
     func testThePhoneAppliesOnlyNewerRoomsAndKeepsThemForItsRegistration() throws {
         var phone = PhoneLoungeKeeper(file: file("Phone.json"))
         let second = LoungeRoom(revision: 2, layout: LoungeLayout(theme: .sage, items: [.box, .toy, .cushion])!)
@@ -293,6 +307,28 @@ final class LoungeLayoutTests: XCTestCase {
             XCTAssertTrue(phone.forget())
             XCTAssertNil(try locked.read())
         }
+    }
+
+    func testRemovalRetryAfterRegistrationOnlyRemovesTheOriginalBackup() throws {
+        let disk = file("Phone.json")
+        let backup = file("Phone.json.damaged")
+        try backup.write(Data("old".utf8))
+        var phone = PhoneLoungeKeeper(file: disk)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: backup.url.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: backup.url.path) }
+        XCTAssertFalse(phone.forget())
+        let token = try XCTUnwrap(phone.backupIdentity)
+        let room = LoungeRoom(revision: 1, layout: .standard(theme: .sage))
+        XCTAssertEqual(phone.receive(room, registration: "new"), room)
+        let reopened = PhoneLoungeKeeper(file: disk)
+        XCTAssertFalse(reopened.removeForgottenBackup(matching: token))
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: backup.url.path)
+        XCTAssertTrue(reopened.removeForgottenBackup(matching: token))
+        XCTAssertNil(try backup.read())
+        try backup.write(Data("new".utf8))
+        XCTAssertTrue(reopened.removeForgottenBackup(matching: token))
+        XCTAssertEqual(try backup.read(), Data("new".utf8))
+        XCTAssertEqual(PhoneLoungeKeeper(file: disk).room(for: "new"), room)
     }
 
     func testWithdrawnOfferLetsPhoneShareItsLastSavedLayoutAfterWriteFailure() throws {

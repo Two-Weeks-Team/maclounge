@@ -116,7 +116,7 @@ struct LoungeScene: View {
         }
         .overlay(alignment: .topLeading) { caption.padding(10) }
         .onAppear { restartAtHome() }
-        .onChange(of: layout.items) { _, _ in rearrange() }
+        .onChange(of: layout.items) { oldItems, _ in rearrange(from: oldItems) }
         .onChange(of: visit.stage) { _, stage in
             switch stage {
             case .leaving:
@@ -283,9 +283,22 @@ struct LoungeScene: View {
 
     /// A new layout: a resting cat appears on its new cushion or in its new box, and a moving cat heads on from where
     /// it stands. During a visit nothing changes until it comes home, to the latest room.
-    private func rearrange() {
+    private func rearrange(from oldItems: [LoungeItem]) {
         guard visit.stage == .home, let art = LoungeArt.shared else { return }
         let time = now
+        // If only the other props changed, finish the current motion on its
+        // original path before starting the route through the rearranged room.
+        if !reduceMotion, petting == nil, let frame = homeFrames(art, at: time).last,
+           let remaining = art.stage.landing(from: frame, layout: layout) {
+            let item: LoungeItem = frame.clip.hasPrefix("box-") ? .box
+                : (frame.clip.hasPrefix("cushion-") ? .cushion : .toy)
+            if oldItems.firstIndex(of: item) == layout.spot(of: item).rawValue {
+                landing = remaining
+                plan = homePlan(from: remaining.place)
+                planStart = time + remaining.duration
+                return
+            }
+        }
         if !reduceMotion { fading = (catFrames(art, at: time), time) }
         let place = currentPlace
         petting = nil

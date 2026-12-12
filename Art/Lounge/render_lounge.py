@@ -1,6 +1,6 @@
 """Render the lounge layers for the apps from the working copy of Terracotta A.
 
-    Blender -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_lounge.py -- <art folder> <frames folder> [quick] [only=<action>,...]
+    Blender -b .build/art/Terracotta-A-lounge.blend --python-exit-code 1 --python Art/Lounge/render_lounge.py -- <art folder> <frames folder> [quick] [only=<action>,...]
 
 Writes two room backgrounds without props or cat, one transparent layer per prop, transparent cat frames for each
 lounge motion and the Mac pointing frames, plus lounge-art.json with every layer's place relative to its spot.
@@ -49,9 +49,9 @@ for o in bpy.data.objects:
     if o.users_collection and o.users_collection[0].name.startswith(("02", "03")) and o.type in ("MESH", "LIGHT"):
         o.hide_render = True
 
+# Regenerate reference actions in this background process only. Rendering must
+# never replace an artist's saved actions in the working file.
 actions = A.build()
-bpy.context.preferences.filepaths.save_version = 0
-bpy.ops.wm.save_as_mainfile(filepath=bpy.data.filepath)
 
 scene.render.resolution_x, scene.render.resolution_y = W, H
 scene.render.resolution_percentage = 100

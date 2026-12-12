@@ -230,7 +230,12 @@ final class PhoneLink: ObservableObject {
                 isPaired = key != nil
                 storageAvailable = true
                 errorMessage = nil
-                if !isPaired { retryRoomCleanup() }
+                if !isPaired {
+                    retryRoomCleanup()
+                } else if let identity = UserDefaults.standard.string(forKey: Self.forgottenBackup),
+                          loungeKeeper.removeForgottenBackup(matching: identity) {
+                    UserDefaults.standard.removeObject(forKey: Self.forgottenBackup)
+                }
             } catch {
                 storageAvailable = false
                 errorMessage = "MacLounge could not read the saved registration."
@@ -294,17 +299,23 @@ final class PhoneLink: ObservableObject {
         pairingCode = code
     }
 
+    private static let forgottenBackup = "MacLounge.forgottenRoomBackup"
+
     // Keychain removal can outlive the process. A confirmed empty registration is
     // enough to retry cleanup, even if the app quit immediately after removal.
     private func retryRoomCleanup() {
         guard storageAvailable, key == nil else { return }
         let warning = "This iPhone couldn’t remove the previous room. You can still register a Mac."
+        if let identity = loungeKeeper.backupIdentity {
+            UserDefaults.standard.set(identity, forKey: Self.forgottenBackup)
+        }
         if !loungeKeeper.forget() {
             // Saved rooms are scoped to their registration. A file error should
             // not prevent a new registration or access to Mac status.
             errorMessage = warning
-        } else if errorMessage == warning {
-            errorMessage = nil
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.forgottenBackup)
+            if errorMessage == warning { errorMessage = nil }
         }
     }
 
@@ -604,7 +615,8 @@ final class PhoneLink: ObservableObject {
             // The Mac repeats its saved room until acknowledged. Keep the props and the cat's
             // route together during departure and return. An empty room can update immediately.
             if visit.stage != .leaving && visit.stage != .coming {
-                let applied = loungeKeeper.receive(poll.lounge, registration: registration)
+                let applied = loungeKeeper.receive(poll.lounge, registration: registration,
+                                                   deliveringAction: action != nil)
                 if applied != nil || loungeStorageProblem != loungeKeeper.storageProblem { showLounge() }
                 if let applied {
                     logger.notice("Lounge room applied: revision \(applied.revision, privacy: .public)")

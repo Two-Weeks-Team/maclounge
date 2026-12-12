@@ -32,11 +32,15 @@ Blender 5.2 runs in the background only; an open Blender window is never touched
 
 ```sh
 BLENDER=/Applications/Blender.app/Contents/MacOS/Blender
-$BLENDER -b Art/Lounge/source/Terracotta-A.blend --python Art/Lounge/lounge_scene.py -- .build/art/Terracotta-A-lounge.blend
-$BLENDER -b .build/art/Terracotta-A-lounge.blend --python Art/Lounge/render_lounge.py -- .build/art/reference .build/art/frames
+mkdir -p .build/art
+$BLENDER -b Art/Lounge/source/Terracotta-A.blend --python-exit-code 1 --python Art/Lounge/lounge_scene.py -- .build/art/Terracotta-A-lounge.blend &&
+  $BLENDER -b .build/art/Terracotta-A-lounge.blend --python-exit-code 1 --python Art/Lounge/render_lounge.py -- .build/art/reference .build/art/frames
 ```
 
-The first command writes a working copy and leaves the source file as it is. Adding `quick` after the frames folder
+Scene creation requires a new working copy path. To reuse a working copy, run just the render command.
+Rendering rebuilds actions in memory and leaves the saved working copy unchanged. Stop on a nonzero exit
+and check the error for a recovery directory if any originals could not be restored.
+Adding `quick` after the frames folder
 renders a quarter of the frames for a fast check. Adding `only=cushion-look-r,tap-l` renders just those actions into the
 existing folder and refreshes every action's `ground` points. Use the same frame sampling mode as the original
 render. An unknown action name or a changed frame count stops the partial render before it writes any frames.

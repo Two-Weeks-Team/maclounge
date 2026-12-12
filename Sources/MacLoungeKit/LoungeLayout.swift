@@ -369,7 +369,11 @@ public struct PhoneLoungeKeeper: Sendable {
     /// Saves a newer room from the Mac before it is shown. Returns the room when it was applied.
     /// A room with the same or a lower revision, such as a delayed one, leaves the current room.
     @discardableResult
-    public mutating func receive(_ room: LoungeRoom?, registration: String) -> LoungeRoom? {
+    public mutating func receive(_ room: LoungeRoom?, registration: String,
+                                 deliveringAction: Bool = false) -> LoungeRoom? {
+        // Never put a disk read or flush in the way of a one-shot action.
+        // The Mac repeats the offer until we acknowledge a durable revision.
+        guard !deliveringAction else { return nil }
         if storageProblem == .unreadable { load() }
         // An authenticated poll without a room withdraws the failed offer. A Mac that
         // lost its room can then adopt the last saved layout, never the failed write.
@@ -404,6 +408,27 @@ public struct PhoneLoungeKeeper: Sendable {
     /// The room to draw: the applied room, or the standard room in the earlier app's theme.
     public func layout(for registration: String?, earlierTheme: LoungeTheme?) -> LoungeLayout {
         registration.flatMap { room(for: $0)?.layout } ?? .standard(theme: earlierTheme ?? .terracotta)
+    }
+
+    /// The recovery file is replaced atomically. After pairing again a retry can
+    /// remove this particular file, never the new room or a replacement backup.
+    public var backupIdentity: String? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: backup.url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let inode = attributes[.systemFileNumber] as? NSNumber,
+              let created = attributes[.creationDate] as? Date else { return nil }
+        return "\(inode.stringValue)-\(created.timeIntervalSinceReferenceDate.bitPattern)"
+    }
+
+    public func removeForgottenBackup(matching identity: String) -> Bool {
+        guard let current = backupIdentity else { return false }
+        guard current == identity else { return true }
+        do {
+            try backup.remove()
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Forgets the room when the Mac is removed.

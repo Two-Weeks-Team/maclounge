@@ -439,8 +439,8 @@ def build_ruff(fur_mat):
             col = mix_rgb(col, PALETTE["oat_light"], smoothstep(0.48, 0.0, front) * 0.82)
             colors.append(col)
 
-    faces = ring_faces(n_rings, n_sides, reverse=False)
-    cap_ends(faces, n_rings, n_sides, cap_start=True, cap_end=True, reverse=False)
+    faces = ring_faces(n_rings, n_sides, reverse=True)
+    cap_ends(faces, n_rings, n_sides, cap_start=True, cap_end=True, reverse=True)
     return create_skinned_mesh("Coat · chest ruff", coords, faces, colors, weights, fur_mat, subsurf=2)
 
 
@@ -702,8 +702,8 @@ def build_tail(fur_mat):
             col = mix_rgb(col, PALETTE["tail_dark"], smoothstep(0.42, 1.0, t_col) * 0.65 + max(0.0, -sn) * 0.22)
             colors.append(col)
 
-    faces = ring_faces(len(rings), n_sides, reverse=False)
-    cap_ends(faces, len(rings), n_sides, cap_start=True, cap_end=True, reverse=False)
+    faces = ring_faces(len(rings), n_sides, reverse=True)
+    cap_ends(faces, len(rings), n_sides, cap_start=True, cap_end=True, reverse=True)
     return create_skinned_mesh("Coat · wrapped plume tail", coords, faces, colors, weights, fur_mat, subsurf=2)
 
 
@@ -768,8 +768,8 @@ def build_head(head_fur_mat, eye_mat, nose_mat, dark_mat, whisker_mat):
             skull_v.append(Vector((x, y, z)))
             skull_c.append(head_color(x, z, front))
 
-    skull_f = ring_faces(rings, sides, reverse=False)
-    cap_ends(skull_f, rings, sides, cap_start=True, cap_end=True, reverse=False)
+    skull_f = ring_faces(rings, sides, reverse=True)
+    cap_ends(skull_f, rings, sides, cap_start=True, cap_end=True, reverse=True)
     create_skinned_mesh("A | Sculpted head", skull_v, skull_f, skull_c, None, head_fur_mat,
                         attr_name="Pigment", subsurf=0, parent_bone="Head")
 
@@ -802,8 +802,8 @@ def build_head(head_fur_mat, eye_mat, nose_mat, dark_mat, whisker_mat):
                 col = mix_rgb(col, PALETTE["ruff_ivory"], furnishing * 0.55)
                 ear_c.append(col)
 
-        ear_f = ring_faces(n_sec, n_phi, reverse=(sign == 1))
-        cap_ends(ear_f, n_sec, n_phi, cap_start=False, cap_end=True, reverse=(sign == 1))
+        ear_f = ring_faces(n_sec, n_phi, reverse=(sign == -1))
+        cap_ends(ear_f, n_sec, n_phi, cap_start=False, cap_end=True, reverse=(sign == -1))
         create_skinned_mesh(f"A | {side_name.title()} tapered ear", ear_v, ear_f, ear_c, None, head_fur_mat,
                             attr_name="Pigment", subsurf=1, parent_bone="Head")
 
@@ -818,8 +818,8 @@ def build_head(head_fur_mat, eye_mat, nose_mat, dark_mat, whisker_mat):
             nx = rad * w * math.cos(th)
             nz = (HZ - 0.075) + rad * h * (0.018 if h > 0 else 0.027)
             nose_v.append(Vector((nx, ny, nz)))
-    nose_f = ring_faces(len(nose_prof), 40, reverse=True)
-    cap_ends(nose_f, len(nose_prof), 40, cap_start=True, cap_end=True, reverse=True)
+    nose_f = ring_faces(len(nose_prof), 40, reverse=False)
+    cap_ends(nose_f, len(nose_prof), 40, cap_start=True, cap_end=True, reverse=False)
     create_skinned_mesh("A | Rounded feline nose", nose_v, nose_f, None, None, nose_mat,
                         subsurf=1, parent_bone="Head")
 
@@ -858,7 +858,7 @@ def build_head(head_fur_mat, eye_mat, nose_mat, dark_mat, whisker_mat):
                 col = mix_rgb(col, PALETTE["glint_white"], clamp(glint1 * 0.85 + glint2 * 0.20))
                 eye_c.append(col)
 
-        eye_f = ring_faces(e_rings, e_sides, reverse=False)
+        eye_f = ring_faces(e_rings, e_sides, reverse=True)
         eye_obj = create_skinned_mesh(f"A | {side_name.title()} blue eye", eye_v, eye_f, eye_c, None,
                                       eye_mat, attr_name="Pigment", subsurf=0, parent_bone="Head",
                                       origin=eye_origin)
@@ -889,7 +889,7 @@ def build_head(head_fur_mat, eye_mat, nose_mat, dark_mat, whisker_mat):
         for lr in range(l_rings - 1):
             for ls in range(l_sides - 1):
                 a = lr * l_sides + ls
-                lid_f.append((a, a + 1, a + 1 + l_sides, a + l_sides))
+                lid_f.append((a + l_sides, a + 1 + l_sides, a + 1, a))
         lid_obj = create_skinned_mesh(f"A | {side_name.title()} eyelid", lid_v, lid_f, lid_c, None,
                                       head_fur_mat, attr_name="Pigment", subsurf=1, parent_bone="Head",
                                       origin=eye_origin)

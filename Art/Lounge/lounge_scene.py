@@ -2,7 +2,7 @@
 
 Run with the official Blender executable in background mode, on a copy of the approved A v1 file:
 
-    Blender -b Art/Lounge/source/Terracotta-A.blend --python Art/Lounge/lounge_scene.py -- <output.blend>
+    Blender -b Art/Lounge/source/Terracotta-A.blend --python-exit-code 1 --python Art/Lounge/lounge_scene.py -- <output.blend>
 
 The approved rig, face and the two approved actions are not changed; correct_character.py reshapes the body meshes
 for the room. This script adds hind-leg IK controls so the same cat can stand and walk, and a room set with separate
@@ -16,6 +16,8 @@ import bpy
 from mathutils import Vector, Matrix
 
 OUT = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
+if OUT.exists():
+    raise FileExistsError(f"Choose a new working copy path: {OUT}")
 scene = bpy.context.scene
 rig = bpy.data.objects["Terracotta rig"]
 arm = rig.data

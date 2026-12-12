@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The storage suggestion in the LCD. It takes the readings card's place and exactly its size.
 struct StorageCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let flow: StorageFlow
     let diskFree: UInt64?
     let isLive: Bool
@@ -11,6 +12,12 @@ struct StorageCard: View {
     let reviewMove: (StorageFile) -> Void
     var checkAgain: () -> Void = {}
     var stopChecking: () -> Void = {}
+
+    private var actionLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+    }
 
     var body: some View {
         ScrollView {
@@ -27,6 +34,9 @@ struct StorageCard: View {
                     .accessibilityIdentifier("storageProgress")
                 }
                 if let result = resultText {
+                    if flow.openSuggestion != nil, flow.result?.outcome == .moved {
+                        Text("Last Move").font(.caption.weight(.semibold))
+                    }
                     Text(result)
                         .font(.caption)
                         .foregroundStyle(resultIsProblem ? DeviceFinish.warning : DeviceFinish.screenInk)
@@ -36,7 +46,7 @@ struct StorageCard: View {
                 if flow.canCheckAgain || flow.canStopChecking {
                     // A move the Mac could not confirm: ask again now, or stop asking and check on the Mac.
                     // Neither sends the move again.
-                    HStack(spacing: 8) {
+                    actionLayout {
                         if flow.canCheckAgain {
                             button("Check Again", identifier: "checkMoveAgain", action: checkAgain)
                         }
@@ -76,7 +86,9 @@ struct StorageCard: View {
 
     private var title: String {
         if flow.withheld { return "Disk Space Not Shared" }
-        guard let notice = flow.notice else { return "Moving a File" }
+        guard let notice = flow.notice else {
+            return flow.result?.outcome == .moved ? "File Moved" : "Moving a File"
+        }
         if notice.resolved { return "Disk Space Recovered" }
         if let diskFree, diskFree >= notice.threshold { return "Disk Space Recovering" }
         return "Low Disk Space"
@@ -108,13 +120,21 @@ struct StorageCard: View {
                     Image(systemName: selected == file.id ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(selected == file.id ? DeviceFinish.signal : DeviceFinish.screenInk)
                         .accessibilityHidden(true)
-                    Text(file.name)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 6)
-                    Text(Self.capacity(file.bytes))
-                        .monospacedDigit()
-                        .fontWeight(.semibold)
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(file.name).fixedSize(horizontal: false, vertical: true)
+                            Text(Self.capacity(file.bytes)).monospacedDigit().fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Text(file.name)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 6)
+                        Text(Self.capacity(file.bytes))
+                            .monospacedDigit()
+                            .fontWeight(.semibold)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(DeviceFinish.screenInk)
@@ -130,7 +150,7 @@ struct StorageCard: View {
             .accessibilityIdentifier("storageFile")
         }
         if let file = files.first(where: { $0.id == selected }) {
-            HStack(spacing: 8) {
+            actionLayout {
                 button("Show in Finder", identifier: "showInFinder") { request(.reveal(file: file.id)) }
                 if flow.revealed?.id == file.id {
                     button("Move…", identifier: "reviewMove") { reviewMove(file) }
