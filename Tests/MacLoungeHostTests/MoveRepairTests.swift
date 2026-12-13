@@ -167,6 +167,11 @@ final class MoveRepairTests: XCTestCase {
         let url = try XCTUnwrap(assistant.fileToPointAt(reveal: reveal.id))
         let confirmed = await assistant.confirmSelection(url)
         let identity = try XCTUnwrap(confirmed)
+        XCTAssertTrue(assistant.isCurrentPointingFile(url, identity: identity))
+        XCTAssertFalse(assistant.isCurrentPointingFile(twin, identity: identity))
+        let otherLink = other.appendingPathComponent("same-inode.mov")
+        try files.linkItem(at: url, to: otherLink)
+        XCTAssertFalse(assistant.isCurrentPointingFile(otherLink, identity: identity))
         let stillShown = await assistant.finderStillShows(url, identity: identity)
         XCTAssertTrue(stillShown, "the same file is asked for again while the visit is shown")
 
@@ -179,6 +184,7 @@ final class MoveRepairTests: XCTestCase {
         finder.file = movie
         try files.removeItem(at: movie)
         try Data(repeating: 2, count: 4000).write(to: movie)
+        XCTAssertFalse(assistant.isCurrentPointingFile(url, identity: identity))
         let replaced = await assistant.finderStillShows(url, identity: identity)
         XCTAssertFalse(replaced, "a file that took the name is not the file")
     }

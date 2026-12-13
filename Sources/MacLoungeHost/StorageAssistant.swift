@@ -168,7 +168,12 @@ public final class StorageAssistant {
     /// main thread, within its short limit.
     public func finderStillShows(_ url: URL, identity: FileIdentity) async -> Bool {
         guard let selected = try? await finder.selectedFile() else { return false }
-        return inFavoriteFolder(url) && Self.sameFile(selected, url) && FileIdentity(selected) == identity && FileIdentity(url) == identity
+        return isCurrentPointingFile(url, identity: identity) && Self.sameFile(selected, url) && FileIdentity(selected) == identity
+    }
+
+    /// Recheck the local file after Finder has independently confirmed its selection.
+    public func isCurrentPointingFile(_ url: URL, identity: FileIdentity) -> Bool {
+        inFavoriteFolder(url) && FileIdentity(url) == identity
     }
 
     // MARK: Listing

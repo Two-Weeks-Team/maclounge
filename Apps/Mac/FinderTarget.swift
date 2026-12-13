@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreGraphics
 import MacLoungeHost
 
@@ -75,6 +76,8 @@ enum FinderTarget {
                     let start = ProcessInfo.processInfo.systemUptime
                     guard let rect = frame(of: item), bounds.contains(CGPoint(x: rect.midX, y: rect.midY)),
                           shows(file, in: item) else { continue }
+                    // Only ask about a matching single AX item, then check the row again after the reply.
+                    guard confirmsSelection(file, pid: pid) else { return nil }
                     // Resolving the URL can take several AX calls. The same window can
                     // still be focused after scrolling, sorting or changing the selection.
                     guard let current: AXUIElement = value(app, kAXFocusedWindowAttribute),
@@ -96,6 +99,36 @@ enum FinderTarget {
             }
         }
         return nil
+    }
+
+    /// Read Finder's selection and the selected item's URL directly on the lookup task.
+    /// Starting osascript on every frame check could exhaust the row's lifetime under load.
+    /// A denied, ambiguous or late reply ends the visit. Never prompt during a recheck.
+    private static func confirmsSelection(_ file: URL, pid: pid_t) -> Bool {
+        typealias Descriptor = NSAppleEventDescriptor
+        func read(_ property: OSType, of container: Descriptor) -> Descriptor? {
+            guard !Task.isCancelled else { return nil }
+            let record = Descriptor.record()
+            record.setDescriptor(Descriptor(typeCode: UInt32(typeProperty)), forKeyword: UInt32(keyAEDesiredClass))
+            record.setDescriptor(Descriptor(enumCode: UInt32(formPropertyID)), forKeyword: UInt32(keyAEKeyForm))
+            record.setDescriptor(Descriptor(typeCode: property), forKeyword: UInt32(keyAEKeyData))
+            record.setDescriptor(container, forKeyword: UInt32(keyAEContainer))
+            guard let object = record.coerce(toDescriptorType: UInt32(typeObjectSpecifier)) else { return nil }
+            let event = Descriptor(eventClass: UInt32(kAECoreSuite), eventID: UInt32(kAEGetData),
+                                   targetDescriptor: Descriptor(processIdentifier: pid),
+                                   returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+            event.setParam(object, forKeyword: UInt32(keyDirectObject))
+            guard let reply = try? event.sendEvent(options: [.waitForReply, .neverInteract],
+                                                   timeout: FinderPointing.recheckInterval / 2),
+                  reply.paramDescriptor(forKeyword: UInt32(keyErrorNumber)) == nil else { return nil }
+            return reply.paramDescriptor(forKeyword: UInt32(keyDirectObject))
+        }
+        guard let selection = read(UInt32(pSelection), of: .null()),
+              selection.descriptorType == typeAEList, selection.numberOfItems == 1,
+              let item = selection.atIndex(1), item.descriptorType == typeObjectSpecifier,
+              let text = read(UInt32(pURL), of: item)?.stringValue,
+              let url = URL(string: text), !Task.isCancelled else { return false }
+        return FinderPointing.matchesFile(url, expected: file)
     }
 
     /// Whether the element or one of its first few descendants carries the file's URL. In icon view the name

@@ -438,12 +438,10 @@ final class MacLink: ObservableObject {
                     // While the cat is beside the row, Finder must still select this same file, by path and identity,
                     // not another file with its name in another tab, and show it in the same place.
                     overlay.show(id, at: target, recheck: { [weak self] in
-                        guard let self, storageSession.sharing, storageSession.pointer == pointer,
-                              await assistant.finderStillShows(file, identity: identity),
-                              !Task.isCancelled, storageSession.sharing, storageSession.pointer == pointer else { return nil }
-                        let current = await FinderTarget.locate(file: file)
-                        guard !Task.isCancelled, storageSession.sharing, storageSession.pointer == pointer,
-                              FileIdentity(file) == identity else { return nil }
+                        guard let self, !Task.isCancelled, storageSession.sharing, storageSession.pointer == pointer,
+                              let current = await FinderTarget.locate(file: file),
+                              !Task.isCancelled, storageSession.sharing, storageSession.pointer == pointer,
+                              assistant.isCurrentPointingFile(file, identity: identity) else { return nil }
                         return current
                     })
                     logger.notice("Cat visit placed: \(self.overlay.placement, privacy: .public)")
