@@ -20,9 +20,31 @@ struct StorageCard: View {
     }
 
     var body: some View {
+        ScrollViewReader { reader in
+            content
+                .onChange(of: selected) { _, id in
+                    if let id { reader.scrollTo(id) }
+                }
+                .onChange(of: flow.unconfirmedReview?.id) { _, id in
+                    if id != nil { reader.scrollTo(ScrollTarget.summary, anchor: .top) }
+                }
+                .onChange(of: flow.result?.request) { _, request in
+                    guard request != nil else { return }
+                    if let selected, hasFinderConfirmation, flow.revealed?.id == selected {
+                        reader.scrollTo(selected)
+                    } else {
+                        reader.scrollTo(ScrollTarget.summary, anchor: .top)
+                    }
+                }
+        }
+    }
+
+    private enum ScrollTarget { case summary }
+
+    private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                header
+                header.id(ScrollTarget.summary)
                 if flow.reviewChanged {
                     Text("The file list has changed. Review files again to see your Mac’s current favorite folder.")
                         .font(.caption)
@@ -65,7 +87,7 @@ struct StorageCard: View {
                     .accessibilityLabel(Text(verbatim: receipt.summary))
                     .accessibilityAddTraits(.isStaticText)
                     .accessibilityIdentifier("storageResult")
-                } else if let result = resultText {
+                } else if !hasFinderConfirmation, let result = resultText {
                     Text(result)
                         .font(.caption)
                         .foregroundStyle(resultIsProblem ? DeviceFinish.warning : DeviceFinish.screenInk)
@@ -159,69 +181,94 @@ struct StorageCard: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(DeviceFinish.screenInk)
         ForEach(files) { file in
-            Button {
-                selected = selected == file.id ? nil : file.id
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: selected == file.id ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(selected == file.id ? DeviceFinish.signal : DeviceFinish.screenInk)
-                        .accessibilityHidden(true)
-                    if typeSize.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(file.name).fixedSize(horizontal: false, vertical: true)
-                            Text(Self.capacity(file.bytes)).monospacedDigit().fontWeight(.semibold)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        Text(file.name)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 6)
-                        Text(Self.capacity(file.bytes))
-                            .monospacedDigit()
-                            .fontWeight(.semibold)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(DeviceFinish.screenInk)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(flow.isWaiting)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(file.name)
-            .accessibilityValue(Self.capacity(file.bytes))
-            .accessibilityAddTraits(selected == file.id ? [.isButton, .isSelected] : .isButton)
-            .accessibilityIdentifier("storageFile")
-        }
-        if let file = files.first(where: { $0.id == selected }) {
-            actionLayout {
-                button("Show in Finder", identifier: "showInFinder") { request(.reveal(file: file.id)) }
-                if flow.revealed?.id == file.id {
-                    button("Move…", identifier: "reviewMove") { reviewMove(file) }
-                        .disabled((listing.destinations ?? []).isEmpty)
+            // Keep actions with their file, even when the list fills the entire card.
+            VStack(alignment: .leading, spacing: 8) {
+                fileRow(file)
+                if selected == file.id {
+                    fileActions(file, listing: listing)
                 }
             }
-            if flow.revealed?.id == file.id {
-                let disks = listing.destinations ?? []
-                if disks.isEmpty {
-                    Text("Connect an external disk to your Mac to move this file.")
-                        .font(.caption)
-                        .foregroundStyle(DeviceFinish.screenInk)
-                } else if !disks.contains(where: { $0.problem == nil }) {
-                    // Say why no connected disk can take the file, in the disk's own words.
-                    ForEach(disks) { disk in
-                        Text(disk.problem ?? "")
-                            .font(.caption)
-                            .foregroundStyle(DeviceFinish.warning)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("destinationProblem")
-                    }
-                }
-            }
+            .id(file.id)
         }
         button("List Again", identifier: "reviewFiles") { request(.scan) }
+    }
+
+    private func fileRow(_ file: StorageFile) -> some View {
+        Button {
+            selected = selected == file.id ? nil : file.id
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: selected == file.id ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected == file.id ? DeviceFinish.signal : DeviceFinish.screenInk)
+                    .accessibilityHidden(true)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(file.name).fixedSize(horizontal: false, vertical: true)
+                        Text(Self.capacity(file.bytes)).monospacedDigit().fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(file.name)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    Text(Self.capacity(file.bytes))
+                        .monospacedDigit()
+                        .fontWeight(.semibold)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(DeviceFinish.screenInk)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(flow.isWaiting)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(file.name)
+        .accessibilityValue(Self.capacity(file.bytes))
+        .accessibilityAddTraits(selected == file.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("storageFile")
+    }
+
+    // A Finder confirmation belongs to one file. Don't repeat it above a different selection.
+    private var hasFinderConfirmation: Bool {
+        flow.result?.outcome == .revealed && flow.revealed != nil && !resultIsProblem
+    }
+
+    @ViewBuilder
+    private func fileActions(_ file: StorageFile, listing: StorageReply) -> some View {
+        if hasFinderConfirmation, flow.revealed?.id == file.id, let confirmation = resultText {
+            Text(confirmation)
+                .font(.caption)
+                .foregroundStyle(DeviceFinish.screenInk)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("storageResult")
+        }
+        actionLayout {
+            button("Show in Finder", identifier: "showInFinder") { request(.reveal(file: file.id)) }
+            if flow.revealed?.id == file.id {
+                button("Move…", identifier: "reviewMove") { reviewMove(file) }
+                    .disabled((listing.destinations ?? []).isEmpty)
+            }
+        }
+        if flow.revealed?.id == file.id {
+            let disks = listing.destinations ?? []
+            if disks.isEmpty {
+                Text("Connect an external disk to your Mac to move this file.")
+                    .font(.caption)
+                    .foregroundStyle(DeviceFinish.screenInk)
+            } else if !disks.contains(where: { $0.problem == nil }) {
+                // Say why no connected disk can take the file, in the disk's own words.
+                ForEach(disks) { disk in
+                    Text(disk.problem ?? "")
+                        .font(.caption)
+                        .foregroundStyle(DeviceFinish.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("destinationProblem")
+                }
+            }
+        }
     }
 
     private func button(_ title: String, identifier: String, action: @escaping () -> Void) -> some View {

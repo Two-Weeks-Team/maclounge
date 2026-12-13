@@ -1070,6 +1070,73 @@ final class DashboardTests: XCTestCase {
         return XCTWaiter.wait(for: [shown], timeout: timeout) == .completed
     }
 
+    func testFileActionsStayWithTheSelectionInAFullList() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                             diskFree: 300_000_000_000, memoryPressure: .normal, diskTotal: 500_000_000_000),
+            receipt: nil
+        )
+        let listing = (1...8).map { StorageFile(id: "item-\($0)", name: "Trip \($0).mov", bytes: UInt64(9 - $0) * 1_000_000_000) }
+        let host = VisitHost(overlayLength: 1) { request in
+            switch request.kind {
+            case .scan:
+                StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: listing,
+                             destinations: [StorageDestination(id: "backup", name: "Backup", freeBytes: 900_000_000_000)])
+            case let .reveal(id):
+                StorageReply(request: request.id, outcome: .revealed, file: listing.first { $0.id == id })
+            case .move: StorageReply(request: request.id, outcome: .unknown)
+            }
+        }
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        try withVisitHost(host, update: update, key: key) {
+            let disk = app.buttons["metric-Disk Free / Total"]
+            guard disk.waitForExistence(timeout: 6) else { return XCTFail("Disk missing") }
+            disk.tap()
+            let review = app.buttons["reviewFiles"]
+            guard review.waitForExistence(timeout: 5) else { return XCTFail("File review missing") }
+            review.tap()
+            let files = app.buttons.matching(identifier: "storageFile")
+            let first = files.element(boundBy: 0)
+            guard first.waitForExistence(timeout: 10) else { return XCTFail("File list missing") }
+            XCTAssertEqual(files.count, 8)
+            first.tap()
+            let reveal = app.buttons["showInFinder"]
+            saveScreenshot(app, named: "First file selected")
+            guard reveal.isHittable else { return XCTFail("Show in Finder should be available without scrolling past seven other files.") }
+            XCTAssertTrue(first.isHittable)
+            XCTAssertFalse(app.buttons["reviewMove"].exists)
+            reveal.tap()
+            let move = app.buttons["reviewMove"]
+            XCTAssertTrue(move.waitForExistence(timeout: 10))
+            XCTAssertTrue(move.isHittable)
+            XCTAssertTrue(first.isHittable)
+            saveScreenshot(app, named: "First file confirmed")
+
+            app.descendants(matching: .any)["storageCard"].swipeUp()
+            let last = files.element(boundBy: 7)
+            if !last.isHittable { app.descendants(matching: .any)["storageCard"].swipeUp() }
+            guard last.isHittable else { return XCTFail("Could not reach the last file") }
+            last.tap()
+            XCTAssertFalse(move.exists, "A different file needs a fresh Finder confirmation.")
+            XCTAssertFalse(app.staticTexts["storageResult"].exists)
+            XCTAssertTrue(reveal.isHittable)
+            reveal.tap()
+            guard move.waitForExistence(timeout: 10) else { return XCTFail("Last file not confirmed") }
+            saveScreenshot(app, named: "Last file confirmed")
+            XCTAssertTrue(last.isHittable)
+            XCTAssertTrue(move.isHittable)
+            let result = app.staticTexts["storageResult"]
+            XCTAssertTrue(result.label.contains("Trip 8.mov"))
+            XCTAssertTrue(result.isHittable)
+            XCTAssertEqual(host.state.withLock { $0.storageRequests.map(\.kind) },
+                           [.scan, .reveal(file: listing[0].id), .reveal(file: listing[7].id)])
+        }
+    }
+
     func testReviewFilesFromDiskReadingWithoutAStorageAlert() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion"]
