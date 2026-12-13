@@ -128,6 +128,16 @@ def room_digest(assets, name):
     return matches[0]
 
 
+def icon_digest(assets):
+    matches = [asset.get("SHA1Digest") for asset in assets
+               if asset.get("Name") == "AppIcon" and asset.get("AssetType") == "Icon Image"
+               and asset.get("Idiom") in ("phone", "universal")
+               and asset.get("PixelWidth") == asset.get("PixelHeight") == 1024]
+    if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0].strip():
+        raise ValueError("Expected one identifiable 1024x1024 iPhone AppIcon")
+    return matches[0]
+
+
 def check_icons(app):
     icon = app / "AppIcon60x60@2x.png"
     with tempfile.TemporaryDirectory() as tmp:
@@ -143,30 +153,30 @@ def check_icons(app):
     assets = catalog_info(app / "Assets.car")
     if not any(asset.get("Platform") == "ios" for asset in assets):
         raise ValueError("Expected an iOS asset catalog")
-    if not any(asset.get("Name") == "AppIcon" and asset.get("AssetType") == "Icon Image"
-               and asset.get("Idiom") in ("phone", "universal")
-               and asset.get("PixelWidth") == asset.get("PixelHeight") == 1024 for asset in assets):
-        raise ValueError("Assets.car is missing the 1024x1024 iPhone AppIcon")
-    if not shared_art():
+    actual_icon = icon_digest(assets)
+    source = ROOT / "Apps/iPhone/Assets.xcassets"
+    rooms = () if shared_art() else ("LoungeSage", "LoungeTerracotta")
+    if rooms:
         # Xcode currently stores these two JPEG renditions without transcoding.
         catalog = (app / "Assets.car").read_bytes()
-        source = ROOT / "Apps/iPhone/Assets.xcassets"
-        rooms = ("LoungeSage", "LoungeTerracotta")
         for name in rooms:
             room_digest(assets, name)
             room = source / (name + ".imageset") / "room.jpg"
             if not room.is_file() or not room.stat().st_size or room.read_bytes() not in catalog:
                 raise ValueError(f"Cannot verify {name} against its source JPEG")
-        # A catalog can contain both JPEGs under each other's names. Compare
-        # named renditions compiled by the same toolchain, not raw file hashes.
-        with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["xcrun", "actool", str(source), "--compile", tmp, "--platform", "iphoneos",
-                            "--minimum-deployment-target", "17.0", "--target-device", "iphone"],
-                           check=True, stdout=subprocess.DEVNULL)
-            reference = catalog_info(Path(tmp) / "Assets.car")
-        for name in rooms:
-            if room_digest(assets, name) != room_digest(reference, name):
-                raise ValueError(f"Wrong background for {name}")
+    # Compare named renditions and the standalone optimized PNG with the same toolchain.
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["xcrun", "actool", str(source), "--compile", tmp, "--platform", "iphoneos",
+                        "--minimum-deployment-target", "17.0", "--target-device", "iphone",
+                        "--compress-pngs", "--app-icon", "AppIcon",
+                        "--output-partial-info-plist", str(Path(tmp) / "Info.plist")],
+                       check=True, stdout=subprocess.DEVNULL)
+        reference = catalog_info(Path(tmp) / "Assets.car")
+        if actual_icon != icon_digest(reference) or icon.read_bytes() != (Path(tmp) / icon.name).read_bytes():
+            raise ValueError("The iPhone AppIcon differs from the release checkout")
+    for name in rooms:
+        if room_digest(assets, name) != room_digest(reference, name):
+            raise ValueError(f"Wrong background for {name}")
 
 
 def slice_uuids(path, architectures):
@@ -221,6 +231,14 @@ def check_binary(binary, platform, deployment):
     return slices
 
 
+def check_wifi(info):
+    if info.get("NSBonjourServices") != ["_maclounge-wifi._tcp"]:
+        raise ValueError("Expected the MacLounge Wi-Fi service in NSBonjourServices")
+    description = info.get("NSLocalNetworkUsageDescription")
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError("Missing NSLocalNetworkUsageDescription for Wi-Fi reconnection")
+
+
 def check_finder_description(info):
     description = info.get("NSAppleEventsUsageDescription")
     if not isinstance(description, str) or not description.strip():
@@ -232,6 +250,7 @@ def check_mac_export(app, expected, symbols, architectures):
     info = plistlib.loads(require_file(contents / "Info.plist", app).read_bytes())
     if not isinstance(info, dict) or any(info.get(k) != v for k, v in expected.items()):
         raise ValueError("Mac export metadata differs from the checked archive")
+    check_wifi(info)
     check_finder_description(info)
     binary = require_file(contents / "MacOS" / expected["CFBundleExecutable"], app)
     if (not os.access(binary, os.X_OK)
@@ -272,6 +291,7 @@ def check_archives(root, version, build, mac_export=None):
         info = plistlib.loads(require_file(bundle / "Info.plist", archive).read_bytes())
         if not isinstance(info, dict):
             raise ValueError(f"Invalid Info.plist in {name}")
+        check_wifi(info)
         expected = {
             "CFBundleIdentifier": "org.maclounge." + target.lower(),
             "CFBundleShortVersionString": version,

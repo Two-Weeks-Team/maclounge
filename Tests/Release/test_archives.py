@@ -40,6 +40,8 @@ class ArchiveTests(unittest.TestCase):
                         CFBundleShortVersionString="0.1.0", CFBundleVersion="9",
                         CFBundleExecutable=name, CFBundlePackageType="APPL", DTPlatformName=platform, DTXcodeBuild="27B52")
             info[minimum] = version
+            info["NSBonjourServices"] = ["_maclounge-wifi._tcp"]
+            info["NSLocalNetworkUsageDescription"] = "Reconnect via Wi-Fi."
             info["CFBundleSupportedPlatforms"] = ["MacOSX" if target == "Mac" else "iPhoneOS"]
             if target == "Mac":
                 info["NSAppleEventsUsageDescription"] = "Read the Finder selection."
@@ -155,6 +157,20 @@ class ArchiveTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "NSAppleEventsUsageDescription"):
                 self.check(export=export)
             path.write_bytes(original)
+
+    def test_wifi_settings_required_for_both_apps_and_export(self):
+        export = self.root / "Exported.app"
+        shutil.copytree(self.mac.parent, export)
+        for folder in (self.phone, self.mac, export / "Contents"):
+            path = folder / "Info.plist"
+            original = path.read_bytes()
+            for key, value in (("NSBonjourServices", ["_other._tcp"]), ("NSLocalNetworkUsageDescription", " ")):
+                info = plistlib.loads(original)
+                info[key] = value
+                path.write_bytes(plistlib.dumps(info))
+                with self.subTest(path=path, key=key), self.assertRaisesRegex(ValueError, key):
+                    self.check(export=export)
+                path.write_bytes(original)
 
     def test_phone_family_cannot_include_ipad(self):
         path = self.phone / "Info.plist"
@@ -417,9 +433,18 @@ class ArchiveTests(unittest.TestCase):
     def test_compiled_icon_validation(self, run, command, require_file):
         png = b"format: png\npixelWidth: 120\npixelHeight: 120"
         catalog = (b'[{"Platform":"ios"},{"Name":"AppIcon","Idiom":"phone","AssetType":"Icon Image",'
-                   b'"PixelWidth":1024,"PixelHeight":1024},'
+                   b'"PixelWidth":1024,"PixelHeight":1024,"SHA1Digest":"ICON"},'
                    b'{"AssetType":"Image","Name":"LoungeSage","Idiom":"universal","SHA1Digest":"AAA"},'
                    b'{"AssetType":"Image","Name":"LoungeTerracotta","Idiom":"universal","SHA1Digest":"BBB"}]')
+        def compile_icon(args, **kwargs):
+            if args[:2] == ["xcrun", "actool"]:
+                self.assertIn("--compress-pngs", args)
+                self.assertEqual(args[args.index("--app-icon") + 1], "AppIcon")
+                (Path(args[args.index("--compile") + 1]) / icon.name).write_bytes(b"expected")
+
+        icon = self.phone / "AppIcon60x60@2x.png"
+        icon.write_bytes(b"expected")
+        run.side_effect = compile_icon
         if not (SHARED / "Cat").is_dir():
             backgrounds = [ROOT / "Apps/iPhone/Assets.xcassets" / (name + ".imageset") / "room.jpg"
                            for name in ("LoungeSage", "LoungeTerracotta")]
@@ -445,6 +470,13 @@ class ArchiveTests(unittest.TestCase):
                     check_icons(self.phone)
         command.side_effect = [png, catalog, catalog]
         check_icons(self.phone)
+        command.side_effect = [png, catalog.replace(b"ICON", b"OTHER"), catalog]
+        with self.assertRaisesRegex(ValueError, "AppIcon"):
+            check_icons(self.phone)
+        icon.write_bytes(b"wrong")
+        command.side_effect = [png, catalog, catalog]
+        with self.assertRaisesRegex(ValueError, "AppIcon"):
+            check_icons(self.phone)
         run.side_effect = subprocess.CalledProcessError(1, "sips")
         command.side_effect = [png, catalog]
         with self.assertRaises(subprocess.CalledProcessError):
