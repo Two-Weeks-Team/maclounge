@@ -23,17 +23,23 @@ xcodebuild -project MacLounge.xcodeproj -scheme MacLoungeMac -configuration Rele
 xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$maclounge_archives/MacLoungePhone.xcarchive" \
   CODE_SIGNING_ALLOWED=NO archive
+cd "$maclounge_archives"
+shasum -a 256 MacLoungeMac.xcarchive/Products/Applications/MacLoungeMac.app/Contents/MacOS/MacLoungeMac \
+  MacLoungePhone.xcarchive/Products/Applications/MacLoungePhone.app/MacLoungePhone > executables.sha256
 )
 ```
 
 Once both archive commands succeed, use the same checkout and shell to run the checks with the intended marketing version and build number. Replace the sample values with the candidate values before running the command.
 
 ```sh
+(cd "$maclounge_archives" && shasum -a 256 -c executables.sha256) &&
 python3 -B -m unittest discover -s Tests/Release &&
 python3 Scripts/check_archives.py "$maclounge_archives" --version 0.1.0 --build 1
 ```
 
-The script checks both identifiers, versions, deployment targets, Mach-O executable platforms and Xcode build numbers. It checks the iPhone icon metadata and compiled resources, and reads the Hardened Runtime setting from the generated Mac Release project. Keep the output with the commit SHA and build logs. Verify the exported app signature, notarization, TestFlight processing and clean installation separately.
+Keep the original executable hashes with the commit SHA and build logs. The script compares the executable and dSYM UUIDs for every architecture. A matching pair alone cannot establish which commit produced the files. The script also checks identifiers, versions, deployment targets, platforms, declared architectures, Xcode build numbers, cat frames, room backgrounds, the iPhone icon and the generated Mac Release project's Hardened Runtime setting. Verify the exported app signature, notarization, TestFlight processing and clean installation separately.
+
+Review the [API reasons](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) whenever data use changes. Both apps use private preferences and elapsed time. The Mac displays disk space, checks available capacity before copying, and reads file metadata for selected files and local date comparisons. Verify that disk sharing starts disabled and requires explicit permission for display on the same person's paired iPhone over a local connection. File paths and comparison results stay on the Mac.
 
 Run the checker from the checkout that built both archives. It compares each app's privacy manifest with its source and checks the Mac's bundled [Disk Space](disk-space.md) engine and sample against that checkout. The iPhone app must exclude the Mac bundle and Python files. If a resource differs, confirm the checkout and rebuild both archives before signing. When changing the engine file set, review the list in `Scripts/check_archives.py` alongside the packaging change.
 
@@ -87,7 +93,7 @@ Record both devices' OS versions, the release identifiers, and a short recording
 Test the optional Mac utility separately so that installing its runtime cannot affect the first registration test.
 
 1. Before installing any developer tools, open **Inspect Disk Space…** from the Mac window. Choose **Explore a sample** and confirm the **Sample data · not a live scan** label and category list. Click the home icon to return to the start. Repeat from the menu bar.
-2. Use **Choose a folder** to select a local, unsynced test folder containing only two identical, disposable text files. Select **Duplicates** and click **Inspect**. If Python 3.14 is missing, record the guidance. Return to the start and confirm that the sample still opens.
+2. Create an unsynced folder directly under your home folder, such as `~/MacLounge-Test`. Save a short line of text in a new file there and duplicate it in Finder. Leave only those two nonempty files in the folder. Folders inside `orca`, `workspaces`, `Library` and cloud storage are excluded from content comparisons. Use **Choose a folder**, select your test folder, choose **Duplicates** and click **Inspect**. If Python 3.14 is missing, record the guidance. Click **Back to start** and confirm that the sample still opens.
 3. For a live check, use a [supported Python 3.14 installation](disk-space.md). Repeat the folder check and verify that the two files form one group. Use **Show in Finder** to confirm the paths. Leave both files intact. Record the runtime version and result without including paths in shared logs.
 
 ### Check live readings

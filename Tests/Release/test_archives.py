@@ -18,6 +18,10 @@ MAC_SLICE = b"Load command 11\n cmd LC_BUILD_VERSION\n platform MACOS\n minos 14
 MAC_TARGET = MAC_SLICE * 2
 PHONE = b"MH_MAGIC_64 ARM64 ALL 0x00 EXECUTE 47 5624 PIE\n"
 IOS_TARGET = b"Load command 11\n cmd LC_BUILD_VERSION\n platform IOS\n minos 17.0\n"
+ARM = b"UUID: AAAAAAAA-1111-2222-3333-444444444444 (arm64) /app\n"
+INTEL = b"UUID: BBBBBBBB-1111-2222-3333-444444444444 (x86_64) /app\n"
+ROOT = Path(__file__).resolve().parents[2]
+SHARED = ROOT / "Apps/Shared"
 
 
 class ArchiveTests(unittest.TestCase):
@@ -51,6 +55,9 @@ class ArchiveTests(unittest.TestCase):
             executable.chmod(0o755)
             (app / "Info.plist").write_bytes(plistlib.dumps(info))
             archive = self.root / (name + ".xcarchive")
+            dwarf = archive / "dSYMs" / (name + ".app.dSYM") / "Contents/Resources/DWARF" / name
+            dwarf.parent.mkdir(parents=True)
+            dwarf.write_bytes(b"symbols")
             properties = {key: info[key] for key in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString")}
             properties["ApplicationPath"] = f"Applications/{name}.app"
             properties["Architectures"] = ["x86_64", "arm64"] if target == "Mac" else ["arm64"]
@@ -68,9 +75,25 @@ class ArchiveTests(unittest.TestCase):
         }))
         for folder, dest in [("Mac", resources), ("iPhone", self.phone)]:
             shutil.copyfile(root / "Apps" / folder / "PrivacyInfo.xcprivacy", dest / "PrivacyInfo.xcprivacy")
+            art = SHARED if (SHARED / "Cat").is_dir() else root / "Apps" / folder
+            for frame in (art / "Cat").glob("*.webp"):
+                shutil.copyfile(frame, dest / frame.name)
+            if (art / "LoungeArt").exists():
+                shutil.copytree(art / "LoungeArt", dest / "LoungeArt")
 
-    def check(self, header=PHONE, target=IOS_TARGET, icon_error=None):
-        with patch("check_archives.subprocess.check_output", side_effect=[MAC, MAC_TARGET, header, target]), \
+    def check(self, header=PHONE, target=IOS_TARGET, icon_error=None, mac_symbols=INTEL + ARM, phone_symbols=ARM):
+        def output(command):
+            mac = "MacLoungeMac.xcarchive" in command[-1]
+            if command[1] == "otool":
+                return MAC if mac else header
+            if command[1] == "vtool":
+                return MAC_TARGET if mac else target
+            self.assertEqual(command[1:3], ["dwarfdump", "--uuid"])
+            if "/dSYMs/" in command[-1]:
+                return mac_symbols if mac else phone_symbols
+            return ARM + INTEL if mac else ARM
+
+        with patch("check_archives.subprocess.check_output", side_effect=output), \
              patch("check_archives.check_icons", side_effect=icon_error):
             return check_archives(self.root, "0.1.0", "9")
 
@@ -83,9 +106,65 @@ class ArchiveTests(unittest.TestCase):
             self.check()
 
     def test_rejects_wrong_disk_bundle_type(self):
-        (self.disk / "Info.plist").write_bytes(plistlib.dumps({"CFBundlePackageType": "APPL"}))
-        with self.assertRaisesRegex(ValueError, "MacFreeSpace"):
+        path = self.disk / "Info.plist"
+        original = plistlib.loads(path.read_bytes())
+        for key, value in [("CFBundlePackageType", "APPL"), ("CFBundleName", "Wrong")]:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "MacFreeSpace"):
+                path.write_bytes(plistlib.dumps({**original, key: value}))
+                self.check()
+
+    def test_rejects_unrelated_or_partial_symbols(self):
+        for symbols in [ARM, ARM * 2, INTEL + ARM * 2, INTEL + ARM.replace(b"AAAA", b"CCCC"), b""]:
+            with self.subTest(symbols=symbols), self.assertRaisesRegex(ValueError, "UUID"):
+                self.check(mac_symbols=symbols)
+        with self.assertRaisesRegex(ValueError, "UUID"):
+            self.check(phone_symbols=ARM.replace(b"AAAA", b"DDDD"))
+
+    def test_rejects_missing_symbols(self):
+        next(self.root.glob("MacLoungePhone.xcarchive/dSYMs/*/Contents/Resources/DWARF/*")).unlink()
+        with self.assertRaisesRegex(ValueError, "DWARF"):
             self.check()
+
+    def test_rejects_missing_and_stale_art(self):
+        paths = [self.phone / "repose-0.webp", self.mac / "Resources/reach-1.webp"]
+        if (SHARED / "Cat").is_dir():
+            paths.extend([self.phone / "LoungeArt/room-sunlit-sage.jpg",
+                          self.mac / "Resources/LoungeArt/prop-yarn.webp"])
+        for path in paths:
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, path.name):
+                    self.check()
+                path.write_bytes(b"stale")
+                with self.assertRaisesRegex(ValueError, path.name):
+                    self.check()
+                path.write_bytes(original)
+
+    def test_rejects_missing_reasons_even_if_source_matches(self):
+        checkout = self.root / "checkout"
+        (checkout / "Apps").mkdir(parents=True)
+        for folder in ("Mac", "iPhone"):
+            shutil.copytree(ROOT / "Apps" / folder, checkout / "Apps" / folder)
+        for name in ("Sources", "Apps/Shared"):
+            (checkout / name).symlink_to(ROOT / name, target_is_directory=True)
+        with patch("check_archives.ROOT", checkout):
+            for folder, dest, key in [("iPhone", self.phone, "UserDefaults"),
+                                      ("Mac", self.mac / "Resources", "DiskSpace"),
+                                      ("Mac", self.mac / "Resources", "FileTimestamp")]:
+                with self.subTest(folder=folder, key=key):
+                    path = checkout / "Apps" / folder / "PrivacyInfo.xcprivacy"
+                    original = path.read_bytes()
+                    data = plistlib.loads(original)
+                    for entry in data["NSPrivacyAccessedAPITypes"]:
+                        if entry["NSPrivacyAccessedAPIType"].endswith(key):
+                            entry["NSPrivacyAccessedAPITypeReasons"] = ["wrong"]
+                    path.write_bytes(plistlib.dumps(data))
+                    shutil.copyfile(path, dest / path.name)
+                    with self.assertRaisesRegex(ValueError, key):
+                        self.check()
+                    path.write_bytes(original)
+                    shutil.copyfile(path, dest / path.name)
 
     def test_disk_files_must_be_the_candidates_own_files(self):
         for name in ("report.py", "disk_audit.py", "example.json"):
@@ -237,7 +316,14 @@ class ArchiveTests(unittest.TestCase):
     def test_compiled_icon_validation(self, run, command, require_file):
         png = b"format: png\npixelWidth: 120\npixelHeight: 120"
         catalog = (b'[{"Platform":"ios"},{"Name":"AppIcon","Idiom":"phone","AssetType":"Icon Image",'
-                   b'"PixelWidth":1024,"PixelHeight":1024}]')
+                   b'"PixelWidth":1024,"PixelHeight":1024},'
+                   b'{"AssetType":"Image","Name":"LoungeSage","Idiom":"universal"},'
+                   b'{"AssetType":"Image","Name":"LoungeTerracotta","Idiom":"universal"}]')
+        if not (SHARED / "Cat").is_dir():
+            for name in (b"LoungeSage", b"LoungeTerracotta"):
+                command.side_effect = [png, catalog.replace(name, b"Other")]
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, name.decode()):
+                    check_icons(self.phone)
         for info, assets in [(b"", catalog), (png.replace(b"120", b"60"), catalog), (png, b"[]"), (png, b"broken"),
                              (png, catalog.replace(b"phone", b"pad")), (png, catalog.replace(b"ios", b"macos"))]:
             with self.subTest(info=info, assets=assets):
@@ -270,9 +356,16 @@ class ArchiveTests(unittest.TestCase):
                  self.assertRaisesRegex(ValueError, r"Expected MACOS 14\.0 in every architecture"):
                 check_archives(self.root, "0.1.0", "9")
 
+    def test_unsupported_phone_cpu_even_when_metadata_matches(self):
+        path = self.root / "MacLoungePhone.xcarchive/Info.plist"
+        info = plistlib.loads(path.read_bytes())
+        info["ApplicationProperties"]["Architectures"] = ["x86_64"]
+        path.write_bytes(plistlib.dumps(info))
+        with self.assertRaisesRegex(ValueError, "Unsupported IOS architecture"):
+            self.check(header=PHONE.replace(b"ARM64", b"X86_64"))
+
     def test_macho_matches_all_slices(self):
         for header, target in [(b"", b""), (MAC, MAC_TARGET),
-                               (PHONE.replace(b"ARM64", b"X86_64"), IOS_TARGET),
                                (PHONE, IOS_TARGET.replace(b"IOS", b"IOSSIMULATOR")),
                                (PHONE, IOS_TARGET.replace(b"17", b"18")),
                                (PHONE.replace(b"EXECUTE", b"DYLIB"), IOS_TARGET),

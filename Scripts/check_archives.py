@@ -4,9 +4,11 @@ import argparse
 import json
 import os
 import plistlib
+import re
 import subprocess
 import tempfile
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +16,13 @@ DISK_BUNDLE = "MacLounge_MacFreeSpace.bundle"
 ENGINE_FILES = {
     "archive_review.py", "developer_audit.py", "disk_audit.py", "duplicates.py",
     "example.json", "policy.py", "preview.py", "report.py",
+}
+REACH = {f"reach-{i}.webp" for i in range(4)}
+LOUNGE = {f"{pose}-{i}.webp" for pose, count in (("repose", 6), ("rise", 4), ("walk", 6))
+          for i in range(count)} | {"repose-breath.webp", "repose-ear.webp"}
+ROOM = {
+    "lounge-art.json", "prop-box-front.webp", "prop-box.webp", "prop-cushion.webp",
+    "prop-yarn.webp", "room-sunlit-sage.jpg", "room-sunlit-terracotta.jpg",
 }
 
 
@@ -38,6 +47,42 @@ def check_manifest(resources, archive, platform):
     expected = plistlib.loads(source.read_bytes())
     if not isinstance(actual, dict) or plistlib.dumps(actual) != plistlib.dumps(expected):
         raise ValueError(f"{platform} PrivacyInfo.xcprivacy differs from the release checkout")
+    required = {"SystemBootTime": {"35F9.1"}, "UserDefaults": {"CA92.1"}}
+    if platform == "Mac":
+        required.update(DiskSpace={"85F4.1", "E174.1"}, FileTimestamp={"3B52.1", "DDA9.1"})
+    elif (ROOT / "Sources/MacLoungeKit/LoungeLayout.swift").is_file():
+        # Cleanup retries check the identity of files inside the iPhone app container.
+        required["FileTimestamp"] = {"C617.1"}
+    entries = actual.get("NSPrivacyAccessedAPITypes")
+    if not isinstance(entries, list) or not all(isinstance(item, dict) for item in entries):
+        raise ValueError(f"Invalid {platform} PrivacyInfo.xcprivacy categories")
+    for category, reasons in required.items():
+        values = [item.get("NSPrivacyAccessedAPITypeReasons") for item in entries
+                  if item.get("NSPrivacyAccessedAPIType") == "NSPrivacyAccessedAPICategory" + category]
+        if (len(values) != 1 or not isinstance(values[0], list)
+                or not all(isinstance(code, str) for code in values[0]) or not reasons.issubset(values[0])):
+            raise ValueError(f"Check {platform} PrivacyInfo.xcprivacy reasons for {category}")
+
+
+def shared_art():
+    return (ROOT / "Apps/Shared/Cat").is_dir()
+
+
+def compare_resources(source, destination, names, archive):
+    for name in sorted(names):
+        path = require_file(destination / name, archive)
+        if path.read_bytes() != require_file(source / name).read_bytes():
+            raise ValueError(f"{path} differs from the release checkout")
+
+
+def check_art(resources, archive, platform):
+    if shared_art():
+        shared = ROOT / "Apps/Shared"
+        compare_resources(shared / "Cat", resources, REACH | LOUNGE, archive)
+        compare_resources(shared / "LoungeArt", resources / "LoungeArt", ROOM, archive)
+    else:
+        frames = REACH if platform == "Mac" else LOUNGE
+        compare_resources(ROOT / "Apps" / platform / "Cat", resources, frames, archive)
 
 
 def check_disk_bundle(resources, archive):
@@ -47,11 +92,7 @@ def check_disk_bundle(resources, archive):
             or info.get("CFBundleName") != Path(DISK_BUNDLE).stem):
         raise ValueError(f"Invalid {DISK_BUNDLE} metadata")
     engine = contents / "Resources" / "Engine"
-    for name in sorted(ENGINE_FILES):
-        path = require_file(engine / name, archive)
-        source = require_file(ROOT / "Sources/MacFreeSpace/Engine" / name)
-        if path.read_bytes() != source.read_bytes():
-            raise ValueError(f"{path} differs from the release checkout")
+    compare_resources(ROOT / "Sources/MacFreeSpace/Engine", engine, ENGINE_FILES, archive)
     # Inspector puts this directory first on Python's import path.
     if {item.name for item in engine.iterdir()} != ENGINE_FILES:
         raise ValueError(f"Unexpected files in {engine}")
@@ -88,6 +129,24 @@ def check_icons(app):
                and asset.get("Idiom") in ("phone", "universal")
                and asset.get("PixelWidth") == asset.get("PixelHeight") == 1024 for asset in assets):
         raise ValueError("Assets.car is missing the 1024x1024 iPhone AppIcon")
+    if not shared_art():
+        for name in ("LoungeSage", "LoungeTerracotta"):
+            if not any(asset.get("Name") == name and asset.get("AssetType") == "Image"
+                       and asset.get("Idiom") in ("phone", "universal") for asset in assets):
+                raise ValueError(f"Assets.car is missing the {name} background")
+
+
+def slice_uuids(path, architectures):
+    output = subprocess.check_output(["xcrun", "dwarfdump", "--uuid", str(path)])
+    uuids = {}
+    for line in output.decode().splitlines():
+        match = re.match(r"^UUID: ([\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}) \((\w+)\) ", line)
+        if not match or match[2] in uuids:
+            raise ValueError(f"Invalid or duplicate UUID record in {path}")
+        uuids[match[2]] = match[1].lower()
+    if sorted(uuids) != architectures:
+        raise ValueError(f"Missing or unexpected UUID architecture in {path}")
+    return uuids
 
 
 def check_binary(binary, platform, deployment):
@@ -160,12 +219,18 @@ def check_archives(root, version, build):
         if (not isinstance(declared, list) or not all(isinstance(cpu, str) for cpu in declared)
                 or sorted(declared) != actual or len(set(actual)) != len(actual)):
             raise ValueError(f"{name} archive Architectures {declared!r} do not match {actual!r}")
+        symbols = archive / "dSYMs" / (name + ".app.dSYM") / "Contents/Resources/DWARF" / name
+        require_file(symbols, archive)
+        if slice_uuids(binary, actual) != slice_uuids(symbols, actual):
+            raise ValueError(f"{name} executable and dSYM UUIDs differ")
+        resources = bundle / "Resources" if target == "Mac" else bundle
+        folder = "Mac" if target == "Mac" else "iPhone"
+        check_manifest(resources, archive, folder)
+        check_art(resources, archive, folder)
         if target == "Mac":
-            check_disk_bundle(bundle / "Resources", archive)
-            check_manifest(bundle / "Resources", archive, "Mac")
+            check_disk_bundle(resources, archive)
         else:
             check_phone_resources(bundle)
-            check_manifest(bundle, archive, "iPhone")
             family = info.get("UIDeviceFamily")
             if not isinstance(family, list) or not any(type(item) is int and item == 1 for item in family):
                 raise ValueError("UIDeviceFamily must include iPhone")
@@ -202,7 +267,7 @@ def main():
     try:
         xcode = check_archives(args.directory, args.version, args.build)
         check_project()
-    except (ValueError, OSError, plistlib.InvalidFileException, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, ExpatError, plistlib.InvalidFileException, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release check failed. {error}\n")
     print(f"Both archives match {args.version} ({args.build}), Xcode build {xcode}.")
     print("Mac Release project setting ENABLE_HARDENED_RUNTIME=YES.")
