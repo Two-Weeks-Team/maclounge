@@ -96,6 +96,7 @@ public struct StorageFlow: Equatable, Sendable {
         awaitingSharing = true
         if let reply = record.reply {
             result = reply
+            if !needsDetails(reply) { refreshWhenShared = false }
         } else {
             step = .unconfirmed(record.request)
         }
@@ -213,12 +214,22 @@ public struct StorageFlow: Equatable, Sendable {
 
     /// The storage field of the next status to the Mac. A request is sent once; an unresolved move is
     /// asked about by its id until the Mac answers.
-    public mutating func outbound(now: TimeInterval, pointAt: StoragePointer? = nil) -> PhoneStorage? {
+    public mutating func outbound(now: TimeInterval, pointAt: StoragePointer? = nil,
+                                  saveMove: (StorageMoveRecord) -> Bool = { _ in true }) -> PhoneStorage? {
         var request: StorageRequest?
         if case let .waiting(waiting) = step, !delivered {
-            delivered = true
-            deliveredAt = now
-            request = waiting
+            // Save only after processing this poll's withdrawals. A cancelled request
+            // never leaves an unresolved record, even if saving the cancellation fails.
+            let canDeliver = !waiting.isMove || move.map { $0.request.id == waiting.id && saveMove($0) } == true
+            if canDeliver {
+                delivered = true
+                deliveredAt = now
+                request = waiting
+            } else {
+                withdraw(waiting, because: StorageReply(
+                    request: waiting.id, outcome: .failed,
+                    detail: "MacLounge could not record the move on this iPhone. Nothing was moved."))
+            }
         }
         var lookup: UUID?
         if lookupAfter.map({ now >= $0 }) ?? true {
@@ -240,7 +251,9 @@ public struct StorageFlow: Equatable, Sendable {
             if let storage, let reply = storage.reply {
                 let settled = move?.reply
                 settle(reply, now: now)
-                if move?.reply != settled, move?.request.id == reply.request { refreshWhenShared = true }
+                if move?.reply != settled, move?.request.id == reply.request {
+                    refreshWhenShared = needsDetails(reply)
+                }
             }
             if case let .waiting(request) = step, storage?.working == request.id { workingAt = now }
             return
@@ -273,8 +286,7 @@ public struct StorageFlow: Equatable, Sendable {
         settle(storage.reply, now: now)
     }
 
-    /// The phone saved this request before sending it. Save a final, name-free
-    /// answer too, so a relaunch never asks the Mac about a move it cannot know.
+    /// End an unsent request with a name-free answer. No lookup will be needed.
     private mutating func cancelUnsentMove() {
         guard case let .waiting(request) = step, request.isMove, !delivered else { return }
         let reply = StorageReply(request: request.id, outcome: withheld ? .notShared : .failed)
@@ -299,6 +311,12 @@ public struct StorageFlow: Equatable, Sendable {
         if let result, move?.request.id != result.request, unsentMoveID != result.request { self.result = nil }
     }
 
+    // A refusal before a move starts has no journal entry to query. Keep the
+    // name-free result instead of polling the Mac for a discarded explanation.
+    private func needsDetails(_ reply: StorageReply) -> Bool {
+        !reply.isFinal || (reply.outcome != .failed && reply.outcome != .notShared)
+    }
+
     private mutating func withdrawFiles() {
         withheld = true
         reviewID = nil
@@ -315,7 +333,7 @@ public struct StorageFlow: Equatable, Sendable {
         let general = reply.withheld
         if reply != general {
             move?.reply = general
-            refreshWhenShared = true
+            refreshWhenShared = needsDetails(reply)
         }
         if result?.request == reply.request { result = general }
     }

@@ -127,15 +127,7 @@ final class PhoneLink: ObservableObject {
 
     func requestStorage(_ kind: StorageRequest.Kind) {
         guard status == .live else { return }
-        guard let request = storage.submit(kind, now: now()) else { return }
-        guard case .move = kind, let key, let record = storage.move, record.request.id == request.id else { return }
-        // The move is saved before it is sent, so a relaunch asks about it instead of moving again.
-        if !savedMove.keep(record, registration: VisitRegistration.tag(for: key)) {
-            logger.error("Could not save storage move \(request.id.uuidString, privacy: .public), so it is not sent.")
-            storage.withdraw(request, because: StorageReply(
-                request: request.id, outcome: .failed,
-                detail: "MacLounge could not record the move on this iPhone. Nothing was moved."))
-        }
+        storage.submit(kind, now: now())
     }
 
     /// Starts the visit a cue asked for, once, if the cat is home and the cue has not expired.
@@ -368,9 +360,7 @@ final class PhoneLink: ObservableObject {
     private func receiveStorage(_ update: MacStorage?, now time: TimeInterval, key: Data) {
         let before = storage
         storage.receive(update, now: time)
-        if storage.move != before.move, let record = storage.move {
-            savedMove.keep(record, registration: VisitRegistration.tag(for: key))
-        }
+        if storage.move != before.move { saveMove() }
         if let notice = storage.openSuggestion {
             switch seenSuggestions.markSeen(notice.id, registration: VisitRegistration.tag(for: key)) {
             case .new:
@@ -615,9 +605,11 @@ final class PhoneLink: ObservableObject {
             let visitSignal = visit.outbound(now: offerTime)
             if let pointer = pointing, pointer.visit != visit.id { pointing = nil }
             // Consume each request once. Lookups can repeat and must not block room synchronization.
-            let outboundStorage = storage.outbound(now: time, pointAt: pointing)
-            // A newer room is saved before it is shown, and only a saved room is confirmed.
             let registration = VisitRegistration.tag(for: key)
+            let outboundStorage = storage.outbound(now: time, pointAt: pointing) { [savedMove] record in
+                savedMove.keep(record, registration: registration)
+            }
+            // A newer room is saved before it is shown, and only a saved room is confirmed.
             // The Mac repeats its saved room until acknowledged.
             if !walking {
                 let applied = loungeKeeper.receive(poll.lounge, registration: registration,

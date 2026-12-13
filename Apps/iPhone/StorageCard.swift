@@ -299,7 +299,7 @@ struct StorageCard: View {
             return result.detail ?? "\(disk) cannot keep \(name) safely. Nothing was moved."
         case .unknown:
             return "Could not confirm what happened to \(hidden ? "the file" : name) yet. MacLounge asks your Mac again and never moves the file twice."
-        case .notShared: return "Your Mac is not sharing disk space now, so nothing was started."
+        case .notShared: return "Your Mac wasn’t sharing disk space when you requested this. Nothing was started."
         case .busy: return "Your Mac is still working on the previous step."
         case .failed: return hidden ? "The step failed. Nothing was moved." : result.detail ?? "The step failed. Nothing was moved."
         case .listed: return nil
