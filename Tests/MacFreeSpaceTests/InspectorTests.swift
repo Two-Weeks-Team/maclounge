@@ -265,7 +265,13 @@ final class InspectorTests: XCTestCase {
             task.arguments = ["-I", "-S", "-B", "-c", """
                 import sys
                 sys.path.insert(0, sys.argv.pop(1))
-                sys.modules[sys.argv.pop(1)] = None
+                blocked = sys.argv.pop(1)
+                if blocked == "archive_review":
+                    # Reach the bundled module import even on a Python build without zstd.
+                    # The blocked import must exit before any compression is attempted.
+                    import types
+                    sys.modules["compression"] = types.SimpleNamespace(zstd=object())
+                sys.modules[blocked] = None
                 import report
                 report.main(live_window=True)
                 """, engine.path, module, folder.path] + arguments
