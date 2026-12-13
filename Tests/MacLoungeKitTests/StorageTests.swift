@@ -275,6 +275,22 @@ final class StorageFlowTests: XCTestCase {
         }
     }
 
+    func testFirstSuggestionInvalidatesManualFileSelection() throws {
+        var flow = StorageFlow()
+        let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
+        _ = flow.outbound(now: 0)
+        flow.receive(MacStorage(notice: nil, reply: listing(for: scan).reply), now: 1)
+        let reveal = try XCTUnwrap(flow.submit(.reveal(file: file.id), now: 1))
+        _ = flow.outbound(now: 1)
+        flow.receive(MacStorage(notice: nil, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
+        XCTAssertEqual(flow.revealed, file)
+        flow.receive(MacStorage(notice: notice, reply: nil), now: 3)
+        XCTAssertNil(flow.listing)
+        XCTAssertNil(flow.revealed)
+        XCTAssertNil(flow.result)
+        XCTAssertNil(flow.submit(.move(file: file.id, destination: "d"), now: 3))
+    }
+
     func testRepliesForOtherRequestsAndANewSuggestionDoNotMixWithTheCurrentOne() throws {
         var flow = StorageFlow()
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: UUID(), outcome: .moved, file: file)), now: 0)

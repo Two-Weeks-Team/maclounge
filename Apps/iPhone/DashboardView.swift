@@ -303,9 +303,10 @@ struct DashboardView: View {
         return result
     }
 
-    /// Older Macs can send capacity without the storage field needed to review files.
+    /// Older Macs can send capacity without sharing files. A missing capacity sample,
+    /// on the other hand, does not revoke sharing or end an active review.
     private var canReviewDisk: Bool {
-        !link.storage.hidesNames && (link.metrics?.diskFree != nil || link.metrics?.diskTotal != nil)
+        link.metrics != nil && !link.storage.hidesNames
     }
 
     private var keepsStoragePage: Bool {

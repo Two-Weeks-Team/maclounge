@@ -47,8 +47,8 @@ struct StorageCard: View {
                 }
                 if let review = flow.unconfirmedReview {
                     Text(review.kind == .scan
-                         ? "Couldn’t refresh the file list. Try listing the files again."
-                         : "Couldn’t confirm the Finder selection. Try Show in Finder again.")
+                         ? "Couldn’t load the file list. Try again when your Mac is connected."
+                         : "Couldn’t confirm the Finder selection. Check the file on your Mac.")
                         .font(.caption)
                         .foregroundStyle(DeviceFinish.warning)
                         .fixedSize(horizontal: false, vertical: true)

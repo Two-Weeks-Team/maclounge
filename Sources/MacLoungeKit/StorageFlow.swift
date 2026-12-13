@@ -242,11 +242,10 @@ public struct StorageFlow: Equatable, Sendable {
         withheld = false
         awaitingSharing = false
         if let notice = storage.notice {
-            // A new stretch of low space starts over. A request in flight still gets its reply.
-            if let earlier = self.notice, earlier.id != notice.id {
-                listing = nil
-                revealed = nil
-                result = nil
+            // Even the first alert may follow a manual review. A fresh list can still
+            // arrive, but a selection from the old list can no longer authorize a move.
+            if self.notice?.id != notice.id {
+                clearReview(keepScan: true)
             }
             self.notice = notice
             noticeAge = storage.noticeAge
@@ -255,22 +254,26 @@ public struct StorageFlow: Equatable, Sendable {
         settle(storage.reply, now: now)
     }
 
-    private mutating func withdrawFiles() {
-        withheld = true
-        // Revoking file access cancels even an unsent scan or a timed-out Finder selection.
-        // A later reply is acknowledged but cannot restore those files after sharing resumes.
+    private mutating func clearReview(keepScan: Bool) {
+        // A later reply is acknowledged but cannot restore a discarded review.
         switch step {
         case let .waiting(request), let .unconfirmed(request):
             if case .move = request.kind { break }
+            if keepScan && request.kind == .scan { break }
             step = .idle
             expiresAt = nil
         case .idle: break
         }
-        notice = nil
-        noticeAge = nil
         listing = nil
         revealed = nil
         if let result, move?.request.id != result.request { self.result = nil }
+    }
+
+    private mutating func withdrawFiles() {
+        withheld = true
+        clearReview(keepScan: false)
+        notice = nil
+        noticeAge = nil
         // The latest move keeps only what happened: its file, disks and free space measurements leave the phone,
         // also from the saved record. Once sharing resumes the full result is asked for again by the same id.
         // A move the person stopped checking is never asked about again, so its last answer stays as it is

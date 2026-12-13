@@ -1075,7 +1075,9 @@ final class DashboardTests: XCTestCase {
         let file = StorageFile(id: "video", name: "Trip.mov", bytes: 8_000_000_000)
         let host = VisitHost(overlayLength: 1) { request in
             switch request.kind {
-            case .scan: StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [file])
+            case .scan:
+                StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [file],
+                             destinations: [StorageDestination(id: "backup", name: "Backup", freeBytes: 900_000_000_000)])
             case .reveal: StorageReply(request: request.id, outcome: .revealed, file: file)
             case .move: StorageReply(request: request.id, outcome: .unknown)
             }
@@ -1101,11 +1103,33 @@ final class DashboardTests: XCTestCase {
             review.tap()
             let item = app.descendants(matching: .any)["storageFile"]
             guard item.waitForExistence(timeout: 10) else { return XCTFail("No files received") }
+            host.state.withLock { $0.missingCapacity = true }
+            XCTAssertTrue(host.waitForExchanges(2, timeout: 5))
+            let summary = app.staticTexts["storageSummary"]
+            if summary.exists {
+                XCTAssertTrue(summary.label.contains("not available"))
+                XCTAssertTrue(item.exists)
+            } else {
+                XCTFail("A missing capacity measurement closed the active review.")
+            }
+            host.state.withLock { $0.missingCapacity = false }
+            XCTAssertTrue(host.waitForExchanges(2, timeout: 5))
+            guard summary.exists else { return }
+            XCTAssertTrue(summary.label.contains("300 GB"))
             item.tap()
             XCTAssertFalse(app.buttons["reviewMove"].exists)
             app.buttons["showInFinder"].tap()
             XCTAssertTrue(waitFor(app.staticTexts["storageResult"], label: "Trip.mov is selected in Finder on your Mac.", timeout: 10))
             XCTAssertTrue(app.buttons["reviewMove"].exists)
+            app.buttons["reviewMove"].tap()
+            let approval = app.buttons["approveMove"]
+            XCTAssertTrue(approval.waitForExistence(timeout: 5))
+            host.setStorageNotice(StorageNotice(id: UUID(), threshold: 400_000_000_000, resolved: false))
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: approval)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 6), .completed)
+            XCTAssertTrue(review.waitForExistence(timeout: 6))
+            XCTAssertFalse(item.exists)
+            host.setStorageNotice(nil)
             host.setSharesDiskSpace(false)
             XCTAssertTrue(app.descendants(matching: .any)["metricsHistory"].waitForExistence(timeout: 6))
             XCTAssertFalse(item.exists)
@@ -1460,6 +1484,7 @@ final class DashboardTests: XCTestCase {
             var storageReplies: [StorageReply] = []
             /// False after the Mac stops sharing disk space: it then sends only what happened to moves.
             var sharesDiskSpace = true
+            var missingCapacity = false
             /// The visits the phone asked to point at a file Finder confirmed.
             var pointers: [StoragePointer] = []
             /// Every reply the Mac recorded, by request, which a lookup answers from as the Mac app's record does.
@@ -1623,7 +1648,8 @@ final class DashboardTests: XCTestCase {
             }
             let status: PhoneStatus
             do {
-                status = try poll(MacPoll(metrics: update.metrics, receipt: nil, visit: outbound, storage: storage,
+                let metrics = host.state.withLock { $0.missingCapacity } ? update.metrics.withoutDiskSpace() : update.metrics
+                status = try poll(MacPoll(metrics: metrics, receipt: nil, visit: outbound, storage: storage,
                                           lounge: lounge), key: key)
                 updates.updated()
             } catch {
@@ -1649,10 +1675,10 @@ final class DashboardTests: XCTestCase {
                 if let phoneStorage = status.storage {
                     if let done = phoneStorage.acknowledged { log.storageReplies.removeAll { $0.request == done } }
                     if let pointer = phoneStorage.pointAt, !log.pointers.contains(pointer) { log.pointers.append(pointer) }
-                    if let request = phoneStorage.request, log.sharesDiskSpace {
+                    if let request = phoneStorage.request {
                         let repeated = log.storageRequests.contains { $0.id == request.id }
                         log.storageRequests.append(request)
-                        if !repeated, let answer = host.storageReply?(request) {
+                        if log.sharesDiskSpace, !repeated, let answer = host.storageReply?(request) {
                             log.storageReplies.append(answer)
                             log.answered[request.id] = answer
                         }
