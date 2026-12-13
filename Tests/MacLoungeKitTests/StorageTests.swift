@@ -419,7 +419,15 @@ final class StorageFlowTests: XCTestCase {
             let outbound = restored.outbound(now: 6)
             XCTAssertNil(outbound?.request)
             XCTAssertEqual(outbound?.lookup, request.id)
-            restored.receive(MacStorage(notice: nil, reply: failed), now: 7)
+            // The journal exists, but its disk is offline. This is not a refusal.
+            let offline = StorageReply(request: request.id, outcome: .unknown, settled: false)
+            restored.receive(MacStorage(notice: nil, reply: offline), now: 7)
+            XCTAssertTrue(restored.awaitingFullResult)
+            XCTAssertNil(restored.outbound(now: 36)?.lookup)
+            let retry = restored.outbound(now: 37)
+            XCTAssertEqual(retry?.lookup, request.id)
+            XCTAssertNil(retry?.request)
+            restored.receive(MacStorage(notice: nil, reply: failed), now: 38)
             XCTAssertEqual(restored.result, failed)
             XCTAssertNil(restored.outbound(now: 100)?.lookup)
         }

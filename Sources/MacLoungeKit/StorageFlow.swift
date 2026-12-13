@@ -339,7 +339,7 @@ public struct StorageFlow: Equatable, Sendable {
         acknowledge = reply.request
         // The full result of a move settled while disk space was not shared.
         if refreshWhenShared, !withheld, let move, move.request.id == reply.request, move.reply != nil {
-            if move.reply?.outcome == .failed && reply.outcome == .unknown {
+            if move.reply?.outcome == .failed && reply.outcome == .unknown && reply.settled != false {
                 // A refusal first seen while sharing was off can only be identified
                 // by this lookup. Keep the confirmed failure and stop asking.
                 refreshWhenShared = false
