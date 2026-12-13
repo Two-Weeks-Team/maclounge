@@ -251,6 +251,31 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
+    func testBrokenEngineDoesNotSuggestInstallingPython() throws {
+        let runtime = try XCTUnwrap(Inspector.runtimes.compactMap(InspectionRuntime.init).first)
+        let engine = try XCTUnwrap(Inspector().engine)
+        let folder = try makeFolder()
+        for (module, arguments, expected) in [("developer_audit", ["--developer"], 25),
+                                              ("duplicates", ["--duplicates"], 25),
+                                              ("archive_review", ["--archive", "logs"], 25),
+                                              ("compression", ["--archive", "logs"], 22)] {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: runtime.path)
+            task.environment = ["PATH": "/usr/bin:/bin"]
+            task.arguments = ["-I", "-S", "-B", "-c", """
+                import sys
+                sys.path.insert(0, sys.argv.pop(1))
+                sys.modules[sys.argv.pop(1)] = None
+                import report
+                report.main(live_window=True)
+                """, engine.path, module, folder.path] + arguments
+            try task.run()
+            task.waitUntilExit()
+            XCTAssertEqual(task.terminationStatus, Int32(expected), module)
+        }
+    }
+
+    @MainActor
     func testCompressionUnavailableStillAllowsMetadataInspection() async throws {
         let runtime = try XCTUnwrap(Inspector.runtimes.compactMap(InspectionRuntime.init).first)
         let model = Inspector(runtimePaths: [runtime.path], probe: { _, compression in

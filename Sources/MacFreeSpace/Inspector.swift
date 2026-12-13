@@ -125,8 +125,8 @@ final class Inspector: ObservableObject {
                 return t("이 Mac의 Python 3.14를 사용할 수 없습니다. 설치 버전과 권한을 확인하세요.",
                          "MacLounge can’t use this Python installation. Check the 3.14 version and permissions.")
             case .missingCompression:
-                return t("압축 검증에는 압축 모듈이 포함된 Python 3.14가 필요합니다.",
-                         "Archive checks need Python 3.14 with compression support.")
+                return t("압축 검증에는 압축 모듈이 포함된 Python 3.14가 필요합니다. 압축 없이 검사하려면 오른쪽에서 ‘공간 분석’을 선택하세요.",
+                         "Archive checks need Python 3.14 with compression support. Choose Storage on the right to inspect without compression.")
             case .message(let message): return message
             case nil: return nil
             }
@@ -364,6 +364,8 @@ final class Inspector: ObservableObject {
                     case 20: self.error = self.t("압축 검증 한도 128MiB를 초과했습니다. 더 작은 폴더를 선택하세요.", "Compression verification exceeded 128 MiB. Select a smaller folder.")
                     case 21: self.error = self.t("검사 중 폴더가 바뀌었습니다. 다시 선택하세요.", "The folder changed during inspection. Select it again.")
                     case 22: self.failure = .missingCompression
+                    case 25: self.error = self.t("검사 모듈을 불러올 수 없습니다. MacLounge를 다시 설치하세요.",
+                                                 "Could not load an inspection module. Reinstall MacLounge.")
                     case 23: self.error = self.t("폴더를 읽을 수 없습니다. 접근 권한을 확인하세요.", "Cannot read this folder. Check access permissions.")
                     case 24: self.error = self.t("내용 검사 한도 25만 개를 초과했습니다. 더 작은 폴더를 선택하세요.", "Content inspection exceeded 250,000 files. Select a smaller folder.")
                     default: self.error = self.t("검사를 마치지 못했습니다. 내장 디스크에서 보호·동기화 경로 밖의 폴더를 선택하세요.", "Inspection stopped. Try a local folder outside protected or synced locations.")

@@ -448,7 +448,8 @@ struct ContentView: View {
                         pair(t("내용을 대조한 파일", "Files compared"), hashed.formatted())
                     }
                     HStack(spacing: 8) {
-                        Text(t("추가 사본 \(duplicates.extraCopies.formatted())개", "\(duplicates.extraCopies.formatted()) extra copies"))
+                        Text(t("추가 사본 \(duplicates.extraCopies.formatted())개",
+                               duplicates.extraCopies == 1 ? "1 extra copy" : "\(duplicates.extraCopies.formatted()) extra copies"))
                         Spacer()
                         Text(bytes(duplicates.extraLogical)).font(.title2.monospacedDigit()).foregroundStyle(accent)
                     }
@@ -672,8 +673,8 @@ struct ContentView: View {
                     Label(t("python.org에서 macOS 설치 프로그램 보기", "View macOS installers on python.org"),
                           systemImage: "arrow.up.right.square")
                 }
-                Text(t("설치 후 다시 시도하면 선택한 폴더와 검사 방식으로 진행합니다.",
-                       "After installation, retry with the same folder and options."))
+                Text(t("설치 후 다시 시도하면 현재 선택한 폴더와 검사 방식으로 진행합니다.",
+                       "After installation, retry with the folder and options shown on the right."))
                 HStack(spacing: 12) {
                     Button(t("다시 시도", "Retry inspection"), action: model.scan)
                         .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
