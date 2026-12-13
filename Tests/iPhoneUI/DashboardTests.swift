@@ -1114,8 +1114,11 @@ final class DashboardTests: XCTestCase {
             }
             host.state.withLock { $0.missingCapacity = false }
             XCTAssertTrue(host.waitForExchanges(2, timeout: 5))
-            guard summary.exists else { return }
+            guard summary.waitForExistence(timeout: 5) else {
+                return XCTFail("Review closed when the capacity measurement returned.")
+            }
             XCTAssertTrue(summary.label.contains("300 GB"))
+            XCTAssertTrue(item.exists)
             item.tap()
             XCTAssertFalse(app.buttons["reviewMove"].exists)
             app.buttons["showInFinder"].tap()

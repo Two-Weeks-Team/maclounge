@@ -275,14 +275,23 @@ final class StorageFlowTests: XCTestCase {
         }
     }
 
+    func testFirstSuggestionPreservesWhyAMoveWasNeverSent() throws {
+        var flow = try revealedFlow(manual: true)
+        let move = try XCTUnwrap(flow.submit(.move(file: file.id, destination: "d"), now: 2))
+        let failure = StorageReply(request: move.id, outcome: .failed, detail: "Nothing was moved.")
+        flow.withdraw(move, because: failure)
+        flow.receive(MacStorage(notice: notice, reply: nil), now: 3)
+        XCTAssertNil(flow.listing)
+        XCTAssertNil(flow.move)
+        XCTAssertEqual(flow.result, failure)
+        XCTAssertNil(flow.outbound(now: 3)?.request)
+        XCTAssertNil(flow.outbound(now: 3)?.lookup)
+        flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 4)
+        XCTAssertNil(flow.result)
+    }
+
     func testFirstSuggestionInvalidatesManualFileSelection() throws {
-        var flow = StorageFlow()
-        let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
-        _ = flow.outbound(now: 0)
-        flow.receive(MacStorage(notice: nil, reply: listing(for: scan).reply), now: 1)
-        let reveal = try XCTUnwrap(flow.submit(.reveal(file: file.id), now: 1))
-        _ = flow.outbound(now: 1)
-        flow.receive(MacStorage(notice: nil, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
+        var flow = try revealedFlow(manual: true)
         XCTAssertEqual(flow.revealed, file)
         flow.receive(MacStorage(notice: notice, reply: nil), now: 3)
         XCTAssertNil(flow.listing)
@@ -305,14 +314,15 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertNil(flow.openSuggestion)
     }
 
-    private func revealedFlow() throws -> StorageFlow {
+    private func revealedFlow(manual: Bool = false) throws -> StorageFlow {
+        let alert = manual ? nil : notice
         var flow = StorageFlow()
         let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
         _ = flow.outbound(now: 0)
-        flow.receive(listing(for: scan), now: 1)
-        let reveal = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 1))
+        flow.receive(MacStorage(notice: alert, reply: listing(for: scan).reply), now: 1)
+        let reveal = try XCTUnwrap(flow.submit(.reveal(file: file.id), now: 1))
         _ = flow.outbound(now: 1)
-        flow.receive(MacStorage(notice: notice, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
+        flow.receive(MacStorage(notice: alert, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
         return flow
     }
 

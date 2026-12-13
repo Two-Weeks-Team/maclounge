@@ -56,6 +56,8 @@ public struct StorageFlow: Equatable, Sendable {
     public private(set) var revealed: StorageFile?
     /// The latest reply other than a listing, shown as the result of the last step.
     public private(set) var result: StorageReply?
+    /// A move rejected locally has a result to show but no durable move to look up.
+    private var unsentMoveID: UUID?
     /// The latest move, with its result once the Mac confirms it.
     public private(set) var move: StorageMoveRecord?
     /// True while the Mac does not share disk space. Files, the selection and the suggestion are withdrawn.
@@ -177,6 +179,7 @@ public struct StorageFlow: Equatable, Sendable {
                                        folder: listing?.folder)
         }
         let request = record?.request ?? StorageRequest(kind: kind)
+        unsentMoveID = nil
         if let record { move = record }
         step = .waiting(request)
         delivered = false
@@ -197,7 +200,10 @@ public struct StorageFlow: Equatable, Sendable {
         guard case let .waiting(waiting) = step, waiting.id == request.id, !delivered else { return }
         step = .idle
         expiresAt = nil
-        if move?.request.id == request.id { move = nil }
+        if move?.request.id == request.id {
+            unsentMoveID = request.id
+            move = nil
+        }
         result = reply
     }
 
@@ -266,11 +272,12 @@ public struct StorageFlow: Equatable, Sendable {
         }
         listing = nil
         revealed = nil
-        if let result, move?.request.id != result.request { self.result = nil }
+        if let result, move?.request.id != result.request, unsentMoveID != result.request { self.result = nil }
     }
 
     private mutating func withdrawFiles() {
         withheld = true
+        unsentMoveID = nil
         clearReview(keepScan: false)
         notice = nil
         noticeAge = nil
