@@ -19,7 +19,7 @@ struct DashboardView: View {
     private enum LCDPage { case readings, storage }
 
     private enum ManagementPage: String, Identifiable {
-        case decorate, settings, connectionHelp
+        case decorate, settings, connectionHelp, agent
 
         var id: Self { self }
 
@@ -28,6 +28,7 @@ struct DashboardView: View {
             case .decorate: "Decorate Lounge"
             case .settings: "Settings"
             case .connectionHelp: "Connection Help"
+            case .agent: "Mac Agent"
             }
         }
     }
@@ -105,6 +106,7 @@ struct DashboardView: View {
                                                        catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
                     case .connectionHelp: ConnectionHelpView(link: link)
+                    case .agent: PhoneAgentView(link: link)
                     }
                 }
                 .navigationTitle(current.title)
@@ -149,6 +151,7 @@ struct DashboardView: View {
 
     private var managementMenu: some View {
         Menu {
+            Button("Mac Agent", systemImage: "sparkles") { page = .agent }
             Menu("Mac Actions", systemImage: "macwindow") {
                 ForEach(MacAction.allCases, id: \.self) { action in
                     Button(action.title, systemImage: action.icon) { link.request(action) }

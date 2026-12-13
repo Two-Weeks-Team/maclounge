@@ -34,7 +34,7 @@ public enum VisitTiming {
 /// The phone side of one visit. The phone owns the cat until the Mac takes it (drawing or showing),
 /// and owns it again only after the Mac confirms that nothing is showing or the Mac's own limits prove it.
 public struct PhoneVisit: Equatable, Sendable {
-    public enum Stage: Equatable, Sendable {
+    public enum Stage: String, Codable, Sendable {
         /// The cat rests on the cushion.
         case home
         /// The cat walks out. Nothing has been offered to the Mac yet.

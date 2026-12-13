@@ -48,10 +48,14 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
     private var polling: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        link.agent.onPhoneRequest = { [weak self] in
+            if let self { AgentWindow.show(self.link.agent) }
+        }
         polling = Task { [link] in await link.run() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        link.agent.cancel()
         DiskSpaceWindow.cancelInspection()
         polling?.cancel()
     }
@@ -79,6 +83,7 @@ private struct MacMenu: View {
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
         if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
+        Button("Mac Agent…") { AgentWindow.show(link.agent) }
         Button("Inspect Disk Space…") { DiskSpaceWindow.show() }
         Divider()
         Button("Open MacLounge") {
@@ -154,7 +159,11 @@ private struct MacView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("MacLounge").font(.largeTitle.weight(.semibold))
+                HStack {
+                    Text("MacLounge").font(.largeTitle.weight(.semibold))
+                    Spacer()
+                    Button("Mac Agent…", systemImage: "sparkles") { AgentWindow.show(link.agent) }
+                }
                 Label(statusTitle, systemImage: statusIcon)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 16) {

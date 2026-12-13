@@ -22,7 +22,7 @@ Use a consistent transparent canvas within each clip. The iPhone renderer draws 
 
 The 16 walk drawings use the same forepaw and hind paw from the standing pose throughout the cycle. The four legs move independently beneath the coat. Each drawing advances eight pixels on the 370-pixel canvas. A planted foot travels eight pixels back. Check the near forepaw across frames 0–9 and the near hind paw across 12–15 then 0–5. Measure the horizontal centre of the bottom three rows above 50% alpha after adding the travel distance. Review both directions and the cushion transition in motion.
 
-The editable scene is `MacLounge-Companion.blend` in the production evidence folder. The two unedited Gemini downloads are identified by SHA-256:
+The editable scenes are `MacLounge-Companion.blend` in the production evidence folder and `paws129/Paws.blend` in the integration evidence folder for the revised walk. The two unedited Gemini downloads are identified by SHA-256 below.
 
 - `gemini-pose-master.png` — `75d906239888f7557419ec796d60180615e1cfd3c27c95e1e1daf65a90c92e7f`
 - `gemini-walk-master.png` — `68a027cac41addb0b95e24d4884ddf3df4cf0764f63b8626bd86897d5de7f1b9`

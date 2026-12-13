@@ -44,6 +44,14 @@ open MacLounge.xcodeproj
 3. Tap **Show Registration Code** on the iPhone. On the Mac, select the USB device, enter the code, and click **Register**.
 4. For Wi-Fi fallback, allow local network access when prompted and keep both devices on the same network. USB works with local network access off.
 
+### Ask the MacLounge cat
+
+Install Codex CLI on the Mac, run `codex login`, then open **Mac Agent…**. Ask a question or try “Move Safari to the left half of the screen.” To ask from your registered iPhone, turn on **Allow iPhone requests** and choose **… → Mac Agent** on the phone. Quitting MacLounge turns this off.
+
+Each request sends your text and the cat’s current visit status to Codex. The cat lives on the iPhone and works on the Mac. Use **Invite to Your Mac** on the phone to start a visit.
+
+Review the target window or the entire AppleScript before pressing **Run on Mac** or **Run & Share Result**. Scripts run with your Mac account’s permissions. Cancel anything you don’t understand. Window control needs **Accessibility** and macOS may ask for **Automation** access to individual apps. For phone requests, the reply or a short preview of the result goes back to the registered iPhone.
+
 ### If readings stop
 
 Keep MacLounge open on both devices and your iPhone unlocked. Tap the question mark next to the iPhone menu for **Connection Help**. Reconnect with a USB data cable or join the same Wi-Fi network. If Wi-Fi fails, check Local Network access for MacLounge on iPhone and on macOS where available. Your registration survives a disconnect. **Updates Paused** shows when the last readings arrived and whether they came over USB or Wi-Fi. Keep **Connection Help** open to see when live readings return. Mac actions become available again when live readings resume.

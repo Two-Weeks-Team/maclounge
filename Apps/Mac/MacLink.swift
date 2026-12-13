@@ -39,6 +39,7 @@ final class MacLink: ObservableObject {
         didSet { UserDefaults.standard.set(quietDuringFocus, forKey: "quietDuringFocus") }
     }
     let focus = FocusStatus()
+    let agent = MacAgent()
     @Published private(set) var storageNotice: StorageNotice?
     /// The room saved on this Mac, and whether the registered iPhone confirmed it.
     @Published private(set) var loungeRoom: LoungeRoom?
@@ -159,6 +160,8 @@ final class MacLink: ObservableObject {
                 return
             }
             try store.save(candidate)
+            agent.allowPhone = false
+            agent.location = .unknown
             registration = candidate
             lounge.usePhone(registration: VisitRegistration.tag(for: candidate.key))
             storageAssistant.registration = VisitRegistration.tag(for: candidate.key)
@@ -178,6 +181,8 @@ final class MacLink: ObservableObject {
         guard !pairing else { return }
         do {
             try store.remove()
+            agent.allowPhone = false
+            agent.location = .unknown
             registration = nil
             draft = nil
             lastSeen = nil
@@ -277,7 +282,7 @@ final class MacLink: ObservableObject {
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
-                              lounge: lounge.room)
+                              lounge: lounge.room, agent: agent.outbound)
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -346,6 +351,8 @@ final class MacLink: ObservableObject {
             logger.error("Cat visit not drawn because its record could not be saved: \(unsaved.uuidString, privacy: .public)")
         }
         apply(commands)
+        agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
+        agent.receive(phoneStatus.agent)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {
             logger.debug("\(route.displayName, privacy: .public) sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
@@ -461,6 +468,7 @@ final class MacLink: ObservableObject {
     }
 
     private func markDisconnected() {
+        agent.location = .unknown
         pendingShows.disconnect { id in visits.drawingSkipped(id) }
         if let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {
             overlay.withdraw(id)

@@ -10,6 +10,9 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
     @Published private(set) var actionQueue = ActionQueue()
+    @Published private(set) var agent: AgentUpdate?
+    @Published private(set) var pendingAgent: AgentRequest?
+    private var agentDeadline: TimeInterval = 0
     @Published private(set) var pairingCode: String?
     @Published private(set) var isPaired = false
     @Published private var registrationError: String?
@@ -288,6 +291,7 @@ final class PhoneLink: ObservableObject {
             }
         }
         if actionQueue.isPending { actionQueue.expire(now: time) }
+        if pendingAgent != nil, time >= agentDeadline { pendingAgent = nil }
         if storage.isWaiting { storage.expire(now: time) }
         if visit.stage != .home {
             let visitTime = visitNow()
@@ -341,6 +345,8 @@ final class PhoneLink: ObservableObject {
         status = .waiting
         activeRoute = nil
         actionQueue = ActionQueue()
+        agent = nil
+        pendingAgent = nil
         storage = StorageFlow()
         catCue = nil
         pendingCue = nil
@@ -389,6 +395,14 @@ final class PhoneLink: ObservableObject {
             // which no longer points at files, ends it instead of drawing it in a corner as if it found it.
             if pendingCue?.reason == .pointAtFile { pendingCue = nil }
         }
+    }
+
+    func askAgent(_ prompt: String) {
+        guard status == .live, pendingAgent == nil, let agent, agent.phase.available else { return }
+        let request = AgentRequest(session: agent.session, prompt: prompt)
+        guard !request.prompt.isEmpty, request.prompt.utf8.count <= AgentRequest.limit else { return }
+        pendingAgent = request
+        agentDeadline = now() + 10
     }
 
     func request(_ action: MacAction) {
@@ -584,6 +598,11 @@ final class PhoneLink: ObservableObject {
                 disconnectStorage()
             }
             receiveStorage(poll.storage, now: time, key: key)
+            if agent != poll.agent { agent = poll.agent }
+            if let pendingAgent, time >= agentDeadline || pendingAgent.session != agent?.session ||
+                agent?.id == pendingAgent.id || agent?.phase == .busy {
+                self.pendingAgent = nil
+            }
             lastReading = (Date(), route)
             self.metrics = poll.metrics
             metricsHistory.record(poll.metrics, at: time)
@@ -624,7 +643,7 @@ final class PhoneLink: ObservableObject {
                                                                earlierTheme: earlierTheme)
             let status = PhoneStatus(action: action, visit: visitSignal,
                                      storage: outboundStorage,
-                                     loungeAcknowledgement: acknowledgement)
+                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, catStage: visit.stage)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {
