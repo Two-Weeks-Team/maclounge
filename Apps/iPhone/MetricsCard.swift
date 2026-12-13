@@ -293,11 +293,11 @@ struct MetricsCard: View {
                 Button { range = item } label: {
                     Text(item.displayName)
                         .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(range == item ? DeviceFinish.signal : DeviceFinish.screenInk)
+                        .foregroundStyle(range == item ? DeviceFinish.screen : DeviceFinish.screenInk)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 3)
-                        .background(range == item ? DeviceFinish.signal.opacity(0.12) : .clear,
+                        .background(range == item ? DeviceFinish.signal : .clear,
                                     in: RoundedRectangle(cornerRadius: 4))
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
@@ -329,8 +329,8 @@ struct MetricsCard: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .frame(minWidth: 44, minHeight: 44)
-            .foregroundStyle(DeviceFinish.signal)
-            .background(DeviceFinish.signal.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+            .foregroundStyle(DeviceFinish.screen)
+            .background(DeviceFinish.signal, in: RoundedRectangle(cornerRadius: 4))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

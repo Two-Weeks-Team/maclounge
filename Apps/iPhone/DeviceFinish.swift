@@ -4,6 +4,7 @@ import SwiftUI
 enum DeviceFinish {
     static let caseInk = Color(red: 0.13, green: 0.15, blue: 0.16)
     static let caseWarning = Color(red: 0.40, green: 0.22, blue: 0.08)
+    static let screen = Color(red: 0.06, green: 0.10, blue: 0.095)
     static let screenInk = Color(red: 0.72, green: 0.79, blue: 0.75)
     static let signal = Color(red: 0.61, green: 0.86, blue: 0.69)
     static let warning = Color(red: 0.98, green: 0.72, blue: 0.39)
@@ -58,10 +59,7 @@ extension View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 RoundedRectangle(cornerRadius: 13)
-                    .fill(LinearGradient(colors: [
-                        Color(red: 0.075, green: 0.12, blue: 0.115),
-                        Color(red: 0.04, green: 0.065, blue: 0.065)
-                    ], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .fill(DeviceFinish.screen)
                     .overlay(alignment: .top) {
                         LinearGradient(colors: [.black.opacity(0.55), .clear],
                                        startPoint: .top, endPoint: .bottom)
