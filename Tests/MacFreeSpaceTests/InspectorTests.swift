@@ -27,14 +27,14 @@ final class InspectorTests: XCTestCase {
             model.korean = korean
             model.contentInspection = .documents
             let docs = try XCTUnwrap(view.estimateScope)
-            for token in ["30", "16 MiB", ".md", ".rst", ".py", ".js", ".jsx", ".ts", ".tsx", ".css",
+            for token in ["30", "16\u{00A0}MiB", ".git", korean ? "보호" : "protected", ".md", ".rst", ".py", ".js", ".jsx", ".ts", ".tsx", ".css",
                           korean ? "하위 폴더" : "subfolders"] {
                 XCTAssertTrue(docs.contains(token), token)
             }
             XCTAssertFalse(docs.contains(".log"))
             model.contentInspection = .logs
             let logs = try XCTUnwrap(view.estimateScope)
-            for token in ["90", "16 MiB", ".log", korean ? "바로 아래" : "directly in"] {
+            for token in ["90", "16\u{00A0}MiB", ".git", korean ? "보호" : "protected", ".log", korean ? "바로 아래" : "directly in"] {
                 XCTAssertTrue(logs.contains(token), token)
             }
             XCTAssertFalse(logs.contains(".md"))

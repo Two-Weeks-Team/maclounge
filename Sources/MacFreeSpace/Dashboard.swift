@@ -119,16 +119,20 @@ struct ContentView: View {
         }
     }
     var estimateScope: String? {
+        let limit = "16\u{00A0}MiB"
+        let scope: String
         switch model.contentInspection {
         case .off, .duplicates: return nil
         case .logs:
-            return t("선택한 폴더 바로 아래의 .log 파일 중 수정한 지 90일 이상, 크기 16 MiB 이하인 파일을 검사합니다.",
-                     "Checks .log files directly in this folder, up to 16 MiB each and last modified at least 90 days ago.")
+            scope = t("선택한 폴더 바로 아래의 .log 파일\n수정 후 90일 이상 · 파일당 \(limit) 이하",
+                      ".log files directly in this folder\nLast modified 90+ days ago · Up to \(limit) each")
         case .documents:
             let types = ".md  .rst  .py  .js  .jsx  .ts  .tsx  .css"
-            return t("하위 폴더 포함 · 수정한 지 30일 이상 지난 16 MiB 이하 파일\n\(types)",
-                     "Includes subfolders. Up to 16 MiB per file, last modified at least 30 days ago.\n\(types)")
+            scope = t("하위 폴더 포함 · 파일당 \(limit) 이하\n수정 후 30일 이상 지난 파일\n\(types)",
+                      "Includes subfolders · Up to \(limit) each\nLast modified 30+ days ago\n\(types)")
         }
+        return scope + t("\n보호 폴더와 .git이 있는 폴더는 제외합니다.",
+                         "\nSkips protected folders and folders containing .git.")
     }
 
     func fileCount(_ count: Int64) -> String {

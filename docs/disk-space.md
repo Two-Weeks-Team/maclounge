@@ -16,7 +16,7 @@ On the internal disk, the file count updates every 10,000 files. It counts files
 - **Inspect internal disk** reads metadata on the Data volume. The preset skips other home directories under Users, personal folders, known Apple media caches and some app libraries. If macOS asks for media access, choose **Don’t Allow**. The scan can continue without it. Review **Partial scan** for exclusions. Start a new baseline after updating because these exclusions change what gets counted. Cancel or close the window to discard a scan.
 - **Choose a folder** starts with metadata only. Optional developer inspection also reads Git HEAD and worktree references to report tool and repository indicators. It cannot determine whether jobs are active. Duplicate comparison reads eligible files directly inside the folder. Choose local, unsynced data on the internal disk. Estimates leave originals intact and create no archive. Content inventories are limited to 250,000 files. For a larger tree, select a smaller folder.
 
-Both compression estimates read eligible files up to 16 MiB each.
+Both compression estimates read eligible files up to 16 MiB each. They skip a folder and its contents when it contains a `.git` entry. Protected locations such as `Library` and `workspaces` are also excluded.
 
 - **Log estimate** checks only `.log` files directly in the chosen folder last modified at least 90 days ago.
 - **Document estimate** includes subfolders and checks `.md`, `.rst`, `.py`, `.js`, `.jsx`, `.ts`, `.tsx` and `.css` files last modified at least 30 days ago. A folder containing only `.txt` or `.pdf` files will show zero files analyzed.
