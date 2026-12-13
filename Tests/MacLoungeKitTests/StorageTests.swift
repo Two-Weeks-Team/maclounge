@@ -254,6 +254,52 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertEqual(flow.outbound(now: 0), PhoneStorage(request: nil, acknowledged: move.id))
     }
 
+    func testUnconfirmedReviewDoesNotReplaceAConfirmedMove() throws {
+        for kind in [StorageRequest.Kind.scan, .reveal(file: "a")] {
+            var flow = try revealedFlow()
+            let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+            _ = flow.outbound(now: 2)
+            flow.disconnected()
+            XCTAssertNil(flow.unconfirmedReview)
+            let review = try XCTUnwrap(flow.submit(kind, now: 3))
+            _ = flow.outbound(now: 3)
+            let moved = StorageReply(request: move.id, outcome: .moved, file: file, destination: "Backup")
+            flow.receive(MacStorage(notice: nil, reply: moved), now: 4)
+            flow.disconnected()
+            XCTAssertEqual(flow.unconfirmedReview, review)
+            XCTAssertEqual(flow.result, moved)
+            XCTAssertNil(flow.unresolvedMove)
+            flow.receive(MacStorage(notice: nil, reply: StorageReply(request: review.id, outcome: .sourceChanged)), now: 5)
+            XCTAssertNil(flow.unconfirmedReview)
+            XCTAssertEqual(flow.move?.reply, moved)
+        }
+    }
+
+    func testFirstSuggestionPreservesWhyAMoveWasNeverSent() throws {
+        var flow = try revealedFlow(manual: true)
+        let move = try XCTUnwrap(flow.submit(.move(file: file.id, destination: "d"), now: 2))
+        let failure = StorageReply(request: move.id, outcome: .failed, detail: "Nothing was moved.")
+        flow.withdraw(move, because: failure)
+        flow.receive(MacStorage(notice: notice, reply: nil), now: 3)
+        XCTAssertNil(flow.listing)
+        XCTAssertNil(flow.move)
+        XCTAssertEqual(flow.result, failure)
+        XCTAssertNil(flow.outbound(now: 3)?.request)
+        XCTAssertNil(flow.outbound(now: 3)?.lookup)
+        flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 4)
+        XCTAssertNil(flow.result)
+    }
+
+    func testFirstSuggestionInvalidatesManualFileSelection() throws {
+        var flow = try revealedFlow(manual: true)
+        XCTAssertEqual(flow.revealed, file)
+        flow.receive(MacStorage(notice: notice, reply: nil), now: 3)
+        XCTAssertNil(flow.listing)
+        XCTAssertNil(flow.revealed)
+        XCTAssertNil(flow.result)
+        XCTAssertNil(flow.submit(.move(file: file.id, destination: "d"), now: 3))
+    }
+
     func testRepliesForOtherRequestsAndANewSuggestionDoNotMixWithTheCurrentOne() throws {
         var flow = StorageFlow()
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: UUID(), outcome: .moved, file: file)), now: 0)
@@ -268,14 +314,15 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertNil(flow.openSuggestion)
     }
 
-    private func revealedFlow() throws -> StorageFlow {
+    private func revealedFlow(manual: Bool = false) throws -> StorageFlow {
+        let alert = manual ? nil : notice
         var flow = StorageFlow()
         let scan = try XCTUnwrap(flow.submit(.scan, now: 0))
         _ = flow.outbound(now: 0)
-        flow.receive(listing(for: scan), now: 1)
-        let reveal = try XCTUnwrap(flow.submit(.reveal(file: "a"), now: 1))
+        flow.receive(MacStorage(notice: alert, reply: listing(for: scan).reply), now: 1)
+        let reveal = try XCTUnwrap(flow.submit(.reveal(file: file.id), now: 1))
         _ = flow.outbound(now: 1)
-        flow.receive(MacStorage(notice: notice, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
+        flow.receive(MacStorage(notice: alert, reply: StorageReply(request: reveal.id, outcome: .revealed, file: file)), now: 2)
         return flow
     }
 
@@ -334,6 +381,174 @@ final class StorageFlowTests: XCTestCase {
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: again.id, outcome: .revealed, file: file)), now: 4)
         XCTAssertNil(flow.submit(.move(file: "a", destination: "d"), now: 4), "the earlier move is still unresolved")
         XCTAssertEqual(flow.lostMove, move)
+    }
+
+    func testSaveIsRequiredJustBeforeFirstDeliveryAndNeverForCancelledMoves() throws {
+        var flow = try revealedFlow(manual: true)
+        let request = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+        var saved: [StorageMoveRecord] = []
+        var cancelled = flow
+        cancelled.disconnected()
+        XCTAssertNil(cancelled.outbound(now: 3, saveMove: { saved.append($0); return true })?.request)
+        XCTAssertTrue(saved.isEmpty)
+        var failed = flow
+        XCTAssertNil(failed.outbound(now: 3, saveMove: { _ in false })?.request)
+        XCTAssertNil(failed.move)
+        XCTAssertEqual(failed.result?.outcome, .failed)
+        XCTAssertNil(failed.outbound(now: 4)?.request)
+        XCTAssertEqual(flow.outbound(now: 3, saveMove: { saved.append($0); return true })?.request, request)
+        XCTAssertNil(flow.outbound(now: 4, saveMove: { saved.append($0); return true })?.request)
+        XCTAssertEqual(saved.map(\.request), [request])
+        var restored = StorageFlow(restoring: try XCTUnwrap(saved.first))
+        XCTAssertEqual(restored.outbound(now: 5)?.lookup, request.id)
+    }
+
+    func testFailedMoveRecoversItsJournalDetailsAfterSharingResumes() throws {
+        for hidden in [true, false] {
+            var flow = try revealedFlow(manual: true)
+            let request = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+            _ = flow.outbound(now: 2)
+            let failed = StorageReply(request: request.id, outcome: .failed, file: file,
+                                      destination: "Backup", detail: "The file is locked.")
+            flow.receive(MacStorage(notice: nil, reply: hidden ? failed.withheld : failed, withheld: hidden), now: 3)
+            flow.receive(nil, now: 4)
+            let record = try XCTUnwrap(flow.move)
+            XCTAssertNil(record.reply?.detail)
+            var restored = StorageFlow(restoring: record)
+            restored.receive(MacStorage(notice: nil, reply: nil), now: 5)
+            let outbound = restored.outbound(now: 6)
+            XCTAssertNil(outbound?.request)
+            XCTAssertEqual(outbound?.lookup, request.id)
+            // The journal exists, but its disk is offline. This is not a refusal.
+            let offline = StorageReply(request: request.id, outcome: .unknown, settled: false)
+            restored.receive(MacStorage(notice: nil, reply: offline), now: 7)
+            XCTAssertTrue(restored.awaitingFullResult)
+            XCTAssertNil(restored.outbound(now: 36)?.lookup)
+            let retry = restored.outbound(now: 37)
+            XCTAssertEqual(retry?.lookup, request.id)
+            XCTAssertNil(retry?.request)
+            restored.receive(MacStorage(notice: nil, reply: failed), now: 38)
+            XCTAssertEqual(restored.result, failed)
+            XCTAssertNil(restored.outbound(now: 100)?.lookup)
+        }
+    }
+
+    func testRejectedMoveWithoutAFileDoesNotRepeatDetailLookupWhenSharingResumes() throws {
+        for hidden in [false, true] {
+            var flow = try revealedFlow(manual: true)
+            let request = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+            _ = flow.outbound(now: 2)
+            let rejected = StorageReply(request: request.id, outcome: .failed, detail: "The file list changed.")
+            flow.receive(MacStorage(notice: nil, reply: hidden ? rejected.withheld : rejected, withheld: hidden), now: 3)
+            flow.receive(nil, now: 4)
+            let record = try XCTUnwrap(flow.move)
+            XCTAssertNil(record.reply?.detail)
+            if !hidden { XCTAssertNil(record.fullResultPending) }
+            var restored = StorageFlow(restoring: record)
+            restored.receive(MacStorage(notice: nil, reply: nil), now: 5)
+            if hidden {
+                // A generic failure received during withholding could have a journal entry.
+                XCTAssertEqual(restored.outbound(now: 6)?.lookup, request.id)
+                restored.receive(MacStorage(notice: nil, reply: StorageReply(request: request.id, outcome: .unknown)), now: 7)
+            }
+            XCTAssertFalse(restored.awaitingFullResult)
+            XCTAssertEqual(restored.result?.outcome, .failed)
+            XCTAssertNil(restored.outbound(now: 100)?.lookup)
+        }
+    }
+
+    func testUnsentMoveIsSettledLocallyWhenItsReviewEnds() throws {
+        for interruption in ["folder", "sharing", "disconnect", "notice"] {
+            var flow = try revealedFlow(manual: true)
+            let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+            switch interruption {
+            case "sharing": flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 3)
+            case "disconnect": flow.disconnected()
+            case "notice": flow.receive(MacStorage(notice: notice, reply: nil), now: 3)
+            default: flow.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 3)
+            }
+            XCTAssertEqual(flow.step, .idle, interruption)
+            XCTAssertNil(flow.outbound(now: 4)?.request, interruption)
+            let record = try XCTUnwrap(flow.move)
+            XCTAssertEqual(record.reply?.request, move.id)
+            XCTAssertEqual(record.reply?.isFinal, true)
+            XCTAssertEqual(flow.result, record.reply)
+            var restored = StorageFlow(restoring: record)
+            restored.receive(nil, now: 5)
+            restored.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 6)
+            XCTAssertNil(restored.unresolvedMove)
+            XCTAssertNil(restored.outbound(now: 7))
+        }
+    }
+
+    func testInterruptedRescanStillExplainsFolderChangeWhileLookingUpAMove() throws {
+        var flow = try revealedFlow(manual: true)
+        let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+        _ = flow.outbound(now: 2)
+        flow.disconnected()
+        var restored = StorageFlow(restoring: try XCTUnwrap(flow.move))
+        restored.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 3)
+        _ = try XCTUnwrap(restored.submit(.scan, now: 4))
+        restored.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 5)
+        XCTAssertTrue(restored.reviewChanged)
+        XCTAssertEqual(restored.outbound(now: 6)?.lookup, move.id)
+    }
+
+    func testReviewChangeClearsSelectionAndLateRepliesButPreservesAcceptedMove() throws {
+        let replacement = UUID()
+        let changed = MacStorage(notice: nil, reply: nil, reviewID: replacement)
+        var flow = try revealedFlow(manual: true)
+        var moving = flow
+        var late = flow
+        let rescan = try XCTUnwrap(late.submit(.scan, now: 2))
+        _ = late.outbound(now: 2)
+        late.receive(changed, now: 3)
+        late.receive(MacStorage(notice: nil, reply: listing(for: rescan).reply, reviewID: replacement), now: 4)
+        XCTAssertNil(late.listing)
+        XCTAssertFalse(late.isWaiting)
+        flow.receive(changed, now: 3)
+        XCTAssertTrue(flow.reviewChanged)
+        XCTAssertNil(flow.listing)
+        XCTAssertNil(flow.revealed)
+        XCTAssertNil(flow.submit(.move(file: "a", destination: "d"), now: 3))
+        let fresh = try XCTUnwrap(flow.submit(.scan, now: 4))
+        XCTAssertFalse(flow.reviewChanged)
+        _ = flow.outbound(now: 4)
+        flow.receive(MacStorage(notice: nil, reply: listing(for: fresh).reply, reviewID: replacement), now: 5)
+        XCTAssertNotNil(flow.listing)
+        flow.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 6)
+        XCTAssertNil(flow.listing)
+        let move = try XCTUnwrap(moving.submit(.move(file: "a", destination: "d"), now: 2))
+        _ = moving.outbound(now: 2)
+        moving.receive(changed, now: 3)
+        XCTAssertEqual(moving.unresolvedMove?.request, move)
+        moving.receive(MacStorage(notice: nil, reply: StorageReply(request: move.id, outcome: .moved),
+                                  reviewID: replacement), now: 4)
+        XCTAssertEqual(moving.result?.outcome, .moved)
+        XCTAssertNil(moving.unresolvedMove)
+    }
+
+    func testFileReviewCannotCrossASharingInterruption() throws {
+        for stage in ["queued", "sent", "disconnected"] {
+            for kind in [StorageRequest.Kind.scan, .reveal(file: "a")] {
+                var flow = try revealedFlow()
+                let request = try XCTUnwrap(flow.submit(kind, now: 2))
+                if stage != "queued" { _ = flow.outbound(now: 2) }
+                if stage == "disconnected" { flow.disconnected() }
+                flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 3)
+                XCTAssertNil(flow.outbound(now: 3)?.request)
+                XCTAssertEqual(flow.step, .idle)
+                let late = kind == .scan
+                    ? StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [file])
+                    : StorageReply(request: request.id, outcome: .revealed, file: file)
+                flow.receive(MacStorage(notice: nil, reply: late), now: 4)
+                XCTAssertNil(flow.listing)
+                XCTAssertNil(flow.revealed)
+                XCTAssertNil(flow.result)
+                XCTAssertEqual(flow.outbound(now: 4)?.acknowledged, request.id)
+                XCTAssertNotNil(flow.submit(.scan, now: 5))
+            }
+        }
     }
 
     func testDiskSpaceThatStopsBeingSharedWithdrawsFilesButKeepsTheMove() throws {

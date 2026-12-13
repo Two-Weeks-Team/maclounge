@@ -23,7 +23,7 @@ public struct SavedPhoneVisit: Codable, Equatable, Sendable {
 public enum VisitTiming {
     /// The phone offers a visit to the Mac for at most this long after the cushion is empty.
     public static let offer: TimeInterval = 8
-    /// The Mac removes a visit no later than this after showing it.
+    /// Maximum time after showing a visit or receiving an interactive renewal.
     public static let longestShow: TimeInterval = 12
     /// Covers an offer still in flight after the phone sends it. Phone connections close after 4 seconds.
     public static let transit: TimeInterval = 6
@@ -34,7 +34,7 @@ public enum VisitTiming {
 /// The phone side of one visit. The phone owns the cat until the Mac takes it (drawing or showing),
 /// and owns it again only after the Mac confirms that nothing is showing or the Mac's own limits prove it.
 public struct PhoneVisit: Equatable, Sendable {
-    public enum Stage: Equatable, Sendable {
+    public enum Stage: String, Codable, Sendable {
         /// The cat rests on the cushion.
         case home
         /// The cat walks out. Nothing has been offered to the Mac yet.
@@ -72,13 +72,20 @@ public struct PhoneVisit: Equatable, Sendable {
     public private(set) var accepted = false
     public private(set) var outcome: Outcome?
     public private(set) var stageStartedAt: TimeInterval = 0
-    private var stageEndsAt: TimeInterval = 0
+    public private(set) var stageEndsAt: TimeInterval = 0
     private var offeredUntil: TimeInterval = 0
     private var lastOfferAt: TimeInterval?
     private var homecoming: TimeInterval = 0
     private var cancelled = false
+    private var interactive = false
 
     public init() {}
+
+    /// Enabling Reduce Motion takes effect immediately. Turning it off cannot extend
+    /// the return time chosen when this visit began.
+    public func canAnimateHomecoming(duration: TimeInterval, reduceMotion: Bool) -> Bool {
+        !reduceMotion && homecoming >= duration
+    }
 
     /// Restores a visit that was away when the app last stopped. The earlier offers all
     /// happened before `now`, so `now` is a safe late bound for them.
@@ -104,8 +111,10 @@ public struct PhoneVisit: Equatable, Sendable {
     }
 
     @discardableResult
-    public mutating func invite(now: TimeInterval, departure: TimeInterval, homecoming: TimeInterval) -> UUID? {
+    public mutating func invite(now: TimeInterval, departure: TimeInterval, homecoming: TimeInterval,
+                                interactive: Bool = false) -> UUID? {
         guard stage == .home else { return nil }
+        self.interactive = interactive
         let visit = UUID()
         id = visit
         acknowledged = false
@@ -166,10 +175,14 @@ public struct PhoneVisit: Equatable, Sendable {
         guard let id else { return nil }
         switch stage {
         case .away where accepted:
+            if interactive && acknowledged {
+                lastOfferAt = now
+                return VisitSignal(id: id, phase: .stay, interactive: true)
+            }
             return VisitSignal(id: id, phase: .stay)
         case .away where now < offeredUntil:
             lastOfferAt = now
-            return VisitSignal(id: id, phase: .arrive)
+            return VisitSignal(id: id, phase: .arrive, interactive: interactive ? true : nil)
         case .away, .recalling:
             return VisitSignal(id: id, phase: .recall)
         case .home, .leaving, .coming:
@@ -353,6 +366,10 @@ public struct MacVisit: Equatable, Sendable {
             }
         case .stay, .recall:
             if showing == visit {
+                if signal.phase == .stay, signal.interactive == true, record(for: visit)?.state == .shown {
+                    if canShow { shownAt = now }
+                    else { commands.append(end(visit)) }
+                }
                 if signal.phase == .recall { commands.append(end(visit)) }
             } else if record(for: visit) == nil {
                 remember(visit, .unseen)

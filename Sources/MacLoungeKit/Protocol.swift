@@ -82,10 +82,12 @@ public struct VisitSignal: Codable, Equatable, Sendable {
 
     public let id: UUID
     public let phase: Phase
+    public let interactive: Bool?
 
-    public init(id: UUID, phase: Phase) {
+    public init(id: UUID, phase: Phase, interactive: Bool? = nil) {
         self.id = id
         self.phase = phase
+        self.interactive = interactive
     }
 }
 
@@ -95,22 +97,31 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let visit: VisitSignal?
     /// Sent only while the user shares disk space with the phone.
     public let storage: MacStorage?
+    /// The room the Mac saved, sent whole with every poll. Earlier apps omit it.
+    public let lounge: LoungeRoom?
+    public let agent: AgentUpdate?
 
-    public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil) {
+    public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
+                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
         self.storage = storage
+        self.lounge = lounge
+        self.agent = agent
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try? container.decodeIfPresent(AgentUpdate.self, forKey: .agent)
         metrics = try container.decode(Metrics.self, forKey: .metrics)
         receipt = try container.decodeIfPresent(ActionReceipt.self, forKey: .receipt)
         // A visit phase from a newer app is ignored instead of discarding the readings.
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
         // Storage fields from a newer app are ignored the same way.
         storage = try? container.decodeIfPresent(MacStorage.self, forKey: .storage)
+        // So is a room with a theme or item this app does not know.
+        lounge = try? container.decodeIfPresent(LoungeRoom.self, forKey: .lounge)
     }
 }
 
@@ -118,18 +129,30 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let action: ActionRequest?
     public let visit: VisitSignal?
     public let storage: PhoneStorage?
+    /// The room revision the phone saved and shows. Earlier apps omit it.
+    public let loungeAcknowledgement: LoungeAcknowledgement?
+    public let agent: AgentRequest?
+    public let catStage: PhoneVisit.Stage?
 
-    public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil) {
+    public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
+                loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil,
+                catStage: PhoneVisit.Stage? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
+        self.loungeAcknowledgement = loungeAcknowledgement
+        self.agent = agent
+        self.catStage = catStage
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        agent = try? container.decodeIfPresent(AgentRequest.self, forKey: .agent)
+        catStage = try? container.decodeIfPresent(PhoneVisit.Stage.self, forKey: .catStage)
         action = try container.decodeIfPresent(ActionRequest.self, forKey: .action)
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
         storage = try? container.decodeIfPresent(PhoneStorage.self, forKey: .storage)
+        loungeAcknowledgement = try? container.decodeIfPresent(LoungeAcknowledgement.self, forKey: .loungeAcknowledgement)
     }
 }
 

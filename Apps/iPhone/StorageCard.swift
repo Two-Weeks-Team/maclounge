@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The storage suggestion in the LCD. It takes the readings card's place and exactly its size.
 struct StorageCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let flow: StorageFlow
     let diskFree: UInt64?
     let isLive: Bool
@@ -12,10 +13,45 @@ struct StorageCard: View {
     var checkAgain: () -> Void = {}
     var stopChecking: () -> Void = {}
 
+    private var actionLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 8))
+    }
+
     var body: some View {
+        ScrollViewReader { reader in
+            content
+                .onChange(of: selected) { _, id in
+                    if let id { reader.scrollTo(id) }
+                }
+                .onChange(of: flow.unconfirmedReview?.id) { _, id in
+                    if id != nil { reader.scrollTo(ScrollTarget.summary, anchor: .top) }
+                }
+                .onChange(of: flow.result?.request) { _, request in
+                    guard request != nil else { return }
+                    if let selected, hasFinderConfirmation, flow.revealed?.id == selected {
+                        reader.scrollTo(selected)
+                    } else {
+                        reader.scrollTo(ScrollTarget.summary, anchor: .top)
+                    }
+                }
+        }
+    }
+
+    private enum ScrollTarget { case summary }
+
+    private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                header
+                header.id(ScrollTarget.summary)
+                if flow.reviewChanged {
+                    Text("The file list has changed. Review files again to see your Mac’s current favorite folder.")
+                        .font(.caption)
+                        .foregroundStyle(DeviceFinish.screenInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("storageReviewChanged")
+                }
                 if let step = waitingTitle {
                     HStack(spacing: 8) {
                         ProgressView().tint(DeviceFinish.signal)
@@ -26,17 +62,51 @@ struct StorageCard: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("storageProgress")
                 }
-                if let result = resultText {
+                if let receipt = moveReceipt {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Last Move", systemImage: "checkmark.circle.fill")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(DeviceFinish.signal)
+                        actionLayout {
+                            Text(verbatim: receipt.name)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let size = receipt.size {
+                                Text(verbatim: size)
+                                    .monospacedDigit()
+                                    .layoutPriority(1)
+                            }
+                        }
+                        Text(verbatim: "Moved to " + receipt.disk)
+                        Text(verbatim: receipt.space)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(DeviceFinish.screenInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: receipt.summary))
+                    .accessibilityAddTraits(.isStaticText)
+                    .accessibilityIdentifier("storageResult")
+                } else if !hasFinderConfirmation, let result = resultText {
                     Text(result)
                         .font(.caption)
                         .foregroundStyle(resultIsProblem ? DeviceFinish.warning : DeviceFinish.screenInk)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageResult")
                 }
+                if let review = flow.unconfirmedReview {
+                    Text(review.kind == .scan
+                         ? "Couldn’t load the file list. Try again when your Mac is connected."
+                         : "Couldn’t confirm the Finder selection. Check the file on your Mac.")
+                        .font(.caption)
+                        .foregroundStyle(DeviceFinish.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("storageReviewProblem")
+                }
                 if flow.canCheckAgain || flow.canStopChecking {
                     // A move the Mac could not confirm: ask again now, or stop asking and check on the Mac.
                     // Neither sends the move again.
-                    HStack(spacing: 8) {
+                    actionLayout {
                         if flow.canCheckAgain {
                             button("Check Again", identifier: "checkMoveAgain", action: checkAgain)
                         }
@@ -48,7 +118,14 @@ struct StorageCard: View {
                 }
                 if let listing = flow.listing {
                     files(listing)
-                } else if !flow.isWaiting, !flow.withheld {
+                } else if !flow.isWaiting, !flow.hidesNames {
+                    if flow.notice == nil && flow.unresolvedMove == nil && !flow.reviewChanged {
+                        Text("Review up to 8 of the largest files in your Mac’s favorite folder. Moving a file requires your confirmation.")
+                            .font(.caption)
+                            .foregroundStyle(DeviceFinish.screenInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("reviewScope")
+                    }
                     button("Review Files", identifier: "reviewFiles") { request(.scan) }
                 }
             }
@@ -76,7 +153,10 @@ struct StorageCard: View {
 
     private var title: String {
         if flow.withheld { return "Disk Space Not Shared" }
-        guard let notice = flow.notice else { return "Moving a File" }
+        guard let notice = flow.notice else {
+            if flow.unresolvedMove != nil { return "Moving a File" }
+            return "Mac Disk Space"
+        }
         if notice.resolved { return "Disk Space Recovered" }
         if let diskFree, diskFree >= notice.threshold { return "Disk Space Recovering" }
         return "Low Disk Space"
@@ -101,13 +181,33 @@ struct StorageCard: View {
             .font(.caption.weight(.semibold))
             .foregroundStyle(DeviceFinish.screenInk)
         ForEach(files) { file in
-            Button {
-                selected = selected == file.id ? nil : file.id
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: selected == file.id ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(selected == file.id ? DeviceFinish.signal : DeviceFinish.screenInk)
-                        .accessibilityHidden(true)
+            // Keep actions with their file, even when the list fills the entire card.
+            VStack(alignment: .leading, spacing: 8) {
+                fileRow(file)
+                if selected == file.id {
+                    fileActions(file, listing: listing)
+                }
+            }
+            .id(file.id)
+        }
+        button("List Again", identifier: "reviewFiles") { request(.scan) }
+    }
+
+    private func fileRow(_ file: StorageFile) -> some View {
+        Button {
+            selected = selected == file.id ? nil : file.id
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: selected == file.id ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selected == file.id ? DeviceFinish.signal : DeviceFinish.screenInk)
+                    .accessibilityHidden(true)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(file.name).fixedSize(horizontal: false, vertical: true)
+                        Text(Self.capacity(file.bytes)).monospacedDigit().fontWeight(.semibold)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
                     Text(file.name)
                         .lineLimit(2)
                         .truncationMode(.middle)
@@ -116,56 +216,74 @@ struct StorageCard: View {
                         .monospacedDigit()
                         .fontWeight(.semibold)
                 }
+            }
+            .font(.caption)
+            .foregroundStyle(DeviceFinish.screenInk)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(flow.isWaiting)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(file.name)
+        .accessibilityValue(Self.capacity(file.bytes))
+        .accessibilityAddTraits(selected == file.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier("storageFile")
+    }
+
+    // A Finder confirmation belongs to one file. Don't repeat it above a different selection.
+    private var hasFinderConfirmation: Bool {
+        flow.result?.outcome == .revealed && flow.revealed != nil && !resultIsProblem
+    }
+
+    @ViewBuilder
+    private func fileActions(_ file: StorageFile, listing: StorageReply) -> some View {
+        if hasFinderConfirmation, flow.revealed?.id == file.id, let confirmation = resultText {
+            Text(confirmation)
                 .font(.caption)
                 .foregroundStyle(DeviceFinish.screenInk)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(flow.isWaiting)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(file.name)
-            .accessibilityValue(Self.capacity(file.bytes))
-            .accessibilityAddTraits(selected == file.id ? [.isButton, .isSelected] : .isButton)
-            .accessibilityIdentifier("storageFile")
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("storageResult")
         }
-        if let file = files.first(where: { $0.id == selected }) {
-            HStack(spacing: 8) {
-                button("Show in Finder", identifier: "showInFinder") { request(.reveal(file: file.id)) }
-                if flow.revealed?.id == file.id {
-                    button("Move…", identifier: "reviewMove") { reviewMove(file) }
-                        .disabled((listing.destinations ?? []).isEmpty)
-                }
-            }
+        actionLayout {
+            button("Show in Finder", identifier: "showInFinder") { request(.reveal(file: file.id)) }
             if flow.revealed?.id == file.id {
-                let disks = listing.destinations ?? []
-                if disks.isEmpty {
-                    Text("Connect an external disk to your Mac to move this file.")
+                button("Move…", identifier: "reviewMove") { reviewMove(file) }
+                    .disabled((listing.destinations ?? []).isEmpty)
+            }
+        }
+        if flow.revealed?.id == file.id {
+            let disks = listing.destinations ?? []
+            if disks.isEmpty {
+                Text("Connect an external disk to your Mac to move this file.")
+                    .font(.caption)
+                    .foregroundStyle(DeviceFinish.screenInk)
+            } else if !disks.contains(where: { $0.problem == nil }) {
+                // Say why no connected disk can take the file, in the disk's own words.
+                ForEach(disks) { disk in
+                    Text(disk.problem ?? "")
                         .font(.caption)
-                        .foregroundStyle(DeviceFinish.screenInk)
-                } else if !disks.contains(where: { $0.problem == nil }) {
-                    // Say why no connected disk can take the file, in the disk's own words.
-                    ForEach(disks) { disk in
-                        Text(disk.problem ?? "")
-                            .font(.caption)
-                            .foregroundStyle(DeviceFinish.warning)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("destinationProblem")
-                    }
+                        .foregroundStyle(DeviceFinish.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("destinationProblem")
                 }
             }
         }
-        button("List Again", identifier: "reviewFiles") { request(.scan) }
     }
 
     private func button(_ title: String, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.bordered)
-            .tint(DeviceFinish.signal)
-            .frame(minHeight: 44)
-            .disabled(!isLive || flow.isWaiting)
-            .accessibilityIdentifier(identifier)
+        Button(action: action) {
+            Text(title)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 12)
+                .background(DeviceFinish.signal.opacity(0.15), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .font(.caption.weight(.semibold))
+        .buttonStyle(.plain)
+        .foregroundStyle(DeviceFinish.signal)
+        .disabled(!isLive || flow.isWaiting)
+        .accessibilityIdentifier(identifier)
     }
 
     private var waitingTitle: String? {
@@ -179,7 +297,6 @@ struct StorageCard: View {
 
     private var resultIsProblem: Bool {
         if flow.checkingStopped { return true }
-        if case .unconfirmed = flow.step { return true }
         if flow.unresolvedMove != nil, !flow.isWaiting || flow.lostMove != nil { return true }
         guard let result = flow.result else { return false }
         return result.outcome != .revealed && result.outcome != .moved
@@ -192,17 +309,56 @@ struct StorageCard: View {
         return " " + detail
     }
 
+    private struct MoveReceipt {
+        let name: String
+        let size: String?
+        let disk: String
+        let space: String
+
+        var summary: String {
+            let file = size.map { "\(name) (\($0))" } ?? name
+            return "Done. Moved \(file) to \(disk). \(space)"
+        }
+    }
+
+    /// Use the same receipt for the visible lines and the spoken summary.
+    private var moveReceipt: MoveReceipt? {
+        guard !flow.hidesNames, !resultIsProblem, let result = flow.result, result.outcome == .moved else {
+            return nil
+        }
+        let record = flow.move.flatMap { $0.request.id == result.request ? $0 : nil }
+        let item = result.file ?? record?.file
+        return MoveReceipt(name: item?.name ?? "the file",
+                           size: item.map { Self.capacity($0.bytes) },
+                           disk: result.destination ?? record?.destination ?? "the other disk",
+                           space: spaceChange(result, detailsDue: flow.awaitingFullResult && record != nil))
+    }
+
+    // A file's logical size and the disk's net change can differ substantially.
+    private func spaceChange(_ result: StorageReply, detailsDue: Bool) -> String {
+        guard let before = result.freeBefore, let after = result.freeAfter else {
+            return detailsDue ? "Getting the free space it measured from your Mac…" : "Free space was not measured."
+        }
+        let start = Self.capacity(before)
+        let end = Self.capacity(after)
+        let comparison = start == end ? "overall" : "(\(start) → \(end))"
+        if let freed = result.freedBytes {
+            return "Free space grew by \(Self.capacity(freed)) \(comparison)."
+        }
+        if before > after {
+            return "Free space fell by \(Self.capacity(before - after)) \(comparison)."
+        }
+        return "Free space stayed at \(end)."
+    }
+
     private var resultText: String? {
         if flow.checkingStopped, let result = flow.result {
             let name = flow.hidesNames ? "the file" : flow.move?.file.name ?? "the file"
             let detail = flow.hidesNames ? "" : result.detail.map { " " + $0 } ?? ""
             return "Not confirmed. MacLounge stopped asking your Mac about moving \(name) and never moves it again.\(detail) Check the file on your Mac."
         }
-        if case let .unconfirmed(request) = flow.step {
-            if case .move = request.kind {
-                return "Could not confirm the move yet. MacLounge asks your Mac for the result and never moves the file again." + checkDetail
-            }
-            return "Could not confirm the result."
+        if case let .unconfirmed(request) = flow.step, case .move = request.kind {
+            return "Could not confirm the move yet. MacLounge asks your Mac for the result and never moves the file again." + checkDetail
         }
         if let lost = flow.unresolvedMove, !flow.isWaiting || flow.lostMove != nil {
             // While disk space is not shared, the move's general state shows without the file's name.
@@ -221,19 +377,11 @@ struct StorageCard: View {
         switch result.outcome {
         case .revealed: return "\(name) is selected in Finder on your Mac."
         case .selectionDiffers: return "Finder shows a different selection. Nothing was moved."
-        case .finderNotAllowed: return "Allow MacLounge to control Finder on your Mac, then try again."
+        case .finderNotAllowed:
+            return "On your Mac, open System Settings → Privacy & Security → Automation. Turn on Finder under MacLounge, then tap Show in Finder again."
         case .moved:
-            // While disk space is not shared only the general state shows: no file, disk or free space.
-            if hidden { return "Done. The file was moved. \(hiddenWhy)" }
-            let done = "Done. Moved \(name) to \(disk)."
-            guard result.isMeasured, let before = result.freeBefore, let after = result.freeAfter else {
-                return detailsDue ? "\(done) Getting the free space it measured from your Mac…" : "\(done) Free space was not measured."
-            }
-            let measured = "\(Self.capacity(before)) → \(Self.capacity(after))"
-            if let freed = result.freedBytes {
-                return "\(done) Free space grew by \(Self.capacity(freed)) (\(measured))."
-            }
-            return "\(done) Free space on your Mac has not grown yet (\(measured))."
+            // While disk space is not shared only the general state shows.
+            return "Done. The file was moved. \(hiddenWhy)"
         case .conflict:
             if hidden { return "The other disk already has a file with that name. Nothing was moved." }
             return "\(disk) already has a file named \(name). Nothing was moved."
@@ -252,7 +400,7 @@ struct StorageCard: View {
             return result.detail ?? "\(disk) cannot keep \(name) safely. Nothing was moved."
         case .unknown:
             return "Could not confirm what happened to \(hidden ? "the file" : name) yet. MacLounge asks your Mac again and never moves the file twice."
-        case .notShared: return "Your Mac is not sharing disk space now, so nothing was started."
+        case .notShared: return "Your Mac wasn’t sharing disk space when you requested this. Nothing was started."
         case .busy: return "Your Mac is still working on the previous step."
         case .failed: return hidden ? "The step failed. Nothing was moved." : result.detail ?? "The step failed. Nothing was moved."
         case .listed: return nil

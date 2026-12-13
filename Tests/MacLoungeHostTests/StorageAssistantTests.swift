@@ -188,6 +188,93 @@ final class StorageAssistantTests: XCTestCase {
         XCTAssertNil(reply.freedBytes)
     }
 
+    func testChangingFavoriteFolderRejectsOldFinderAndMoveIDs() async throws {
+        let original = try makeFile("first.bin", bytes: 128)
+        let other = root.appendingPathComponent("Other", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        _ = try makeFile("second.bin", bytes: 32, in: other)
+        let finder = FakeFinder()
+        finder.answer = .success([original])
+        let helper = StorageAssistant(folder: { self.folder }, finder: finder,
+                                      volumes: { [disk] in [StorageVolume(id: "backup", name: "Backup", url: disk!)] },
+                                      freeSpace: { _ in UInt64.max }, settle: .milliseconds(1),
+                                      journal: MoveJournal(file: DurableFile(url: root.appendingPathComponent("moves"))),
+                                      registration: "test")
+        let first = await helper.perform(StorageRequest(kind: .scan))
+        let file = try XCTUnwrap(first.files?.first)
+        let request = StorageRequest(kind: .reveal(file: file.id))
+        let shown = await helper.perform(request)
+        XCTAssertEqual(shown.outcome, .revealed)
+        folder = other
+        XCTAssertNil(helper.fileToPointAt(reveal: request.id))
+        let move = await helper.perform(StorageRequest(kind: .move(file: file.id, destination: "backup")))
+        XCTAssertEqual(move.outcome, .failed)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
+        let again = await helper.perform(StorageRequest(kind: .reveal(file: file.id)))
+        XCTAssertEqual(again.outcome, .sourceChanged)
+        let second = await helper.perform(StorageRequest(kind: .scan))
+        XCTAssertEqual(second.files?.map(\.name), ["second.bin"])
+    }
+
+    func testNewReviewDropsQueuedNamesAndRejectsOldPollsButKeepsMoveReceipts() async throws {
+        let file = StorageFile(id: "old", name: "private.bin", bytes: 10)
+        let moved = StorageReply(request: UUID(), outcome: .moved, file: file)
+        let session = StorageSession(perform: { request in
+            StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [file])
+        }, lookup: { _ in .reply(moved) })
+        let old = session.outbound(notice: nil, noticeAge: nil)
+        let id = try XCTUnwrap(old.reviewID)
+        let scan = StorageRequest(kind: .scan)
+        session.receive(PhoneStorage(request: scan, acknowledged: nil), respondingTo: id)
+        for _ in 0..<100 where session.pendingReply == nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(session.pendingReply?.files, [file])
+        session.receive(PhoneStorage(request: nil, acknowledged: nil, lookup: moved.request))
+        session.invalidateReview()
+        XCTAssertEqual(session.pendingReply, moved)
+        let current = session.outbound(notice: nil, noticeAge: nil)
+        XCTAssertNotEqual(current.reviewID, id)
+        session.receive(PhoneStorage(request: StorageRequest(kind: .scan), acknowledged: moved.request), respondingTo: id)
+        XCTAssertNil(session.active)
+        XCTAssertEqual(session.pendingReply?.outcome, .failed)
+        XCTAssertTrue(session.pendingReply?.detail?.contains("file list") == true)
+        session.sharing = false
+        XCTAssertNil(session.outbound(notice: nil, noticeAge: nil).reviewID)
+        session.sharing = true
+        XCTAssertNotEqual(session.outbound(notice: nil, noticeAge: nil).reviewID, current.reviewID)
+    }
+
+    func testReviewChangeWhileWorkRunsSuppressesListingButDeliversStartedMove() async throws {
+        for kind in [StorageRequest.Kind.scan, .move(file: "f", destination: "d")] {
+            let gate = AsyncStream<Void>.makeStream()
+            let started = expectation(description: "Storage operation started")
+            let session = StorageSession(perform: { request in
+                started.fulfill()
+                for await _ in gate.stream { break }
+                return StorageReply(request: request.id, outcome: kind == .scan ? .listed : .moved)
+            })
+            let request = StorageRequest(kind: kind)
+            session.receive(PhoneStorage(request: request, acknowledged: nil))
+            await fulfillment(of: [started], timeout: 2)
+            session.invalidateReview()
+            gate.continuation.finish()
+            for _ in 0..<100 where session.active != nil { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertNil(session.active)
+            XCTAssertEqual(session.pendingReply?.outcome, kind == .scan ? nil : .moved)
+        }
+    }
+
+    func testSharingRevocationImmediatelyForgetsTheFilePointer() {
+        let session = StorageSession(perform: { _ in fatalError() })
+        let pointer = StoragePointer(visit: UUID(), reveal: UUID())
+        session.receive(PhoneStorage(request: nil, acknowledged: nil, pointAt: pointer))
+        XCTAssertEqual(session.pointer, pointer)
+        session.sharing = false
+        XCTAssertNil(session.pointer)
+        session.sharing = true
+        XCTAssertNil(session.pointer)
+        XCTAssertTrue(session.pointsAtFile(visit: pointer.visit))
+    }
+
     func testSessionRunsOneRequestAtATimeIgnoresRepeatsAndKeepsRepliesUntilAcknowledged() async throws {
         let gate = AsyncStream<Void>.makeStream()
         var runs = 0

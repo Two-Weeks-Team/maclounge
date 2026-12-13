@@ -3,8 +3,9 @@ import SwiftUI
 
 struct DashboardView: View {
     @ObservedObject var link: PhoneLink
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("loungeTheme") private var theme = LoungeTheme.terracotta
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @StateObject private var motion = MotionPreference()
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var historyRange = HistoryRange.defaultRange
     @State private var page: ManagementPage?
     @State private var lcdPage = LCDPage.readings
@@ -12,10 +13,13 @@ struct DashboardView: View {
     @State private var approval: StorageFile?
     @State private var announcement: CatAnnouncement?
 
+    // Use the same preference for the visit clock, the cat's poses and the readings.
+    private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
+
     private enum LCDPage { case readings, storage }
 
     private enum ManagementPage: String, Identifiable {
-        case decorate, settings, connectionHelp
+        case decorate, settings, connectionHelp, agent
 
         var id: Self { self }
 
@@ -24,6 +28,7 @@ struct DashboardView: View {
             case .decorate: "Decorate Lounge"
             case .settings: "Settings"
             case .connectionHelp: "Connection Help"
+            case .agent: "Mac Agent"
             }
         }
     }
@@ -44,10 +49,13 @@ struct DashboardView: View {
                     if link.isPaired {
                         display
                         Spacer(minLength: 16)
-                        LoungeScene(theme: theme, visit: link.visit, canInvite: link.canInviteCat,
-                                    invite: { link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction) },
-                                    callHome: { link.callCatHome() }, announcement: announcement)
-                            .frame(height: min(viewport.size.height * 0.42, loungeWidth * 0.85))
+                        LoungeScene(layout: link.loungeLayout, visit: link.visit, canInvite: link.canInviteCat,
+                                    invite: { link.inviteCat(reduceMotion: reduceMotion) },
+                                    callHome: { link.callCatHome() }, announcement: announcement,
+                                    isPointingVisit: link.isPointingVisit, reduceMotion: reduceMotion)
+                            // In landscape, scroll the dashboard instead of cropping the cat's path.
+                            .frame(height: min(max(viewport.size.height * 0.42, loungeWidth * 0.64),
+                                               loungeWidth * 0.85))
                     } else {
                         pairing
                     }
@@ -59,6 +67,7 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity, minHeight: link.isPaired ? viewport.size.height : 0, alignment: .top)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .accessibilityHidden(page != nil)
         }
         .clipped()
         .background(SatinMetal().ignoresSafeArea())
@@ -68,15 +77,16 @@ struct DashboardView: View {
                 announcement = CatAnnouncement(id: cue.id, text: "Your Mac is low on disk space. Review files above.")
             }
             // One short visit per cue, now or once the cat is home again while the cue is still current.
-            link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction)
+            link.visitForCue(reduceMotion: reduceMotion)
         }
         .onChange(of: link.canInviteCat) { _, canInvite in
-            if canInvite { link.visitForCue(reduceMotion: reduceMotion || MotionPreference.forcedReduction) }
+            if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
         .onChange(of: keepsStoragePage) { _, keeps in
             if !keeps { lcdPage = .readings }
         }
         .onChange(of: listedFiles) { _, files in
+            if let selectedFile, !files.contains(selectedFile) { self.selectedFile = nil }
             // When the Mac withdraws its files (sharing turned off, a new suggestion, another registration),
             // an open approval for one of them closes.
             if let shown = approval, !files.contains(shown.id) { approval = nil }
@@ -91,9 +101,12 @@ struct DashboardView: View {
             NavigationStack {
                 Group {
                     switch current {
-                    case .decorate: DecorateLoungeView(theme: $theme, catIsHome: link.visit.stage == .home)
+                    case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
+                                                       storageProblem: link.loungeStorageProblem,
+                                                       catIsHome: link.visit.stage == .home)
                     case .settings: MacSettingsView(link: link)
                     case .connectionHelp: ConnectionHelpView(link: link)
+                    case .agent: PhoneAgentView(link: link)
                     }
                 }
                 .navigationTitle(current.title)
@@ -109,11 +122,13 @@ struct DashboardView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: link.activeRoute == .wifi ? "wifi" : "cable.connector")
+            Image(systemName: link.isPaired ? statusIcon : "cable.connector")
                 .font(.caption.weight(.semibold))
                 .accessibilityHidden(true)
             Text("MacLounge")
                 .font(.system(.headline, design: .rounded).weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             if link.isPaired {
@@ -136,6 +151,7 @@ struct DashboardView: View {
 
     private var managementMenu: some View {
         Menu {
+            Button("Mac Agent", systemImage: "sparkles") { page = .agent }
             Menu("Mac Actions", systemImage: "macwindow") {
                 ForEach(MacAction.allCases, id: \.self) { action in
                     Button(action.title, systemImage: action.icon) { link.request(action) }
@@ -144,7 +160,7 @@ struct DashboardView: View {
             .disabled(link.status != .live || link.actionQueue.isPending)
 
             Button("Invite to Your Mac", systemImage: "pawprint") {
-                link.inviteCat(reduceMotion: reduceMotion || MotionPreference.forcedReduction)
+                link.inviteCat(reduceMotion: reduceMotion)
             }
             .disabled(!link.canInviteCat)
 
@@ -195,34 +211,38 @@ struct DashboardView: View {
     }
 
     private var display: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .center, spacing: 8) {
+        let stacked = dynamicTypeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                             : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 11) {
+            layout {
                 VStack(alignment: .leading, spacing: 5) {
                     Label(statusTitle, systemImage: statusIcon)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(link.status == .live ? DeviceFinish.signal : DeviceFinish.warning)
                         .accessibilityIdentifier("linkStatus")
                     if link.status == .stale {
-                        Text("Showing the last received readings.")
+                        LastReadingLabel(link: link)
+                            .accessibilityIdentifier("lastReading")
                             .font(.caption)
                             .foregroundStyle(DeviceFinish.screenInk)
                     }
-                    if let feedback = link.actionQueue.feedback {
-                        Text(feedback.title)
+                    if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
+                        Text(feedback.title(for: action))
                             .font(.caption)
                             .foregroundStyle(DeviceFinish.screenInk)
                             .accessibilityIdentifier("actionFeedback")
                     }
                 }
-                Spacer(minLength: 4)
-                // While a storage suggestion is open its signal takes the apple's place, so the status line
-                // keeps the same width and nothing in the LCD moves.
-                if showsStorageSignal {
-                    storageSignal
-                } else {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 4)
+                    if showsStorageSignal {
+                        storageSignal
+                    }
                     StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
                         .frame(width: 44, height: 42)
                         .accessibilityHidden(true)
+                        .accessibilityIdentifier("statusApple")
                 }
             }
 
@@ -234,7 +254,8 @@ struct DashboardView: View {
                 pressure: link.metrics?.memoryPressure,
                 diskFree: link.metrics?.diskFree.map { capacity($0) },
                 diskTotal: link.metrics?.diskTotal.map { capacity($0) },
-                range: $historyRange
+                range: $historyRange,
+                reviewDisk: canReviewDisk ? { lcdPage = .storage } : nil
             )
             .opacity(lcdPage == .readings ? 1 : 0)
             .allowsHitTesting(lcdPage == .readings)
@@ -267,8 +288,7 @@ struct DashboardView: View {
         lcdPage == .storage || signalReason != nil
     }
 
-    /// Why the LCD offers the storage page from the readings, if it does. The signal is the only button to the
-    /// page besides the swipe, so a finished move's result stays reachable with VoiceOver and Switch Control.
+    /// A warning or move result remains reachable even when the disk reading is absent.
     private enum SignalReason { case suggestion, unconfirmedMove, moveResult(StorageReply.Outcome) }
 
     private var signalReason: SignalReason? {
@@ -286,15 +306,19 @@ struct DashboardView: View {
         return result
     }
 
-    /// The storage page stays while there is a suggestion, and while a move is unresolved or its result is
-    /// the latest, so its general state stays readable even after the Mac stops sharing disk space.
+    /// Older Macs can send capacity without sharing files. A missing capacity sample,
+    /// on the other hand, does not revoke sharing or end an active review.
+    private var canReviewDisk: Bool {
+        link.metrics != nil && !link.storage.hidesNames
+    }
+
     private var keepsStoragePage: Bool {
         let storage = link.storage
-        if storage.notice != nil || storage.unresolvedMove != nil { return true }
+        if canReviewDisk || storage.notice != nil || storage.unresolvedMove != nil { return true }
         return latestMoveResult != nil
     }
 
-    /// Switches the LCD between the readings and the storage suggestion, in the status apple's frame.
+    /// Switches the LCD between the readings and the storage suggestion, beside the status apple.
     private var storageSignal: some View {
         Button {
             lcdPage = lcdPage == .readings ? .storage : .readings
@@ -306,7 +330,7 @@ struct DashboardView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // A 44-point target that takes the apple's 42-point slot in the layout.
+        // A 44-point target within the apple's 42-point line height.
         .padding(.vertical, -1)
         .accessibilityLabel(lcdPage == .readings ? signalLabel : "Show Readings")
         .accessibilityValue(lcdPage == .readings ? signalValue : "")
@@ -376,6 +400,17 @@ struct DashboardView: View {
     }
 }
 
+private struct LastReadingLabel: View {
+    let link: PhoneLink
+
+    var body: some View {
+        if let last = link.lastReading {
+            Text("Last \(last.route.displayName) update · \(last.date.formatted(date: .abbreviated, time: .shortened))")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct ConnectionHelpView: View {
     @ObservedObject var link: PhoneLink
 
@@ -383,10 +418,20 @@ private struct ConnectionHelpView: View {
         List {
             Section {
                 if link.status == .live {
-                    Label("Connected via \(link.activeRoute?.displayName ?? "MacLounge")", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                    HStack {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .accessibilityHidden(true)
+                        Text("Connected via \(link.activeRoute?.displayName ?? "MacLounge")")
+                            .font(.headline)
+                            .accessibilityIdentifier("recoveredConnection")
+                    }
+                    Text("Your Mac is sending readings. You can return to the dashboard.")
                 } else {
-                    Text("Your Mac is registered. Open MacLounge on your Mac and keep this app in the foreground. Readings resume automatically.")
+                    LastReadingLabel(link: link)
+                        .accessibilityIdentifier("helpLastReading")
+                        .font(.headline)
+                    Text("Your Mac is still registered. Open MacLounge on your Mac and keep this screen open. Readings resume automatically.")
                 }
             }
             Section("USB") {
@@ -394,7 +439,7 @@ private struct ConnectionHelpView: View {
                     .accessibilityIdentifier("usbRecovery")
             }
             Section("Wi-Fi") {
-                Text("Join the same Wi-Fi network as your Mac. Allow MacLounge to use the local network on both devices.")
+                Text("Join the same Wi-Fi network as your Mac. Allow Local Network access for MacLounge on your iPhone and on your Mac if prompted.")
                     .accessibilityIdentifier("wifiRecovery")
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("Open iPhone Settings", destination: url)
@@ -428,6 +473,8 @@ private struct MacSettingsView: View {
                 link.forgetMac()
                 if !link.isPaired { dismiss() }
             }
+        } message: {
+            Text("To connect again, you’ll need a USB data cable and a new registration code. If updates paused, try Connection Help first.")
         }
     }
 }
@@ -453,8 +500,19 @@ struct DashboardMetricRow: View {
                 ViewThatFits(in: .horizontal) {
                     inline
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title).foregroundStyle(DeviceFinish.screenInk)
-                        number.fixedSize(horizontal: false, vertical: true)
+                        let parts = value.components(separatedBy: " / ")
+                        if dynamicTypeSize.isAccessibilitySize, parts.count == 2 {
+                            // The slash can occupy a line by itself at large sizes.
+                            // Keep one spoken reading, but label each visible amount.
+                            Text((accessibilityTitle ?? title) == "Disk Free / Total" ? "Disk Free" : "Memory Used")
+                                .foregroundStyle(DeviceFinish.screenInk)
+                            amount(parts[0]).fixedSize(horizontal: false, vertical: true)
+                            Text("Total").foregroundStyle(DeviceFinish.screenInk)
+                            amount(parts[1]).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(title).foregroundStyle(DeviceFinish.screenInk)
+                            number.fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             }
@@ -462,6 +520,7 @@ struct DashboardMetricRow: View {
         .font(.system(textStyle))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityTitle ?? title)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityValue(value)
         .accessibilityIdentifier("metric-\(accessibilityTitle ?? title)")
     }
@@ -479,7 +538,13 @@ struct DashboardMetricRow: View {
     }
 
     private var number: some View {
-        Text(value)
+        amount(value)
+    }
+
+    private func amount(_ value: String) -> some View {
+        // Keep each formatted quantity together when used and total wrap onto two lines.
+        let quantities = value.components(separatedBy: " / ")
+        return Text(quantities.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: " / "))
             .font(.system(valueStyle ?? textStyle, design: valueStyle == nil ? .monospaced : .default).weight(.semibold))
             .monospacedDigit()
     }
@@ -504,19 +569,24 @@ extension MacAction {
 }
 
 private extension ActionQueue.Feedback {
-    var title: String {
+    func title(for action: MacAction) -> String {
         switch self {
         case .sending: "Waiting for the Mac…"
-        case .result(.completed): "Action completed."
+        case .result(.completed):
+            switch action {
+            case .openFolder: "Folder opened on Mac."
+            case .showWindows: "Mission Control opened."
+            case .captureScreen: "Screenshot saved on Mac."
+            }
         case .result(.screenRecordingDenied): "Allow screen recording on your Mac to take a screenshot."
-        case .result(.failed): "The action failed. Check MacLounge on your Mac."
-        case .unconfirmed: "MacLounge could not confirm the result."
+        case .result(.failed): "\(action.title) failed. Check MacLounge on your Mac."
+        case .unconfirmed: "MacLounge could not confirm \(action.title)."
         }
     }
 }
 
 /// Hides a view from VoiceOver only while `hidden` is set. An explicit `accessibilityHidden(false)` would override
-/// the readings card's own hidden crossfade layer and expose both CPU and Memory graphs at once.
+/// the readings card's hidden layer and expose both CPU and Memory graphs at once.
 private struct HiddenFromVoiceOver: ViewModifier {
     let hidden: Bool
 

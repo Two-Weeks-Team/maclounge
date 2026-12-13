@@ -42,6 +42,8 @@ public struct ActionQueue {
         case sending, result(ActionOutcome), unconfirmed
     }
 
+    /// Keep the accepted action with its feedback after delivery and reconnects.
+    public private(set) var lastAction: MacAction?
     public private(set) var feedback: Feedback?
     private var pending: Pending?
 
@@ -60,6 +62,7 @@ public struct ActionQueue {
         guard pending == nil else { return nil }
         let request = ActionRequest(action: action)
         pending = Pending(request: request, expiresAt: now + 10)
+        lastAction = action
         feedback = .sending
         return request
     }
