@@ -6,6 +6,8 @@ Open **Inspect Disk Space…** in the Mac app or menu bar. No iPhone, registrati
 
 Live scans require [Python 3.14](https://www.python.org/downloads/macos/) from python.org or Homebrew (`brew install python@3.14`). MacLounge checks the resolved installation and its parent directories before launching Python. Install it under your own account or through the system installer. Installations owned by another regular account, open to writes by ordinary groups or everyone, or using additional access control entries are skipped.
 
+If **Set up live inspections** appears, follow **View macOS installers on python.org**. Select the newest release in the **3.14** series. The latest Python release overall may be a different version. After installation, select **Retry inspection** to keep your folder and options. **Explore a sample** opens example data without inspecting your files.
+
 ## Choose a scope
 
 On the internal disk, the file count updates every 10,000 files. It counts files checked so far. The final report lists skipped entries separately.
