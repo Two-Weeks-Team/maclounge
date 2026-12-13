@@ -52,6 +52,9 @@ public struct StorageFlow: Equatable, Sendable {
     public private(set) var step: Step = .idle
     /// The latest folder listing.
     public private(set) var listing: StorageReply?
+    private var reviewID: UUID?
+    /// An old list or pending review was withdrawn without turning off disk sharing.
+    public private(set) var reviewChanged = false
     /// The file Finder confirmed as selected, which is the only file a move can name.
     public private(set) var revealed: StorageFile?
     /// The latest reply other than a listing, shown as the result of the last step.
@@ -179,6 +182,7 @@ public struct StorageFlow: Equatable, Sendable {
                                        folder: listing?.folder)
         }
         let request = record?.request ?? StorageRequest(kind: kind)
+        reviewChanged = false
         unsentMoveID = nil
         if let record { move = record }
         step = .waiting(request)
@@ -247,6 +251,13 @@ public struct StorageFlow: Equatable, Sendable {
         }
         withheld = false
         awaitingSharing = false
+        if reviewID != storage.reviewID {
+            reviewID = storage.reviewID
+            if listing != nil || unconfirmedReview != nil || (isWaiting && unresolvedMove == nil) {
+                reviewChanged = true
+            }
+            clearReview(keepScan: false)
+        }
         if let notice = storage.notice {
             // Even the first alert may follow a manual review. A fresh list can still
             // arrive, but a selection from the old list can no longer authorize a move.
@@ -277,6 +288,8 @@ public struct StorageFlow: Equatable, Sendable {
 
     private mutating func withdrawFiles() {
         withheld = true
+        reviewID = nil
+        reviewChanged = false
         unsentMoveID = nil
         clearReview(keepScan: false)
         notice = nil

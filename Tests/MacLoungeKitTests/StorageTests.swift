@@ -383,6 +383,40 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertEqual(flow.lostMove, move)
     }
 
+    func testReviewChangeClearsSelectionAndLateRepliesButPreservesAcceptedMove() throws {
+        let replacement = UUID()
+        let changed = MacStorage(notice: nil, reply: nil, reviewID: replacement)
+        var flow = try revealedFlow(manual: true)
+        var moving = flow
+        var late = flow
+        let rescan = try XCTUnwrap(late.submit(.scan, now: 2))
+        _ = late.outbound(now: 2)
+        late.receive(changed, now: 3)
+        late.receive(MacStorage(notice: nil, reply: listing(for: rescan).reply, reviewID: replacement), now: 4)
+        XCTAssertNil(late.listing)
+        XCTAssertFalse(late.isWaiting)
+        flow.receive(changed, now: 3)
+        XCTAssertTrue(flow.reviewChanged)
+        XCTAssertNil(flow.listing)
+        XCTAssertNil(flow.revealed)
+        XCTAssertNil(flow.submit(.move(file: "a", destination: "d"), now: 3))
+        let fresh = try XCTUnwrap(flow.submit(.scan, now: 4))
+        XCTAssertFalse(flow.reviewChanged)
+        _ = flow.outbound(now: 4)
+        flow.receive(MacStorage(notice: nil, reply: listing(for: fresh).reply, reviewID: replacement), now: 5)
+        XCTAssertNotNil(flow.listing)
+        flow.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 6)
+        XCTAssertNil(flow.listing)
+        let move = try XCTUnwrap(moving.submit(.move(file: "a", destination: "d"), now: 2))
+        _ = moving.outbound(now: 2)
+        moving.receive(changed, now: 3)
+        XCTAssertEqual(moving.unresolvedMove?.request, move)
+        moving.receive(MacStorage(notice: nil, reply: StorageReply(request: move.id, outcome: .moved),
+                                  reviewID: replacement), now: 4)
+        XCTAssertEqual(moving.result?.outcome, .moved)
+        XCTAssertNil(moving.unresolvedMove)
+    }
+
     func testFileReviewCannotCrossASharingInterruption() throws {
         for stage in ["queued", "sent", "disconnected"] {
             for kind in [StorageRequest.Kind.scan, .reveal(file: "a")] {

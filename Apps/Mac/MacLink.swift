@@ -14,17 +14,19 @@ final class MacLink: ObservableObject {
     @Published private(set) var pollCount = 0
     @Published private(set) var message: String?
     @Published private(set) var pairing = false
-    @Published private(set) var folder: URL
+    @Published private(set) var folder: URL {
+        didSet {
+            guard oldValue.standardizedFileURL != folder.standardizedFileURL else { return }
+            storageSession.invalidateReview()
+            endFileVisit()
+        }
+    }
     @Published var sharesDiskSpace = UserDefaults.standard.bool(forKey: "sharesDiskSpace") {
         didSet {
             UserDefaults.standard.set(sharesDiskSpace, forKey: "sharesDiskSpace")
             // A request that arrives after sharing stopped is refused, even while a poll is under way.
             storageSession.sharing = sharesDiskSpace
-            if !sharesDiskSpace, let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {
-                pendingShows.cancel(id)
-                overlay.withdraw(id)
-                visits.drawingSkipped(id)
-            }
+            if !sharesDiskSpace { endFileVisit() }
         }
     }
     /// The open or last resolved low-space suggestion.
@@ -86,7 +88,7 @@ final class MacLink: ObservableObject {
         folder = actions.folder
         let assistant = StorageAssistant(folder: { actions.folder })
         storageAssistant = assistant
-        storageSession = StorageSession(perform: assistant.perform, lookup: assistant.lookup)
+        storageSession = StorageSession(assistant: assistant)
         if let saved = try? storageWatchFile.read(), let watch = try? JSONDecoder().decode(StorageWatch.self, from: saved) {
             storageWatch = watch
         }
@@ -183,7 +185,8 @@ final class MacLink: ObservableObject {
             pollCount = 0
             actionSession = ActionSession(execute: actions.execute)
             storageAssistant.registration = nil
-            storageSession = StorageSession(perform: storageAssistant.perform, lookup: storageAssistant.lookup)
+            storageSession.invalidateReview()
+            storageSession = StorageSession(assistant: storageAssistant)
             storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
             pendingShows.cancel(nil)
             if let command = visits.use(registration: nil) { apply([command]) }
@@ -198,6 +201,13 @@ final class MacLink: ObservableObject {
         } catch {
             message = "MacLounge could not remove the registration from Keychain."
         }
+    }
+
+    private func endFileVisit() {
+        guard let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) else { return }
+        pendingShows.cancel(id)
+        overlay.withdraw(id)
+        visits.drawingSkipped(id)
     }
 
     func pickFolder() {
@@ -319,7 +329,7 @@ final class MacLink: ObservableObject {
             logger.notice("Storage request not started because disk space is not shared.")
         }
         storageSession.sharing = sharesDiskSpace
-        storageSession.receive(phoneStatus.storage)
+        storageSession.receive(phoneStatus.storage, respondingTo: storage.reviewID)
         let pendingWrite = lounge.needsWrite
         if lounge.receive(phoneStatus.loungeAcknowledgement, registration: VisitRegistration.tag(for: current.key))
             || pendingWrite != lounge.needsWrite {

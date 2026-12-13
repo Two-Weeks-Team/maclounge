@@ -388,7 +388,7 @@ final class PhoneLink: ObservableObject {
             catCue = cue
             pendingCue = cue
         }
-        if storage.withheld {
+        if storage.withheld || storage.reviewChanged {
             // No new visit starts for a file. A visit already started for one keeps saying so, so the Mac,
             // which no longer points at files, ends it instead of drawing it in a corner as if it found it.
             if pendingCue?.reason == .pointAtFile { pendingCue = nil }

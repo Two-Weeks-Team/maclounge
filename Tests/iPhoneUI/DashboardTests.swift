@@ -1047,9 +1047,11 @@ final class DashboardTests: XCTestCase {
     }
 
     private var visitUpdate: MacPoll {
+        // Match VisitHost from the first reading. Switching from a legacy Mac to a
+        // shared disk button mid-visit would also change the height of the LCD.
         MacPoll(metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
                                  diskFree: 30_000_000_000, memoryPressure: .normal, diskTotal: 100_000_000_000),
-                receipt: nil)
+                receipt: nil, storage: MacStorage(notice: nil, reply: nil))
     }
 
     private func waitFor(_ element: XCUIElement, label: String, timeout: TimeInterval) -> Bool {
@@ -1144,6 +1146,22 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(item.exists)
             XCTAssertFalse(app.buttons["reviewMove"].exists)
             XCTAssertEqual(host.state.withLock { $0.storageRequests.map(\.kind) }, [.scan, .reveal(file: file.id)])
+            review.tap()
+            guard item.waitForExistence(timeout: 10) else { return XCTFail("The second file list was not received.") }
+            item.tap()
+            app.buttons["showInFinder"].tap()
+            guard app.buttons["reviewMove"].waitForExistence(timeout: 10) else { return XCTFail("Missing move option.") }
+            app.buttons["reviewMove"].tap()
+            XCTAssertTrue(approval.waitForExistence(timeout: 5))
+            host.state.withLock { $0.reviewID = UUID() }
+            let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: approval)
+            XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 6), .completed)
+            XCTAssertTrue(app.staticTexts["storageReviewChanged"].waitForExistence(timeout: 5))
+            XCTAssertFalse(item.exists)
+            XCTAssertFalse(app.buttons["showInFinder"].exists)
+            XCTAssertTrue(review.isEnabled)
+            XCTAssertEqual(host.state.withLock { $0.storageRequests.map(\.kind) },
+                           [.scan, .reveal(file: file.id), .scan, .reveal(file: file.id)])
             app.buttons["storageSignal"].tap()
             XCTAssertTrue(disk.waitForExistence(timeout: 5))
         }
@@ -1488,6 +1506,7 @@ final class DashboardTests: XCTestCase {
             /// False after the Mac stops sharing disk space: it then sends only what happened to moves.
             var sharesDiskSpace = true
             var missingCapacity = false
+            var reviewID = UUID()
             /// The visits the phone asked to point at a file Finder confirmed.
             var pointers: [StoragePointer] = []
             /// Every reply the Mac recorded, by request, which a lookup answers from as the Mac app's record does.
@@ -1554,7 +1573,7 @@ final class DashboardTests: XCTestCase {
             }
             // StorageSession.outbound also sends a storage field before the first alert when sharing is on.
             return MacStorage(notice: log.storageNotice, reply: log.storageReplies.first,
-                              noticeAge: log.storageNotice == nil ? nil : 5)
+                              noticeAge: log.storageNotice == nil ? nil : 5, reviewID: log.reviewID)
         }
 
         /// Waits until the cat is home again on the Mac side: nothing is drawing or showing.

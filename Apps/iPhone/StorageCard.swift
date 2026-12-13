@@ -23,6 +23,13 @@ struct StorageCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 header
+                if flow.reviewChanged {
+                    Text("The file list has changed. Review files again to see your Mac’s current favorite folder.")
+                        .font(.caption)
+                        .foregroundStyle(DeviceFinish.screenInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("storageReviewChanged")
+                }
                 if let step = waitingTitle {
                     HStack(spacing: 8) {
                         ProgressView().tint(DeviceFinish.signal)
@@ -70,7 +77,7 @@ struct StorageCard: View {
                 if let listing = flow.listing {
                     files(listing)
                 } else if !flow.isWaiting, !flow.hidesNames {
-                    if flow.notice == nil && flow.unresolvedMove == nil {
+                    if flow.notice == nil && flow.unresolvedMove == nil && !flow.reviewChanged {
                         Text("Review up to 8 of the largest files in your Mac’s favorite folder. Moving a file requires your confirmation.")
                             .font(.caption)
                             .foregroundStyle(DeviceFinish.screenInk)

@@ -186,6 +186,11 @@ public struct StorageRequest: Codable, Equatable, Sendable {
     public let id: UUID
     public let kind: Kind
 
+    public var isMove: Bool {
+        if case .move = kind { return true }
+        return false
+    }
+
     public init(id: UUID = UUID(), kind: Kind) {
         self.id = id
         self.kind = kind
@@ -296,14 +301,17 @@ public struct MacStorage: Codable, Equatable, Sendable {
     public let noticeAge: TimeInterval?
     /// True while the Mac does not share disk space: no suggestion, files or selection, only move results.
     public let withheld: Bool?
+    /// Identifies a set of file choices, never the folder name or path. Absent on older Macs.
+    public let reviewID: UUID?
 
     public init(notice: StorageNotice?, reply: StorageReply?, working: UUID? = nil, noticeAge: TimeInterval? = nil,
-                withheld: Bool? = nil) {
+                withheld: Bool? = nil, reviewID: UUID? = nil) {
         self.notice = notice
         self.reply = reply
         self.working = working
         self.noticeAge = noticeAge
         self.withheld = withheld
+        self.reviewID = reviewID
     }
 }
 
