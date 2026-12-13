@@ -118,6 +118,23 @@ struct ContentView: View {
         case .documents: return t("문서 압축 분석", "Document estimate")
         }
     }
+    var estimateScope: String? {
+        switch model.contentInspection {
+        case .off, .duplicates: return nil
+        case .logs:
+            return t("선택한 폴더 바로 아래의 .log 파일 중 수정한 지 90일 이상, 크기 16 MiB 이하인 파일을 검사합니다.",
+                     "Checks .log files directly in this folder, up to 16 MiB each and last modified at least 90 days ago.")
+        case .documents:
+            let types = ".md  .rst  .py  .js  .jsx  .ts  .tsx  .css"
+            return t("하위 폴더 포함 · 수정한 지 30일 이상 지난 16 MiB 이하 파일\n\(types)",
+                     "Includes subfolders. Up to 16 MiB per file, last modified at least 30 days ago.\n\(types)")
+        }
+    }
+
+    func fileCount(_ count: Int64) -> String {
+        t("파일 \(count.formatted())개", count == 1 ? "1 file" : "\(count.formatted()) files")
+    }
+
     var scope: String {
         if model.fixture { return t("예시 데이터 · 실제 측정 아님", "Sample data · not a live scan") }
         if model.imported { return t("저장된 보고서", "Saved report") }
@@ -198,6 +215,9 @@ struct ContentView: View {
                     }
                 }.disabled(model.folder?.path == dataVolume.path)
                 if model.folder?.path != dataVolume.path {
+                    if let estimateScope {
+                        Text(estimateScope).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
                     Toggle(t("개발 도구도 조사", "Inspect developer tools"), isOn: $model.inspectDeveloper)
                 }
                 Text(t("중복·압축 분석은 파일 내용을 읽습니다. 동기화되지 않는 로컬 폴더를 선택하세요.", "Duplicate and archive checks read content. Choose a local, unsynced folder."))
@@ -422,8 +442,8 @@ struct ContentView: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(t("압축 효과", "Archive estimate")).font(.title2.bold())
                         Spacer()
-                        Text(t("분석한 파일 \((archive.measurements["files"] ?? 0).formatted())개",
-                               "\((archive.measurements["files"] ?? 0).formatted()) files analyzed")).foregroundStyle(muted)
+                        let count = archive.measurements["files"] ?? 0
+                        Text(t("분석한 파일 \(count.formatted())개", "\(fileCount(count)) analyzed")).foregroundStyle(muted)
                     }
                     measureBar(t("원본 고유 공간", "Original private size"), size: source, largest: largest, shade: muted)
                     measureBar(t("예상 보관 비용", "Estimated space required"), size: cost, largest: largest, shade: accent)
@@ -514,7 +534,7 @@ struct ContentView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text(category(group.id)).font(.system(size: 23, weight: .semibold))
-                Text(t("\(bytes(group.private))  ·  파일 \(group.files.formatted())개", "\(bytes(group.private))  ·  \(group.files.formatted()) files"))
+                Text("\(bytes(group.private))  ·  \(fileCount(group.files))")
                     .foregroundStyle(muted).monospacedDigit()
             }
             Divider()
@@ -573,11 +593,13 @@ struct ContentView: View {
                 note(t("파일 내용을 비교합니다", "Read file contents"),
                      t("폴더 바로 아래의 일반 파일을 대조합니다. 같은 내용이어도 위치가 다르면 용도가 다를 수 있습니다.", "Compare regular files directly in this folder. Different locations may have separate uses."))
             case .logs, .documents:
-                let scope = model.contentInspection == .logs ? t("90일 이상 지난 로그", "Logs modified at least 90 days ago") : t("30일 이상 지난 문서와 소스", "Documents and source files modified at least 30 days ago")
-                note(scope, t("본문을 읽어 메모리에서 압축하고 다시 풉니다. 보관 파일을 만들지 않습니다.", "Compress and verify in memory without writing an archive."))
+                if let estimateScope {
+                    note(t("메모리에서만 압축·복원 검사", "Compression and restore in memory"),
+                         estimateScope)
+                }
             }
             note(t("검사 중에는 변경하지 않습니다", "Read-only inspection"),
-                 t("검사 결과에서 용도와 위험을 확인하세요. 실제 파일을 삭제하거나 이동하지 않습니다.", "Review what each category is for and the risks of removing it. No files are moved or deleted."))
+                 t("파일을 만들거나 옮기거나 삭제하지 않습니다.", "No files are created, moved or deleted."))
             if model.folder == nil {
                 Divider()
                 Button(action: model.showExample) {
@@ -614,7 +636,7 @@ struct ContentView: View {
         HStack(spacing: 12) {
             Label(t("읽기 전용", "Read only"), systemImage: "lock").foregroundStyle(accent)
             if let report = model.report {
-                Text(t("파일 \(report.files.formatted())개", "\(report.files.formatted()) files"))
+                Text(fileCount(report.files))
                 if report.incomplete || report.skipped > 0 {
                     Button { coverage.toggle() } label: {
                         Label(report.incomplete ? t("부분 조사", "Partial scan") : t("제외 내역", "Exclusions"), systemImage: "info.circle")
