@@ -113,7 +113,11 @@ private struct MacMenuLabel: View {
 private extension MacLink {
     var menuTitle: String {
         switch status {
-        case .waiting: "Waiting for an iPhone"
+        case .waiting:
+            if pairing { "Registering iPhone…" }
+            else if !canPair { "Registration unavailable" }
+            else if devices.isEmpty { "Waiting for an iPhone over USB" }
+            else { "Ready for registration code" }
         case .paired: "Registered · Waiting for Readings"
         case .live: activeRoute.map { "Connected via \($0.displayName)" } ?? "Connected"
         case .disconnected: "Waiting for USB or Wi-Fi"
@@ -164,7 +168,9 @@ private struct MacView: View {
                 }
             }
             if link.needsPairing {
-                pairing
+                if link.canPair || link.pairing {
+                    pairing.disabled(link.pairing)
+                }
             } else {
                 Text("USB readings received: \(link.pollCount)").monospacedDigit()
                 Button("Remove Registered iPhone", role: .destructive) { confirmReset = true }
@@ -218,6 +224,7 @@ private struct MacView: View {
                 selectedDevice = devices.first?.id ?? ""
             }
         }
+        .onChange(of: selectedDevice) { _, _ in code = "" }
     }
 
     private var pairing: some View {
@@ -226,7 +233,7 @@ private struct MacView: View {
                 Label("Connect your unlocked iPhone with a USB data cable. Tap Trust if prompted, then open MacLounge on the iPhone.", systemImage: "cable.connector")
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("On your iPhone, tap Show Registration Code. Enter the code here to share Mac readings and allow Mac actions.")
+                Text("On your iPhone, tap Show Registration Code. Enter it here within two minutes to share Mac readings and allow Mac actions.")
                     .fixedSize(horizontal: false, vertical: true)
                 Picker("USB Device", selection: $selectedDevice) {
                     ForEach(link.devices) { device in Text(device.label).tag(device.id) }
@@ -250,8 +257,8 @@ private struct MacView: View {
 
     private func register() {
         guard canRegister else { return }
-        Task {
-            await link.pair(deviceID: selectedDevice, code: code)
+        Task { [selectedDevice, codeToSend = code] in
+            await link.pair(deviceID: selectedDevice, code: codeToSend)
             if !link.needsPairing { code = "" }
         }
     }
