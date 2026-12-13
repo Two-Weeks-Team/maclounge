@@ -141,7 +141,8 @@ extension CatFrame {
             // Snap to the next footfall from halfway through the final 13-pixel step.
             let lead = leaving ? 6.5 * CompanionCel.walkWidth / 370 : 0
             let step = CompanionCel.step(distance: travel + lead)
-            return (.walk(step.frame, left: left), dx + direction * (step.distance - travel), dy)
+            let pose = isPurringOnFloor ? companion : CompanionCel.walk(step.frame, left: left)
+            return (pose, dx + direction * (step.distance - travel), dy)
         }
         // The box path changes depth while the original rig crouches. A flat
         // drawing must stay on the rug until takeoff and from touchdown onward.

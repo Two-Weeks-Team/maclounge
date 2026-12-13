@@ -66,6 +66,36 @@ final class CatRoutineTests: XCTestCase {
             XCTAssertEqual(last.companion, .walk(3, left: sign < 0))
             XCTAssertEqual(pose.cel, last.companion)
             XCTAssertEqual(first.x + pose.dx, last.x, accuracy: 0.00001)
+            XCTAssertEqual(plan.place(at: boundary + 0.00001), .floor(x: first.x + pose.dx, facing: Int(sign)))
+        }
+    }
+
+    func testPetAndReplanWhileSteppingOffAnAdjacentCushion() throws {
+        let stage = Self.stage
+        for sign in [-1.0, 1.0] {
+            let name = "cushion-leave-" + (sign > 0 ? "r" : "l")
+            let path = try XCTUnwrap(stage.clips[name]?.ground)
+            for gap in [0.0, -0.053846 * sign] {
+                let plan = CatPlan(stage: stage, prefix: [
+                    .slide(name, x: 0.5, from: 0, to: gap, activity: .walking)
+                ], loop: [])
+                var previous = 0.5
+                // Sample between poses as well as on each 12 fps drawing.
+                for i in 50..<90 {
+                    let time = Double(i) / (5 * stage.fps) + 0.00001
+                    let frame = plan.frames(at: time)[0]
+                    let feet = frame.x + (try XCTUnwrap(frame.drawing(on: path))).dx
+                    XCTAssertEqual(plan.place(at: time), .floor(x: feet, facing: Int(sign)))
+                    XCTAssertGreaterThanOrEqual(sign * (feet - previous), -0.00001)
+                    previous = feet
+                    let landing = try XCTUnwrap(stage.landing(from: frame, layout: .standard(), forPetting: true))
+                    let final = try XCTUnwrap(landing.frame(at: landing.duration - 0.00001))
+                    let held = try XCTUnwrap(final.pettedOnFloor.drawing(on: path))
+                    XCTAssertEqual(held.cel.name, "repose-5")
+                    XCTAssertEqual(held.cel.mirrored, sign < 0)
+                    XCTAssertEqual(landing.place, .floor(x: final.x + held.dx, facing: Int(sign)))
+                }
+            }
         }
     }
 
