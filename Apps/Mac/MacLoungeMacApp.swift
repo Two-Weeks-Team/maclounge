@@ -131,7 +131,7 @@ private struct MacView: View {
     @State private var selectedDevice = ""
     @State private var code = ""
     @State private var confirmReset = false
-    private let sharingHint = "Shares capacity with your registered iPhone. Review Files also shows file names, sizes and modification dates from your favorite folder, destination drives and move results. Local inspection reports stay on this Mac."
+    private let sharingHint = "Shares capacity with your registered iPhone. Review Files sends the favorite folder name, file names, sizes, modification dates and available drive details to that iPhone. It also receives Finder and move results. Local inspection reports stay on this Mac."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {

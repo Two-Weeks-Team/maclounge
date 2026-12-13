@@ -61,6 +61,8 @@ final class Inspector: ObservableObject {
         "/usr/local/bin/python3.14"
     ]
     private let runtimePaths: [String]
+    enum RuntimeSupport: Sendable { case supported, missingCompression, unusable }
+    private let probe: @Sendable (InspectionRuntime, Bool) -> RuntimeSupport
     private let preferences: UserDefaults
     let engine: URL? = {
         // The synthesized accessor traps on a missing bundle. In an installed
@@ -77,8 +79,14 @@ final class Inspector: ObservableObject {
     }
     @Published var developer = false
     @Published var contentInspection = ContentInspection.off {
-        didSet { if oldValue != contentInspection && !fixture && !imported { report = nil; generation = UUID() } }
+        didSet {
+            if oldValue != contentInspection && !fixture && !imported {
+                report = nil; generation = UUID()
+                if case .missingCompression = failure, !requiresCompression { failure = nil }
+            }
+        }
     }
+    private var requiresCompression: Bool { contentInspection == .logs || contentInspection == .documents }
     @Published var inspectDeveloper = false {
         didSet { if oldValue != inspectDeveloper && !fixture && !imported { report = nil; generation = UUID() } }
     }
@@ -134,7 +142,9 @@ final class Inspector: ObservableObject {
     @Published var imported = false
     @Published var generation = UUID()
 
-    init(runtimePaths: [String]? = nil, preferences: UserDefaults = .standard) {
+    init(runtimePaths: [String]? = nil, preferences: UserDefaults = .standard,
+         probe: @escaping @Sendable (InspectionRuntime, Bool) -> RuntimeSupport = { checkRuntime($0, compression: $1) }) {
+        self.probe = probe
         self.runtimePaths = runtimePaths ?? Self.runtimes
         self.preferences = preferences
         korean = preferences.bool(forKey: "diskSpaceKorean")
@@ -251,17 +261,23 @@ final class Inspector: ObservableObject {
             return
         }
         let token = UUID(); request = token
-        let compression = contentInspection == .logs || contentInspection == .documents
+        let compression = requiresCompression
         running = true
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [probe] in
+            var missingCompression = false
             let runtime = candidates.compactMap(InspectionRuntime.init).first {
-                Self.supportsInspection($0.path, compression: compression)
+                switch probe($0, compression) {
+                case .supported: return true
+                case .missingCompression: missingCompression = true
+                case .unusable: break
+                }
+                return false
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [missingCompression] in
                 guard self.request == token else { return }
                 guard let runtime, InspectionRuntime(runtime.path) == runtime, let folder = self.folder else {
                     self.running = false
-                    self.failure = .unusablePython
+                    self.failure = runtime == nil && missingCompression ? .missingCompression : .unusablePython
                     return
                 }
                 self.run(python: runtime.path, root: root, folder: folder, token: token)
@@ -269,23 +285,33 @@ final class Inspector: ObservableObject {
         }
     }
 
-    private nonisolated static func supportsInspection(_ path: String, compression: Bool) -> Bool {
+    private nonisolated static func checkRuntime(_ runtime: InspectionRuntime, compression: Bool) -> RuntimeSupport {
         let probe = Process()
-        probe.executableURL = URL(fileURLWithPath: path)
-        let code = "import sys; sys.version_info[:2] == (3, 14) or sys.exit(1); import ctypes, hashlib"
-            + (compression ? "; from compression import zstd; zstd.compress(b'probe')" : "")
+        probe.executableURL = URL(fileURLWithPath: runtime.path)
+        var code = "import sys; sys.version_info[:2] == (3, 14) or sys.exit(1); import ctypes, hashlib\n"
+        if compression {
+            code += """
+            try:
+                from compression import zstd
+                zstd.compress(b'probe')
+            except Exception:
+                sys.exit(22)
+            """
+        }
         probe.arguments = ["-I", "-B", "-S", "-c", code]
         probe.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         probe.standardOutput = FileHandle.nullDevice
         probe.standardError = FileHandle.nullDevice
         let finished = DispatchSemaphore(value: 0)
         probe.terminationHandler = { _ in finished.signal() }
-        do { try probe.run() } catch { return false }
+        do { try probe.run() } catch { return .unusable }
         guard finished.wait(timeout: .now() + 4) == .success else {
             if probe.isRunning { probe.terminate() }
-            return false
+            return .unusable
         }
-        return probe.terminationReason == .exit && probe.terminationStatus == 0
+        guard probe.terminationReason == .exit else { return .unusable }
+        if compression && probe.terminationStatus == 22 { return .missingCompression }
+        return probe.terminationStatus == 0 ? .supported : .unusable
     }
 
     private func run(python: String, root: URL, folder: URL, token: UUID) {

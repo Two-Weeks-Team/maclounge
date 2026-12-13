@@ -194,7 +194,7 @@ final class InspectorTests: XCTestCase {
         let model = Inspector(runtimePaths: [])
         model.target(try makeFolder())
         model.scan()
-        XCTAssertTrue(model.error?.contains("Python 3.14") == true)
+        XCTAssertEqual(model.error, model.t("실시간 검사에는 Python 3.14가 필요합니다.", "Live inspections need Python 3.14."))
         XCTAssertTrue(model.needsPythonSetup)
         XCTAssertFalse(model.running)
         model.showExample()
@@ -235,17 +235,39 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
-    func testUnusableRuntimeOffersSetupUntilChangingFolders() async throws {
+    func testExecutableOutsideTrustedLocationsOffersSetupUntilChangingFolders() async throws {
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: "/usr/bin/false"))
         let model = Inspector(runtimePaths: ["/usr/bin/false"])
         model.target(try makeFolder())
         model.scan()
         for _ in 0..<100 where model.running { try await Task.sleep(nanoseconds: 50_000_000) }
         XCTAssertFalse(model.running)
         XCTAssertTrue(model.needsPythonSetup)
+        XCTAssertTrue(model.error?.contains(model.korean ? "권한" : "permissions") == true)
         XCTAssertNil(model.report)
         model.target(try makeFolder())
         XCTAssertFalse(model.needsPythonSetup)
         XCTAssertNil(model.error)
+    }
+
+    @MainActor
+    func testCompressionUnavailableStillAllowsMetadataInspection() async throws {
+        let runtime = try XCTUnwrap(Inspector.runtimes.compactMap(InspectionRuntime.init).first)
+        let model = Inspector(runtimePaths: [runtime.path], probe: { _, compression in
+            compression ? .missingCompression : .supported
+        })
+        model.target(try makeFolder())
+        model.contentInspection = .logs
+        model.scan()
+        for _ in 0..<100 where model.running { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertFalse(model.running)
+        XCTAssertTrue(model.needsPythonSetup)
+        XCTAssertTrue(model.error?.contains(model.korean ? "압축" : "compression") == true)
+        model.contentInspection = .off
+        XCTAssertFalse(model.needsPythonSetup)
+        XCTAssertNil(model.error)
+        let report = try await scan(model)
+        XCTAssertEqual(report.files, 0)
     }
 
     func testPanelMayFinishApplyingPermissionsAfterSelection() throws {
