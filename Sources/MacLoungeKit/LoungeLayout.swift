@@ -166,7 +166,7 @@ public struct MacLoungeKeeper: Sendable {
 
     private struct Stored: Codable, Equatable {
         var room: LoungeRoom?
-        /// The registration the phone's confirmation belongs to.
+        /// Owns edits and confirmations, including edits made before the first reply.
         var registration: String?
         var phoneApplied: Int
         /// The room the phone said it applied, when it said.
@@ -259,7 +259,7 @@ public struct MacLoungeKeeper: Sendable {
             let wasApplied = sync(registration: registration)
             guard stored.registration == registration || (stored.registration == nil && needsWrite) else { return false }
             let hadDraft = recoveryDraft != nil
-            clearConfirmation(endingRegistration: false)
+            clearConfirmation(for: stored.registration)
             return hadDraft || sync(registration: registration) != wasApplied
         }
         guard acknowledgement.applied == 0 || LoungeRoom.revisions.contains(acknowledgement.applied) else { return false }
@@ -320,21 +320,22 @@ public struct MacLoungeKeeper: Sendable {
     /// An interrupted unpair can leave the previous phone's exhausted revision on disk.
     public mutating func usePhone(registration: String?) {
         if registration == nil || registration != stored.registration {
-            forgetPhone()
+            clearConfirmation(for: registration)
         }
     }
 
     /// Forgets the phone's confirmation when the Mac is removed. The Mac keeps its own room.
     public mutating func forgetPhone() {
-        clearConfirmation(endingRegistration: true)
+        usePhone(registration: nil)
     }
 
-    private mutating func clearConfirmation(endingRegistration: Bool) {
+    private mutating func clearConfirmation(for registration: String?) {
         hasReply = false
         recoveryDraft = nil
         var next = stored
-        if endingRegistration {
+        if registration == nil || registration != next.registration {
             next.endRegistration()
+            next.registration = registration
         } else {
             next.phoneApplied = 0
             next.phoneLayout = nil

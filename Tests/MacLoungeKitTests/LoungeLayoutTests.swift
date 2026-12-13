@@ -611,6 +611,28 @@ final class LoungeLayoutTests: XCTestCase {
         }
     }
 
+    func testLastSaveBeforeFirstReplyBelongsToTheNewPhoneEvenAfterRestart() throws {
+        let disk = file("Mac.json")
+        let limit = LoungeRoom.revisions.upperBound
+        var mac = MacLoungeKeeper(file: disk)
+        mac.receive(LoungeAcknowledgement(applied: limit - 1, candidate: .standard()), registration: "a")
+        mac.forgetPhone()
+        mac.usePhone(registration: "b")
+        let last = try mac.save(.standard(theme: .sage))
+        XCTAssertEqual(last.revision, limit)
+        var phone = PhoneLoungeKeeper(file: file("Phone.json"))
+        XCTAssertEqual(phone.receive(last, registration: "b"), last)
+        let reply = phone.acknowledgement(registration: "b", offered: true, earlierTheme: nil)
+        var restart = MacLoungeKeeper(file: disk)
+        restart.usePhone(registration: "b")
+        for var keeper in [mac, restart] {
+            XCTAssertTrue(keeper.receive(reply, registration: "b"))
+            XCTAssertEqual(keeper.room, last)
+            XCTAssertEqual(keeper.sync(registration: "b"), .appliedOnPhone(revision: limit))
+            XCTAssertThrowsError(try keeper.save(.standard()))
+        }
+    }
+
     func testRestoredRoomIsSafeBeforeTheFirstPollAfterRegistrationChanges() throws {
         let disk = file("Mac.json")
         let layout = LoungeLayout.standard(theme: .sage)
