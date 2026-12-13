@@ -20,6 +20,7 @@ PHONE = b"MH_MAGIC_64 ARM64 ALL 0x00 EXECUTE 47 5624 PIE\n"
 IOS_TARGET = b"Load command 11\n cmd LC_BUILD_VERSION\n platform IOS\n minos 17.0\n"
 ARM = b"UUID: AAAAAAAA-1111-2222-3333-444444444444 (arm64) /app\n"
 INTEL = b"UUID: BBBBBBBB-1111-2222-3333-444444444444 (x86_64) /app\n"
+DEBUG_INFO = b"Section\n sectname __debug_info\n segname __DWARF\n addr 0x111\n size 0x0010\n"
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = ROOT / "Apps/Shared"
 
@@ -37,7 +38,7 @@ class ArchiveTests(unittest.TestCase):
             app = self.root / (name + ".xcarchive") / "Products/Applications" / (name + ".app")
             info = dict(CFBundleIdentifier="org.maclounge." + target.lower(),
                         CFBundleShortVersionString="0.1.0", CFBundleVersion="9",
-                        CFBundleExecutable=name, DTPlatformName=platform, DTXcodeBuild="27B52")
+                        CFBundleExecutable=name, CFBundlePackageType="APPL", DTPlatformName=platform, DTXcodeBuild="27B52")
             info[minimum] = version
             info["CFBundleSupportedPlatforms"] = ["MacOSX" if target == "Mac" else "iPhoneOS"]
             if target == "Mac":
@@ -81,10 +82,17 @@ class ArchiveTests(unittest.TestCase):
             if (art / "LoungeArt").exists():
                 shutil.copytree(art / "LoungeArt", dest / "LoungeArt")
 
-    def check(self, header=PHONE, target=IOS_TARGET, icon_error=None, mac_symbols=INTEL + ARM, phone_symbols=ARM):
+    def check(self, header=PHONE, target=IOS_TARGET, icon_error=None, mac_symbols=INTEL + ARM,
+              phone_symbols=ARM, copied_executable=False, intel_info=DEBUG_INFO):
         def output(command):
             mac = "MacLoungeMac.xcarchive" in command[-1]
             if command[1] == "otool":
+                if "/dSYMs/" in command[-1]:
+                    if "-l" in command:
+                        return intel_info if command[3] == "x86_64" else DEBUG_INFO
+                    if copied_executable and not mac:
+                        return PHONE
+                    return (MAC if mac else PHONE).replace(b"EXECUTE", b"DSYM")
                 return MAC if mac else header
             if command[1] == "vtool":
                 return MAC_TARGET if mac else target
@@ -125,6 +133,30 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "DWARF"):
             self.check()
 
+    def test_rejects_executable_in_place_of_matching_symbols(self):
+        with self.assertRaisesRegex(ValueError, "DSYM"):
+            self.check(copied_executable=True)
+
+    def test_rejects_missing_or_empty_debug_section_in_one_slice(self):
+        for info in (b"", DEBUG_INFO.replace(b"0010", b"0000"), DEBUG_INFO.replace(b"__DWARF", b"__TEXT")):
+            with self.subTest(info=info), self.assertRaisesRegex(ValueError, "debug_info"):
+                self.check(intel_info=info)
+
+    def test_app_bundle_type_is_required(self):
+        for dest in (self.mac, self.phone):
+            path = dest / "Info.plist"
+            original = path.read_bytes()
+            data = plistlib.loads(original)
+            for kind in (None, "FMWK", "BNDL"):
+                with self.subTest(dest=dest, kind=kind):
+                    data.pop("CFBundlePackageType", None)
+                    if kind:
+                        data["CFBundlePackageType"] = kind
+                    path.write_bytes(plistlib.dumps(data))
+                    with self.assertRaisesRegex(ValueError, "CFBundlePackageType"):
+                        self.check()
+            path.write_bytes(original)
+
     def test_rejects_missing_and_stale_art(self):
         paths = [self.phone / "repose-0.webp", self.mac / "Resources/reach-1.webp"]
         if (SHARED / "Cat").is_dir():
@@ -155,14 +187,16 @@ class ArchiveTests(unittest.TestCase):
                 with self.subTest(folder=folder, key=key):
                     path = checkout / "Apps" / folder / "PrivacyInfo.xcprivacy"
                     original = path.read_bytes()
-                    data = plistlib.loads(original)
-                    for entry in data["NSPrivacyAccessedAPITypes"]:
-                        if entry["NSPrivacyAccessedAPIType"].endswith(key):
-                            entry["NSPrivacyAccessedAPITypeReasons"] = ["wrong"]
-                    path.write_bytes(plistlib.dumps(data))
-                    shutil.copyfile(path, dest / path.name)
-                    with self.assertRaisesRegex(ValueError, key):
-                        self.check()
+                    for mixed in (False, True):
+                        data = plistlib.loads(original)
+                        entry = next(item for item in data["NSPrivacyAccessedAPITypes"]
+                                     if item["NSPrivacyAccessedAPIType"].endswith(key))
+                        reasons = entry["NSPrivacyAccessedAPITypeReasons"]
+                        reasons[:] = reasons + ["35F9.1"] if mixed else ["wrong"]
+                        path.write_bytes(plistlib.dumps(data))
+                        shutil.copyfile(path, dest / path.name)
+                        with self.assertRaisesRegex(ValueError, key):
+                            self.check()
                     path.write_bytes(original)
                     shutil.copyfile(path, dest / path.name)
 

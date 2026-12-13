@@ -60,8 +60,10 @@ def check_manifest(resources, archive, platform):
         values = [item.get("NSPrivacyAccessedAPITypeReasons") for item in entries
                   if item.get("NSPrivacyAccessedAPIType") == "NSPrivacyAccessedAPICategory" + category]
         if (len(values) != 1 or not isinstance(values[0], list)
-                or not all(isinstance(code, str) for code in values[0]) or not reasons.issubset(values[0])):
+                or not all(isinstance(code, str) for code in values[0]) or sorted(values[0]) != sorted(reasons)):
             raise ValueError(f"Check {platform} PrivacyInfo.xcprivacy reasons for {category}")
+    if len(entries) != len(required):
+        raise ValueError(f"Unexpected {platform} PrivacyInfo.xcprivacy category")
 
 
 def shared_art():
@@ -149,14 +151,31 @@ def slice_uuids(path, architectures):
     return uuids
 
 
-def check_binary(binary, platform, deployment):
+def macho_slices(binary, kind):
     header = subprocess.check_output(["xcrun", "otool", "-arch", "all", "-hv", str(binary)])
     slices = [line.split() for line in header.decode().splitlines() if line.lstrip().startswith("MH_")]
-    if not slices or any(len(row) < 5 or row[0] != "MH_MAGIC_64" or row[4] != "EXECUTE"
+    if not slices or any(len(row) < 5 or row[0] != "MH_MAGIC_64" or row[4] != kind
                          for row in slices):
-        raise ValueError(f"Expected a 64-bit Mach-O executable in {binary}")
-    supported = {"ARM64"} if platform == "IOS" else {"ARM64", "X86_64"}
-    if any(row[1] not in supported for row in slices):
+        raise ValueError(f"Expected 64-bit Mach-O {kind} in {binary}")
+    return sorted(row[1].lower() for row in slices)
+
+
+def check_symbols(binary, symbols, architectures):
+    if macho_slices(symbols, "DSYM") != architectures:
+        raise ValueError(f"Wrong dSYM architectures in {symbols}")
+    if slice_uuids(binary, architectures) != slice_uuids(symbols, architectures):
+        raise ValueError(f"{binary.name} executable and dSYM UUIDs differ")
+    for arch in architectures:
+        commands = subprocess.check_output(["xcrun", "otool", "-arch", arch, "-l", str(symbols)])
+        section = re.search(rb"sectname __debug_info\s+segname __DWARF\s+addr 0x[0-9a-fA-F]+\s+size (0x[0-9a-fA-F]+)\s", commands)
+        if not section or not int(section[1], 16):
+            raise ValueError(f"Missing __DWARF __debug_info for {arch} in {symbols}")
+
+
+def check_binary(binary, platform, deployment):
+    slices = macho_slices(binary, "EXECUTE")
+    supported = {"arm64"} if platform == "IOS" else {"arm64", "x86_64"}
+    if any(cpu not in supported for cpu in slices):
         raise ValueError(f"Unsupported {platform} architecture in {binary}")
 
     builds = subprocess.check_output(["xcrun", "vtool", "-show-build", str(binary)])
@@ -168,7 +187,7 @@ def check_binary(binary, platform, deployment):
         fields = [line.split() for line in command.splitlines()]
         if [row for row in fields if row and row[0] in ("cmd", "platform", "minos")] != expected:
             raise ValueError(f"Expected {platform} {deployment} in every architecture of {binary}")
-    return sorted(row[1].lower() for row in slices)
+    return slices
 
 
 def check_archives(root, version, build):
@@ -200,6 +219,7 @@ def check_archives(root, version, build):
             if properties.get(key) != value:
                 raise ValueError(f"{name} archive {key} expected {value!r}, found {properties.get(key)!r}")
         expected.update({"CFBundleExecutable": name, "DTPlatformName": platform, minimum: deployment})
+        expected["CFBundlePackageType"] = "APPL"
         expected["CFBundleSupportedPlatforms"] = ["MacOSX" if target == "Mac" else "iPhoneOS"]
         toolchain = info.get("DTXcodeBuild")
         if not isinstance(toolchain, str) or not toolchain.strip():
@@ -221,8 +241,7 @@ def check_archives(root, version, build):
             raise ValueError(f"{name} archive Architectures {declared!r} do not match {actual!r}")
         symbols = archive / "dSYMs" / (name + ".app.dSYM") / "Contents/Resources/DWARF" / name
         require_file(symbols, archive)
-        if slice_uuids(binary, actual) != slice_uuids(symbols, actual):
-            raise ValueError(f"{name} executable and dSYM UUIDs differ")
+        check_symbols(binary, symbols, actual)
         resources = bundle / "Resources" if target == "Mac" else bundle
         folder = "Mac" if target == "Mac" else "iPhone"
         check_manifest(resources, archive, folder)

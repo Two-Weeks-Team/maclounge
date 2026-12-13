@@ -8,9 +8,11 @@ The README shows MacLounge receiving live readings from a Mac over USB on an iPh
 
 ## Build both Release archives locally
 
-Start from a clean checkout of the candidate commit. These commands build unsigned archives for inspecting the bundles and compiled app icon.
+Start from a clean checkout of the candidate commit. Replace the sample version and build number below before building both unsigned archives. Keep this shell open for verification.
 
 ```sh
+maclounge_version=0.1.0
+maclounge_build=1
 maclounge_archives=$(mktemp -d) && (
 set -e
 echo "$maclounge_archives"
@@ -19,27 +21,31 @@ xcodebuild -version
 xcodegen generate
 xcodebuild -project MacLounge.xcodeproj -scheme MacLoungeMac -configuration Release \
   -destination 'generic/platform=macOS' -archivePath "$maclounge_archives/MacLoungeMac.xcarchive" \
-  CODE_SIGNING_ALLOWED=NO archive
+  MARKETING_VERSION="$maclounge_version" CURRENT_PROJECT_VERSION="$maclounge_build" CODE_SIGNING_ALLOWED=NO archive
 xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$maclounge_archives/MacLoungePhone.xcarchive" \
-  CODE_SIGNING_ALLOWED=NO archive
+  MARKETING_VERSION="$maclounge_version" CURRENT_PROJECT_VERSION="$maclounge_build" CODE_SIGNING_ALLOWED=NO archive
 cd "$maclounge_archives"
 shasum -a 256 MacLoungeMac.xcarchive/Products/Applications/MacLoungeMac.app/Contents/MacOS/MacLoungeMac \
   MacLoungePhone.xcarchive/Products/Applications/MacLoungePhone.app/MacLoungePhone > executables.sha256
 )
 ```
 
-Once both archive commands succeed, use the same checkout and shell to run the checks with the intended marketing version and build number. Replace the sample values with the candidate values before running the command.
+Once both archive commands succeed, run these checks from the same checkout and shell.
 
 ```sh
 (cd "$maclounge_archives" && shasum -a 256 -c executables.sha256) &&
 python3 -B -m unittest discover -s Tests/Release &&
-python3 Scripts/check_archives.py "$maclounge_archives" --version 0.1.0 --build 1
+python3 Scripts/check_archives.py "$maclounge_archives" --version "$maclounge_version" --build "$maclounge_build"
 ```
 
 Keep the original executable hashes with the commit SHA and build logs. The script compares the executable and dSYM UUIDs for every architecture. A matching pair alone cannot establish which commit produced the files. The script also checks identifiers, versions, deployment targets, platforms, declared architectures, Xcode build numbers, cat frames, room backgrounds, the iPhone icon and the generated Mac Release project's Hardened Runtime setting. Verify the exported app signature, notarization, TestFlight processing and clean installation separately.
 
-Review the [API reasons](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) whenever data use changes. Both apps use private preferences and elapsed time. The Mac displays disk space, checks available capacity before copying, and reads file metadata for selected files and local date comparisons. Verify that disk sharing starts disabled and requires explicit permission for display on the same person's paired iPhone over a local connection. File paths and comparison results stay on the Mac.
+Review the [API reasons](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype) whenever data use changes. Both apps use private preferences and elapsed time. The Mac displays disk space, checks available capacity before copying and uses file metadata to verify local comparisons and moves. The checker compares the declared reasons against the expected sets. Review the data flows separately.
+
+- Confirm that **Show Disk Space on iPhone** starts off. Enable it only for the same person's paired iPhone over USB or local Wi-Fi. Check the capacity readings and low-space alert.
+- Use disposable files for **Review Files**. Check the favorite folder name, file names, sizes, modification dates, destination drive details, Finder replies and move results on the iPhone. Check both the default Downloads folder and a folder explicitly chosen on the Mac. Review whether the permission and declared reasons cover each use before distributing. Disable sharing and verify that the iPhone stops receiving storage data.
+- **Inspect Disk Space…** is independent of sharing. Confirm that the local comparisons, inspection reports and Finder paths stay on the Mac.
 
 Run the checker from the checkout that built both archives. It compares each app's privacy manifest with its source and checks the Mac's bundled [Disk Space](disk-space.md) engine and sample against that checkout. The iPhone app must exclude the Mac bundle and Python files. If a resource differs, confirm the checkout and rebuild both archives before signing. When changing the engine file set, review the list in `Scripts/check_archives.py` alongside the packaging change.
 
