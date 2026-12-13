@@ -44,6 +44,9 @@ final class PhoneLink: ObservableObject {
     private var connections: [ObjectIdentifier: (connection: NWConnection, route: ConnectionRoute)] = [:]
     private var deadlines: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var lastReceivedAt: TimeInterval?
+    // Kept with the readings across backgrounding. Only the monotonic clock
+    // above decides whether Mac actions are available.
+    private(set) var lastReading: (date: Date, route: ConnectionRoute)?
     private var challenge: PairingChallenge?
     private var key: Data?
     private var storageAvailable = false
@@ -334,6 +337,7 @@ final class PhoneLink: ObservableObject {
 
     private func resetReadings() {
         metrics = nil
+        lastReading = nil
         metricsHistory = MetricsHistory()
         lastReceivedAt = nil
         status = .waiting
@@ -584,6 +588,7 @@ final class PhoneLink: ObservableObject {
                 storage.disconnected()
             }
             receiveStorage(poll.storage, now: time, key: key)
+            lastReading = (Date(), route)
             self.metrics = poll.metrics
             metricsHistory.record(poll.metrics, at: time)
             lastReceivedAt = time

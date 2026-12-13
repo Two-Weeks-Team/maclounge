@@ -473,7 +473,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(elements["metric-Disk Total"].exists)
         XCTAssertTrue(app.buttons["loungeCat"].isHittable)
 
-        let staleNotice = app.staticTexts["Showing the last received readings."]
+        let staleNotice = app.staticTexts["lastReading"]
         let windows = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .showWindows) {
             XCTAssertTrue(link.label.contains("Connected via USB"))
             XCTAssertFalse(staleNotice.exists)
@@ -494,6 +494,8 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(staleNotice.waitForExistence(timeout: 12),
                       "The dashboard should mark the last readings as stale after polling stops.")
         XCTAssertTrue(link.label.contains("Updates Paused"))
+        XCTAssertTrue(staleNotice.label.contains("USB"))
+        XCTAssertTrue(staleNotice.label.contains(":"), "Show the local arrival time of the last reading.")
         guard help.waitForExistence(timeout: 3) else {
             return XCTFail("A paused dashboard must offer a way to recover without removing the Mac.")
         }
@@ -501,9 +503,24 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Connection Help"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["usbRecovery"].exists)
         XCTAssertTrue(app.staticTexts["wifiRecovery"].exists)
+        let last = app.staticTexts["helpLastReading"]
+        XCTAssertTrue(last.label.contains("USB"))
+        XCTAssertFalse(staleNotice.exists, "The dashboard behind the help page should be hidden.")
+        saveScreenshot(app, named: "Connection Help - last USB reading")
         closeManagementPage("Connection Help", in: app)
         XCTAssertTrue(app.staticTexts["actionFeedback"].label.contains("Allow screen recording"))
         assertMacActions(enabled: false, in: app, because: "updates are paused")
+
+        help.tap()
+        XCTAssertTrue(app.navigationBars["Connection Help"].waitForExistence(timeout: 5))
+        try withDashboardUpdates(update, key: key) {
+            let recovered = app.staticTexts["recoveredConnection"]
+            XCTAssertTrue(recovered.waitForExistence(timeout: 5))
+            XCTAssertTrue(recovered.label.contains("Connected via USB"))
+            XCTAssertFalse(last.exists)
+            closeManagementPage("Connection Help", in: app)
+            XCTAssertFalse(help.exists)
+        }
 
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -531,6 +548,7 @@ final class DashboardTests: XCTestCase {
         let replacementCode = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
         XCTAssertEqual(try exchange { _ in .pair(code: replacementCode, key: SessionCipher.makeKey()) }.0, .paired)
         XCTAssertTrue((history.value as? String)?.contains("0 readings") == true)
+        XCTAssertFalse(staleNotice.exists, "A new registration has no previous readings.")
         guard memoryHistory.waitForExistence(timeout: 12) else {
             return XCTFail("The memory card did not appear after registration was replaced.")
         }
@@ -1743,9 +1761,13 @@ final class DashboardTests: XCTestCase {
 
     private func removeRegisteredMac(in app: XCUIApplication) {
         openManagementPage("Settings", in: app)
-        app.buttons["Remove Registered Mac"].tap()
+        let remove = app.buttons["Remove Registered Mac"]
+        guard settledCenter(of: remove, in: app) != nil, remove.isHittable else {
+            return XCTFail("The registration button was not ready in Settings.")
+        }
+        remove.tap()
         let confirm = app.alerts.buttons["Remove Mac"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        guard confirm.waitForExistence(timeout: 5) else { return XCTFail("Missing removal confirmation.") }
         confirm.tap()
     }
 

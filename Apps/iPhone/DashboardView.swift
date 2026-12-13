@@ -66,6 +66,7 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity, minHeight: link.isPaired ? viewport.size.height : 0, alignment: .top)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .accessibilityHidden(page != nil)
         }
         .clipped()
         .background(SatinMetal().ignoresSafeArea())
@@ -118,7 +119,7 @@ struct DashboardView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: link.activeRoute == .wifi ? "wifi" : "cable.connector")
+            Image(systemName: link.isPaired ? statusIcon : "cable.connector")
                 .font(.caption.weight(.semibold))
                 .accessibilityHidden(true)
             Text("MacLounge")
@@ -217,7 +218,8 @@ struct DashboardView: View {
                         .foregroundStyle(link.status == .live ? DeviceFinish.signal : DeviceFinish.warning)
                         .accessibilityIdentifier("linkStatus")
                     if link.status == .stale {
-                        Text("Showing the last received readings.")
+                        LastReadingLabel(link: link)
+                            .accessibilityIdentifier("lastReading")
                             .font(.caption)
                             .foregroundStyle(DeviceFinish.screenInk)
                     }
@@ -390,6 +392,17 @@ struct DashboardView: View {
     }
 }
 
+private struct LastReadingLabel: View {
+    let link: PhoneLink
+
+    var body: some View {
+        if let last = link.lastReading {
+            Text("Last \(last.route.displayName) update · \(last.date.formatted(date: .abbreviated, time: .shortened))")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct ConnectionHelpView: View {
     @ObservedObject var link: PhoneLink
 
@@ -397,10 +410,20 @@ private struct ConnectionHelpView: View {
         List {
             Section {
                 if link.status == .live {
-                    Label("Connected via \(link.activeRoute?.displayName ?? "MacLounge")", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                    HStack {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .accessibilityHidden(true)
+                        Text("Connected via \(link.activeRoute?.displayName ?? "MacLounge")")
+                            .font(.headline)
+                            .accessibilityIdentifier("recoveredConnection")
+                    }
+                    Text("Your Mac is sending readings. You can return to the dashboard.")
                 } else {
-                    Text("Your Mac is registered. Open MacLounge on your Mac and keep this app in the foreground. Readings resume automatically.")
+                    LastReadingLabel(link: link)
+                        .accessibilityIdentifier("helpLastReading")
+                        .font(.headline)
+                    Text("Your Mac is still registered. Open MacLounge on your Mac and keep this screen open. Readings resume automatically.")
                 }
             }
             Section("USB") {
@@ -442,6 +465,8 @@ private struct MacSettingsView: View {
                 link.forgetMac()
                 if !link.isPaired { dismiss() }
             }
+        } message: {
+            Text("To connect again, you’ll need a USB data cable and a new registration code. If updates paused, try Connection Help first.")
         }
     }
 }

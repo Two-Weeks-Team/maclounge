@@ -44,7 +44,7 @@ open MacLounge.xcodeproj
 
 ### If readings stop
 
-Keep MacLounge open on both devices and your iPhone unlocked. Tap the question mark next to the iPhone menu for **Connection Help**. Reconnect with a USB data cable or join the same Wi-Fi network. If Wi-Fi fails, check Local Network access for MacLounge on iPhone and on macOS where available. Your registration survives a disconnect. **Updates Paused** means the numbers on screen are from the last update. Mac actions become available again when live readings resume.
+Keep MacLounge open on both devices and your iPhone unlocked. Tap the question mark next to the iPhone menu for **Connection Help**. Reconnect with a USB data cable or join the same Wi-Fi network. If Wi-Fi fails, check Local Network access for MacLounge on iPhone and on macOS where available. Your registration survives a disconnect. **Updates Paused** shows when the last readings arrived and whether they came over USB or Wi-Fi. Keep **Connection Help** open to see when live readings return. Mac actions become available again when live readings resume.
 
 ## Permissions and data
 
