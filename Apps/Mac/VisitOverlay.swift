@@ -144,7 +144,7 @@ final class VisitOverlay {
             checking = Task { [weak self] in
                 var last = target
                 while !Task.isCancelled {
-                    try? await Task.sleep(until: last.recheckAt, tolerance: .zero, clock: .continuous)
+                    try? await Task.sleep(until: last.startLookupAt, tolerance: .zero, clock: .continuous)
                     guard !Task.isCancelled, ContinuousClock.now < last.expiresAt else { return }
                     let current = await recheck()
                     guard !Task.isCancelled, let self, self.visit == id else { return }
@@ -160,8 +160,7 @@ final class VisitOverlay {
         }
     }
 
-    // One interval until the next check and one for Finder to answer. A stalled
-    // lookup must not keep the paw on an unconfirmed row, even in a still pose.
+    // A stalled lookup must not keep the paw on an unconfirmed row, even in a still pose.
     private func armExpiry(for id: UUID, at deadline: ContinuousClock.Instant) {
         expiry?.cancel()
         expiry = Task { [weak self] in

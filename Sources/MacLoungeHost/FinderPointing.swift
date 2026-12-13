@@ -12,12 +12,15 @@ public struct FinderPointing: Equatable, Sendable {
     /// How far the row may shift and still count as the same place, in points.
     public static let tolerance: CGFloat = 3
 
-    /// Don't draw a result older than the interval between checks while the cat points.
+    /// Maximum age of a row when first drawn.
     public static let recheckInterval: TimeInterval = 0.4
 
     /// Count time spent fetching the frame and returning to the main actor
     /// against the selection's lifetime, even when the row hasn't moved.
     public let recheckAt: ContinuousClock.Instant
+    /// Start the next selection query early enough for both Finder and Accessibility
+    /// to answer. The old row still expires at its original deadline.
+    public var startLookupAt: ContinuousClock.Instant { recheckAt - .seconds(Self.recheckInterval / 2) }
     public var expiresAt: ContinuousClock.Instant { recheckAt + .seconds(Self.recheckInterval) }
 
     /// A shortcut is a different Finder row, even if it resolves to this file.

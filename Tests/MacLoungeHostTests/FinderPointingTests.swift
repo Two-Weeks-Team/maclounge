@@ -17,6 +17,15 @@ final class FinderPointingTests: XCTestCase {
         XCTAssertEqual(delivered.duration(to: target.expiresAt), .milliseconds(570))
     }
 
+    func testSlowFinderQueryCanFinishBeforeTheOriginalRowExpires() throws {
+        let read = ContinuousClock.now
+        let target = try XCTUnwrap(FinderPointing(selectedRow: row, window: window, readAt: read))
+        let answer = target.startLookupAt + .milliseconds(465)
+        XCTAssertGreaterThan(target.startLookupAt, read)
+        XCTAssertLessThan(answer, target.expiresAt)
+        XCTAssertEqual(read.duration(to: target.expiresAt), .milliseconds(800))
+    }
+
     func testRowCanUseAnAlternateParentPathButNotALinkToTheFile() throws {
         let manager = FileManager.default
         let dir = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
