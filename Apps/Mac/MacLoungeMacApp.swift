@@ -145,6 +145,7 @@ private struct MacView: View {
     @State private var selectedDevice = ""
     @State private var code = ""
     @State private var confirmReset = false
+    private let sharingHint = "Shares capacity with your registered iPhone. Review Files sends the favorite folder name, file names, sizes, modification dates and available drive details to that iPhone. It also receives Finder and move results. Local inspection reports stay on this Mac."
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -170,9 +171,11 @@ private struct MacView: View {
             }
             HStack {
                 Toggle("Show Disk Space on iPhone", isOn: $link.sharesDiskSpace)
+                    .help(sharingHint)
+                    .accessibilityHint(Text(sharingHint))
                 Spacer()
                 Button("Inspect Disk Space…") { DiskSpaceWindow.show() }
-                    .help("Review storage locally on this Mac. File details stay here.")
+                    .help("Inspect storage locally. Inspection results stay on this Mac.")
             }
             LowSpaceSettings(link: link)
             if let free = link.metrics?.diskFree {

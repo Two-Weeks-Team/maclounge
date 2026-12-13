@@ -158,7 +158,11 @@ def main(*, live_window: bool = False) -> None:
 
         observations = (Observations(args.root, recursive=args.archive == "documents")
                         if args.duplicates or args.archive else None)
-        report = summarize(scan(args.root, skip_private=args.skip_private, observations=observations))
+        def progress(count: int) -> None:
+            os.write(2, f"files:{count}\n".encode("ascii"))
+
+        report = summarize(scan(args.root, skip_private=args.skip_private, observations=observations,
+                                progress=progress if live_window and args.skip_private else None))
         check_scope()
         if args.developer:
             from developer_audit import inspect_environment
@@ -170,8 +174,13 @@ def main(*, live_window: bool = False) -> None:
             report["duplicates"] = inspect_files(args.root, local_groups=local_groups, observations=observations)
             check_scope()
         if args.archive:
+            try:
+                from compression import zstd
+            except ImportError:
+                if live_window:
+                    sys.exit(22)
+                raise
             from archive_review import review
-            from compression import zstd
             logs = args.archive == "logs"
             try:
                 archive = review(args.root, logs=logs, days=90 if logs else 30, verify_paths=True,
@@ -193,7 +202,7 @@ def main(*, live_window: bool = False) -> None:
     except (OSError, ValueError, TypeError, KeyError, OverflowError, ImportError) as error:
         if live_window:
             if isinstance(error, ImportError):
-                sys.exit(22)
+                sys.exit(25)
             if isinstance(error, PermissionError):
                 sys.exit(23)
             if str(error) == "Content inventory limit exceeded":

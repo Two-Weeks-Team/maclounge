@@ -170,7 +170,7 @@ struct ContentView: View {
                 }.buttonStyle(.plain).help(t("검사 설정 및 언어", "Inspection settings and language"))
                     .accessibilityLabel(t("검사 설정 및 언어", "Inspection settings and language"))
                     .popover(isPresented: $options, arrowEdge: .bottom) { preferences }
-                if model.folder != nil {
+                if model.folder != nil && !model.needsPythonSetup {
                     Button(action: model.scan) {
                         Label(model.report == nil ? t("검사 시작", "Inspect") : t("다시 검사", "Rescan"),
                               systemImage: model.report == nil ? "play.fill" : "arrow.clockwise")
@@ -448,7 +448,8 @@ struct ContentView: View {
                         pair(t("내용을 대조한 파일", "Files compared"), hashed.formatted())
                     }
                     HStack(spacing: 8) {
-                        Text(t("추가 사본 \(duplicates.extraCopies.formatted())개", "\(duplicates.extraCopies.formatted()) extra copies"))
+                        Text(t("추가 사본 \(duplicates.extraCopies.formatted())개",
+                               duplicates.extraCopies == 1 ? "1 extra copy" : "\(duplicates.extraCopies.formatted()) extra copies"))
                         Spacer()
                         Text(bytes(duplicates.extraLogical)).font(.title2.monospacedDigit()).foregroundStyle(accent)
                     }
@@ -659,12 +660,46 @@ struct ContentView: View {
         }.font(.system(size: 12)).foregroundStyle(muted).padding(.horizontal, 24).frame(height: 36)
     }
 
+    func pythonSetup(_ message: String) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Label(t("검사 준비", "Set up live inspections"), systemImage: "externaldrive")
+                    .font(.title2.bold())
+                Text(message)
+                Text(t("python.org에서 Python 3.14 버전 중 가장 최근의 macOS 설치 프로그램을 선택하세요. 이 계정의 Homebrew로 설치해도 됩니다.",
+                       "On python.org, choose the newest macOS installer in the Python 3.14 series. You can also use Homebrew under your account."))
+                    .foregroundStyle(muted)
+                Link(destination: URL(string: "https://www.python.org/downloads/macos/")!) {
+                    Label(t("python.org에서 macOS 설치 프로그램 보기", "View macOS installers on python.org"),
+                          systemImage: "arrow.up.right.square")
+                }
+                Text(t("설치 후 다시 시도하면 현재 선택한 폴더와 검사 방식으로 진행합니다.",
+                       "After installation, retry with the folder and options shown on the right."))
+                HStack(spacing: 12) {
+                    Button(t("다시 시도", "Retry inspection"), action: model.scan)
+                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    Button(t("예시로 둘러보기", "Explore a sample"), action: model.showExample)
+                    Button(t("처음으로", "Back to start")) { model.target(dataVolume); model.folder = nil }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(26)
+        }
+    }
+
     @ViewBuilder var mainPane: some View {
         if model.running {
             VStack(spacing: 14) {
                 ProgressView()
                 Text(t("공간을 분석하고 있습니다", "Inspecting storage")).font(.title3)
                 Text(modeName(model.contentInspection)).foregroundStyle(muted)
+                if model.folder?.path == dataVolume.path {
+                    if model.inspectedFiles > 0 {
+                        Text(t("파일 \(model.inspectedFiles.formatted())개 확인함",
+                               "\(model.inspectedFiles.formatted()) files checked")).monospacedDigit()
+                    }
+                    Text(t("미디어 접근 요청이 나타나면 ‘허용 안 함’을 선택해도 검사는 계속됩니다.",
+                           "If macOS asks for media access, choose Don’t Allow. The scan can continue without it."))
+                        .foregroundStyle(muted).multilineTextAlignment(.center).frame(maxWidth: 340)
+                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let report = model.report {
             if report.groups.count > 1 && (report.duplicates != nil || report.archive != nil) {
@@ -676,6 +711,8 @@ struct ContentView: View {
             } else if report.groups.count == 1 || report.duplicates != nil || report.archive != nil {
                 focus(report)
             } else { table(report) }
+        } else if model.needsPythonSetup, let message = model.error {
+            pythonSetup(message)
         } else if model.folder != nil {
             VStack(alignment: .leading, spacing: 16) {
                 Text(t("검사 방식", "Inspection")).font(.title2).bold()
@@ -746,7 +783,7 @@ struct ContentView: View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 toolbar
-                if let error = model.error {
+                if let error = model.error, !model.needsPythonSetup {
                     Text(error).foregroundStyle(amber).padding(8).frame(maxWidth: .infinity).background(amber.opacity(0.08))
                 }
                 Divider()

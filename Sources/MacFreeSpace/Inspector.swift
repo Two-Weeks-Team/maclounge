@@ -61,6 +61,8 @@ final class Inspector: ObservableObject {
         "/usr/local/bin/python3.14"
     ]
     private let runtimePaths: [String]
+    enum RuntimeSupport: Sendable { case supported, missingCompression, unusable }
+    private let probe: @Sendable (InspectionRuntime, Bool) -> RuntimeSupport
     private let preferences: UserDefaults
     let engine: URL? = {
         // The synthesized accessor traps on a missing bundle. In an installed
@@ -77,8 +79,14 @@ final class Inspector: ObservableObject {
     }
     @Published var developer = false
     @Published var contentInspection = ContentInspection.off {
-        didSet { if oldValue != contentInspection && !fixture && !imported { report = nil; generation = UUID() } }
+        didSet {
+            if oldValue != contentInspection && !fixture && !imported {
+                report = nil; generation = UUID()
+                if case .missingCompression = failure, !requiresCompression { failure = nil }
+            }
+        }
     }
+    private var requiresCompression: Bool { contentInspection == .logs || contentInspection == .documents }
     @Published var inspectDeveloper = false {
         didSet { if oldValue != inspectDeveloper && !fixture && !imported { report = nil; generation = UUID() } }
     }
@@ -98,8 +106,35 @@ final class Inspector: ObservableObject {
     }
     private(set) var liveData: Data?
     private var localGroups: [[String]] = []
-    @Published var error: String?
+    private enum Failure {
+        case message(String), missingPython, unusablePython, missingCompression
+    }
+    @Published private var failure: Failure?
+    var needsPythonSetup: Bool {
+        switch failure {
+        case .missingPython, .unusablePython, .missingCompression: return true
+        case .message, nil: return false
+        }
+    }
+    private(set) var error: String? {
+        get {
+            switch failure {
+            case .missingPython:
+                return t("실시간 검사에는 Python 3.14가 필요합니다.", "Live inspections need Python 3.14.")
+            case .unusablePython:
+                return t("이 Mac의 Python 3.14를 사용할 수 없습니다. 설치 버전과 권한을 확인하세요.",
+                         "MacLounge can’t use this Python installation. Check the 3.14 version and permissions.")
+            case .missingCompression:
+                return t("압축 검증에는 압축 모듈이 포함된 Python 3.14가 필요합니다. 압축 없이 검사하려면 오른쪽에서 ‘공간 분석’을 선택하세요.",
+                         "Archive checks need Python 3.14 with compression support. Choose Storage on the right to inspect without compression.")
+            case .message(let message): return message
+            case nil: return nil
+            }
+        }
+        set { failure = newValue.map(Failure.message) }
+    }
     @Published var running = false
+    @Published private(set) var inspectedFiles = 0
     @Published var finished: Date?
     private var process: Process?
     private var request = UUID()
@@ -107,7 +142,9 @@ final class Inspector: ObservableObject {
     @Published var imported = false
     @Published var generation = UUID()
 
-    init(runtimePaths: [String]? = nil, preferences: UserDefaults = .standard) {
+    init(runtimePaths: [String]? = nil, preferences: UserDefaults = .standard,
+         probe: @escaping @Sendable (InspectionRuntime, Bool) -> RuntimeSupport = { checkRuntime($0, compression: $1) }) {
+        self.probe = probe
         self.runtimePaths = runtimePaths ?? Self.runtimes
         self.preferences = preferences
         korean = preferences.bool(forKey: "diskSpaceKorean")
@@ -212,6 +249,7 @@ final class Inspector: ObservableObject {
     }
     func scan() {
         guard !running, folder != nil else { return }
+        inspectedFiles = 0
         report = nil; error = nil; finished = nil; generation = UUID()
         guard let root = engine, FileManager.default.fileExists(atPath: root.appendingPathComponent("report.py").path) else {
             error = t("검사 엔진이 누락되었습니다. MacLounge를 다시 설치하세요.", "Missing inspection engine. Reinstall MacLounge.")
@@ -219,23 +257,27 @@ final class Inspector: ObservableObject {
         }
         let candidates = runtimePaths.filter(FileManager.default.isExecutableFile(atPath:))
         guard !candidates.isEmpty else {
-            error = t("실시간 검사에는 Python 3.14가 필요합니다. python.org 또는 Homebrew로 설치하고 다시 시도하세요.",
-                      "Install Python 3.14 from python.org or Homebrew, then try again.")
+            failure = .missingPython
             return
         }
         let token = UUID(); request = token
-        let compression = contentInspection == .logs || contentInspection == .documents
+        let compression = requiresCompression
         running = true
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [probe] in
+            var missingCompression = false
             let runtime = candidates.compactMap(InspectionRuntime.init).first {
-                Self.supportsInspection($0.path, compression: compression)
+                switch probe($0, compression) {
+                case .supported: return true
+                case .missingCompression: missingCompression = true
+                case .unusable: break
+                }
+                return false
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [missingCompression] in
                 guard self.request == token else { return }
                 guard let runtime, InspectionRuntime(runtime.path) == runtime, let folder = self.folder else {
                     self.running = false
-                    self.error = self.t("Python 3.14 설치와 권한을 확인하세요. 이 계정의 Homebrew 또는 python.org 설치본이 필요합니다.",
-                                        "Check Python 3.14 and its permissions. Use your own Homebrew installation or the python.org installer.")
+                    self.failure = runtime == nil && missingCompression ? .missingCompression : .unusablePython
                     return
                 }
                 self.run(python: runtime.path, root: root, folder: folder, token: token)
@@ -243,23 +285,33 @@ final class Inspector: ObservableObject {
         }
     }
 
-    private nonisolated static func supportsInspection(_ path: String, compression: Bool) -> Bool {
+    private nonisolated static func checkRuntime(_ runtime: InspectionRuntime, compression: Bool) -> RuntimeSupport {
         let probe = Process()
-        probe.executableURL = URL(fileURLWithPath: path)
-        let code = "import sys; sys.version_info[:2] == (3, 14) or sys.exit(1); import ctypes, hashlib"
-            + (compression ? "; from compression import zstd; zstd.compress(b'probe')" : "")
+        probe.executableURL = URL(fileURLWithPath: runtime.path)
+        var code = "import sys; sys.version_info[:2] == (3, 14) or sys.exit(1); import ctypes, hashlib\n"
+        if compression {
+            code += """
+            try:
+                from compression import zstd
+                zstd.compress(b'probe')
+            except Exception:
+                sys.exit(22)
+            """
+        }
         probe.arguments = ["-I", "-B", "-S", "-c", code]
         probe.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
         probe.standardOutput = FileHandle.nullDevice
         probe.standardError = FileHandle.nullDevice
         let finished = DispatchSemaphore(value: 0)
         probe.terminationHandler = { _ in finished.signal() }
-        do { try probe.run() } catch { return false }
+        do { try probe.run() } catch { return .unusable }
         guard finished.wait(timeout: .now() + 4) == .success else {
             if probe.isRunning { probe.terminate() }
-            return false
+            return .unusable
         }
-        return probe.terminationReason == .exit && probe.terminationStatus == 0
+        guard probe.terminationReason == .exit else { return .unusable }
+        if compression && probe.terminationStatus == 22 { return .missingCompression }
+        return probe.terminationStatus == 0 ? .supported : .unusable
     }
 
     private func run(python: String, root: URL, folder: URL, token: UUID) {
@@ -275,16 +327,32 @@ final class Inspector: ObservableObject {
         task.arguments = ["-I", "-S", "-B", "-c", bootstrap, root.path, folder.path,
                           "--selected-identity", selectedIdentity]
         task.arguments?.append(contentsOf: contentInspection.arguments)
-        if folder.path == "/System/Volumes/Data" {
+        let progress = folder.path == "/System/Volumes/Data" ? Pipe() : nil
+        if progress != nil {
             task.arguments?.append("--skip-private")
         } else if inspectDeveloper {
             task.arguments?.append("--developer")
         }
         task.currentDirectoryURL = root
         task.environment = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"]
-        task.standardOutput = output; task.standardError = FileHandle.nullDevice
+        task.standardOutput = output
+        if let progress { task.standardError = progress }
+        else { task.standardError = FileHandle.nullDevice }
         do { try task.run() } catch { running = false; self.error = error.localizedDescription; return }
         process = task
+        if let progress {
+            // Only counts from this scan reach the UI. The JSON report stays on stdout.
+            Task { [weak self] in
+                do {
+                    for try await line in progress.fileHandleForReading.bytes.lines {
+                        guard let self, self.request == token, self.running else { return }
+                        if line.hasPrefix("files:"), let count = Int(line.dropFirst(6)), count > self.inspectedFiles {
+                            self.inspectedFiles = count
+                        }
+                    }
+                } catch { /* The final report and exit status determine success. */ }
+            }
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let data = output.fileHandleForReading.readDataToEndOfFile()
             task.waitUntilExit()
@@ -295,7 +363,9 @@ final class Inspector: ObservableObject {
                     switch task.terminationStatus {
                     case 20: self.error = self.t("압축 검증 한도 128MiB를 초과했습니다. 더 작은 폴더를 선택하세요.", "Compression verification exceeded 128 MiB. Select a smaller folder.")
                     case 21: self.error = self.t("검사 중 폴더가 바뀌었습니다. 다시 선택하세요.", "The folder changed during inspection. Select it again.")
-                    case 22: self.error = self.t("압축 모듈을 포함한 Python 3.14를 설치하세요.", "Install Python 3.14 with compression support.")
+                    case 22: self.failure = .missingCompression
+                    case 25: self.error = self.t("검사 모듈을 불러올 수 없습니다. MacLounge를 다시 설치하세요.",
+                                                 "Could not load an inspection module. Reinstall MacLounge.")
                     case 23: self.error = self.t("폴더를 읽을 수 없습니다. 접근 권한을 확인하세요.", "Cannot read this folder. Check access permissions.")
                     case 24: self.error = self.t("내용 검사 한도 25만 개를 초과했습니다. 더 작은 폴더를 선택하세요.", "Content inspection exceeded 250,000 files. Select a smaller folder.")
                     default: self.error = self.t("검사를 마치지 못했습니다. 내장 디스크에서 보호·동기화 경로 밖의 폴더를 선택하세요.", "Inspection stopped. Try a local folder outside protected or synced locations.")
