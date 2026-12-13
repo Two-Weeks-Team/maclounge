@@ -101,6 +101,13 @@ public struct StorageFlow: Equatable, Sendable {
         return false
     }
 
+    /// A list or Finder request can time out independently of a move that has since succeeded.
+    public var unconfirmedReview: StorageRequest? {
+        guard case let .unconfirmed(request) = step else { return nil }
+        if case .move = request.kind { return nil }
+        return request
+    }
+
     public var openSuggestion: StorageNotice? { notice.flatMap { $0.resolved ? nil : $0 } }
 
     /// A move without a confirmed result. Only one may be unresolved at a time.

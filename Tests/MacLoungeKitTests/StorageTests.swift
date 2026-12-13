@@ -254,6 +254,27 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertEqual(flow.outbound(now: 0), PhoneStorage(request: nil, acknowledged: move.id))
     }
 
+    func testUnconfirmedReviewDoesNotReplaceAConfirmedMove() throws {
+        for kind in [StorageRequest.Kind.scan, .reveal(file: "a")] {
+            var flow = try revealedFlow()
+            let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+            _ = flow.outbound(now: 2)
+            flow.disconnected()
+            XCTAssertNil(flow.unconfirmedReview)
+            let review = try XCTUnwrap(flow.submit(kind, now: 3))
+            _ = flow.outbound(now: 3)
+            let moved = StorageReply(request: move.id, outcome: .moved, file: file, destination: "Backup")
+            flow.receive(MacStorage(notice: nil, reply: moved), now: 4)
+            flow.disconnected()
+            XCTAssertEqual(flow.unconfirmedReview, review)
+            XCTAssertEqual(flow.result, moved)
+            XCTAssertNil(flow.unresolvedMove)
+            flow.receive(MacStorage(notice: nil, reply: StorageReply(request: review.id, outcome: .sourceChanged)), now: 5)
+            XCTAssertNil(flow.unconfirmedReview)
+            XCTAssertEqual(flow.move?.reply, moved)
+        }
+    }
+
     func testRepliesForOtherRequestsAndANewSuggestionDoNotMixWithTheCurrentOne() throws {
         var flow = StorageFlow()
         flow.receive(MacStorage(notice: notice, reply: StorageReply(request: UUID(), outcome: .moved, file: file)), now: 0)

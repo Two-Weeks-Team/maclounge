@@ -45,6 +45,15 @@ struct StorageCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageResult")
                 }
+                if let review = flow.unconfirmedReview {
+                    Text(review.kind == .scan
+                         ? "Couldn’t refresh the file list. Try listing the files again."
+                         : "Couldn’t confirm the Finder selection. Try Show in Finder again.")
+                        .font(.caption)
+                        .foregroundStyle(DeviceFinish.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("storageReviewProblem")
+                }
                 if flow.canCheckAgain || flow.canStopChecking {
                     // A move the Mac could not confirm: ask again now, or stop asking and check on the Mac.
                     // Neither sends the move again.
@@ -214,7 +223,6 @@ struct StorageCard: View {
 
     private var resultIsProblem: Bool {
         if flow.checkingStopped { return true }
-        if case .unconfirmed = flow.step { return true }
         if flow.unresolvedMove != nil, !flow.isWaiting || flow.lostMove != nil { return true }
         guard let result = flow.result else { return false }
         return result.outcome != .revealed && result.outcome != .moved
@@ -233,11 +241,8 @@ struct StorageCard: View {
             let detail = flow.hidesNames ? "" : result.detail.map { " " + $0 } ?? ""
             return "Not confirmed. MacLounge stopped asking your Mac about moving \(name) and never moves it again.\(detail) Check the file on your Mac."
         }
-        if case let .unconfirmed(request) = flow.step {
-            if case .move = request.kind {
-                return "Could not confirm the move yet. MacLounge asks your Mac for the result and never moves the file again." + checkDetail
-            }
-            return "Could not confirm the result."
+        if case let .unconfirmed(request) = flow.step, case .move = request.kind {
+            return "Could not confirm the move yet. MacLounge asks your Mac for the result and never moves the file again." + checkDetail
         }
         if let lost = flow.unresolvedMove, !flow.isWaiting || flow.lostMove != nil {
             // While disk space is not shared, the move's general state shows without the file's name.
