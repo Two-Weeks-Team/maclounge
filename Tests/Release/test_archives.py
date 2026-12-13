@@ -83,9 +83,11 @@ class ArchiveTests(unittest.TestCase):
                 shutil.copytree(art / "LoungeArt", dest / "LoungeArt")
 
     def check(self, header=PHONE, target=IOS_TARGET, icon_error=None, mac_symbols=INTEL + ARM,
-              phone_symbols=ARM, copied_executable=False, intel_info=DEBUG_INFO):
+              phone_symbols=ARM, copied_executable=False, intel_info=DEBUG_INFO,
+              export=None, export_ids=ARM + INTEL):
         def output(command):
-            mac = "MacLoungeMac.xcarchive" in command[-1]
+            exported = export is not None and export in Path(command[-1]).parents
+            mac = "MacLoungeMac.xcarchive" in command[-1] or exported
             if command[1] == "otool":
                 if "/dSYMs/" in command[-1]:
                     if "-l" in command:
@@ -97,16 +99,43 @@ class ArchiveTests(unittest.TestCase):
             if command[1] == "vtool":
                 return MAC_TARGET if mac else target
             self.assertEqual(command[1:3], ["dwarfdump", "--uuid"])
+            if exported:
+                return export_ids
             if "/dSYMs/" in command[-1]:
                 return mac_symbols if mac else phone_symbols
             return ARM + INTEL if mac else ARM
 
         with patch("check_archives.subprocess.check_output", side_effect=output), \
              patch("check_archives.check_icons", side_effect=icon_error):
-            return check_archives(self.root, "0.1.0", "9")
+            if export is None:
+                return check_archives(self.root, "0.1.0", "9")
+            return check_archives(self.root, "0.1.0", "9", mac_export=export)
 
     def test_matches_both_archives(self):
         self.assertEqual(self.check(), "27B52")
+
+    def test_export_matches_the_checked_mac_archive(self):
+        export = self.root / "Exported.app"
+        shutil.copytree(self.mac.parent, export)
+        self.assertEqual(self.check(export=export), "27B52")
+        with self.assertRaisesRegex(ValueError, "UUID"):
+            self.check(export=export, export_ids=INTEL + ARM.replace(b"AAAA", b"CCCC"))
+        for path in [self.engine / "report.py", self.mac / "Resources/reach-0.webp",
+                     self.mac / "Resources/PrivacyInfo.xcprivacy", self.mac / "Info.plist"]:
+            other = export / path.relative_to(self.mac.parent)
+            original = other.read_bytes()
+            other.write_bytes(plistlib.dumps({}) if path.suffix in (".plist", ".xcprivacy") else b"old")
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.check(export=export)
+            other.write_bytes(original)
+
+    def test_phone_family_cannot_include_ipad(self):
+        path = self.phone / "Info.plist"
+        info = plistlib.loads(path.read_bytes())
+        info["UIDeviceFamily"] = [1, 2]
+        path.write_bytes(plistlib.dumps(info))
+        with self.assertRaisesRegex(ValueError, "UIDeviceFamily"):
+            self.check()
 
     def test_rejects_missing_disk_bundle(self):
         self.disk.parent.rename(self.root / "unbundled")
@@ -365,6 +394,14 @@ class ArchiveTests(unittest.TestCase):
                    b'{"AssetType":"Image","Name":"LoungeSage","Idiom":"universal"},'
                    b'{"AssetType":"Image","Name":"LoungeTerracotta","Idiom":"universal"}]')
         if not (SHARED / "Cat").is_dir():
+            backgrounds = [ROOT / "Apps/iPhone/Assets.xcassets" / (name + ".imageset") / "room.jpg"
+                           for name in ("LoungeSage", "LoungeTerracotta")]
+            car = self.phone / "Assets.car"
+            car.write_bytes(backgrounds[0].read_bytes() + b"old background")
+            command.side_effect = [png, catalog]
+            with self.assertRaisesRegex(ValueError, "LoungeTerracotta"):
+                check_icons(self.phone)
+            car.write_bytes(b"".join(path.read_bytes() for path in backgrounds))
             for name in (b"LoungeSage", b"LoungeTerracotta"):
                 command.side_effect = [png, catalog.replace(name, b"Other")]
                 with self.subTest(name=name), self.assertRaisesRegex(ValueError, name.decode()):

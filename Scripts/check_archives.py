@@ -135,10 +135,15 @@ def check_icons(app):
                and asset.get("PixelWidth") == asset.get("PixelHeight") == 1024 for asset in assets):
         raise ValueError("Assets.car is missing the 1024x1024 iPhone AppIcon")
     if not shared_art():
+        # Xcode currently stores these two JPEG renditions without transcoding.
+        catalog = (app / "Assets.car").read_bytes()
         for name in ("LoungeSage", "LoungeTerracotta"):
             if not any(asset.get("Name") == name and asset.get("AssetType") == "Image"
                        and asset.get("Idiom") in ("phone", "universal") for asset in assets):
                 raise ValueError(f"Assets.car is missing the {name} background")
+            room = ROOT / "Apps/iPhone/Assets.xcassets" / (name + ".imageset") / "room.jpg"
+            if not room.is_file() or not room.stat().st_size or room.read_bytes() not in catalog:
+                raise ValueError(f"Cannot verify {name} against its source JPEG")
 
 
 def slice_uuids(path, architectures):
@@ -193,7 +198,23 @@ def check_binary(binary, platform, deployment):
     return slices
 
 
-def check_archives(root, version, build):
+def check_mac_export(app, expected, symbols, architectures):
+    contents = app / "Contents"
+    info = plistlib.loads(require_file(contents / "Info.plist", app).read_bytes())
+    if not isinstance(info, dict) or any(info.get(k) != v for k, v in expected.items()):
+        raise ValueError("Mac export metadata differs from the checked archive")
+    binary = require_file(contents / "MacOS" / expected["CFBundleExecutable"], app)
+    if (not os.access(binary, os.X_OK)
+            or check_binary(binary, "MACOS", expected["LSMinimumSystemVersion"]) != architectures):
+        raise ValueError("Mac export executable differs from the checked archive")
+    check_symbols(binary, symbols, architectures)
+    resources = contents / "Resources"
+    check_manifest(resources, app, "Mac")
+    check_art(resources, app, "Mac")
+    check_disk_bundle(resources, app)
+
+
+def check_archives(root, version, build, mac_export=None):
     xcode = None
     for target, platform, minimum, deployment in [
         ("Mac", "macosx", "LSMinimumSystemVersion", "14.0"),
@@ -251,11 +272,13 @@ def check_archives(root, version, build):
         check_art(resources, archive, folder)
         if target == "Mac":
             check_disk_bundle(resources, archive)
+            if mac_export is not None:
+                check_mac_export(mac_export, expected, symbols, actual)
         else:
             check_phone_resources(bundle)
             family = info.get("UIDeviceFamily")
-            if not isinstance(family, list) or not any(type(item) is int and item == 1 for item in family):
-                raise ValueError("UIDeviceFamily must include iPhone")
+            if family != [1] or type(family[0]) is not int:
+                raise ValueError("UIDeviceFamily must target only iPhone")
             require_file(bundle / "Assets.car", archive)
             icons = info.get("CFBundleIcons")
             icon = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
@@ -285,13 +308,16 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--build", required=True)
+    parser.add_argument("--mac-export", type=Path, help="Also match an exported Mac app to this archive pair")
     args = parser.parse_args()
     try:
-        xcode = check_archives(args.directory, args.version, args.build)
+        xcode = check_archives(args.directory, args.version, args.build, args.mac_export)
         check_project()
     except (ValueError, OSError, ExpatError, plistlib.InvalidFileException, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Release check failed. {error}\n")
     print(f"Both archives match {args.version} ({args.build}), Xcode build {xcode}.")
+    if args.mac_export is not None:
+        print("Mac export UUIDs match the archive symbols and required resources match the checkout.")
     print("Mac Release project setting ENABLE_HARDENED_RUNTIME=YES.")
     print("Signing, notarization, TestFlight and installation require separate verification.")
 

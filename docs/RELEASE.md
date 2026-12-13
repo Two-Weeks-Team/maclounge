@@ -94,10 +94,12 @@ check_candidate "$phone_archive/Products/Applications/MacLoungePhone.app" org.ma
 
 In Xcode Organizer, select the verified **MacLoungeMac** archive, choose **Developer ID** distribution and export the Developer ID Application–signed app. Use a keychain profile configured for the authorized Apple developer team. [Apple Developer ID](https://developer.apple.com/developer-id/)
 
-From the directory containing the exported app, check its [Developer ID Application requirement](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) in addition to its team and Hardened Runtime. Set `maclounge_app` to the exported filename and replace `MacLounge-Notary` with the existing keychain profile for the team. Use a fresh directory without an existing submission ZIP.
+From the same release checkout and shell, set `maclounge_app` to the absolute path of the export. Check its UUIDs against the signed archive, its required resources against source and its [Developer ID Application requirement](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) in addition to the team and Hardened Runtime. Replace `MacLounge-Notary` with the existing keychain profile for the team. Start without an existing submission ZIP.
 
 ```sh
-maclounge_app=MacLoungeMac.app
+maclounge_app="/path/to/export/MacLoungeMac.app"
+test ! -e MacLounge-submission.zip &&
+python3 -B Scripts/check_archives.py "$signed_pair" --version "$maclounge_version" --build "$maclounge_build" --mac-export "$maclounge_app" &&
 check_candidate "$maclounge_app" org.maclounge.mac &&
 codesign --verify -R='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$maclounge_app" &&
 codesign -d --entitlements :- "$maclounge_app" &&
