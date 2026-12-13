@@ -387,9 +387,18 @@ final class LoungeLayoutTests: XCTestCase {
         try disk.remove()
         try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
         XCTAssertTrue(mac.receive(nil, registration: "a"))
+        XCTAssertTrue(mac.needsWrite)
         try FileManager.default.removeItem(at: disk.url)
         try disk.write(old)
+        // Relaunch before the retry. An old file cannot prove that a confirmation is still current.
+        var relaunched = MacLoungeKeeper(file: disk)
+        XCTAssertEqual(relaunched.room, mac.room)
+        XCTAssertEqual(relaunched.sync(registration: "a"), .waitingForPhone(revision: 1))
+        XCTAssertTrue(relaunched.receive(LoungeAcknowledgement(applied: 1), registration: "a"))
+        XCTAssertEqual(relaunched.sync(registration: "a"), .appliedOnPhone(revision: 1))
         XCTAssertFalse(mac.receive(nil, registration: "a"))
+        XCTAssertFalse(mac.needsWrite)
+        XCTAssertNotEqual(try disk.read(), old)
         XCTAssertEqual(MacLoungeKeeper(file: disk).sync(registration: "a"), .waitingForPhone(revision: 1))
     }
 
@@ -569,7 +578,37 @@ final class LoungeLayoutTests: XCTestCase {
         XCTAssertEqual(mac.sync(registration: "a"), .appliedOnPhone(revision: 1))
         try FileManager.default.removeItem(at: disk.url)
         XCTAssertFalse(mac.receive(answer, registration: "a"))
-        XCTAssertEqual(MacLoungeKeeper(file: disk).sync(registration: "a"), .appliedOnPhone(revision: 1))
+        let bytes = try XCTUnwrap(disk.read())
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(saved["phoneApplied"] as? Int, 1)
+        var relaunched = MacLoungeKeeper(file: disk)
+        XCTAssertEqual(relaunched.sync(registration: "a"), .waitingForPhone(revision: 1))
+        XCTAssertTrue(relaunched.receive(answer, registration: "a"))
+        XCTAssertEqual(relaunched.sync(registration: "a"), .appliedOnPhone(revision: 1))
+        XCTAssertFalse(relaunched.receive(answer, registration: "a"))
+    }
+
+    func testANewRegistrationCanSaveAfterThePreviousPhoneExhaustedRevisions() throws {
+        for adopted in [false, true] {
+            let disk = file("Exhausted-\(adopted).json")
+            var mac = MacLoungeKeeper(file: disk)
+            let layout = LoungeLayout.standard(theme: .sage)
+            if !adopted { try mac.save(layout) }
+            mac.receive(LoungeAcknowledgement(applied: LoungeRoom.revisions.upperBound,
+                                              candidate: adopted ? layout : nil), registration: "a")
+            mac.receive(nil, registration: "a")
+            XCTAssertThrowsError(try mac.save(.standard()))
+            let beforeReplacement = try XCTUnwrap(disk.read())
+            var replacement = mac
+            replacement.receive(LoungeAcknowledgement(applied: 0), registration: "b")
+            XCTAssertEqual(try replacement.save(.standard()).revision, 2)
+            try disk.write(beforeReplacement)
+            mac.forgetPhone()
+            var restarted = MacLoungeKeeper(file: disk)
+            XCTAssertEqual(restarted.room?.layout, layout)
+            restarted.receive(LoungeAcknowledgement(applied: 0), registration: "b")
+            XCTAssertEqual(try restarted.save(.standard()).revision, 2)
+        }
     }
 
     func testOutOfRangeRevisionsAreIgnoredAndTheLastOneCannotOverflow() throws {

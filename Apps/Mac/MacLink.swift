@@ -318,7 +318,9 @@ final class MacLink: ObservableObject {
         }
         storageSession.sharing = sharesDiskSpace
         storageSession.receive(phoneStatus.storage)
-        if lounge.receive(phoneStatus.loungeAcknowledgement, registration: VisitRegistration.tag(for: current.key)) {
+        let pendingWrite = lounge.needsWrite
+        if lounge.receive(phoneStatus.loungeAcknowledgement, registration: VisitRegistration.tag(for: current.key))
+            || pendingWrite != lounge.needsWrite {
             refreshLounge()
         }
         // Checking quiet visits, Focus, full screen and display sleep is needed only when the phone offers a visit.
@@ -359,6 +361,8 @@ final class MacLink: ObservableObject {
             problem = "MacLounge could not read the saved lounge room. Saving replaces it."
         } else if lounge.recoveryDraft != nil {
             problem = "This room came from your iPhone. MacLounge couldn’t save it on this Mac. Check storage and try Save again."
+        } else if lounge.needsWrite {
+            problem = "MacLounge couldn’t save the latest iPhone sync status. Check your Mac’s available storage."
         } else {
             problem = nil
         }

@@ -171,14 +171,28 @@ public struct MacLoungeKeeper: Sendable {
         var phoneApplied: Int
         /// The room the phone said it applied, when it said.
         var phoneLayout: LoungeLayout?
-        /// The highest revision any phone reported, so a new save always counts past it.
+        /// Save past reported revisions. Only a change of registration can release an exhausted counter.
         var highest: Int
+
+        mutating func endRegistration() {
+            registration = nil
+            phoneApplied = 0
+            phoneLayout = nil
+            let limit = LoungeRoom.revisions.upperBound
+            guard highest == limit || room?.revision == limit else { return }
+            highest = 0
+            if let saved = room, saved.revision == limit {
+                room = LoungeRoom(revision: 1, layout: saved.layout)
+            }
+        }
     }
 
     private let file: DurableFile
     private var stored: Stored
 
-    private var needsWrite = false
+    public private(set) var needsWrite = false
+    // A failed write may have left an obsolete confirmation on disk. Require a reply in this run.
+    private var hasReply = false
     /// An iPhone room that could not yet be saved. Only the editor may use this as its base.
     public private(set) var recoveryDraft: LoungeRoom?
 
@@ -215,7 +229,7 @@ public struct MacLoungeKeeper: Sendable {
     /// from an earlier registration, or of another revision, leaves the room waiting.
     public func sync(registration: String?) -> Sync {
         guard let room = stored.room else { return .none }
-        guard let registration, stored.registration == registration, stored.phoneApplied == room.revision,
+        guard hasReply, let registration, stored.registration == registration, stored.phoneApplied == room.revision,
               stored.phoneLayout == nil || stored.phoneLayout == room.layout else {
             return .waitingForPhone(revision: room.revision)
         }
@@ -245,11 +259,14 @@ public struct MacLoungeKeeper: Sendable {
             let wasApplied = sync(registration: registration)
             guard stored.registration == registration || (stored.registration == nil && needsWrite) else { return false }
             let hadDraft = recoveryDraft != nil
-            forgetPhone()
+            clearConfirmation(endingRegistration: false)
             return hadDraft || sync(registration: registration) != wasApplied
         }
         guard acknowledgement.applied == 0 || LoungeRoom.revisions.contains(acknowledgement.applied) else { return false }
+        let firstReply = !hasReply
+        hasReply = true
         var next = stored
+        if next.registration != registration { next.endRegistration() }
         next.registration = registration
         next.phoneApplied = acknowledgement.applied
         next.phoneLayout = acknowledgement.layout
@@ -274,7 +291,7 @@ public struct MacLoungeKeeper: Sendable {
             next.room = stored.room
         }
         let changed = next != stored || recoveryDraft != nil
-        guard changed || needsWrite else { return false }
+        guard changed || needsWrite else { return firstReply }
         guard problem == nil else {
             stored = next
             return true
@@ -301,11 +318,19 @@ public struct MacLoungeKeeper: Sendable {
 
     /// Forgets the phone's confirmation when the Mac is removed. The Mac keeps its own room.
     public mutating func forgetPhone() {
+        clearConfirmation(endingRegistration: true)
+    }
+
+    private mutating func clearConfirmation(endingRegistration: Bool) {
+        hasReply = false
         recoveryDraft = nil
         var next = stored
-        next.registration = nil
-        next.phoneApplied = 0
-        next.phoneLayout = nil
+        if endingRegistration {
+            next.endRegistration()
+        } else {
+            next.phoneApplied = 0
+            next.phoneLayout = nil
+        }
         guard next != stored || needsWrite else { return }
         guard problem == nil else {
             stored = next
