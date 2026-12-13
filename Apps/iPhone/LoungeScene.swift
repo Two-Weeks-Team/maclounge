@@ -101,6 +101,7 @@ struct LoungeScene: View {
     @State private var fading: (frames: [CatFrame], at: TimeInterval)?
     @State private var petting: CatPetting?
     @State private var toyTappedAt: TimeInterval?
+    @State private var samplingWalk = false
     @State private var notice: String?
     @State private var announced: UUID?
     #if DEBUG
@@ -183,7 +184,8 @@ struct LoungeScene: View {
             let room = CGSize(width: width, height: width / art.aspectRatio)
             let origin = CGPoint(x: (space.size.width - width) / 2, y: space.size.height - room.height)
             // Reduce Motion keeps the clock for the cat's state, a few times a second, and draws still poses.
-            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1.0 / art.fps, paused: visit.stage == .away)) { _ in
+            let interval = samplingWalk ? CompanionCel.walkSampleInterval : 1.0 / art.fps
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : interval, paused: visit.stage == .away)) { _ in
                 let time = now
                 let frames = catFrames(art, at: time)
                 ZStack(alignment: .topLeading) {
@@ -210,8 +212,8 @@ struct LoungeScene: View {
                     .accessibilityLabel(accessibilityTitle(at: time))
                     .accessibilityValue("\(layout.theme.title), \(accessibilityState(at: time))")
                     .accessibilityHint(visit.stage == .home ? "Pets the cat." : "")
-                    .accessibilityAction(named: "Invite to Your Mac") {
-                        if canInvite { invite() }
+                    .accessibilityActions {
+                        if canInvite { Button("Invite to Your Mac", action: invite) }
                     }
                     .accessibilityIdentifier("loungeCat")
                     toyButton(art, room: room, origin: origin)
@@ -234,6 +236,9 @@ struct LoungeScene: View {
                             .accessibilityIdentifier("loungeDeparturePose")
                     }
                     #endif
+                }
+                .onChange(of: frames.contains { !$0.turning && $0.clip.hasPrefix("walk-") }, initial: true) { _, walking in
+                    samplingWalk = walking
                 }
             }
         }

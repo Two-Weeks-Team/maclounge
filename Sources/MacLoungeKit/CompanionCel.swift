@@ -21,12 +21,16 @@ public struct CompanionCel: Equatable, Sendable {
 
     static let walkWidth = 0.38
 
-    /// Contact changes measured on the far forepaw, then the near forepaw. Hold each
-    /// drawing and its position together so the supporting paw stays planted.
+    /// The shortest drawing lasts 8 canvas pixels / ~213 pixels per second.
+    /// The room's 12 Hz clock can skip it entirely during a walk.
+    public static let walkSampleInterval: TimeInterval = 1.0 / 30
+
+    /// Balance both forepaw contacts with the loaded rear paw in drawings 2–4.
+    /// Keep the stride length and the final cushion step unchanged.
     static func step(distance: Double) -> (frame: Int, distance: Double) {
         let pixels = distance * 370 / walkWidth
         let stride = floor(pixels / 94) * 94
-        let offsets = [0.0, 18, 37, 52, 63, 81]
+        let offsets = [0.0, 17, 38, 52, 60, 81]
         let index = offsets.lastIndex { $0 <= pixels - stride } ?? 0
         return (index, (stride + offsets[index]) * walkWidth / 370)
     }

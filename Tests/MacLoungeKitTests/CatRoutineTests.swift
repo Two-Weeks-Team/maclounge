@@ -802,12 +802,42 @@ final class CatRoutineTests: XCTestCase {
         XCTAssertEqual(names.count, 22)
     }
 
+    func testWalkingClockSamplesEveryDrawingAcrossTheStride() {
+        let stage = Self.stage
+        let interval = CompanionCel.walkSampleInterval
+        let stride = 94 * CompanionCel.walkWidth / 370 / stage.walkSpeed
+        for phase in 0..<20 {
+            let start = Double(phase) / 20 * interval
+            let frames = Swift.stride(from: start, to: stride, by: interval).map {
+                CompanionCel.step(distance: $0 * stage.walkSpeed).frame
+            }
+            XCTAssertEqual(Set(frames), Set(0..<6), "Phase \(phase): \(frames)")
+        }
+    }
+
+    func testLoadedPawsStayCloseToTheirContactPoints() {
+        // Centres of the lowest three opaque rows of each supporting paw, in
+        // walk-0...5 canvas pixels. Exclude the lifted foot during the handoff.
+        let farFront = [333.75, 316.73, 294.62]
+        let nearRear = [104.86, 95.44, 97.33]
+        let nearFront = [247.47, 245.55, 222.0]
+        let positions = [1.0, 24, 42, 54, 68, 86].map {
+            CompanionCel.step(distance: $0 * CompanionCel.walkWidth / 370).distance * 370 / CompanionCel.walkWidth
+        }
+        for (first, points, tolerance) in [(0, farFront, 2.0), (2, nearRear, 10.0), (3, nearFront, 6.5)] {
+            for i in 1..<points.count {
+                let shift = positions[first + i] - positions[first + i - 1]
+                XCTAssertLessThanOrEqual(abs(shift + points[i] - points[i - 1]), tolerance)
+            }
+        }
+    }
+
     func testCompanionWalkFollowsMeasuredPawSpacingInBothDirections() {
         let stage = Self.stage
         for sign in [-1.0, 1.0] {
             let plan = CatPlan(stage: stage, prefix: [.walk(from: 0.5, to: 0.5 + sign * 0.3)], loop: [])
             var pixels = 0.0
-            for (index, step) in [18.0, 19, 15, 11, 18, 13, 18].enumerated() {
+            for (index, step) in [17.0, 21, 14, 8, 21, 13, 17].enumerated() {
                 let distance = pixels * CompanionCel.walkWidth / 370
                 let pose = plan.frames(at: (distance + 0.00001) / stage.walkSpeed)[0]
                 XCTAssertEqual(pose.x, 0.5 + sign * distance, accuracy: 1e-8)
