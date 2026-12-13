@@ -113,6 +113,21 @@ def check_phone_resources(bundle):
                 raise ValueError(f"Mac-only resource in iPhone app: {Path(parent) / name}")
 
 
+def catalog_info(path):
+    assets = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", str(path)]))
+    if not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets):
+        raise ValueError("Invalid Assets.car metadata")
+    return assets
+
+
+def room_digest(assets, name):
+    matches = [asset.get("SHA1Digest") for asset in assets if asset.get("Name") == name
+               and asset.get("AssetType") == "Image" and asset.get("Idiom") in ("phone", "universal")]
+    if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0].strip():
+        raise ValueError(f"Expected one identifiable {name} background")
+    return matches[0]
+
+
 def check_icons(app):
     icon = app / "AppIcon60x60@2x.png"
     with tempfile.TemporaryDirectory() as tmp:
@@ -125,9 +140,7 @@ def check_icons(app):
         require_file(decoded)
     if not {"format: png", "pixelWidth: 120", "pixelHeight: 120"}.issubset(line.strip() for line in info):
         raise ValueError(f"Unreadable or incorrectly sized iPhone icon {icon}")
-    assets = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", str(app / "Assets.car")]))
-    if not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets):
-        raise ValueError("Invalid Assets.car metadata")
+    assets = catalog_info(app / "Assets.car")
     if not any(asset.get("Platform") == "ios" for asset in assets):
         raise ValueError("Expected an iOS asset catalog")
     if not any(asset.get("Name") == "AppIcon" and asset.get("AssetType") == "Icon Image"
@@ -137,13 +150,23 @@ def check_icons(app):
     if not shared_art():
         # Xcode currently stores these two JPEG renditions without transcoding.
         catalog = (app / "Assets.car").read_bytes()
-        for name in ("LoungeSage", "LoungeTerracotta"):
-            if not any(asset.get("Name") == name and asset.get("AssetType") == "Image"
-                       and asset.get("Idiom") in ("phone", "universal") for asset in assets):
-                raise ValueError(f"Assets.car is missing the {name} background")
-            room = ROOT / "Apps/iPhone/Assets.xcassets" / (name + ".imageset") / "room.jpg"
+        source = ROOT / "Apps/iPhone/Assets.xcassets"
+        rooms = ("LoungeSage", "LoungeTerracotta")
+        for name in rooms:
+            room_digest(assets, name)
+            room = source / (name + ".imageset") / "room.jpg"
             if not room.is_file() or not room.stat().st_size or room.read_bytes() not in catalog:
                 raise ValueError(f"Cannot verify {name} against its source JPEG")
+        # A catalog can contain both JPEGs under each other's names. Compare
+        # named renditions compiled by the same toolchain, not raw file hashes.
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["xcrun", "actool", str(source), "--compile", tmp, "--platform", "iphoneos",
+                            "--minimum-deployment-target", "17.0", "--target-device", "iphone"],
+                           check=True, stdout=subprocess.DEVNULL)
+            reference = catalog_info(Path(tmp) / "Assets.car")
+        for name in rooms:
+            if room_digest(assets, name) != room_digest(reference, name):
+                raise ValueError(f"Wrong background for {name}")
 
 
 def slice_uuids(path, architectures):
@@ -198,16 +221,31 @@ def check_binary(binary, platform, deployment):
     return slices
 
 
+def check_finder_description(info):
+    description = info.get("NSAppleEventsUsageDescription")
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError("Missing NSAppleEventsUsageDescription for Finder selection")
+
+
 def check_mac_export(app, expected, symbols, architectures):
     contents = app / "Contents"
     info = plistlib.loads(require_file(contents / "Info.plist", app).read_bytes())
     if not isinstance(info, dict) or any(info.get(k) != v for k, v in expected.items()):
         raise ValueError("Mac export metadata differs from the checked archive")
+    check_finder_description(info)
     binary = require_file(contents / "MacOS" / expected["CFBundleExecutable"], app)
     if (not os.access(binary, os.X_OK)
             or check_binary(binary, "MACOS", expected["LSMinimumSystemVersion"]) != architectures):
         raise ValueError("Mac export executable differs from the checked archive")
     check_symbols(binary, symbols, architectures)
+    for arch in architectures:
+        raw = subprocess.check_output(["codesign", "-d", "--arch", arch, "--entitlements", "-", "--xml", str(app)])
+        try:
+            rights = plistlib.loads(raw)
+        except (ValueError, plistlib.InvalidFileException, ExpatError) as error:
+            raise ValueError(f"Unreadable Mac export entitlements for {arch}") from error
+        if not isinstance(rights, dict) or rights.get("com.apple.security.automation.apple-events") is not True:
+            raise ValueError(f"Missing Finder automation entitlement for {arch}")
     resources = contents / "Resources"
     check_manifest(resources, app, "Mac")
     check_art(resources, app, "Mac")
@@ -271,6 +309,7 @@ def check_archives(root, version, build, mac_export=None):
         check_manifest(resources, archive, folder)
         check_art(resources, archive, folder)
         if target == "Mac":
+            check_finder_description(info)
             check_disk_bundle(resources, archive)
             if mac_export is not None:
                 check_mac_export(mac_export, expected, symbols, actual)

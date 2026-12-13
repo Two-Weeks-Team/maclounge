@@ -94,7 +94,7 @@ check_candidate "$phone_archive/Products/Applications/MacLoungePhone.app" org.ma
 
 In Xcode Organizer, select the verified **MacLoungeMac** archive, choose **Developer ID** distribution and export the Developer ID Application–signed app. Use a keychain profile configured for the authorized Apple developer team. [Apple Developer ID](https://developer.apple.com/developer-id/)
 
-From the same release checkout and shell, set `maclounge_app` to the absolute path of the export. Check its UUIDs against the signed archive, its required resources against source and its [Developer ID Application requirement](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) in addition to the team and Hardened Runtime. Replace `MacLounge-Notary` with the existing keychain profile for the team. Start without an existing submission ZIP.
+From the same release checkout and shell, set `maclounge_app` to the absolute path of the export. Check its UUIDs against the signed archive, its required resources against source and its [Developer ID Application requirement](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) in addition to the team and Hardened Runtime. The checker requires a Finder automation usage description and the Apple Events entitlement on every exported architecture. Test Finder consent and selection on the clean Mac separately. For iPhone catalog backgrounds, use the archive's Xcode version to compare each named rendition against a fresh compilation. Replace `MacLounge-Notary` with the existing keychain profile for the team. Start without an existing submission ZIP.
 
 ```sh
 maclounge_app="/path/to/export/MacLoungeMac.app"
@@ -102,7 +102,6 @@ test ! -e MacLounge-submission.zip &&
 python3 -B Scripts/check_archives.py "$signed_pair" --version "$maclounge_version" --build "$maclounge_build" --mac-export "$maclounge_app" &&
 check_candidate "$maclounge_app" org.maclounge.mac &&
 codesign --verify -R='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$maclounge_app" &&
-codesign -d --entitlements :- "$maclounge_app" &&
 ditto -c -k --sequesterRsrc --keepParent "$maclounge_app" MacLounge-submission.zip &&
 xcrun notarytool submit MacLounge-submission.zip --keychain-profile MacLounge-Notary --wait
 ```

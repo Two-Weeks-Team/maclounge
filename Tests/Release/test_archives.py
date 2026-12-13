@@ -42,6 +42,7 @@ class ArchiveTests(unittest.TestCase):
             info[minimum] = version
             info["CFBundleSupportedPlatforms"] = ["MacOSX" if target == "Mac" else "iPhoneOS"]
             if target == "Mac":
+                info["NSAppleEventsUsageDescription"] = "Read the Finder selection."
                 app = app / "Contents"
                 self.mac = app
                 executable = app / "MacOS" / name
@@ -84,8 +85,13 @@ class ArchiveTests(unittest.TestCase):
 
     def check(self, header=PHONE, target=IOS_TARGET, icon_error=None, mac_symbols=INTEL + ARM,
               phone_symbols=ARM, copied_executable=False, intel_info=DEBUG_INFO,
-              export=None, export_ids=ARM + INTEL):
+              export=None, export_ids=ARM + INTEL, intel_entitlements=None):
         def output(command):
+            if command[0] == "codesign":
+                self.assertEqual(command[-1], str(export))
+                if command[command.index("--arch") + 1] == "x86_64" and intel_entitlements is not None:
+                    return intel_entitlements
+                return plistlib.dumps({"com.apple.security.automation.apple-events": True})
             exported = export is not None and export in Path(command[-1]).parents
             mac = "MacLoungeMac.xcarchive" in command[-1] or exported
             if command[1] == "otool":
@@ -128,6 +134,27 @@ class ArchiveTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 self.check(export=export)
             other.write_bytes(original)
+
+    def test_export_requires_finder_automation_on_every_architecture(self):
+        export = self.root / "Exported.app"
+        shutil.copytree(self.mac.parent, export)
+        key = "com.apple.security.automation.apple-events"
+        for data in (b"", b"broken", plistlib.dumps({}), plistlib.dumps({key: False}),
+                     plistlib.dumps({key: 1}), plistlib.dumps({key: "true"})):
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, "x86_64"):
+                self.check(export=export, intel_entitlements=data)
+
+    def test_usage_description_required_in_mac_archive_and_export(self):
+        export = self.root / "Exported.app"
+        shutil.copytree(self.mac.parent, export)
+        for path in (export / "Contents/Info.plist", self.mac / "Info.plist"):
+            original = path.read_bytes()
+            info = plistlib.loads(original)
+            info["NSAppleEventsUsageDescription"] = "  "
+            path.write_bytes(plistlib.dumps(info))
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "NSAppleEventsUsageDescription"):
+                self.check(export=export)
+            path.write_bytes(original)
 
     def test_phone_family_cannot_include_ipad(self):
         path = self.phone / "Info.plist"
@@ -391,8 +418,8 @@ class ArchiveTests(unittest.TestCase):
         png = b"format: png\npixelWidth: 120\npixelHeight: 120"
         catalog = (b'[{"Platform":"ios"},{"Name":"AppIcon","Idiom":"phone","AssetType":"Icon Image",'
                    b'"PixelWidth":1024,"PixelHeight":1024},'
-                   b'{"AssetType":"Image","Name":"LoungeSage","Idiom":"universal"},'
-                   b'{"AssetType":"Image","Name":"LoungeTerracotta","Idiom":"universal"}]')
+                   b'{"AssetType":"Image","Name":"LoungeSage","Idiom":"universal","SHA1Digest":"AAA"},'
+                   b'{"AssetType":"Image","Name":"LoungeTerracotta","Idiom":"universal","SHA1Digest":"BBB"}]')
         if not (SHARED / "Cat").is_dir():
             backgrounds = [ROOT / "Apps/iPhone/Assets.xcassets" / (name + ".imageset") / "room.jpg"
                            for name in ("LoungeSage", "LoungeTerracotta")]
@@ -402,6 +429,10 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "LoungeTerracotta"):
                 check_icons(self.phone)
             car.write_bytes(b"".join(path.read_bytes() for path in backgrounds))
+            swapped = catalog.replace(b"AAA", b"CCC").replace(b"BBB", b"AAA").replace(b"CCC", b"BBB")
+            command.side_effect = [png, swapped, catalog]
+            with self.assertRaisesRegex(ValueError, "LoungeSage"):
+                check_icons(self.phone)
             for name in (b"LoungeSage", b"LoungeTerracotta"):
                 command.side_effect = [png, catalog.replace(name, b"Other")]
                 with self.subTest(name=name), self.assertRaisesRegex(ValueError, name.decode()):
@@ -412,7 +443,7 @@ class ArchiveTests(unittest.TestCase):
                 command.side_effect = [info, assets]
                 with self.assertRaises(ValueError):
                     check_icons(self.phone)
-        command.side_effect = [png, catalog]
+        command.side_effect = [png, catalog, catalog]
         check_icons(self.phone)
         run.side_effect = subprocess.CalledProcessError(1, "sips")
         command.side_effect = [png, catalog]
