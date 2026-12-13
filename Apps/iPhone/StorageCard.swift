@@ -48,6 +48,7 @@ struct StorageCard: View {
                     }
                     Text(result)
                         .font(.caption)
+                        .lineSpacing(2)
                         .foregroundStyle(resultIsProblem ? DeviceFinish.warning : DeviceFinish.screenInk)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageResult")
@@ -272,15 +273,22 @@ struct StorageCard: View {
         case .moved:
             // While disk space is not shared only the general state shows: no file, disk or free space.
             if hidden { return "Done. The file was moved. \(hiddenWhy)" }
-            let done = "Done. Moved \(name) to \(disk)."
+            // A file's logical size and the disk's net change can differ substantially.
+            let size = (result.file ?? record?.file).map { " (\(Self.capacity($0.bytes)))" } ?? ""
+            let done = "Done. Moved \(name)\(size) to \(disk)."
             guard result.isMeasured, let before = result.freeBefore, let after = result.freeAfter else {
                 return detailsDue ? "\(done) Getting the free space it measured from your Mac…" : "\(done) Free space was not measured."
             }
-            let measured = "\(Self.capacity(before)) → \(Self.capacity(after))"
+            let start = Self.capacity(before)
+            let end = Self.capacity(after)
+            let comparison = start == end ? "overall" : "(\(start) → \(end))"
             if let freed = result.freedBytes {
-                return "\(done) Free space grew by \(Self.capacity(freed)) (\(measured))."
+                return "\(done) Free space grew by \(Self.capacity(freed)) \(comparison)."
             }
-            return "\(done) Free space on your Mac has not grown yet (\(measured))."
+            if before > after {
+                return "\(done) Free space fell by \(Self.capacity(before - after)) \(comparison)."
+            }
+            return "\(done) Free space stayed at \(end)."
         case .conflict:
             if hidden { return "The other disk already has a file with that name. Nothing was moved." }
             return "\(disk) already has a file named \(name). Nothing was moved."

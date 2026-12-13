@@ -1270,7 +1270,7 @@ final class DashboardTests: XCTestCase {
             let approve = app.buttons["approveMove"]
             XCTAssertTrue(approve.waitForExistence(timeout: 5))
             approve.tap()
-            XCTAssertTrue(waitFor(result, label: "Done. Moved Holiday Movie.mov to Backup. Free space grew by 8 GB (9 GB → 17 GB).",
+            XCTAssertTrue(waitFor(result, label: "Done. Moved Holiday Movie.mov (8 GB) to Backup. Free space grew by 8 GB (9 GB → 17 GB).",
                                   timeout: 10))
             XCTAssertEqual(files.count, 1, "The moved file leaves the list.")
             saveScreenshot(app, named: "Storage - Moved")
@@ -1336,18 +1336,19 @@ final class DashboardTests: XCTestCase {
                 StorageReply(request: request.id, outcome: .revealed, file: movie)
             case .move:
                 StorageReply(request: request.id, outcome: .moved, file: movie, destination: "Backup",
-                             freeBefore: 9_000_000_000, freeAfter: 17_000_000_000)
+                             freeBefore: 9_000_000_000, freeAfter: 9_000_086_000)
             }
         }
         let signal = app.buttons["storageSignal"]
         let result = app.staticTexts["storageResult"]
         let history = app.descendants(matching: .any)["metricsHistory"]
-        let full = "Done. Moved Holiday Movie.mov to Backup. Free space grew by 8 GB (9 GB → 17 GB)."
+        // The file size differs from the net change. Both readings round to 9 GB.
+        let full = "Done. Moved Holiday Movie.mov (8 GB) to Backup. Free space grew by 86 KB overall."
         let general = "Done. The file was moved. Your Mac is not sharing its name or free space now."
         let offline = "Done. The file was moved. Its name and free space show once your Mac answers and shares disk space."
         /// Nothing on screen, VoiceOver labels and values included, names the file or disk or a measurement.
         func assertNothingNamed(_ message: String) {
-            for word in ["Holiday", "Backup", "Downloads", "GB"] {
+            for word in ["Holiday", "Backup", "Downloads", "GB", "86 KB"] {
                 let named = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", word, word)
                 XCTAssertEqual(app.descendants(matching: .any).matching(named).count, 0, "\(word) is shown: \(message)")
             }
