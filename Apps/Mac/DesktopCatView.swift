@@ -34,10 +34,10 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
     private var menuOpened: Double?
     private var reduced = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
-    private var scale: Double { (bounds.width - 12) / 400 }
+    private var scale: CGFloat { (bounds.width - 12) / 400 }
     private var area: CGRect { window?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero }
-    private var floorY: Double { area.minY + 2 }
-    private var stride: Double { 8 * scale }
+    private var floorY: CGFloat { area.minY + 2 }
+    private var stride: CGFloat { 8 * scale }
 
     func begin(reduced: Bool) {
         self.reduced = reduced
@@ -74,7 +74,8 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                     pounceTarget = pointer
                     queue += [.clip(.watch), .clip(.spring), .clip(.leap), .clip(.swat), .clip(.swat, reverse: true)]
                 } else {
-                    queue.append(.walk(min(12, max(1, Int((abs(distance) - 42) / stride)))))
+                    let steps = Int((abs(distance) - 42) / stride)
+                    queue.append(.walk(min(12, max(1, steps))))
                 }
             } else if agentPhase == .thinking || agentPhase == .running { queue = [.clip(.think)] }
             else if now - lastInput > 55 {
@@ -130,13 +131,15 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             play([.clip(.sit)])
         }
         let time = now
-        let dt = min(0.06, max(0, time - previous))
+        let dt = CGFloat(min(0.06, max(0, time - previous)))
         previous = time
         if dragging {
             display(CatMotion.carry.image(reduced ? 0 : Int(time * 9) % 8))
             return
         }
         if grab != nil && !falling {
+            // Holding a jump catches the cat. Releasing it resumes gravity.
+            if window.frame.minY > floorY + 2 { return }
             if !petting && time - pressTime > 0.32 {
                 petting = true
                 chasing = false
@@ -183,7 +186,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             let progress = min(1, elapsed / clip.duration)
             display(clip.image(clip.index(at: reduced ? 0.5 : progress, reverse: reverse)))
             if !reduced && (clip == .happy || clip == .leap) {
-                let t = clip == .happy ? (reverse ? 1 + progress : progress) / 2 : progress
+                let t = CGFloat(clip == .happy ? (reverse ? 1 + progress : progress) / 2 : progress)
                 let targetHeight = (pounceTarget?.y ?? floorY + 135) - floorY - 59
                 let height = clip == .happy ? 42.0 : (chasing ? min(185, max(12, targetHeight)) : 76)
                 move(CGPoint(x: origin.x, y: floorY + height * 4 * t * (1 - t)))
@@ -193,7 +196,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             }
         case let .walk(steps):
             let step = min(steps, Int(elapsed * (chasing ? 42 : 22)))
-            let x = origin.x + (left ? -1 : 1) * Double(step) * stride
+            let x = origin.x + (left ? -1 : 1) * CGFloat(step) * stride
             move(CGPoint(x: x, y: floorY))
             display("walk-\(step % 16)")
             if step == steps || x < area.minX || x > area.maxX - bounds.width { advance() }
@@ -233,7 +236,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         let delta = CGVector(dx: next.x - panel.frame.minX, dy: next.y - panel.frame.minY)
         guard dragging || hypot(delta.dx, delta.dy) > 4 else { return }
         dragging = true
-        let dt = max(1.0 / 120, now - lastDrag)
+        let dt = CGFloat(max(1.0 / 120, now - lastDrag))
         velocity = CGVector(dx: max(-900, min(900, delta.dx / dt)), dy: max(-900, min(900, delta.dy / dt)))
         lastDrag = now
         move(next)
