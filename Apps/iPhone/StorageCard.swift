@@ -40,15 +40,26 @@ struct StorageCard: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("storageProgress")
                 }
-                if let result = resultText {
-                    if flow.result?.outcome == .moved, !flow.hidesNames {
-                        Text("Last Move")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DeviceFinish.screenInk)
+                if let receipt = moveReceipt {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Last Move", systemImage: "checkmark.circle.fill")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(DeviceFinish.signal)
+                        Text(verbatim: receipt.file)
+                            .fontWeight(.medium)
+                        Text(verbatim: "Moved to " + receipt.disk)
+                        Text(verbatim: receipt.space)
                     }
+                    .font(.caption)
+                    .foregroundStyle(DeviceFinish.screenInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: "Done. Moved \(receipt.file) to \(receipt.disk). \(receipt.space)"))
+                    .accessibilityAddTraits(.isStaticText)
+                    .accessibilityIdentifier("storageResult")
+                } else if let result = resultText {
                     Text(result)
                         .font(.caption)
-                        .lineSpacing(2)
                         .foregroundStyle(resultIsProblem ? DeviceFinish.warning : DeviceFinish.screenInk)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageResult")
@@ -243,6 +254,35 @@ struct StorageCard: View {
         return " " + detail
     }
 
+    /// Use the same receipt for the visible lines and the spoken summary.
+    private var moveReceipt: (file: String, disk: String, space: String)? {
+        guard !flow.hidesNames, !resultIsProblem, let result = flow.result, result.outcome == .moved else {
+            return nil
+        }
+        let record = flow.move.flatMap { $0.request.id == result.request ? $0 : nil }
+        let item = result.file ?? record?.file
+        let file = item.map { "\($0.name) (\(Self.capacity($0.bytes)))" } ?? "the file"
+        let disk = result.destination ?? record?.destination ?? "the other disk"
+        return (file, disk, spaceChange(result, detailsDue: flow.awaitingFullResult && record != nil))
+    }
+
+    // A file's logical size and the disk's net change can differ substantially.
+    private func spaceChange(_ result: StorageReply, detailsDue: Bool) -> String {
+        guard let before = result.freeBefore, let after = result.freeAfter else {
+            return detailsDue ? "Getting the free space it measured from your Mac…" : "Free space was not measured."
+        }
+        let start = Self.capacity(before)
+        let end = Self.capacity(after)
+        let comparison = start == end ? "overall" : "(\(start) → \(end))"
+        if let freed = result.freedBytes {
+            return "Free space grew by \(Self.capacity(freed)) \(comparison)."
+        }
+        if before > after {
+            return "Free space fell by \(Self.capacity(before - after)) \(comparison)."
+        }
+        return "Free space stayed at \(end)."
+    }
+
     private var resultText: String? {
         if flow.checkingStopped, let result = flow.result {
             let name = flow.hidesNames ? "the file" : flow.move?.file.name ?? "the file"
@@ -271,24 +311,8 @@ struct StorageCard: View {
         case .selectionDiffers: return "Finder shows a different selection. Nothing was moved."
         case .finderNotAllowed: return "Allow MacLounge to control Finder on your Mac, then try again."
         case .moved:
-            // While disk space is not shared only the general state shows: no file, disk or free space.
-            if hidden { return "Done. The file was moved. \(hiddenWhy)" }
-            // A file's logical size and the disk's net change can differ substantially.
-            let size = (result.file ?? record?.file).map { " (\(Self.capacity($0.bytes)))" } ?? ""
-            let done = "Done. Moved \(name)\(size) to \(disk)."
-            guard result.isMeasured, let before = result.freeBefore, let after = result.freeAfter else {
-                return detailsDue ? "\(done) Getting the free space it measured from your Mac…" : "\(done) Free space was not measured."
-            }
-            let start = Self.capacity(before)
-            let end = Self.capacity(after)
-            let comparison = start == end ? "overall" : "(\(start) → \(end))"
-            if let freed = result.freedBytes {
-                return "\(done) Free space grew by \(Self.capacity(freed)) \(comparison)."
-            }
-            if before > after {
-                return "\(done) Free space fell by \(Self.capacity(before - after)) \(comparison)."
-            }
-            return "\(done) Free space stayed at \(end)."
+            // While disk space is not shared only the general state shows.
+            return "Done. The file was moved. \(hiddenWhy)"
         case .conflict:
             if hidden { return "The other disk already has a file with that name. Nothing was moved." }
             return "\(disk) already has a file named \(name). Nothing was moved."
