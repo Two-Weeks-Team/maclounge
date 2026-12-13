@@ -80,11 +80,6 @@ public struct LoungeStage: Sendable {
                 if elapsed >= began && elapsed < began + 1 / fps { frame.frame = contact }
             }
             frame.x += (anchor - start.x) * progress
-            if start.clip.hasPrefix("cushion-leave-") {
-                // An interrupted slide finishes at this anchor, not the old destination.
-                let remaining = Double(last - frame.frame) / Double(max(1, last - start.frame))
-                frame.approachDistance = start.approachDistance * remaining
-            }
             return frame
         }
     }
@@ -101,7 +96,9 @@ public struct LoungeStage: Sendable {
               clip.ground.indices.contains(frame.frame), fps > 0 else { return nil }
         // In the entry clip the paws land on frame 28. The remaining drawings settle into a rest.
         let last = enteringBox ? min(clip.frames - 1, max(28, frame.frame)) : clip.frames - 1
-        guard let dx = clip.ground[last].first else { return nil }
+        var landed = frame
+        landed.frame = last
+        guard let dx = landed.drawing(on: clip.ground)?.dx else { return nil }
         let anchor: Double
         let place: CatPlan.Place
         if enteringBox || settling {
@@ -135,8 +132,10 @@ public struct CatFrame: Equatable, Sendable {
     /// Breathing, blinking and ear movements use the side the cat settled on.
     public var restFacesLeft = false
     var isPurringOnFloor = false
-    /// Signed travel at the cushion edge, including a moving anchor between nearby props.
+    /// Distance walked before climbing onto the cushion.
     var approachDistance = 0.0
+    /// Stretch only the horizontal travel between the cushion and the floor.
+    var cushionReach = 0.0
 
     public init(clip: String, frame: Int, x: Double, opacity: Double = 1, turning: Bool = false) {
         self.clip = clip
@@ -714,20 +713,20 @@ public struct CatPlan: Sendable {
         case let .slide(name, x, from, to, _):
             let frames = stage.clips[name]?.frames ?? 1
             let index = min(frames - 1, Int(local * stage.fps))
-            let cushion = name.hasPrefix("cushion-leave-") || name.hasPrefix("cushion-settle-")
-            // The anchor and its footfall must change on the same tick.
-            let progress = cushion ? Double(index) / Double(max(1, frames - 1))
-                : min(1, local / max(0.001, stage.duration(name)))
-            let offset = from + (to - from) * progress
-            var frame = CatFrame(clip: name, frame: index, x: x + offset)
-            if cushion {
-                // Measure each step from the fixed end of the slide. Otherwise
-                // the anchor pulls a planted foot backwards between drawings.
+            if name.hasPrefix("cushion-leave-") || name.hasPrefix("cushion-settle-") {
+                // Keep the seat fixed. The reach survives an interrupted landing.
                 let leaving = name.hasPrefix("cushion-leave-")
-                let direction = name.hasSuffix("-l") == leaving ? -1.0 : 1.0
-                frame.approachDistance = (offset - (leaving ? to : from)) * direction
+                var frame = CatFrame(clip: name, frame: index, x: x + (leaving ? from : to))
+                if let clip = stage.clips[name],
+                   let edge = (leaving ? clip.ground.last : clip.ground.first)?.first {
+                    // The sampled path is rounded. Join the next segment at its exact anchor.
+                    let target = leaving ? clip.end + to - from : clip.start + from - to
+                    frame.cushionReach = target - edge
+                }
+                return [frame]
             }
-            return [frame]
+            let progress = min(1, local / max(0.001, stage.duration(name)))
+            return [CatFrame(clip: name, frame: index, x: x + from + (to - from) * progress)]
         case let .walk(from, to):
             let facing = to >= from ? 1 : -1
             let step = CompanionCel.step(distance: min(abs(to - from), local * stage.walkSpeed))

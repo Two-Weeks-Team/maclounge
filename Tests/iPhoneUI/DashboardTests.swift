@@ -1168,8 +1168,19 @@ final class DashboardTests: XCTestCase {
         }
         // Without Mac answers the readings go stale, and the storage steps wait instead of queueing.
         let listAgain = app.buttons["reviewFiles"]
-        let disabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"), object: listAgain)
-        XCTAssertEqual(XCTWaiter.wait(for: [disabled], timeout: 10), .completed)
+        // A failed predicate can spend the stale interval collecting a debug
+        // snapshot. Poll the live control directly and require it to stay present.
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        var disabled = false
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            guard listAgain.exists else { return XCTFail("Review Files disappeared when updates paused.") }
+            if !listAgain.isEnabled {
+                disabled = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertTrue(disabled, "A stale connection must not queue another scan.")
         let kinds = host.state.withLock { $0.storageRequests.map(\.kind) }
         XCTAssertEqual(kinds, [.scan, .reveal(file: "movie"), .move(file: "movie", destination: "backup"),
                                .reveal(file: "archive")],

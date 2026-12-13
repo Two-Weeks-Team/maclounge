@@ -129,12 +129,16 @@ extension CatFrame {
 extension CatFrame {
     public func drawing(on path: [[Double]]) -> (cel: CompanionCel, dx: Double, dy: Double)? {
         guard path.indices.contains(frame), path[frame].count == 2 else { return nil }
-        let dx = path[frame][0], dy = path[frame][1]
+        var dx = path[frame][0]
+        let dy = path[frame][1]
         // The last steps on the cushion and the steps on the rug are one walk.
         // Register both the drawing and its position without moving the plan's anchor.
         let leaving = clip.hasPrefix("cushion-leave-")
-        if (leaving && frame >= 10) || (clip.hasPrefix("cushion-settle-") && frame < 13),
-           let edge = (leaving ? path.last : path.first)?.first {
+        if leaving || clip.hasPrefix("cushion-settle-"),
+           let original = (leaving ? path.last : path.first)?.first, original != 0 {
+            let edge = original + cushionReach
+            dx += cushionReach * (dx / original)
+            guard leaving ? frame >= 10 : frame < 13 else { return (companion, dx, dy) }
             let left = clip.hasSuffix("-l") == leaving
             let direction = left ? -1.0 : 1.0
             let travel = approachDistance + (dx - edge) * direction

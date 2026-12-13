@@ -99,6 +99,51 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testShortCushionRoutesStayPlantedAcrossInterruptions() throws {
+        let stage = Self.stage
+        let layout = LoungeLayout.standard()
+        let seat = stage.x(of: .cushion, in: layout)
+        for sign in [-1.0, 1.0] {
+            for leaving in [true, false] {
+                let name = leaving ? "cushion-leave-" + (sign > 0 ? "r" : "l")
+                    : "cushion-settle-from-" + (sign > 0 ? "l" : "r")
+                let path = try XCTUnwrap(stage.clips[name]?.ground)
+                for gap in [-0.053846, -0.03077, 0, 0.05] {
+                    let start = leaving ? 0.0 : -sign * gap
+                    let end = leaving ? sign * gap : 0.0
+                    let plan = CatPlan(stage: stage, prefix: [
+                        .slide(name, x: seat, from: start, to: end, activity: .walking)
+                    ], loop: [])
+                    let label = "\(name), gap \(gap)"
+                    var previous = seat + start + path[0][0]
+                    for tick in 0..<(path.count * 5) {
+                        let frame = plan.frames(at: Double(tick) / 60 + 0.00001)[0]
+                        let feet = frame.x + (try XCTUnwrap(frame.drawing(on: path))).dx
+                        XCTAssertGreaterThanOrEqual(sign * (feet - previous), -0.00001, label)
+                        previous = feet
+                        guard tick % 5 == 0 else { continue }
+                        let landing = try XCTUnwrap(stage.landing(from: frame, layout: layout, forPetting: true))
+                        var x = feet
+                        var pose = ""
+                        for sample in 0..<Int(ceil(landing.duration * 60)) {
+                            let t = Double(sample) / 60
+                            guard let next = landing.frame(at: t) else { continue }
+                            let drawing = try XCTUnwrap(next.drawing(on: path))
+                            let position = next.x + drawing.dx
+                            XCTAssertGreaterThanOrEqual(sign * (position - x), -0.00001, label)
+                            if pose.hasPrefix("walk-"), pose == drawing.cel.name {
+                                XCTAssertEqual(position, x, accuracy: 0.00001, label)
+                            }
+                            pose = drawing.cel.name
+                            x = position
+                        }
+                    }
+                    XCTAssertEqual(previous, seat + end + path[path.count - 1][0], accuracy: 0.00001)
+                }
+            }
+        }
+    }
+
     func testBoxTakeoffAndLandingStayOnTheFloorWhilePlanted() throws {
         for side in ["l", "r"] {
             for entering in [true, false] {
