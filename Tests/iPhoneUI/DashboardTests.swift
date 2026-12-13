@@ -1929,9 +1929,8 @@ final class DashboardTests: XCTestCase {
             let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
             if usable, frame == previous {
                 let center = CGPoint(x: frame.midX, y: frame.midY)
-                if screen.contains(center) { return center }
-                // At accessibility sizes the last menu row can be below a compact screen.
-                if !scrolled, center.y >= screen.maxY {
+                // At large text sizes a row's center can be on screen but below the menu's visible edge.
+                if !scrolled, frame.maxY > screen.maxY - 16 {
                     app.swipeUp(velocity: .slow)
                     scrolled = true
                     // The swipe can outlast the first window. Require two new reads after it.
@@ -1940,6 +1939,7 @@ final class DashboardTests: XCTestCase {
                     deadline = Date.now.addingTimeInterval(10)
                     continue
                 }
+                if screen.contains(center) { return center }
             }
             previous = usable ? frame : nil
             Thread.sleep(forTimeInterval: 0.25)
