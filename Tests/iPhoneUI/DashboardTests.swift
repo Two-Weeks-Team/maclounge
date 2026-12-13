@@ -1085,11 +1085,15 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(disk.exists, "A Mac with no storage field provides readings only.")
         try withVisitHost(host, update: update, key: key) {
             guard disk.waitForExistence(timeout: 6) else { return XCTFail("Shared disk space should open file review.") }
+            XCTAssertGreaterThanOrEqual(disk.frame.height, 44)
+            XCTAssertEqual(disk.frame.width, app.descendants(matching: .any)["metricsHistory"].frame.width, accuracy: 2)
             XCTAssertFalse(app.buttons["storageSignal"].exists)
             saveScreenshot(app, named: "Disk reading with file review")
             disk.tap()
             let review = app.buttons["reviewFiles"]
             guard review.waitForExistence(timeout: 5) else { return XCTFail("Review Files missing") }
+            XCTAssertGreaterThanOrEqual(review.frame.height, 44)
+            XCTAssertTrue(app.staticTexts["reviewScope"].exists)
             XCTAssertTrue(app.staticTexts["storageSummary"].label.contains("Mac Disk Space"))
             XCTAssertTrue(host.state.withLock { $0.storageRequests.isEmpty })
             XCTAssertTrue(host.offeredVisits.isEmpty)

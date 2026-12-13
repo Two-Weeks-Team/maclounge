@@ -34,8 +34,10 @@ struct StorageCard: View {
                     .accessibilityIdentifier("storageProgress")
                 }
                 if let result = resultText {
-                    if flow.openSuggestion != nil, flow.result?.outcome == .moved {
-                        Text("Last Move").font(.caption.weight(.semibold))
+                    if flow.result?.outcome == .moved, !flow.hidesNames {
+                        Text("Last Move")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DeviceFinish.screenInk)
                     }
                     Text(result)
                         .font(.caption)
@@ -58,7 +60,14 @@ struct StorageCard: View {
                 }
                 if let listing = flow.listing {
                     files(listing)
-                } else if !flow.isWaiting, !flow.withheld {
+                } else if !flow.isWaiting, !flow.hidesNames {
+                    if flow.notice == nil && flow.unresolvedMove == nil {
+                        Text("Review up to 8 of the largest files in your Mac’s favorite folder. Moving a file requires your confirmation.")
+                            .font(.caption)
+                            .foregroundStyle(DeviceFinish.screenInk)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("reviewScope")
+                    }
                     button("Review Files", identifier: "reviewFiles") { request(.scan) }
                 }
             }
@@ -88,7 +97,7 @@ struct StorageCard: View {
         if flow.withheld { return "Disk Space Not Shared" }
         guard let notice = flow.notice else {
             if flow.unresolvedMove != nil { return "Moving a File" }
-            return flow.result?.outcome == .moved ? "File Moved" : "Mac Disk Space"
+            return "Mac Disk Space"
         }
         if notice.resolved { return "Disk Space Recovered" }
         if let diskFree, diskFree >= notice.threshold { return "Disk Space Recovering" }
@@ -180,13 +189,18 @@ struct StorageCard: View {
     }
 
     private func button(_ title: String, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.bordered)
-            .tint(DeviceFinish.signal)
-            .frame(minHeight: 44)
-            .disabled(!isLive || flow.isWaiting)
-            .accessibilityIdentifier(identifier)
+        Button(action: action) {
+            Text(title)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 12)
+                .background(DeviceFinish.signal.opacity(0.15), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .font(.caption.weight(.semibold))
+        .buttonStyle(.plain)
+        .foregroundStyle(DeviceFinish.signal)
+        .disabled(!isLive || flow.isWaiting)
+        .accessibilityIdentifier(identifier)
     }
 
     private var waitingTitle: String? {

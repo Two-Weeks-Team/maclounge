@@ -500,7 +500,7 @@ struct DashboardMetricRow: View {
                         if dynamicTypeSize.isAccessibilitySize, parts.count == 2 {
                             // The slash can occupy a line by itself at large sizes.
                             // Keep one spoken reading, but label each visible amount.
-                            Text(title == "Disk Free / Total" ? "Disk Free" : "Memory Used")
+                            Text((accessibilityTitle ?? title) == "Disk Free / Total" ? "Disk Free" : "Memory Used")
                                 .foregroundStyle(DeviceFinish.screenInk)
                             amount(parts[0]).fixedSize(horizontal: false, vertical: true)
                             Text("Total").foregroundStyle(DeviceFinish.screenInk)

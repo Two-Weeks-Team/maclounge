@@ -254,16 +254,19 @@ struct MetricsCard: View {
         if let reviewDisk {
             Button(action: reviewDisk) {
                 HStack(spacing: 6) {
-                    row
+                    DashboardMetricRow(title: title == "Disk Free / Total" ? "Disk Free" : title,
+                                       value: value, accessibilityTitle: title, textStyle: .subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityHidden(true)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.bold))
                         .foregroundStyle(DeviceFinish.signal)
+                        .accessibilityHidden(true)
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityElement(children: .ignore)
             .accessibilityLabel(title)
             .accessibilityValue(value)
             .accessibilityHint("Review files on your Mac")
