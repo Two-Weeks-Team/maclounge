@@ -364,66 +364,85 @@ final class DashboardTests: XCTestCase {
         let metrics = Metrics(cpuPercent: 37, memoryUsed: 54_240_000_000, memoryTotal: 68_720_000_000,
                               diskFree: 112_310_000_000, memoryPressure: .warning, diskTotal: 994_660_000_000)
         let update = MacPoll(metrics: metrics, receipt: nil)
-        let elements = app.descendants(matching: .any)
-        let cpuHistory = elements.matching(NSPredicate(format: "label == %@", "CPU Usage History")).firstMatch
-        let memoryHistory = elements.matching(NSPredicate(format: "label == %@", "Memory Usage History")).firstMatch
-        let cpuValue = elements["metric-CPU"]
-        let memoryValue = elements["metric-Memory Used / Total"]
-        let pressure = elements["pressureStatus"]
-        let disk = elements["metric-Disk Free / Total"]
-        let cat = app.buttons["loungeCat"]
-        let rangeButtons = HistoryRange.allCases.map { app.buttons[$0.displayName] }
-        let fixedControls = [elements["linkStatus"], pressure, disk, cat] + rangeButtons
+        // A live query for the CPU label can disappear while checking the other
+        // controls. Read the label, values and frames from one tree per phase.
+        func card(_ label: String, timeout: TimeInterval = 12) throws -> (graph: any XCUIElementSnapshot,
+                                                                         nodes: [any XCUIElementSnapshot]) {
+            let deadline = Date().addingTimeInterval(timeout)
+            repeat {
+                var nodes = [try app.snapshot()]
+                var index = 0
+                while index < nodes.count {
+                    let children = nodes[index].children
+                    nodes.append(contentsOf: children)
+                    index += 1
+                }
+                let graphs = nodes.filter { $0.identifier == "metricsHistory" }
+                if let graph = graphs.first(where: { $0.label == label }) {
+                    XCTAssertEqual(graphs.count, 1)
+                    return (graph, nodes)
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            } while Date() < deadline
+            throw NSError(domain: "DashboardTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing \(label)"])
+        }
+
+        func checkPhase(_ label: String, secondary: String) throws -> [CGRect] {
+            let (graph, nodes) = try card(label)
+            func element(_ id: String) throws -> any XCUIElementSnapshot {
+                let matches = nodes.filter { $0.identifier == id }
+                XCTAssertEqual(matches.count, 1, id)
+                return try XCTUnwrap(matches.first, id)
+            }
+            let cpu = try element("metric-CPU")
+            let memory = try element("metric-Memory Used / Total")
+            let pressure = try element("pressureStatus")
+            let disk = try element("metric-Disk Free / Total")
+            let cat = try element("loungeCat")
+            XCTAssertEqual(cpu.value as? String, "37%")
+            XCTAssertTrue((memory.value as? String)?.contains("/") == true)
+            XCTAssertTrue((disk.value as? String)?.contains("/") == true)
+            XCTAssertLessThan(try element(secondary).frame.maxY, disk.frame.minY)
+            XCTAssertEqual(pressure.label, "Memory Pressure")
+            XCTAssertEqual(pressure.value as? String, "Warning")
+            XCTAssertGreaterThanOrEqual(graph.frame.height, 90)
+            XCTAssertGreaterThan(cat.frame.minY, graph.frame.maxY)
+            XCTAssertTrue(nodes[0].frame.contains(cat.frame))
+            let ranges = try HistoryRange.allCases.map { range in
+                let button = try XCTUnwrap(nodes.first { $0.elementType == .button && $0.label == range.displayName })
+                XCTAssertGreaterThanOrEqual(button.frame.width, 43.99)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
+                return button.frame
+            }
+            if label == "Memory Usage History" {
+                XCTAssertTrue((graph.value as? String)?.contains("30 min") == true)
+                XCTAssertTrue((graph.value as? String)?.contains("0 to 100 percent") == true)
+            }
+            let frames = [graph.frame, try element("linkStatus").frame, pressure.frame, disk.frame, cat.frame] + ranges
+            XCTAssertTrue(frames.allSatisfy { !$0.isEmpty })
+            return frames
+        }
 
         try withDashboardUpdates(update, key: key) {
             selectAutomaticGraph(in: app)
-            guard cpuHistory.waitForExistence(timeout: 12) else {
-                return XCTFail("CPU usage did not appear.")
+            do {
+                let frames = try checkPhase("CPU Usage History", secondary: "metric-Memory Used / Total")
+                app.buttons["30 min"].tap()
+                let after = try checkPhase("Memory Usage History", secondary: "metric-CPU")
+                XCTAssertEqual(after, frames, "The graph and fixed controls stay aligned across the switch.")
+            } catch {
+                XCTFail("Could not read the rotating dashboard: \(error)")
             }
-            XCTAssertEqual(cpuValue.value as? String, "37%")
-            XCTAssertTrue((memoryValue.value as? String)?.contains("/") == true, "Memory stays readable on the CPU phase.")
-            XCTAssertEqual(elements.matching(identifier: "metric-Memory Used / Total").count, 1)
-            XCTAssertTrue((disk.value as? String)?.contains("/") == true, "Disk free and total belong to one row.")
-            XCTAssertLessThan(memoryValue.frame.maxY, disk.frame.minY)
-            XCTAssertEqual(pressure.label, "Memory Pressure")
-            XCTAssertEqual(pressure.value as? String, "Warning")
-            XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
-            let fixedFrames = fixedControls.map { $0.frame }
-            XCTAssertTrue(fixedFrames.allSatisfy { !$0.isEmpty })
-            let cpuGraphFrame = cpuHistory.frame
-            XCTAssertGreaterThanOrEqual(cpuGraphFrame.height, 90)
-            for button in rangeButtons {
-                XCTAssertGreaterThanOrEqual(button.frame.width, 43.99)
-                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
-            }
-            XCTAssertGreaterThan(cat.frame.minY, cpuGraphFrame.maxY)
-            XCTAssertTrue(app.frame.contains(cat.frame))
-
-            app.buttons["30 min"].tap()
-            guard memoryHistory.waitForExistence(timeout: 12) else {
-                return XCTFail("The CPU card never switched to memory usage.")
-            }
-            XCTAssertTrue((elements["metricsHistory"].value as? String)?.contains("30 min") == true)
-            XCTAssertTrue((elements["metricsHistory"].value as? String)?.contains("0 to 100 percent") == true)
-            XCTAssertEqual(elements["metricsHistory"].frame, cpuGraphFrame, "The graph stays aligned when memory has longer values.")
-            XCTAssertEqual(elements.matching(identifier: "metricsHistory").count, 1)
-            XCTAssertEqual(cpuValue.value as? String, "37%")
-            XCTAssertEqual(elements.matching(identifier: "metric-CPU").count, 1)
-            XCTAssertLessThan(cpuValue.frame.maxY, disk.frame.minY)
-            XCTAssertTrue((memoryValue.value as? String)?.contains("/") == true)
-            XCTAssertEqual(pressure.value as? String, "Warning")
-            XCTAssertEqual(fixedControls.map { $0.frame }, fixedFrames)
         }
 
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
-        XCTAssertTrue(cpuHistory.waitForExistence(timeout: 4))
-        XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
-
-        XCTAssertTrue(memoryHistory.waitForExistence(timeout: 12))
-        XCTAssertTrue(cpuHistory.waitForExistence(timeout: 12))
-        XCTAssertTrue((cpuHistory.value as? String)?.contains("30 min") == true)
+        let resumed = try card("CPU Usage History", timeout: 4)
+        XCTAssertTrue((resumed.graph.value as? String)?.contains("30 min") == true)
+        _ = try card("Memory Usage History")
+        let rotated = try card("CPU Usage History")
+        XCTAssertTrue((rotated.graph.value as? String)?.contains("30 min") == true)
     }
 
     func testPairRefreshActionReceiptStaleAndForegroundRecovery() throws {

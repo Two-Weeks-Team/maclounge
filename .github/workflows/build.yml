@@ -12,7 +12,8 @@ jobs:
   build:
     name: Swift tests and app builds
     runs-on: macos-15
-    timeout-minutes: 35
+    # Slower simulator runs can finish the UI suite near minute 35. Leave time for the device build.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
