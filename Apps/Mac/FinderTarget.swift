@@ -5,7 +5,12 @@ import MacLoungeHost
 
 /// Finds the row of the file Finder has selected, in AppKit screen coordinates.
 enum FinderTarget {
-    private static let finderID = "com.apple.finder"
+    // Finder retains the selected file when another app covers its window.
+    @MainActor static var frontmostPID: pid_t? {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier == "com.apple.finder", app.processIdentifier > 0 else { return nil }
+        return app.processIdentifier
+    }
 
     /// Reads the selected item that is `file` itself through the accessibility API when MacLounge may use it,
     /// without asking. Without that permission, or when no such row is visible, there is no target: the visit
@@ -13,10 +18,8 @@ enum FinderTarget {
     ///
     /// Accessibility calls wait on Finder for up to half a second each, so this runs off the main thread;
     /// `screenHeight` is the main display's height, read on the main thread.
-    nonisolated private static func find(file: URL, screenHeight: CGFloat, activeFinder: pid_t?) -> FinderPointing? {
-        guard AXIsProcessTrusted(),
-              let pid = activeFinder ?? NSRunningApplication.runningApplications(withBundleIdentifier: finderID).first?.processIdentifier,
-              pid > 0, let item = selectedItem(named: file, of: pid) else {
+    nonisolated private static func find(file: URL, screenHeight: CGFloat, pid: pid_t) -> FinderPointing? {
+        guard AXIsProcessTrusted(), let item = selectedItem(named: file, of: pid) else {
             return nil
         }
         return FinderPointing(selectedRow: appKitRect(item.row, screenHeight: screenHeight),
@@ -26,20 +29,16 @@ enum FinderTarget {
     /// Looks for the row without holding up the main thread.
     @MainActor static func locate(file: URL) async -> FinderPointing? {
         let height = NSScreen.screens.first?.frame.height ?? 0
-        guard !Task.isCancelled else { return nil }
-        // After a selection query the running-app list can briefly omit even the
-        // frontmost Finder. Use its current PID and verify the row again as usual.
-        let front = NSWorkspace.shared.frontmostApplication
-        let activeFinder = front?.bundleIdentifier == finderID ? front?.processIdentifier : nil
+        guard !Task.isCancelled, let pid = frontmostPID else { return nil }
         let search = Task.detached(priority: .userInitiated) {
-            find(file: file, screenHeight: height, activeFinder: activeFinder)
+            find(file: file, screenHeight: height, pid: pid)
         }
         let target = await withTaskCancellationHandler {
             await search.value
         } onCancel: {
             search.cancel()
         }
-        guard !Task.isCancelled, let target, ContinuousClock.now < target.recheckAt,
+        guard !Task.isCancelled, frontmostPID == pid, let target, ContinuousClock.now < target.recheckAt,
               NSScreen.screens.first?.frame.height == height else { return nil }
         return target
     }

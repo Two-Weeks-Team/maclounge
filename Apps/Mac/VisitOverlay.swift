@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CoreGraphics
 import MacLoungeHost
 
@@ -21,6 +22,7 @@ final class VisitOverlay {
     private var visit: UUID?
     private var animation: Task<Void, Never>?
     private var checking: Task<Void, Never>?
+    private var activation: AnyCancellable?
     private var expiry: Task<Void, Never>?
     private var reportedShown: UUID?
     /// The outstretched paw on reach-3, measured from the upper left.
@@ -75,11 +77,18 @@ final class VisitOverlay {
         placement = "corner"
         if let target {
             // A visit for a file only appears where its paw meets that file from outside.
-            guard ContinuousClock.now < target.recheckAt,
+            guard FinderTarget.frontmostPID != nil, ContinuousClock.now < target.recheckAt,
                   let beside = Self.frame(size: size, pointingAt: target, paw: pawPoint(in: size)) else {
                 onFailed?(id)
                 return
             }
+            // Stop pointing on app switches, without waiting for the next Finder query.
+            activation = NSWorkspace.shared.notificationCenter
+                .publisher(for: NSWorkspace.didActivateApplicationNotification)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in
+                    if FinderTarget.frontmostPID == nil { self?.withdraw(id) }
+                }
             frame = beside
             placement = "selectedItem"
         }
@@ -196,6 +205,7 @@ final class VisitOverlay {
         checking = nil
         expiry?.cancel()
         expiry = nil
+        activation = nil
         panel?.orderOut(nil)
         panel = nil
         visit = nil

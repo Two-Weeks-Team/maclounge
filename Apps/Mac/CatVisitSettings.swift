@@ -66,7 +66,7 @@ struct CatVisitSettings: View {
                 Label(canReadFinder ? "Accessibility access allowed" : "Accessibility access off",
                       systemImage: canReadFinder ? "checkmark.circle" : "lock")
                     .accessibilityIdentifier("finderPointingAccess")
-                Text("After you choose Show in Finder, the cat can point to the selected file. MacLounge uses Accessibility to locate its row. You can still reveal files without this permission.")
+                Text("Choose Show in Finder and keep Finder in front while the cat points. MacLounge uses Accessibility to locate the selected file. You can still reveal files without this permission.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

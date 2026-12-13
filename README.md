@@ -52,7 +52,7 @@ Keep MacLounge open on both devices and your iPhone unlocked. Tap the question m
 
 - The Mac sends readings to the registered iPhone over USB or local Wi-Fi. Turn on **Show Disk Space on iPhone** to show **Disk Free / Total** for the Mac's home volume.
 - With sharing on, **Review Files** requests the favorite folder name, the names, sizes and modification dates of up to eight files, and available destination drive details. Even small files can be included. The iPhone also receives the results of Finder and move requests. **Inspect Disk Space…** runs separately on the Mac and keeps its scan results there.
-- To have the cat point to the selected file, open **Settings → Cat Visits** on your Mac. Under **Point to Files in Finder**, check Accessibility access. **Show in Finder** works even if you leave this off.
+- To have the cat point to the selected file, open **Settings → Cat Visits** on your Mac. Under **Point to Files in Finder**, check Accessibility access. Keep Finder in front while the cat points. Switching to another app ends the pointing visit. **Show in Finder** works even if you leave this off.
 - To use **Capture Screen**, open **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Enable MacLounge in System Settings and reopen it if macOS asks. Captures stay on the Mac in **Pictures/MacLounge**.
 
 <details>
