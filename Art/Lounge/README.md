@@ -1,6 +1,6 @@
 # Lounge art
 
-The app uses Blender's prop layers and movement paths. The original Terracotta A character is the reference rig for this room. The app draws the [MacLounge companion](../../docs/cat-companion-art.md) on the paths using 22 shared drawings and two sunlit room backgrounds. The original rig renders stay in the build directory.
+The app uses Blender's prop layers and movement paths. The original Terracotta A character is the reference rig for this room. The app draws the [MacLounge companion](../../docs/cat-companion-art.md) on the paths using the current companion poses and two sunlit room backgrounds. The original rig renders stay in the build directory.
 
 ## Sources
 

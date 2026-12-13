@@ -1,0 +1,781 @@
+"""Build the MacLounge companion in background Blender. Pass a fresh output directory after --."""
+
+import sys
+import json
+import bpy
+import numpy as np
+from pathlib import Path
+from math import pi, sin, cos
+from mathutils import Euler
+
+if not bpy.app.background or "--" not in sys.argv or len(sys.argv) != sys.argv.index("--") + 2:
+    raise SystemExit("Run in background Blender with -- <new-output-directory>")
+root = Path(sys.argv[-1]).resolve()
+root.mkdir(parents=True)
+(root / "renders").mkdir()
+s = bpy.data.scenes.new("MacLounge | Milk tea")
+s.render.engine = "CYCLES"
+s.cycles.samples = 9
+s.cycles.use_denoising = False
+s.cycles.max_bounces = 0
+s.render.film_transparent = True
+s.render.resolution_x = 400
+s.render.resolution_y = 320
+s.render.resolution_percentage = 100
+s.render.image_settings.file_format = "PNG"
+s.render.image_settings.color_mode = "RGBA"
+s.view_settings.view_transform = "Standard"
+s.render.fps = 20
+cam = bpy.data.cameras.new("Desk")
+cam.type = "ORTHO"
+cam.ortho_scale = 4
+obj = bpy.data.objects.new("Profile", cam)
+s.collection.objects.link(obj)
+obj.location = (0, -9, 1.42)
+obj.rotation_euler = (pi / 2, 0, 0)
+s.camera = obj
+bpy.context.window.scene = s
+ink = bpy.data.materials.new("Chestnut, vanilla, glacier")
+ink.use_nodes = True
+nodes = ink.node_tree.nodes
+nodes.clear()
+pigment = nodes.new("ShaderNodeVertexColor")
+pigment.layer_name = "Pigment"
+emission = nodes.new("ShaderNodeEmission")
+out = nodes.new("ShaderNodeOutputMaterial")
+ink.node_tree.links.new(pigment.outputs[0], emission.inputs[0])
+ink.node_tree.links.new(emission.outputs[0], out.inputs[0])
+
+
+def rot(x=0, y=0, z=0):
+    return np.array(Euler((x, y, z)).to_matrix())
+
+
+def unit(a):
+    return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 0.00001)
+
+
+def lerp(a, b, t):
+    return np.array(a) + (np.array(b) - a) * t
+
+
+def smooth(x):
+    a = np.clip(x, 0, 1)
+    return a * a * (3 - 2 * a)
+
+
+def tint(a, b, t):
+    return lerp(a, b, smooth(t)[..., None])
+
+
+white = [255, 249, 238]
+brown = [101, 78, 78]
+tan = [214, 181, 152]
+dark = [58, 45, 50]
+black = [30, 24, 32]
+IDENTITY = np.eye(3)
+
+
+def add(p, c, idx):
+    global count
+    pts.append(p.reshape(-1, 3))
+    colors.append(np.broadcast_to(c, p.shape).reshape(-1, 3))
+    faces.append(idx.reshape(-1, 3) + count)
+    count += p.size // 3
+
+
+def surface(p, n, c, fluff=0, comb=(0, 0, -1), full=True):
+    N, M = p.shape[:2]
+    n = unit(n)
+    v = np.arange((N - 1) * M).reshape(N - 1, M)
+    w = np.roll(v, -1, 1)
+    ids = np.stack([v, w, w + M, v, w + M, v + M], axis=-1)
+    c = np.broadcast_to(c, p.shape)
+    if full:
+        light = n @ np.array([-0.38, -0.47, 0.8])
+        shade = 1 - 0.19 * (1 - light) - 0.055 * smooth(-light * 4)
+        c = c * shade[..., None] + tint([8, 5, 8], [7, 5, 1], light)
+        c = tint(c, [60, 44, 47], (0.32 + n[:, :, 1]) * 3.0)
+    add(p, c, ids)
+    if fluff:
+        r = rand.random((N, M, 4))
+        mask = (r[:, :, 0] < 0.52) & (n[:, :, 1] < 0.35)
+        a = p[mask]
+        b = n[mask]
+        along = unit(b * 0.55 + np.array(comb) + 0.15 * (r[mask][:, 1:] - 0.5))
+        side = unit(np.cross(along, b))
+        length = r[mask][:, 1:2]
+        width = (0.35 + length * 0.55) * side
+        start = a + b * 0.25 - along * 0.4
+        end = a + along * (fluff * (0.33 + 0.74 * length)) + b * 0.75
+        hue = c[mask] + (r[mask][:, 2:3] - 0.46) * 16
+        add(np.stack([start - width, start + width, end], axis=1), hue[:, None, :], np.arange(len(a) * 3))
+
+
+def oval(o, scale, color, R=IDENTITY, fluff=0, comb=(0, 0, -1), detail=16, full=True, warp=None):
+    h = detail
+    a, b = np.meshgrid(np.linspace(0, 2 * pi, 2 * h, endpoint=False), np.linspace(-pi / 2, pi / 2, h + 1))
+    v = np.stack([np.cos(a) * np.cos(b), np.sin(a) * np.cos(b), np.sin(b)], axis=2)
+    c = color(*v.transpose(2, 0, 1)) if callable(color) else color
+    u = v if warp is None else warp(v.copy())
+    surface(o + (u * scale) @ R.T, (v / scale) @ R.T, c, fluff, comb, full)
+
+
+def tube(control, radii, color, k=6, ring=16, fluff=0, comb=(0, 0, -1), full=True):
+    C = np.array(control)
+    c = np.vstack([C[0], C, C[-1]])
+    r = np.r_[radii[0], radii, radii[-1]]
+    t = np.linspace(0, len(C) - 1, (len(C) - 1) * k + 1)
+    i = np.minimum(t.astype(int), len(C) - 2)
+    f = t - i
+
+    def curve(A, x):
+        a, b, c, d = [A[i + j] for j in range(4)]
+        return b + 0.5 * x * ((c - a) + x * ((2 * a - 5 * b + 4 * c - d) + x * (3 * b - a - 3 * c + d)))
+
+    o = curve(c, f[:, None])
+    radius = np.maximum(0.04, curve(r, f))
+    T = unit(np.gradient(o, axis=0))
+    ref = np.eye(3)[np.argmin(abs(T[0]))]
+    axes = []
+    for tangent in T:
+        ref = ref - np.dot(ref, tangent) * tangent
+        ref = ref / max(np.linalg.norm(ref), 1e-6)
+        axes.append(ref)
+    U = np.array(axes)
+    V = np.cross(T, U)
+    a = np.arange(ring) * 2 * pi / ring
+    n = np.cos(a)[None, :, None] * U[:, None] + np.sin(a)[None, :, None] * V[:, None]
+    p = o[:, None] + radius[:, None, None] * n
+    n = (
+        n
+        - unit(np.gradient(o, axis=0))[:, None]
+        * np.clip(
+            np.gradient(radius) / np.maximum(0.1, np.linalg.norm(np.gradient(o, axis=0), axis=1)), -2, 2
+        )[:, None, None]
+    )
+    hue = color(t[:, None] / (len(C) - 1), p) if callable(color) else color
+    surface(p, n, hue, fluff, comb, full)
+
+
+def face(origin, yaw, tilt, roll, blink, mood, ears, look, mouth):
+    R = rot(0, 0, yaw) @ rot(tilt, roll, 0)
+
+    def at(x, y, z):
+        return origin + R @ np.array([x, y, z])
+
+    def ball(center, scale, c, **kw):
+        oval(at(*center), scale, c, R, **kw)
+
+    def line(pts, widths, c):
+        tube([at(*v) for v in pts], widths, c, 4, 8, full=False)
+
+    def fur(x, y, z):
+        line = 0.161 - 0.15 * z + 0.052 * np.sin(x * 4 + 1) + 0.018 * np.cos(z * 52 + x * 41)
+        mask = (
+            smooth((abs(x) - line + 0.05) * 8)
+            * smooth((1.24 - z * 1.35))
+            * smooth((z + 0.64 + 0.24 * abs(x)) * 2.1)
+        )
+        base = tint([249, 226, 197], white, -z + 0.45)
+        return tint(base, tint([67, 53, 60], [133, 100, 83], z + 0.48 + np.abs(x) * 0.22), mask)
+
+    def shape(v):
+        v[:, :, 0] *= 1.0 + 0.13 * np.exp(-(((v[:, :, 2] + 0.28) / 0.34) ** 2))
+        return v
+
+    ball([0, 0, 0], [66, 55, 56], fur, fluff=5, comb=R @ np.array([0, 0.24, -1]), detail=72, warp=shape)
+    for sign in (-1, 1):
+        base = at(sign * 38, 0, 32)
+        E = R @ rot(0.06, sign * (0.32 + ears), 0)
+
+        def earshape(q):
+            q[:, :, 0] *= 1.0 - 0.7 * q[:, :, 2]
+            return q
+
+        oval(base + E @ [0, 1, 11], [23, 15, 36], brown, E, 3, detail=30, warp=earshape)
+        oval(base + E @ [sign * 1, -8, 10], [15, 8, 29], [226, 148, 142], E, detail=24, warp=earshape)
+        oval(
+            base + E @ [0, -14, 0],
+            [16, 5, 13],
+            [254, 235, 212],
+            E,
+            5,
+            comb=E @ [sign * 0.7, 0, 0.9],
+            detail=24,
+            warp=earshape,
+        )
+        W = R @ rot(0, sign * (-0.04), sign * 0.36)
+        eye_center = at(sign * 26, -50.8, -1)
+
+        def eye(u, v, w):
+            return eye_center + W @ [u, v, w]
+
+        open = max(0.025, 1 - blink)
+        far = sign * yaw > 1.01
+        if open > 0.2 and not far:
+            for g, j, rad, hue in [
+                (0, 0, 14.5, black),
+                (0, -0.8, 13.3, [115, 188, 222]),
+                (0, -1.4, 11, [48, 101, 145]),
+                (look, -2.1, 9.2, [24, 26, 38]),
+            ]:
+                oval(eye(g, j, 0.5 * open), [rad, 3.3, rad * 0.87 * open], hue, W, detail=22, full=False)
+            for u, v, size in [(-3.5, 5, 3.1), (4, -4, 1.5)]:
+                oval(
+                    eye(u + look, -5.6, v * open),
+                    [size, 1.5, size * open],
+                    [255, 255, 255],
+                    W,
+                    detail=12,
+                    full=False,
+                )
+        arc = (1 - blink) * 12 + blink * (4 if mood > 0 else -3)
+        if not far:
+            tube(
+                [eye(u, -6 + abs(u) * 0.21, (1 - (u / 14) ** 2) * arc) for u in [-15, -10, -4, 4, 10, 15]],
+                [0.25, 1.35, 1.62, 1.62, 1.35, 0.25],
+                black,
+                full=False,
+            )
+        ball([sign * 10, -51, -17], [17, 12, 12], white, fluff=1.6, detail=26)
+        line([(0, -61, -17), (sign * 6, -61, -21), (sign * 13, -60, -19)], [1.1, 1, 0.3], dark)
+        for j in range(3):
+            line(
+                [
+                    (sign * 19, -57, -15 - j * 4),
+                    (sign * 48, -57, -14 - j * 5),
+                    (sign * (78 - j * 3), -51, -9 - j * 11),
+                ],
+                [0.36, 0.94, 0.21],
+                [110, 87, 80],
+            )
+        ball([sign * 30, -42, 19], [5, 2, 1.6], [236, 202, 176], detail=12)
+    if mouth > 0.05:
+        ball([0, -57, -24], [7, 4, 8 * mouth], [177, 77, 91])
+        ball([0, -60, -25], [6, 3, 6 * mouth], [255, 142, 144])
+    ball([0, -61, -13], [6.6, 4.4, 4.4], dark, detail=18)
+    ball([-1, -63, -12], [4.1, 1.7, 1.9], [209, 125, 116], detail=12)
+
+
+def start():
+    global pts, colors, faces, count, rand
+    pts = []
+    colors = []
+    faces = []
+    count = 0
+    rand = np.random.default_rng(721)
+
+
+def render(name):
+    p = np.vstack(pts).astype("f") / 100
+    if name.startswith("roll-") or p[:, 2].min() < -0.09:
+        p[:, 2] -= p[:, 2].min()
+    if name.startswith("reach-"):
+        p[:, 0] *= -1
+    col = np.clip(np.vstack(colors) / 255, 0, 1) ** 2.18
+    idx = np.vstack(faces).astype(np.int32)
+    mesh = bpy.data.meshes.new(name)
+    mesh.vertices.add(len(p))
+    mesh.vertices.foreach_set("co", p.ravel())
+    mesh.loops.add(idx.size)
+    mesh.loops.foreach_set("vertex_index", idx.ravel())
+    mesh.polygons.add(len(idx))
+    mesh.polygons.foreach_set("loop_start", np.arange(0, idx.size, 3, dtype=np.int32))
+    mesh.update()
+    A = mesh.color_attributes.new(name="Pigment", type="FLOAT_COLOR", domain="POINT")
+    A.data.foreach_set("color", np.column_stack([col, np.ones(len(col))]).astype("f").ravel())
+    mesh.materials.append(ink)
+    o = bpy.data.objects.new(name, mesh)
+    s.collection.objects.link(o)
+    s.render.filepath = str(root / "renders" / (name + ".png"))
+    bpy.ops.render.render(scene=s.name, write_still=True)
+    bpy.data.objects.remove(o, do_unlink=True)
+    bpy.data.meshes.remove(mesh)
+
+
+def draw(
+    name,
+    heading=0,
+    sit=1,
+    low=0,
+    curl=0,
+    tilt=0,
+    nod=0,
+    yaw=0,
+    blink=0,
+    mood=0,
+    ears=0,
+    look=0,
+    mouth=0,
+    step=None,
+    swish=0,
+    plume=0,
+    up=0,
+    breathe=0,
+    spread=0,
+    reach=None,
+    roll=0,
+    stretch=0,
+    hang=0,
+    food=0,
+):
+    start()
+    R = rot(0, 0, heading)
+
+    def pos(x, f, h):
+        return R @ [x, -f, h]
+
+    hip = pos(0, -54 + sit * 35, 98 - sit * 39 - low * 36 + up + hang * 22)
+    sh = pos(0, 51 - sit * 38, 115 + sit * 6 - low * 53 + up + stretch * (-65) + hang * 24 + breathe)
+    if step is not None:
+        hip[2] += 4 * cos((step - 3) * pi / 4)
+        sh[2] += 3.4 * cos((step + 1) * pi / 4)
+    shift = sin(roll)
+
+    def rollup(p):
+        if not roll:
+            return p
+        return rot(0, 0, heading) @ rot(0, roll, 0) @ rot(0, 0, -heading) @ (p - [0, 0, 58]) + [
+            0,
+            0,
+            58 + 6 * abs(shift) + 23 * (1 - cos(roll)) * 0.5,
+        ]
+
+    RR = R @ rot(0, roll, 0)
+    head = sh + pos(0, 25 - 12 * sit + 13 * low, 44 + 9 * sit - 33 * low + nod)
+    head[2] = max(head[2], 57)
+    head += pos(-curl * 32, -curl * 27, 0)
+    tail = [
+        hip,
+        hip + pos(0, -40, 6),
+        pos(-7, -121 + 64 * sit, 80 + plume * 14 - sit * 46 - low * 42 + up + hang * 10),
+        pos(-31 - 27 * sit, -143 + 132 * sit, 64 + plume * 32 - 32 * sit - low * 28 + up),
+        pos(-60 - 34 * sit, -157 + 203 * sit, 52 + plume * 38 + swish * 14 - sit * 26 - low * 25 + up),
+        pos(-63 - 14 * sit, -186 + 260 * sit, 51 + plume * 38 + swish * 18 - sit * 25 - low * 26 + up),
+    ]
+    if sit > 0 or low > 0:
+        for j in range(2, 6):
+            t = (j - 1) / 4
+            rest = pos(
+                -116 * sin(t * 2.16),
+                -92 + 153 * t + swish * 21 * t + curl * 28 * t,
+                30 + (1 - t) * 7 + swish * t * 15,
+            )
+            tail[j] = lerp(tail[j], rest, max(sit, low))
+    for j in range(2, 6):
+        tail[j][2] = max(tail[j][2], 23 - j * 0.8)
+    tube(
+        list(map(rollup, tail)),
+        [9, 20, 24, 27, 22, 0],
+        lambda t, p: tint([143, 112, 93], [69, 55, 63], t * 1.5),
+        11,
+        44,
+        6,
+    )
+
+    def bodycolor(t, p):
+        return tint([255, 247, 227], [188, 154, 134], 0.05 + p[:, :, 2] * 0.004 - t * 0.4)
+
+    delta = sh - hip
+    mid = (hip + sh) / 2
+    tube(
+        [
+            rollup(p)
+            for p in [
+                hip - unit(delta) * 51,
+                hip - unit(delta) * 34,
+                hip,
+                mid,
+                sh,
+                sh + unit(delta) * 34,
+                sh + unit(delta) * 49,
+            ]
+        ],
+        [0.1, 42, 57 - 7 * sit, 54 - 7 * sit, 53, 39, 0.1],
+        bodycolor,
+        10,
+        66,
+        5,
+        comb=(0, 0, -1),
+    )
+    for side in [-1, 1]:
+        for front in [False, True]:
+            base = (sh if front else hip) + pos(side * (32 if front else 33), sit * 18 if front else 0, -3)
+            far = side == 1 and heading > 0.5
+            z = 12 + (6 if far else 0)
+            foot = pos(
+                side * (19 if front else 42),
+                (56 + 11 * sit + 32 * low + 46 * stretch if front else -59 + 85 * sit + 25 * low),
+                z,
+            )
+            h = 0
+            if step is not None:
+                t = (step - (0 if front else 12) - (8 if side == 1 else 0)) % 16
+                swing = max(0, (t - 9) / 7)
+                h = sin(pi * swing)
+                foot += pos(0, (36 - 8 * t + 128 * smooth(swing)), (24 if front else 20) * h**2)
+                base += pos(0, (foot[0] - base[0]) * 0.19, 0)
+            if hang:
+                foot = base + pos(0, 6 * side, -88 if front else -69)
+            if front and reach and side in reach:
+                foot = pos(*reach[side])
+            if not front and reach and 2 * side in reach:
+                foot = pos(*reach[2 * side])
+            joint = lerp(base, foot, 0.5)
+            if not front:
+                oval(
+                    rollup(lerp(base, joint, 0.28)),
+                    [30, 38, 44 - 10 * low - 8 * sit],
+                    lambda x, y, z: tint([205, 174, 152], [225, 197, 170], z + 0.52),
+                    RR,
+                    3,
+                    detail=30,
+                )
+                knee = lerp(base, foot, 0.43) + pos(0, 17 + 9 * h, 6)
+                heel = lerp(base, foot, 0.7) + pos(0, -13, 0)
+                leg = [base, knee, heel, foot + pos(0, -3, 3), foot]
+                width = [26, 21, 13, 12, 6]
+            else:
+                elbow = lerp(base, foot, 0.44) + pos(0, -9 - 9 * h, 4)
+                wrist = lerp(base, foot, 0.8) + pos(0, -5 - 10 * h, 1)
+                leg = [base, elbow, wrist, foot + pos(0, -3, 4), foot]
+                width = [23, 19, 15, 14, 6]
+
+            def legcolor(t, p):
+                return tint([245, 220, 192], [85, 65, 67], t * 1.25) * (0.82 if far else 1.0)
+
+            tube([rollup(k) for k in leg], width, legcolor, 7, 32, 3)
+            sole = rollup(foot)
+            oval(sole, [14.5, 17, 12], np.array(white) * (0.84 if far else 1), RR, 1, detail=20)
+            for j in [-1, 0, 1]:
+                oval(
+                    sole + RR @ [j * 7, -10 + abs(j) * 2, -2],
+                    [6.8, 8.1, 9.1],
+                    np.array(white) * (0.84 if far else 1),
+                    RR,
+                    detail=12,
+                )
+    oval(
+        rollup(sh + pos(0, 12, -2)),
+        [54, 53, 50],
+        lambda x, y, z: tint([228, 204, 186], white, 1.0 - 0.58 * abs(x) - 0.78 * abs(z)),
+        RR,
+        9,
+        comb=R @ [0, -0.54, -1],
+        detail=53,
+    )
+    face(rollup(head), heading * 0.835 + yaw, tilt, roll if roll else spread, blink, mood, ears, look, mouth)
+    if food:
+        oval(pos(0, 112, 14), [44, 34, 14], [93, 166, 143], R, detail=30)
+        oval(pos(0, 112, 22), [38, 29, 6], [194, 116, 66], R, detail=20)
+    render(name)
+
+
+frames = {}
+
+
+def frame(clip, i, **kw):
+    name = f"{clip}-{i}"
+    frames[name] = kw
+
+
+for i in range(16):
+    t = 2 * pi * i / 16
+    frame(
+        "walk",
+        i,
+        sit=0,
+        heading=pi / 2,
+        step=i,
+        swish=0.35 * sin(t - 0.8),
+        plume=0.52 + 0.09 * sin(t),
+        nod=1.9 * sin(t * 2 - 0.7),
+        tilt=0.046 * cos(2 * t),
+        ears=0.04 * sin(t),
+    )
+for i in range(8):
+    t = 2 * pi * i / 8
+    c = cos(t)
+    b = sin(t)
+    frame("sit", i, breathe=1.6 * b, swish=0.18 * b, nod=-1.5 * c, tilt=0.021 * c)
+    frame(
+        "tail",
+        i,
+        swish=1.45 * sin(t),
+        ears=0.42 * (1 - c),
+        yaw=-0.58 * (1 - c) / 2,
+        spread=0.15 * b,
+        blink=0.4 * (1 - c),
+    )
+    frame(
+        "listen",
+        i,
+        spread=0.34 * sin(t * 0.5),
+        yaw=0.42 * b,
+        look=1.3 * b,
+        ears=-0.21 + 0.12 * c,
+        nod=2 + 2 * b,
+    )
+    frame(
+        "type",
+        i,
+        reach={side: (side * 20, 85, 12 + max(0, side * b) * 43) for side in (-1, 1)},
+        nod=-6 + 4 * cos(2 * t),
+        tilt=0.22 + 0.06 * b,
+        look=1.2 * c,
+    )
+    frame(
+        "knead",
+        i,
+        sit=0.35,
+        low=0.46,
+        heading=0.34,
+        reach={side: (side * 20, 94, 12 + max(0, side * b) * 20) for side in (-1, 1)},
+        blink=1,
+        mood=1,
+        tilt=0.18,
+        nod=6 * cos(t * 2),
+    )
+    frame(
+        "groom",
+        i,
+        tilt=0.15 + 0.1 * b,
+        nod=-8 - 7 * b,
+        spread=-0.15,
+        blink=0.5 - 0.5 * c,
+        reach={-1: (-21, 93, 132 + 11 * b)},
+        mouth=max(0, b),
+    )
+    frame(
+        "eat",
+        i,
+        heading=0.44,
+        low=0.61,
+        sit=0,
+        nod=-16 + 11 * b,
+        tilt=0.42 + 0.16 * c,
+        blink=(1 - b) * 0.46,
+        mouth=0.75,
+        food=1,
+    )
+    frame(
+        "sleep",
+        i,
+        sit=0,
+        low=1,
+        heading=1.26,
+        curl=1,
+        yaw=-1.0,
+        blink=1,
+        tilt=0.26,
+        spread=-0.3,
+        nod=-16 + 1.5 * b,
+        breathe=2 * b,
+        swish=0.13 * c,
+    )
+    frame(
+        "tuck",
+        i,
+        sit=0,
+        low=1,
+        heading=1.26,
+        curl=(1 - c) / 2,
+        yaw=-0.79 - 0.2 * (1 - c) / 2,
+        blink=(1 - c) * 0.5,
+        tilt=0.26 * (1 - c) / 2,
+        spread=-0.3 * (1 - c) / 2,
+        nod=-8 * (1 - c),
+    )
+    frame(
+        "purr",
+        i,
+        tilt=-0.15 - 0.12 * b,
+        nod=3 * b,
+        spread=0.19 * c,
+        blink=1,
+        mood=1,
+        ears=0.26,
+        swish=-0.25 * b,
+        mouth=0.7,
+    )
+    frame(
+        "carry",
+        i,
+        sit=0.2,
+        hang=1,
+        reach={side: (side * 29, 45, 35 + side * 9 * b) for side in [-1, 1]},
+        spread=0.13 * b,
+        swish=0.6 * c,
+        ears=0.45,
+        mouth=0.46,
+    )
+    frame(
+        "watch",
+        i,
+        heading=0.74,
+        sit=0,
+        low=0.59,
+        yaw=0.08 * b,
+        look=1.6 * c,
+        swish=0.72 * b,
+        nod=-5 + 4 * b,
+        ears=-0.08,
+        spread=0.095 * c,
+    )
+    frame(
+        "sniff",
+        i,
+        sit=0,
+        heading=1.15,
+        low=0.57,
+        tilt=0.45 + 0.12 * b,
+        nod=-20 + 6 * c,
+        yaw=0.12 * b,
+        swish=0.32 * b,
+    )
+    frame(
+        "wave",
+        i,
+        tilt=-0.09,
+        reach={1: (63 + 11 * b, 80, 137 + 9 * c)},
+        blink=0.5 - 0.5 * c,
+        mood=1,
+        mouth=0.65,
+        spread=-0.12,
+    )
+    frame(
+        "think",
+        i,
+        reach={1: (20, 85, 115 + 4 * c)},
+        yaw=0.19,
+        look=-1.8,
+        spread=0.26 * b,
+        swish=0.53 * c,
+        tilt=-0.15,
+    )
+    frame(
+        "alert",
+        i,
+        nod=6 * b,
+        ears=0.2 + 0.28 * (1 - c),
+        mouth=0.95 * (1 - c) / 2,
+        tilt=-0.09,
+        spread=0.18 * c,
+    )
+    frame("scratch", i, reach={-2: (-67, 45, 122 + 19 * b)}, tilt=-0.14, spread=-0.34, blink=1, mood=1)
+    frame(
+        "stretch",
+        i,
+        sit=0,
+        heading=1.21,
+        stretch=(1 - c) * 0.5,
+        plume=(1 - c) * 0.43,
+        tilt=0.14 * (1 - c),
+        nod=-7 * b,
+        blink=(1 - c) * 0.5,
+        mouth=(1 - c) * 0.46,
+    )
+for i in range(6):
+    b = i / 5
+    frame("repose", i, sit=0, low=1, heading=1.26, yaw=-0.79, blink=b, tilt=-0.15 * b, nod=b * 3, mood=1)
+    frame("blink", i, blink=b)
+    frame("settle", i, sit=1 - b, heading=b * 1.26, low=b, yaw=-0.79 * b, nod=-6 * sin(pi * b))
+    frame(
+        "stand",
+        i,
+        sit=1 - b,
+        heading=b * pi / 2,
+        plume=0.42 * b,
+        nod=-7 * sin(pi * b),
+        yaw=-0.2 * sin(pi * b),
+    )
+    frame(
+        "spring",
+        i,
+        sit=0,
+        heading=pi / 2,
+        low=0.64 * (1 - b),
+        plume=0.48,
+        nod=-5 * (1 - b),
+        reach={side: (side * 24, 84 + b * 27, 12 + 37 * b) for side in [-1, 1]},
+    )
+    frame(
+        "leap",
+        i,
+        sit=0,
+        heading=pi / 2,
+        plume=0.52,
+        nod=3,
+        reach={side: (side * 24, 99 - 42 * b, 48 - 36 * b) for side in [-1, 1]}
+        | {side * 2: (side * 31, -85 + 33 * b, 12 + 25 * sin(pi * b)) for side in [-1, 1]},
+    )
+    frame(
+        "happy",
+        i,
+        sit=1,
+        tilt=-0.08 * b,
+        reach={side: (side * (19 + 21 * b), 72, 12 + 108 * b) for side in [-1, 1]},
+        blink=b,
+        mood=1,
+        mouth=b,
+        nod=5 * b,
+    )
+    frame(
+        "swat",
+        i,
+        heading=1.34,
+        sit=0,
+        low=0.58,
+        reach={-1: (-30, 75 + b * 77, 12 + 31 * sin(pi * b))},
+        nod=-5 * b,
+    )
+    frame("bow", i, heading=0.06, sit=1, tilt=0.27 * b, ears=0.32 * b, blink=b, nod=-24 * b)
+    frame("wash", i, blink=b, spread=-0.14 * b, reach={-1: (-23 - 11 * b, 87, 126 + 64 * b)}, tilt=0.12 * b)
+frame("repose", "ear", sit=0, low=1, heading=1.26, yaw=-0.79, ears=0.32, look=-1)
+frame("repose", "breath", sit=0, low=1, heading=1.26, yaw=-0.79, breathe=2.7, nod=-0.9)
+for i in range(4):
+    b = i / 3
+    frame(
+        "rise",
+        i,
+        sit=0,
+        heading=1.26 + 0.31 * b,
+        yaw=-0.79 * (1 - b),
+        low=1 - b,
+        plume=0.47 * b,
+        nod=-6 * sin(b * pi),
+    )
+    frame(
+        "reach",
+        i,
+        sit=0,
+        heading=1.2,
+        low=0.85,
+        yaw=-0.72 + 0.33 * b,
+        reach={-1: (-27, 91 + 76 * b, 12 + 16 * sin(pi * b))},
+        nod=-4 * b,
+    )
+for i in range(17):
+    t = i * pi / 8
+    frame(
+        "roll",
+        i,
+        heading=1.16,
+        sit=0,
+        low=1,
+        roll=t,
+        blink=sin(t / 2),
+        mood=1,
+        yaw=-0.5,
+        mouth=0.7 * sin(t / 2),
+    )
+
+
+def batch(names):
+    for name in names:
+        draw(name, **frames[name])
+    (root / "poses.json").write_text(json.dumps(frames))
+
+
+batch(frames)

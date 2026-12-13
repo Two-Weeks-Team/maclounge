@@ -131,6 +131,7 @@ public struct CatFrame: Equatable, Sendable {
     public var turning: Bool
     /// Breathing, blinking and ear movements use the side the cat settled on.
     public var restFacesLeft = false
+    var dozing = false
     var isPurringOnFloor = false
     var standing = false
     /// Distance walked before climbing onto the cushion.
@@ -710,7 +711,9 @@ public struct CatPlan: Sendable {
             let frames = stage.clips[name]?.frames ?? 1
             let index = Int(local * stage.fps)
             let frame = (stage.clips[name]?.cyclic ?? false) ? index % frames : min(frames - 1, index)
-            return [CatFrame(clip: name, frame: frame, x: x)]
+            var pose = CatFrame(clip: name, frame: frame, x: x)
+            pose.dozing = (name == "rest" || name == "box-rest") && (index / frames) % 4 == 2
+            return [pose]
         case let .slide(name, x, from, to, _):
             let frames = stage.clips[name]?.frames ?? 1
             let index = min(frames - 1, Int(local * stage.fps))
@@ -737,7 +740,8 @@ public struct CatPlan: Sendable {
             return stillPose(segment).map { [$0.frame] } ?? []
         case let .turn(x, to):
             let facing = local < Self.turnTime / 2 ? -to : to
-            return [CatFrame(clip: Self.walkClip(facing), frame: 0, x: x, turning: true)]
+            let side = abs(2 * local / Self.turnTime - 1)
+            return [CatFrame(clip: Self.walkClip(facing), frame: Int((side * 5).rounded()), x: x, turning: true)]
         }
     }
 

@@ -83,6 +83,7 @@ final class MacLink: ObservableObject {
     }
 
     init() {
+        overlay.agentPhase = { [weak agent] in agent?.phase ?? .ready }
         let actions = MacActions()
         self.actions = actions
         actionSession = ActionSession(execute: actions.execute)
@@ -340,8 +341,9 @@ final class MacLink: ObservableObject {
             || pendingWrite != lounge.needsWrite {
             refreshLounge()
         }
-        // Checking quiet visits, Focus, full screen and display sleep is needed only when the phone offers a visit.
-        let offered = phoneStatus.visit?.phase == .arrive
+        // Recheck an extended invitation while it is on screen.
+        let offered = phoneStatus.visit?.phase == .arrive ||
+            (phoneStatus.visit?.phase == .stay && phoneStatus.visit?.interactive == true)
         let quiet = offered && VisitQuiet.holds(quietVisits: quietVisits, quietDuringFocus: quietDuringFocus,
                                                 focused: focus.isFocused)
         let canShow = offered && !quiet && VisitOverlay.canShowVisit()
@@ -350,7 +352,7 @@ final class MacLink: ObservableObject {
         if let unsaved = visits.unsaved {
             logger.error("Cat visit not drawn because its record could not be saved: \(unsaved.uuidString, privacy: .public)")
         }
-        apply(commands)
+        apply(commands, interactive: phoneStatus.visit?.interactive == true)
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
         agent.receive(phoneStatus.agent)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
@@ -388,14 +390,14 @@ final class MacLink: ObservableObject {
         if loungeProblem != problem { loungeProblem = problem }
     }
 
-    private func apply(_ commands: [MacVisit.Command]) {
+    private func apply(_ commands: [MacVisit.Command], interactive: Bool = false) {
         for command in commands {
             switch command {
             case let .show(id):
                 // Any visit other than one started to point at a file appears in the corner.
                 guard storageSession.pointsAtFile(visit: id) else {
                     logger.notice("Cat visit drawing: \(id.uuidString, privacy: .public)")
-                    overlay.show(id)
+                    overlay.show(id, interactive: interactive)
                     continue
                 }
                 // A visit started for a file Finder confirmed points at that file, once, only while Finder still

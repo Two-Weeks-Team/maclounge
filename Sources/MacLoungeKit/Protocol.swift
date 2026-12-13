@@ -82,10 +82,12 @@ public struct VisitSignal: Codable, Equatable, Sendable {
 
     public let id: UUID
     public let phase: Phase
+    public let interactive: Bool?
 
-    public init(id: UUID, phase: Phase) {
+    public init(id: UUID, phase: Phase, interactive: Bool? = nil) {
         self.id = id
         self.phase = phase
+        self.interactive = interactive
     }
 }
 

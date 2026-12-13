@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import XCTest
 @testable import MacLoungeKit
 
@@ -53,7 +54,7 @@ final class CatRoutineTests: XCTestCase {
                 XCTAssertEqual(pose.dx, out[17][0], accuracy: 0.00001)
             }
             // A walk ending between two drawings must not reset to a full stride.
-            let distance = 90 * CompanionCel.walkWidth / 370
+            let distance = 90 * CompanionCel.walkWidth / 400
             let end = 0.5 + back[0][0]
             let plan = CatPlan(stage: stage, prefix: [
                 .walk(from: end - sign * distance, to: end),
@@ -225,9 +226,33 @@ final class CatRoutineTests: XCTestCase {
                 XCTAssertEqual(poses.count, 1)
                 XCTAssertEqual(poses.first?.x, 0.6)
                 let facing = sample < 6 ? -direction : direction
-                XCTAssertEqual(poses.first?.companion, .rise(1, left: facing < 0))
+                let pose = poses[0].companion
+                XCTAssertEqual(pose.mirrored, facing < 0)
+                XCTAssertEqual(pose.width, CompanionCel.walkWidth)
+                XCTAssertEqual(pose.baseline, CompanionCel.walk(0, left: false).baseline)
+                if sample == 0 { XCTAssertEqual(pose.name, "cat-stand@5") }
+                if sample == 6 { XCTAssertEqual(pose.name, "cat-stand@0") }
             }
         }
+    }
+
+    func testMotionStripsFitTheirClips() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Apps/Shared/LoungeArt")
+        for clip in CatMotion.allCases {
+            let url = root.appendingPathComponent("cat-\(clip.rawValue).webp")
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil), clip.rawValue)
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(image.width, 400 * clip.count, clip.rawValue)
+            XCTAssertEqual(image.height, 320)
+        }
+    }
+
+    func testCurlHoldsTheSleepingPoseAndReversesOnWake() {
+        XCTAssertEqual(CatMotion.tuck.index(at: 0, reverse: false), 0)
+        XCTAssertEqual(CatMotion.tuck.index(at: 1, reverse: false), 4)
+        XCTAssertEqual(CatMotion.tuck.index(at: 0, reverse: true), 4)
+        XCTAssertEqual(CatMotion.tuck.index(at: 1, reverse: true), 0)
     }
 
     func testEveryRemainingPawContactIsVisibleAtTheSceneFrameRate() throws {
@@ -809,7 +834,7 @@ final class CatRoutineTests: XCTestCase {
     func testWalkingClockSamplesEveryDrawingAcrossTheStride() {
         let stage = Self.stage
         let interval = CompanionCel.walkSampleInterval
-        let stride = 128 * CompanionCel.walkWidth / 370 / stage.walkSpeed
+        let stride = 128 * CompanionCel.walkWidth / 400 / stage.walkSpeed
         for phase in 0..<20 {
             let start = Double(phase) / 20 * interval
             let frames = Swift.stride(from: start, to: stride, by: interval).map {
@@ -819,17 +844,34 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
-    func testLoadedPawsStayCloseToTheirContactPoints() {
-        // Measured centres of the bottom three opaque rows. The hind stance
-        // crosses the loop boundary, starting at walk-12 and ending at walk-5.
-        let front = [283.86, 275.93, 268.22, 259.73, 251.95, 243.68, 235.84, 228.46, 220.28, 211.82]
-        let rear = [150.39, 142.64, 134.35, 126.48, 118.40, 110.43, 102.58, 94.65, 86.22, 78.40]
-        for (start, points) in [(0, front), (12, rear)] {
-            for (i, toe) in points.enumerated() {
-                let pixels = Double(start + i) * 8 + 0.5
-                let step = CompanionCel.step(distance: pixels * CompanionCel.walkWidth / 370)
-                let world = step.distance * 370 / CompanionCel.walkWidth + toe
-                XCTAssertEqual(world, Double(start * 8) + points[0], accuracy: 1)
+    func testLoadedPawsStayCloseToTheirContactPoints() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Apps/Shared/Cat")
+        // Measure the actual floor contacts in the bundled drawings, including the wraparound.
+        for (start, first) in [(0, 293), (12, 178)] {
+            for i in 0..<10 {
+                let step = CompanionCel.step(distance: (Double(start + i) + 0.1) * CompanionCel.stepWidth)
+                let url = root.appendingPathComponent("walk-\(step.frame).webp")
+                let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+                XCTAssertEqual(image.width, 400)
+                XCTAssertEqual(image.height, 320)
+                let mask = try XCTUnwrap(CGContext(data: nil, width: 400, height: 320, bitsPerComponent: 8,
+                    bytesPerRow: 1600, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                mask.draw(image, in: CGRect(x: 0, y: 0, width: 400, height: 320))
+                let pixels = try XCTUnwrap(mask.data).assumingMemoryBound(to: UInt8.self)
+                let center = first - 8 * i
+                var sum = 0, count = 0
+                for y in 299...302 {
+                    for x in (center - 22)...(center + 22) where pixels[4 * (400 * y + x) + 3] >= 128 {
+                        sum += x
+                        count += 1
+                    }
+                }
+                XCTAssertGreaterThan(count, 25)
+                let world = step.distance * 400 / CompanionCel.walkWidth + Double(sum) / Double(max(1, count))
+                XCTAssertEqual(world, Double(start * 8 + first), accuracy: 1)
             }
         }
     }
@@ -840,7 +882,7 @@ final class CatRoutineTests: XCTestCase {
             let plan = CatPlan(stage: stage, prefix: [.walk(from: 0.5, to: 0.5 + sign * 0.3)], loop: [])
             for index in 0...16 {
                 let pixels = Double(index) * 8
-                let distance = pixels * CompanionCel.walkWidth / 370
+                let distance = pixels * CompanionCel.walkWidth / 400
                 let pose = plan.frames(at: (distance + 0.00001) / stage.walkSpeed)[0]
                 XCTAssertEqual(pose.x, 0.5 + sign * distance, accuracy: 1e-8)
                 XCTAssertEqual(pose.companion.name, "walk-\(index % 16)")

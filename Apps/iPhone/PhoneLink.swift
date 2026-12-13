@@ -148,7 +148,7 @@ final class PhoneLink: ObservableObject {
         }
         guard canInviteCat else { return }
         pendingCue = nil
-        inviteCat(reduceMotion: reduceMotion)
+        inviteCat(reduceMotion: reduceMotion, interactive: false)
         if cue.reason == .pointAtFile, let visit = visit.id {
             pointing = StoragePointer(visit: visit, reveal: cue.id)
         }
@@ -162,11 +162,12 @@ final class PhoneLink: ObservableObject {
         #endif
         return .applicationSupport("StorageMove.json")
     }
-    func inviteCat(reduceMotion: Bool) {
+    func inviteCat(reduceMotion: Bool, interactive: Bool = true) {
         guard canInviteCat else { return }
         let time = visitNow()
         visit.invite(now: time, departure: reduceMotion ? CatChoreography.still : CatChoreography.departure,
-                     homecoming: reduceMotion ? CatChoreography.still : CatChoreography.homecoming)
+                     homecoming: reduceMotion ? CatChoreography.still : CatChoreography.homecoming,
+                     interactive: interactive)
         logger.notice("Cat visit invited: \(self.visit.id?.uuidString ?? "", privacy: .public)")
     }
 

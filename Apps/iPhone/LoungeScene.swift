@@ -237,7 +237,7 @@ struct LoungeScene: View {
                     }
                     #endif
                 }
-                .onChange(of: frames.contains { !$0.turning && $0.clip.hasPrefix("walk-") }, initial: true) { _, walking in
+                .onChange(of: frames.contains { $0.clip.hasPrefix("walk-") }, initial: true) { _, walking in
                     samplingWalk = walking
                 }
             }

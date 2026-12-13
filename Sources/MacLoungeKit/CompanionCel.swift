@@ -1,6 +1,6 @@
 import Foundation
 
-/// One drawing registered to the feet on the original 370-pixel canvas.
+/// All poses share a 400 × 320 camera and the same floor.
 public struct CompanionCel: Equatable, Sendable {
     public let name: String
     public let mirrored: Bool
@@ -11,19 +11,19 @@ public struct CompanionCel: Equatable, Sendable {
     // The reaching drawings were drawn facing left. All other originals face right.
     var facesLeft: Bool { name.hasPrefix("reach-") ? !mirrored : mirrored }
 
-    private init(_ name: String, mirror: Bool, width: Double, height: Double, feet: Double) {
+    private init(_ name: String, mirror: Bool) {
         self.name = name
         mirrored = mirror
-        self.width = width
-        self.height = width * height / 370
-        baseline = width * feet / 370
+        width = Self.walkWidth
+        height = width * 320 / 400
+        baseline = width * 302 / 400
     }
 
-    static let walkWidth = 0.38
+    static let walkWidth = 0.38 * 400 / 370
 
     /// Each drawing advances eight pixels while a planted paw travels eight pixels back.
     static let walkFrames = 16
-    static let stepWidth = 8 * walkWidth / 370
+    static let stepWidth = 8 * walkWidth / 400
     public static let walkSampleInterval: TimeInterval = 1.0 / 30
 
     static func step(distance: Double) -> (frame: Int, distance: Double) {
@@ -34,19 +34,23 @@ public struct CompanionCel: Equatable, Sendable {
     }
 
     static func rest(_ index: String, mirror: Bool = false) -> Self {
-        Self("repose-\(index)", mirror: mirror, width: 0.365, height: 272, feet: 270)
+        Self("repose-\(index)", mirror: mirror)
     }
 
     static func rise(_ index: Int, left: Bool) -> Self {
-        Self("rise-\(index)", mirror: left, width: 0.365, height: 255, feet: 252)
+        Self("rise-\(index)", mirror: left)
     }
 
     static func walk(_ index: Int, left: Bool) -> Self {
-        Self("walk-\(index % walkFrames)", mirror: left, width: walkWidth, height: 214, feet: 213)
+        Self("walk-\(index % walkFrames)", mirror: left)
     }
 
     static func reach(_ index: Int, left: Bool) -> Self {
-        Self("reach-\(index)", mirror: !left, width: 0.37, height: 325, feet: 302)
+        Self("reach-\(index)", mirror: !left)
+    }
+
+    static func strip(_ clip: String, _ frame: Int, left: Bool) -> Self {
+        Self("cat-\(clip)@\(frame)", mirror: left)
     }
 }
 
@@ -74,7 +78,7 @@ extension CatFrame {
     public var companion: CompanionCel {
         if isPurringOnFloor { return .rest("5", mirror: restFacesLeft) }
         let left = clip.hasSuffix("-l")
-        if turning { return .rise(1, left: left) }
+        if turning { return .strip("stand", min(5, frame), left: left) }
         if standing { return .rise(3, left: left) }
         if clip.hasPrefix("walk-") { return .walk(frame, left: left) }
         if clip == "pet" || clip == "box-pet" {
@@ -122,6 +126,14 @@ extension CatFrame {
             if remaining <= 1 { return .rest("0", mirror: !left) }
             if remaining < 15 { return .rise(min(3, (remaining - 2) / 3), left: !left) }
             return .walk(frame, left: !left)
+        }
+        if dozing {
+            if frame < 5 { return .strip("tuck", frame, left: restFacesLeft) }
+            if frame >= 30 { return .strip("tuck", 34 - frame, left: restFacesLeft) }
+            return .strip("sleep", (frame - 5) * 8 / 25, left: restFacesLeft)
+        }
+        if (5...10).contains(frame) {
+            return .rest(String([1, 3, 5, 5, 3, 1][frame - 5]), mirror: restFacesLeft)
         }
         if (13...20).contains(frame) { return .rest("breath", mirror: restFacesLeft) }
         if (27...28).contains(frame) { return .rest("ear", mirror: restFacesLeft) }

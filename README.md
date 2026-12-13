@@ -44,6 +44,10 @@ open MacLounge.xcodeproj
 3. Tap **Show Registration Code** on the iPhone. On the Mac, select the USB device, enter the code, and click **Register**.
 4. For Wi-Fi fallback, allow local network access when prompted and keep both devices on the same network. USB works with local network access off.
 
+### Bring the cat to your desktop
+
+Choose **Invite to Your Mac** on the iPhone. Click and hold to pet the cat, touch its tail, or drag and release it. Right-click for **Feed**, **Play with Pointer**, **Show All Moves** and other [activities](docs/cat-companion-art.md). Click to stop pointer play. To end the visit, choose **Go Home** or tap **Call Home** on the iPhone. The typing animation uses time since the last key press and reads no key content.
+
 ### Ask the MacLounge cat
 
 Install Codex CLI on the Mac, run `codex login`, then open **Mac Agent…**. Ask a question or try “Move Safari to the left half of the screen.” To ask from your registered iPhone, turn on **Allow iPhone requests** and choose **… → Mac Agent** on the phone. Quitting MacLounge turns this off.

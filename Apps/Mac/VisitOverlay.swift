@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CoreGraphics
 import MacLoungeHost
+import MacLoungeKit
 
 /// Draws a cat visit near the lower-right corner of the menu-bar display without taking focus.
 /// Right after Finder confirms a file, the visit instead appears beside that file and points at it.
@@ -9,6 +10,7 @@ import MacLoungeHost
 final class VisitOverlay {
     /// The visit is on screen. Only after this does the Mac count it as shown.
     var onShown: ((UUID) -> Void)?
+    var agentPhase: () -> AgentUpdate.Phase = { .ready }
     /// The visit could not be drawn. Nothing is on screen for it.
     var onFailed: ((UUID) -> Void)?
     /// A visit that was drawn has finished or the user dismissed it.
@@ -26,14 +28,14 @@ final class VisitOverlay {
     private var expiry: Task<Void, Never>?
     private var reportedShown: UUID?
     /// The outstretched paw on reach-3, measured from the upper left.
-    private let paw = NSPoint(x: 0.12, y: 0.93)
+    private let paw = NSPoint(x: 0.13, y: 0.94)
     private lazy var frames = (0..<4).compactMap { LoungeImages.image("reach-\($0)") }
     private static let margin: CGFloat = 6
 
     /// A compact visit beside the selected row leaves Finder's controls readable.
     private func panelSize(forFile: Bool) -> NSSize {
         let width: CGFloat = forFile ? 35 : 190
-        let height = width * 325 / 370 + Self.margin * 2
+        let height = width * 320 / 400 + Self.margin * 2
         // Measure the paw in the same whole-point bounds that the file panel will use.
         return NSSize(width: width + Self.margin * 2, height: forFile ? height.rounded() : height)
     }
@@ -65,7 +67,8 @@ final class VisitOverlay {
     /// Draws the visit beside `target`, or in the corner when there is none. A visit beside a file asks
     /// `recheck` for the file's row again while the cat is on screen beside it; when the row is gone or has moved,
     /// the visit is withdrawn instead of pointing at the place where the file was.
-    func show(_ id: UUID, at target: FinderPointing? = nil, recheck: (@MainActor @Sendable () async -> FinderPointing?)? = nil) {
+    func show(_ id: UUID, interactive: Bool = false, at target: FinderPointing? = nil,
+              recheck: (@MainActor @Sendable () async -> FinderPointing?)? = nil) {
         dismiss(nil)
         guard frames.count == 4, let screen = NSScreen.screens.first else {
             onFailed?(id)
@@ -92,9 +95,12 @@ final class VisitOverlay {
             frame = beside
             placement = "selectedItem"
         }
+        if interactive && target == nil { frame.origin.y = area.minY + 2 }
         let panel = VisitPanel(contentRect: frame)
-        let view = VisitCatView(frame: NSRect(origin: .zero, size: size), margin: Self.margin,
-                                paw: paw)
+        let bounds = NSRect(origin: .zero, size: size)
+        let view = interactive && target == nil
+            ? DesktopCatView(frame: bounds, margin: Self.margin, paw: paw)
+            : VisitCatView(frame: bounds, margin: Self.margin, paw: paw)
         view.image = frames[0]
         view.onPress = { [weak self] in self?.finish(id) }
         panel.contentView = view
@@ -104,6 +110,26 @@ final class VisitOverlay {
         visit = id
 
         let reduceMotion = prefersReducedMotion()
+        if let desktop = view as? DesktopCatView {
+            activation = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.finish(id) }
+            desktop.begin(reduced: reduceMotion)
+            desktop.tick(agent: agentPhase())
+            panel.alphaValue = reduceMotion ? 1 : 0.1
+            reportIfShown(id, panel: panel)
+            animation = Task { [weak self] in
+                let start = ProcessInfo.processInfo.systemUptime
+                while !Task.isCancelled {
+                    if panel.alphaValue < 1 {
+                        panel.alphaValue = min(1, 0.1 + 4 * (ProcessInfo.processInfo.systemUptime - start))
+                    }
+                    desktop.tick(agent: self?.agentPhase() ?? .ready)
+                    try? await Task.sleep(for: .milliseconds(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 180 : 16))
+                }
+            }
+            return
+        }
         // The row is checked for as long as the cat is on screen beside it, so a closed window or a changed
         // selection sends the cat home at once, also after the paw has touched it.
         animation = Task { [weak self, frames] in
@@ -256,7 +282,7 @@ final class VisitPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-final class VisitCatView: NSView {
+class VisitCatView: NSView {
     var onPress: (() -> Void)?
     private let margin: CGFloat
     /// The paw's tip as a fraction of a frame, from its top-left corner.

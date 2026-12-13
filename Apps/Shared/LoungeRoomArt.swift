@@ -128,6 +128,21 @@ enum LoungeImages {
 
     static func image(_ name: String) -> LoungePlatformImage? {
         if let image = cache.object(forKey: name as NSString) { return image }
+        if let split = name.lastIndex(of: "@"), let index = Int(name[name.index(after: split)...]),
+           let strip = image(String(name[..<split])) {
+            #if canImport(UIKit)
+            let source = strip.cgImage
+            #else
+            let source = strip.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            #endif
+            let rect = CGRect(x: index * 400, y: 0, width: 400, height: 320)
+            guard let tile = source?.cropping(to: rect) else { return nil }
+            #if canImport(UIKit)
+            return UIImage(cgImage: tile)
+            #else
+            return NSImage(cgImage: tile, size: rect.size)
+            #endif
+        }
         let ext = name.hasPrefix("room-") ? "jpg" : "webp"
         guard let url = Bundle.main.url(forResource: name, withExtension: ext)
                 ?? LoungeArt.folder?.appendingPathComponent("\(name).\(ext)"),
