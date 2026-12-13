@@ -112,6 +112,12 @@ final class PhoneLink: ObservableObject {
         saveMove()
     }
 
+    private func disconnectStorage() {
+        let previous = storage.move
+        storage.disconnected()
+        if storage.move != previous { saveMove() }
+    }
+
     private func saveMove() {
         guard let key, let record = storage.move else { return }
         if !savedMove.keep(record, registration: VisitRegistration.tag(for: key)) {
@@ -259,7 +265,7 @@ final class PhoneLink: ObservableObject {
             challenge = nil
             pairingCode = nil
             actionQueue.disconnected()
-            storage.disconnected()
+            disconnectStorage()
             let time = visitNow()
             visit.interrupted(now: time)
             keepVisitSaved()
@@ -285,7 +291,7 @@ final class PhoneLink: ObservableObject {
             if next == .stale {
                 activeRoute = nil
                 actionQueue.disconnected()
-                storage.disconnected()
+                disconnectStorage()
                 metricsHistory.endSegment()
             }
         }
@@ -585,7 +591,7 @@ final class PhoneLink: ObservableObject {
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
                 actionQueue.disconnected()
-                storage.disconnected()
+                disconnectStorage()
             }
             receiveStorage(poll.storage, now: time, key: key)
             lastReading = (Date(), route)

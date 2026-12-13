@@ -253,7 +253,9 @@ public struct StorageFlow: Equatable, Sendable {
         awaitingSharing = false
         if reviewID != storage.reviewID {
             reviewID = storage.reviewID
-            if listing != nil || unconfirmedReview != nil || (isWaiting && unresolvedMove == nil) {
+            if listing != nil || unconfirmedReview != nil {
+                reviewChanged = true
+            } else if case let .waiting(request) = step, !request.isMove {
                 reviewChanged = true
             }
             clearReview(keepScan: false)
@@ -271,7 +273,18 @@ public struct StorageFlow: Equatable, Sendable {
         settle(storage.reply, now: now)
     }
 
+    /// The phone saved this request before sending it. Save a final, name-free
+    /// answer too, so a relaunch never asks the Mac about a move it cannot know.
+    private mutating func cancelUnsentMove() {
+        guard case let .waiting(request) = step, request.isMove, !delivered else { return }
+        let reply = StorageReply(request: request.id, outcome: withheld ? .notShared : .failed)
+        move?.reply = reply
+        result = reply
+        step = .idle
+    }
+
     private mutating func clearReview(keepScan: Bool) {
+        cancelUnsentMove()
         // A later reply is acknowledged but cannot restore a discarded review.
         switch step {
         case let .waiting(request), let .unconfirmed(request):
@@ -407,6 +420,7 @@ public struct StorageFlow: Equatable, Sendable {
 
     /// The link went stale or the app left the foreground. A late reply can still settle the request.
     public mutating func disconnected() {
+        cancelUnsentMove()
         // A new connection asks about an unresolved move right away.
         lookupAfter = nil
         guard case let .waiting(request) = step else { return }

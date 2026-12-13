@@ -616,7 +616,7 @@ public final class StorageSession {
             return
         }
         guard sharing, current else {
-            keep(StorageReply(request: request.id, outcome: .notShared))
+            rejectStaleRequest(request)
             return
         }
         guard active == nil else {
@@ -629,7 +629,7 @@ public final class StorageSession {
             // Sharing or the folder may change before this task gets its turn.
             guard sharing, self.reviewID == reviewID else {
                 active = nil
-                keep(StorageReply(request: request.id, outcome: .notShared))
+                rejectStaleRequest(request)
                 return
             }
             let reply = await perform(request)
@@ -638,6 +638,14 @@ public final class StorageSession {
             keep(reply, isReview: !request.isMove)
             onReply?(request, reply)
         }
+    }
+
+    private func rejectStaleRequest(_ request: StorageRequest) {
+        let reply = sharing
+            ? StorageReply(request: request.id, outcome: .failed,
+                           detail: "The file list changed. Nothing was moved. Review files again.")
+            : StorageReply(request: request.id, outcome: .notShared)
+        keep(reply, isReview: !request.isMove)
     }
 
     private func keep(_ reply: StorageReply, isReview: Bool = false) {

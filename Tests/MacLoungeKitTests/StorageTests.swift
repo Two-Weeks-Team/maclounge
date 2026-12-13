@@ -383,6 +383,43 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertEqual(flow.lostMove, move)
     }
 
+    func testUnsentMoveIsSettledLocallyWhenItsReviewEnds() throws {
+        for interruption in ["folder", "sharing", "disconnect", "notice"] {
+            var flow = try revealedFlow(manual: true)
+            let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+            switch interruption {
+            case "sharing": flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 3)
+            case "disconnect": flow.disconnected()
+            case "notice": flow.receive(MacStorage(notice: notice, reply: nil), now: 3)
+            default: flow.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 3)
+            }
+            XCTAssertEqual(flow.step, .idle, interruption)
+            XCTAssertNil(flow.outbound(now: 4)?.request, interruption)
+            let record = try XCTUnwrap(flow.move)
+            XCTAssertEqual(record.reply?.request, move.id)
+            XCTAssertEqual(record.reply?.isFinal, true)
+            XCTAssertEqual(flow.result, record.reply)
+            var restored = StorageFlow(restoring: record)
+            restored.receive(nil, now: 5)
+            restored.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 6)
+            XCTAssertNil(restored.unresolvedMove)
+            XCTAssertNil(restored.outbound(now: 7))
+        }
+    }
+
+    func testInterruptedRescanStillExplainsFolderChangeWhileLookingUpAMove() throws {
+        var flow = try revealedFlow(manual: true)
+        let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+        _ = flow.outbound(now: 2)
+        flow.disconnected()
+        var restored = StorageFlow(restoring: try XCTUnwrap(flow.move))
+        restored.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 3)
+        _ = try XCTUnwrap(restored.submit(.scan, now: 4))
+        restored.receive(MacStorage(notice: nil, reply: nil, reviewID: UUID()), now: 5)
+        XCTAssertTrue(restored.reviewChanged)
+        XCTAssertEqual(restored.outbound(now: 6)?.lookup, move.id)
+    }
+
     func testReviewChangeClearsSelectionAndLateRepliesButPreservesAcceptedMove() throws {
         let replacement = UUID()
         let changed = MacStorage(notice: nil, reply: nil, reviewID: replacement)

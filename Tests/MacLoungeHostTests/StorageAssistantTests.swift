@@ -235,7 +235,8 @@ final class StorageAssistantTests: XCTestCase {
         XCTAssertNotEqual(current.reviewID, id)
         session.receive(PhoneStorage(request: StorageRequest(kind: .scan), acknowledged: moved.request), respondingTo: id)
         XCTAssertNil(session.active)
-        XCTAssertEqual(session.pendingReply?.outcome, .notShared)
+        XCTAssertEqual(session.pendingReply?.outcome, .failed)
+        XCTAssertTrue(session.pendingReply?.detail?.contains("file list") == true)
         session.sharing = false
         XCTAssertNil(session.outbound(notice: nil, noticeAge: nil).reviewID)
         session.sharing = true
