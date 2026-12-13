@@ -127,6 +127,23 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNil(action.takeForDelivery())
     }
 
+    func testFeedbackNamesOnlyTheAcceptedAction() throws {
+        var queue = ActionQueue()
+        XCTAssertNil(queue.lastAction)
+        for action in MacAction.allCases {
+            let request = try XCTUnwrap(queue.submit(action, now: 10))
+            XCTAssertEqual(queue.takeForDelivery(), request)
+            XCTAssertNil(queue.submit(action == .openFolder ? .captureScreen : .openFolder, now: 11))
+            XCTAssertEqual(queue.lastAction, action)
+            queue.receive(ActionReceipt(id: UUID(), outcome: .completed))
+            XCTAssertEqual(queue.feedback, .sending)
+            queue.receive(ActionReceipt(id: request.id, outcome: .completed))
+            queue.disconnected()
+            XCTAssertEqual(queue.feedback, .result(.completed))
+            XCTAssertEqual(queue.lastAction, action)
+        }
+    }
+
     func testOnlyMatchingActionReceiptClearsPending() {
         var queue = ActionQueue()
         let request = queue.submit(.captureScreen, now: 10)!

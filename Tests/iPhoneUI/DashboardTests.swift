@@ -303,10 +303,10 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(completed, key: key) {
             let feedback = app.staticTexts["actionFeedback"]
             XCTAssertTrue(feedback.waitForExistence(timeout: 3))
-            XCTAssertEqual(feedback.label, "Action completed.")
+            XCTAssertEqual(feedback.label, "Folder opened on Mac.")
             XCTAssertEqual(cat.frame, restingLoungeFrame, "The action result should fit without moving the lounge.")
             checkGutterDrags()
-            XCTAssertEqual(feedback.label, "Action completed.")
+            XCTAssertEqual(feedback.label, "Folder opened on Mac.")
         }
     }
 
@@ -598,7 +598,7 @@ final class DashboardTests: XCTestCase {
 
         let completed = MacPoll(metrics: update.metrics, receipt: ActionReceipt(id: request.id, outcome: .completed))
         try withDashboardUpdates(completed, key: key) {
-            XCTAssertEqual(feedback.label, "Action completed.")
+            XCTAssertEqual(feedback.label, "Mission Control opened.")
             assertMacActions(enabled: true, in: app, because: "the receipt for the pending action arrived")
         }
         let next = try XCTUnwrap(withDashboardUpdates(update, key: key, expecting: .captureScreen,

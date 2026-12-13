@@ -224,8 +224,8 @@ struct DashboardView: View {
                             .font(.caption)
                             .foregroundStyle(DeviceFinish.screenInk)
                     }
-                    if let feedback = link.actionQueue.feedback {
-                        Text(feedback.title)
+                    if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
+                        Text(feedback.title(for: action))
                             .font(.caption)
                             .foregroundStyle(DeviceFinish.screenInk)
                             .accessibilityIdentifier("actionFeedback")
@@ -566,13 +566,18 @@ extension MacAction {
 }
 
 private extension ActionQueue.Feedback {
-    var title: String {
+    func title(for action: MacAction) -> String {
         switch self {
         case .sending: "Waiting for the Mac…"
-        case .result(.completed): "Action completed."
+        case .result(.completed):
+            switch action {
+            case .openFolder: "Folder opened on Mac."
+            case .showWindows: "Mission Control opened."
+            case .captureScreen: "Screenshot saved on Mac."
+            }
         case .result(.screenRecordingDenied): "Allow screen recording on your Mac to take a screenshot."
-        case .result(.failed): "The action failed. Check MacLounge on your Mac."
-        case .unconfirmed: "MacLounge could not confirm the result."
+        case .result(.failed): "\(action.title) failed. Check MacLounge on your Mac."
+        case .unconfirmed: "MacLounge could not confirm \(action.title)."
         }
     }
 }
