@@ -84,31 +84,22 @@ struct LoungeArt: Decodable {
     }
 
     /// Ground is measured in room widths from the anchor, even on the vertical axis.
-    func ground(_ frame: CatFrame, in size: CGSize) -> CGPoint {
-        let offset: [Double]
-        if let path = actions[frame.clip]?.ground, path.indices.contains(frame.frame), path[frame.frame].count == 2 {
-            offset = path[frame.frame]
-        } else if let start = actions[frame.clip]?.start, start.count == 2 {
-            offset = start
-        } else {
-            offset = [0.0, room.walkLine]
-        }
-        let x = CGFloat(frame.x + offset[0]) * size.width
-        let y = CGFloat(room.spots[1].y) * size.height + CGFloat(offset[1]) * size.width
-        return CGPoint(x: x, y: y)
-    }
-
-    func cat(_ frame: CatFrame, in size: CGSize) -> LoungeLayerImage {
-        let cel = frame.companion
-        let feet = ground(frame, in: size)
+    func cat(_ frame: CatFrame, in size: CGSize) -> (picture: LoungeLayerImage, feet: CGPoint) {
+        let action = actions[frame.clip]
+        let drawing = frame.drawing(on: action?.ground ?? [])
+        let start = action?.start
+        let dx = drawing?.dx ?? start?.first ?? 0
+        let dy = drawing?.dy ?? start?.dropFirst().first ?? room.walkLine
+        let feet = CGPoint(x: (frame.x + dx) * size.width, y: room.spots[1].y * size.height + dy * size.width)
+        let cel = drawing?.cel ?? frame.companion
         let width = cel.width * size.width
         let rect = CGRect(x: feet.x - width / 2, y: feet.y - cel.baseline * size.width,
                           width: width, height: cel.height * size.width)
-        return LoungeLayerImage(name: cel.name, rect: rect, mirrored: cel.mirrored)
+        return (LoungeLayerImage(name: cel.name, rect: rect, mirrored: cel.mirrored), feet)
     }
 
     func restingCat(in layout: LoungeLayout, size: CGSize) -> LoungeLayerImage {
-        cat(CatFrame(clip: "rest", frame: 0, x: spot(layout.spot(of: .cushion)).x), in: size)
+        cat(CatFrame(clip: "rest", frame: 0, x: spot(layout.spot(of: .cushion)).x), in: size).picture
     }
 }
 

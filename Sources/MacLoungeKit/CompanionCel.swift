@@ -100,12 +100,12 @@ extension CatFrame {
             }
             return .walk(frame - 10, left: left)
         }
-        if clip.hasPrefix("box-enter-from-"), (5...26).contains(frame) {
+        if clip.hasPrefix("box-enter-from-"), (0...27).contains(frame) {
             // The rig plants both feet before the jump. Hold, lean, crouch, then
             // stretch over the rim and absorb the landing without cycling a walk.
             let pose: Int
             switch frame {
-            case 5...8: pose = 3
+            case 0...8: pose = 3
             case 9...15: pose = 2
             case 16...18: pose = 1
             case 19...20, 24...25: pose = 2
@@ -123,5 +123,42 @@ extension CatFrame {
         if (13...20).contains(frame) { return .rest("breath", mirror: restFacesLeft) }
         if (27...28).contains(frame) { return .rest("ear", mirror: restFacesLeft) }
         return .rest("0", mirror: restFacesLeft)
+    }
+}
+
+extension CatFrame {
+    public func drawing(on path: [[Double]]) -> (cel: CompanionCel, dx: Double, dy: Double)? {
+        guard path.indices.contains(frame), path[frame].count == 2 else { return nil }
+        let dx = path[frame][0], dy = path[frame][1]
+        // The last steps on the cushion and the steps on the rug are one walk.
+        // Register both the drawing and its position without moving the plan's anchor.
+        let leaving = clip.hasPrefix("cushion-leave-")
+        if (leaving && frame >= 10) || (clip.hasPrefix("cushion-settle-") && frame < 13),
+           let edge = (leaving ? path.last : path.first)?.first {
+            let left = clip.hasSuffix("-l") == leaving
+            let direction = left ? -1.0 : 1.0
+            let travel = approachDistance + (dx - edge) * direction
+            // Snap to the next footfall from halfway through the final 13-pixel step.
+            let lead = leaving ? 6.5 * CompanionCel.walkWidth / 370 : 0
+            let step = CompanionCel.step(distance: travel + lead)
+            return (.walk(step.frame, left: left), dx + direction * (step.distance - travel), dy)
+        }
+        // The box path changes depth while the original rig crouches. A flat
+        // drawing must stay on the rug until takeoff and from touchdown onward.
+        let entering = clip.hasPrefix("box-enter-")
+        if entering || clip.hasPrefix("box-leave-") {
+            let plant = entering ? 15 : 17
+            let apex = entering ? 22 : 13
+            if path.indices.contains(apex), path.indices.contains(plant),
+               let floor = (entering ? path.first : path.last)?.last,
+               let base = path[plant].last, let peak = path[apex].last, base > peak {
+                if entering ? frame <= plant : frame >= plant { return (companion, dx, floor) }
+                if entering ? frame < apex : frame > apex {
+                    let progress = (base - dy) / (base - peak)
+                    return (companion, dx, floor + (peak - floor) * progress)
+                }
+            }
+        }
+        return (companion, dx, dy)
     }
 }

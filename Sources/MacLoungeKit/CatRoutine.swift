@@ -130,6 +130,8 @@ public struct CatFrame: Equatable, Sendable {
     /// Breathing, blinking and ear movements use the side the cat settled on.
     public var restFacesLeft = false
     var isPurringOnFloor = false
+    /// Distance already covered on foot when the walk continues up the cushion.
+    var approachDistance = 0.0
 
     public init(clip: String, frame: Int, x: Double, opacity: Double = 1, turning: Bool = false) {
         self.clip = clip
@@ -442,6 +444,19 @@ public struct CatPlan: Sendable {
     public func frames(at time: TimeInterval) -> [CatFrame] {
         let (segment, local, index) = locate(time)
         var frames = draw(segment, at: local)
+        if case let .clip(name, _, _, _) = segment, name.hasPrefix("cushion-settle-") {
+            let previous: Segment?
+            if index > prefix.count {
+                previous = loop[index - prefix.count - 1]
+            } else if index == prefix.count && time >= duration {
+                previous = loop.last
+            } else {
+                previous = prefix.prefix(index).last
+            }
+            if case let .walk(from, to) = previous {
+                frames[0].approachDistance = abs(to - from)
+            }
+        }
         if let name = frames.first?.clip,
            name == "rest" || name == "box-rest" || name == "box-peek"
             || name.contains("-look-") || name.contains("-leave-") {

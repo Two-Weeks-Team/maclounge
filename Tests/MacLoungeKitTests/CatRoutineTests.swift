@@ -40,6 +40,53 @@ final class CatRoutineTests: XCTestCase {
         XCTAssertFalse(CatFrame(clip: "walk-l", frame: 0, x: 0.5).behindBoxFront)
     }
 
+    func testCushionStepsStayInPhaseWithTheFloorInBothDirections() throws {
+        let stage = Self.stage
+        for sign in [-1.0, 1.0] {
+            let leave = "cushion-leave-" + (sign > 0 ? "r" : "l")
+            let settle = "cushion-settle-from-" + (sign > 0 ? "l" : "r")
+            let out = try XCTUnwrap(stage.clips[leave]?.ground)
+            let back = try XCTUnwrap(stage.clips[settle]?.ground)
+            for i in [16, 17] {
+                let pose = try XCTUnwrap(CatFrame(clip: leave, frame: i, x: 0.5).drawing(on: out))
+                XCTAssertEqual(pose.cel, .walk(0, left: sign < 0))
+                XCTAssertEqual(pose.dx, out[17][0], accuracy: 0.00001)
+            }
+            // A walk ending partway through its fourth drawing must not reset to a full stride.
+            let distance = 58 * CompanionCel.walkWidth / 370
+            let end = 0.5 + back[0][0]
+            let plan = CatPlan(stage: stage, prefix: [
+                .walk(from: end - sign * distance, to: end),
+                .clip(settle, x: 0.5, duration: stage.duration(settle), activity: .walking)
+            ], loop: [])
+            let boundary = distance / stage.walkSpeed
+            let last = plan.frames(at: boundary - 0.00001)[0]
+            let first = plan.frames(at: boundary + 0.00001)[0]
+            let pose = try XCTUnwrap(first.drawing(on: back))
+            XCTAssertEqual(last.companion, .walk(3, left: sign < 0))
+            XCTAssertEqual(pose.cel, last.companion)
+            XCTAssertEqual(first.x + pose.dx, last.x, accuracy: 0.00001)
+        }
+    }
+
+    func testBoxTakeoffAndLandingStayOnTheFloorWhilePlanted() throws {
+        for side in ["l", "r"] {
+            for entering in [true, false] {
+                let name = (entering ? "box-enter-from-" : "box-leave-") + side
+                let path = try XCTUnwrap(Self.stage.clips[name]?.ground)
+                let floor = entering ? path.first![1] : path.last![1]
+                for i in (entering ? 0...15 : 17...23) {
+                    let pose = try XCTUnwrap(CatFrame(clip: name, frame: i, x: 0.5).drawing(on: path))
+                    XCTAssertFalse(pose.cel.name.hasPrefix("walk-"))
+                    XCTAssertEqual(pose.dy, floor, accuracy: 0.00001)
+                }
+                let apex = entering ? 22 : 13
+                let leap = try XCTUnwrap(CatFrame(clip: name, frame: apex, x: 0.5).drawing(on: path))
+                XCTAssertEqual(leap.dy, path[apex][1], accuracy: 0.00001)
+            }
+        }
+    }
+
     func testBoxEntryPlantsThePawsBeforeTheJump() {
         for side in ["l", "r"] {
             let clip = "box-enter-from-" + side

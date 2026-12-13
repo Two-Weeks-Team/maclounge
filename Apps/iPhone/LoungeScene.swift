@@ -243,7 +243,7 @@ struct LoungeScene: View {
     @ViewBuilder
     private func catPicture(_ frame: CatFrame, art: LoungeArt, size: CGSize) -> some View {
         if let action = art.actions[frame.clip] {
-            let feet = art.ground(frame, in: size)
+            let (picture, feet) = art.cat(frame, in: size)
             ZStack(alignment: .topLeading) {
                 if !action.inBox {
                     // A soft contact shadow under a cat standing on the floor.
@@ -253,7 +253,7 @@ struct LoungeScene: View {
                         .blur(radius: size.width * 0.008)
                         .position(feet)
                 }
-                art.cat(frame, in: size)
+                picture
             }
             .opacity(frame.opacity)
         }
