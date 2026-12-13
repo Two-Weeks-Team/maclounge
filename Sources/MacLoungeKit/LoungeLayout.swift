@@ -316,6 +316,14 @@ public struct MacLoungeKeeper: Sendable {
         return changed
     }
 
+    /// Reconcile the separately persisted Keychain registration before offering a room.
+    /// An interrupted unpair can leave the previous phone's exhausted revision on disk.
+    public mutating func usePhone(registration: String?) {
+        if registration == nil || registration != stored.registration {
+            forgetPhone()
+        }
+    }
+
     /// Forgets the phone's confirmation when the Mac is removed. The Mac keeps its own room.
     public mutating func forgetPhone() {
         clearConfirmation(endingRegistration: true)

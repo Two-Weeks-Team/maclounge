@@ -611,6 +611,39 @@ final class LoungeLayoutTests: XCTestCase {
         }
     }
 
+    func testRestoredRoomIsSafeBeforeTheFirstPollAfterRegistrationChanges() throws {
+        let disk = file("Mac.json")
+        let layout = LoungeLayout.standard(theme: .sage)
+        var mac = MacLoungeKeeper(file: disk)
+        mac.receive(LoungeAcknowledgement(applied: LoungeRoom.revisions.upperBound,
+                                          candidate: layout, layout: layout), registration: "a")
+        let old = try XCTUnwrap(disk.read())
+        try disk.remove()
+        try FileManager.default.createDirectory(at: disk.url, withIntermediateDirectories: false)
+        mac.forgetPhone()
+        XCTAssertTrue(mac.needsWrite)
+        try FileManager.default.removeItem(at: disk.url)
+        try disk.write(old)
+
+        // The registration changed in Keychain, but the old room survived the failed atomic replacement.
+        var original = MacLoungeKeeper(file: disk)
+        original.usePhone(registration: "a")
+        XCTAssertEqual(original.room?.revision, LoungeRoom.revisions.upperBound)
+        XCTAssertThrowsError(try original.save(layout))
+        var restarted = MacLoungeKeeper(file: disk)
+        restarted.usePhone(registration: "b")
+        XCTAssertEqual(MacLoungeKeeper(file: disk).room, restarted.room)
+        var phone = PhoneLoungeKeeper(file: file("Phone.json"))
+        let first = try XCTUnwrap(phone.receive(restarted.room, registration: "b"))
+        XCTAssertEqual(first, LoungeRoom(revision: 1, layout: layout))
+        restarted.receive(phone.acknowledgement(registration: "b", offered: true, earlierTheme: nil),
+                          registration: "b")
+        XCTAssertEqual(restarted.sync(registration: "b"), .appliedOnPhone(revision: 1))
+        let edit = try restarted.save(.standard(theme: .terracotta))
+        XCTAssertEqual(edit.revision, 2)
+        XCTAssertEqual(phone.receive(edit, registration: "b"), edit)
+    }
+
     func testOutOfRangeRevisionsAreIgnoredAndTheLastOneCannotOverflow() throws {
         var mac = MacLoungeKeeper(file: file("Mac.json"))
         try mac.save(.standard())

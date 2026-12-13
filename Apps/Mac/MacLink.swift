@@ -109,6 +109,7 @@ final class MacLink: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "catVisitHistory")
         do {
             registration = try store.load()
+            lounge.usePhone(registration: registration.map { VisitRegistration.tag(for: $0.key) })
             if registration != nil { status = .paired }
             visits.load(registration: registration.map { VisitRegistration.tag(for: $0.key) })
             storageAssistant.registration = registration.map { VisitRegistration.tag(for: $0.key) }
@@ -157,6 +158,7 @@ final class MacLink: ObservableObject {
             }
             try store.save(candidate)
             registration = candidate
+            lounge.usePhone(registration: VisitRegistration.tag(for: candidate.key))
             storageAssistant.registration = VisitRegistration.tag(for: candidate.key)
             if let command = visits.use(registration: VisitRegistration.tag(for: candidate.key)) { apply([command]) }
             refreshLounge()
