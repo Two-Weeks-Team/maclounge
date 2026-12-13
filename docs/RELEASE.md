@@ -45,7 +45,7 @@ Review the [API reasons](https://developer.apple.com/documentation/bundleresourc
 
 - Confirm that **Show Disk Space on iPhone** starts off. Enable it only for the same person's paired iPhone over USB or local Wi-Fi. Check the capacity readings and low-space alert.
 - Use a test account with disposable files in Downloads and a separate favorite folder. On a new installation, **Review Files** needs a low-space suggestion. Set the threshold above available space (maximum 100 GB) and keep readings live for two minutes. If the test volume has too much free space, record this check as pending and use a suitable test Mac. Avoid filling a disk to force an alert.
-- Open the suggestion and use **Review Files**. Check the folder name, file names and sizes for both Downloads and the chosen folder. Use **Show in Finder** and verify the selected file. To check the modification date, destination details and move result, attach a writable external APFS or Mac OS Extended drive with sufficient space. Open the move confirmation after Finder confirms the selection. Only move a disposable copy. Record unavailable cases separately and restore the original settings. Review whether the permission and declared reasons cover each use before distributing.
+- Attach a writable external APFS or Mac OS Extended drive with sufficient space **before** requesting the list. Open the suggestion and use **Review Files**. Repeat the scan after changing the destination drive or favorite folder. Check the folder name, file names and sizes for both Downloads and the chosen folder. Use **Show in Finder** and verify the selected file. After Finder confirms the selection, check the modification date and destination details in the move confirmation. Only move a disposable copy. Verify the result, record unavailable cases separately and restore the original settings. Review whether the permission and declared reasons cover each use before distributing.
 - Turn sharing off and check the next live update. Capacity, suggestions, file lists, selections, names and detailed measurements should disappear. New requests should be refused. An already accepted move can still report its request status and a result without file details.
 - **Inspect Disk Space…** is independent of sharing. Confirm that the local comparisons, inspection reports and Finder paths stay on the Mac.
 
@@ -55,7 +55,7 @@ Run the checker from the checkout that built both archives. It compares each app
 
 Use the same clean commit and candidate values for distribution. Command-line overrides above do not persist in the generated project. After generating it, select the authorized team and set **Version** and **Build** in both app targets to the recorded values. Do this again after any regeneration. Use the Release schemes and generic destinations, with signing enabled. Record the paths of the new archives from Organizer.
 
-Before exporting or uploading, inspect the signed products in the new archives. Replace the two example paths, use the same shell variables as above, and stop on any mismatch. Repeat the Mac check on the exported app before notarization. Disable automatic version and build number changes during distribution and cross-check the version and build shown by Organizer.
+Before exporting or uploading, rerun the product and resource checks on the signed archives. Replace both paths with absolute paths and set `maclounge_team` to the ten-character Team ID from the authorized developer account, independently of these products. Use the same shell, checkout and version variables as above. Stop on any mismatch. Disable automatic version and build number changes during distribution. Verify the team, signing identity, version and build shown by Organizer.
 
 ```sh
 check_candidate() (
@@ -65,10 +65,25 @@ check_candidate() (
   test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "$2" || exit 1
   test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "${maclounge_version:?}" || exit 1
   test "$(plutil -extract CFBundleVersion raw "$plist")" = "${maclounge_build:?}" || exit 1
-  codesign --verify --deep --strict --verbose=2 "$1"
+  printf '%s\n' "${maclounge_team:?}" | grep -Eq '^[A-Z0-9]{10}$' || exit 1
+  codesign --verify --deep --strict --verbose=2 "$1" || exit 1
+  codesign --verify -R="anchor apple generic and identifier \"$2\" and certificate leaf[subject.OU] = \"$maclounge_team\"" "$1" || exit 1
+  if [ "$2" = org.maclounge.mac ]; then
+    slices=$(lipo -archs "$1/Contents/MacOS/MacLoungeMac") || exit 1
+    test -n "$slices" || exit 1
+    for cpu in $(printf '%s' "$slices"); do
+      details=$(codesign --display --arch "$cpu" --verbose=2 "$1" 2>&1) || exit 1
+      printf '%s\n' "$details" | grep -Eq '^CodeDirectory .*flags=.*\([^)]*runtime[),]' || exit 1
+    done
+  fi
 )
+maclounge_team=REPLACE_WITH_TEAM_ID
 mac_archive="/path/to/signed/MacLoungeMac.xcarchive"
 phone_archive="/path/to/signed/MacLoungePhone.xcarchive"
+signed_pair=$(mktemp -d) &&
+ln -s "$mac_archive" "$signed_pair/MacLoungeMac.xcarchive" &&
+ln -s "$phone_archive" "$signed_pair/MacLoungePhone.xcarchive" &&
+python3 -B Scripts/check_archives.py "$signed_pair" --version "$maclounge_version" --build "$maclounge_build" &&
 check_candidate "$mac_archive/Products/Applications/MacLoungeMac.app" org.maclounge.mac &&
 check_candidate "$phone_archive/Products/Applications/MacLoungePhone.app" org.maclounge.phone
 ```
@@ -77,11 +92,12 @@ check_candidate "$phone_archive/Products/Applications/MacLoungePhone.app" org.ma
 
 In Xcode Organizer, select the verified **MacLoungeMac** archive, choose **Developer ID** distribution and export the Developer ID Application–signed app. Use a keychain profile configured for the authorized Apple developer team. [Apple Developer ID](https://developer.apple.com/developer-id/)
 
-From the directory containing the exported app, verify the signature, submit the ZIP, and attach the accepted notarization ticket before creating the download. The archive contains `MacLoungeMac.app`, with the bundle display name MacLounge. Set `maclounge_app` to the exported filename and replace `MacLounge-Notary` with the existing keychain profile for the team.
+From the directory containing the exported app, check its [Developer ID Application requirement](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html) in addition to its team and Hardened Runtime. Set `maclounge_app` to the exported filename and replace `MacLounge-Notary` with the existing keychain profile for the team. Use a fresh directory without an existing submission ZIP.
 
 ```sh
 maclounge_app=MacLoungeMac.app
 check_candidate "$maclounge_app" org.maclounge.mac &&
+codesign --verify -R='anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$maclounge_app" &&
 codesign -d --entitlements :- "$maclounge_app" &&
 ditto -c -k --sequesterRsrc --keepParent "$maclounge_app" MacLounge-submission.zip &&
 xcrun notarytool submit MacLounge-submission.zip --keychain-profile MacLounge-Notary --wait
@@ -101,7 +117,7 @@ Publish the archive and checksum together on the same [GitHub release](https://g
 
 ## iPhone archive and TestFlight
 
-Upload the verified **MacLoungePhone** archive to the `org.maclounge.phone` app record using an App Store Connect account with upload permission. Wait for processing and confirm the version and build number. [Apple build upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+The local **MacLoungePhone** archive may carry a development signature. In Organizer, choose App Store Connect distribution. Verify the authorized team, Apple Distribution signing identity and distribution profile in the signing summary before proceeding. Upload to the `org.maclounge.phone` app record using an account with upload permission. Wait for processing and confirm the version and build number. [Apple build upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
 
 MacLounge uses CryptoKit AES-GCM to encrypt and authenticate traffic between the Mac and iPhone. In App Store Connect, open the iOS build under **TestFlight** and have the person responsible for export compliance answer the questions for the app's actual use of encryption and planned distribution. If Apple requires documentation, follow the instructions to attach it. Confirm the build has cleared **Missing Compliance** before assigning it to testers. [Apple export compliance overview](https://developer.apple.com/help/app-store-connect/manage-app-information/overview-of-export-compliance) · [TestFlight export compliance](https://developer.apple.com/help/app-store-connect/test-a-beta-version/provide-export-compliance-information-for-beta-builds)
 
