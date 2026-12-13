@@ -820,7 +820,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(log.failure)
         XCTAssertEqual(log.commands.count, 1)
         guard case let .show(id)? = log.commands.first else { return XCTFail("The Mac should show the visit once.") }
-        XCTAssertEqual(log.signals.first, VisitSignal(id: id, phase: .arrive))
+        XCTAssertEqual(log.signals.first, VisitSignal(id: id, phase: .arrive, interactive: true))
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(log.firstOfferUptime) - XCTUnwrap(departureStart), 2.5,
                                     "The phone offers the visit only after the cat has left the cushion.")
         XCTAssertLessThan(try XCTUnwrap(log.endedAt), homeAt, "The cat is home only after the Mac overlay ended.")
