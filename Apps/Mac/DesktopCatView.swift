@@ -254,7 +254,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                 play([.clip(.sit)])
             } else {
                 falling = true
-                left = velocity.dx < 0
+                if velocity.dx != 0 { left = velocity.dx < 0 }
             }
         } else if petting {
             return
