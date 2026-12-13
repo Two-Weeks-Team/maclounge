@@ -9,6 +9,14 @@ import tempfile
 from pathlib import Path
 
 
+ROOT = Path(__file__).resolve().parents[1]
+DISK_BUNDLE = "MacLounge_MacFreeSpace.bundle"
+ENGINE_FILES = {
+    "archive_review.py", "developer_audit.py", "disk_audit.py", "duplicates.py",
+    "example.json", "policy.py", "preview.py", "report.py",
+}
+
+
 def require_file(path, archive=None):
     if archive is not None:
         # These Xcode products are regular files, including their plist and icon inputs.
@@ -20,6 +28,43 @@ def require_file(path, archive=None):
     if not path.is_file() or path.stat().st_size == 0:
         raise ValueError(f"Missing or empty file {path}")
     return path
+
+
+def check_manifest(resources, archive, platform):
+    path = require_file(resources / "PrivacyInfo.xcprivacy", archive)
+    source = require_file(ROOT / "Apps" / platform / path.name)
+    # Xcode can serialize the same manifest as a binary plist.
+    actual = plistlib.loads(path.read_bytes())
+    expected = plistlib.loads(source.read_bytes())
+    if not isinstance(actual, dict) or plistlib.dumps(actual) != plistlib.dumps(expected):
+        raise ValueError(f"{platform} PrivacyInfo.xcprivacy differs from the release checkout")
+
+
+def check_disk_bundle(resources, archive):
+    contents = resources / DISK_BUNDLE / "Contents"
+    info = plistlib.loads(require_file(contents / "Info.plist", archive).read_bytes())
+    if (not isinstance(info, dict) or info.get("CFBundlePackageType") != "BNDL"
+            or info.get("CFBundleName") != Path(DISK_BUNDLE).stem):
+        raise ValueError(f"Invalid {DISK_BUNDLE} metadata")
+    engine = contents / "Resources" / "Engine"
+    for name in sorted(ENGINE_FILES):
+        path = require_file(engine / name, archive)
+        source = require_file(ROOT / "Sources/MacFreeSpace/Engine" / name)
+        if path.read_bytes() != source.read_bytes():
+            raise ValueError(f"{path} differs from the release checkout")
+    # Inspector puts this directory first on Python's import path.
+    if {item.name for item in engine.iterdir()} != ENGINE_FILES:
+        raise ValueError(f"Unexpected files in {engine}")
+
+
+def check_phone_resources(bundle):
+    def fail(error):
+        raise error
+
+    for parent, folders, files in os.walk(bundle, onerror=fail):
+        for name in folders + files:
+            if name.casefold() == DISK_BUNDLE.casefold() or name.casefold().endswith((".py", ".pyc", ".pyo")):
+                raise ValueError(f"Mac-only resource in iPhone app: {Path(parent) / name}")
 
 
 def check_icons(app):
@@ -115,7 +160,12 @@ def check_archives(root, version, build):
         if (not isinstance(declared, list) or not all(isinstance(cpu, str) for cpu in declared)
                 or sorted(declared) != actual or len(set(actual)) != len(actual)):
             raise ValueError(f"{name} archive Architectures {declared!r} do not match {actual!r}")
-        if target == "Phone":
+        if target == "Mac":
+            check_disk_bundle(bundle / "Resources", archive)
+            check_manifest(bundle / "Resources", archive, "Mac")
+        else:
+            check_phone_resources(bundle)
+            check_manifest(bundle, archive, "iPhone")
             family = info.get("UIDeviceFamily")
             if not isinstance(family, list) or not any(type(item) is int and item == 1 for item in family):
                 raise ValueError("UIDeviceFamily must include iPhone")

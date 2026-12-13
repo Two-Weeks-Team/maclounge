@@ -1,6 +1,7 @@
 """Exercise the release checks with small, unsigned app fixtures."""
 
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,6 +57,17 @@ class ArchiveTests(unittest.TestCase):
             (archive / "Info.plist").write_bytes(plistlib.dumps({"ApplicationProperties": properties}))
         (self.phone / "Assets.car").write_bytes(b"assets")
         (self.phone / "AppIcon60x60@2x.png").write_bytes(b"icon")
+        root = Path(__file__).resolve().parents[2]
+        resources = self.mac / "Resources"
+        self.disk = resources / "MacLounge_MacFreeSpace.bundle" / "Contents"
+        self.engine = self.disk / "Resources" / "Engine"
+        shutil.copytree(root / "Sources/MacFreeSpace/Engine", self.engine,
+                        ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+        (self.disk / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundlePackageType": "BNDL", "CFBundleName": "MacLounge_MacFreeSpace",
+        }))
+        for folder, dest in [("Mac", resources), ("iPhone", self.phone)]:
+            shutil.copyfile(root / "Apps" / folder / "PrivacyInfo.xcprivacy", dest / "PrivacyInfo.xcprivacy")
 
     def check(self, header=PHONE, target=IOS_TARGET, icon_error=None):
         with patch("check_archives.subprocess.check_output", side_effect=[MAC, MAC_TARGET, header, target]), \
@@ -64,6 +76,64 @@ class ArchiveTests(unittest.TestCase):
 
     def test_matches_both_archives(self):
         self.assertEqual(self.check(), "27B52")
+
+    def test_rejects_missing_disk_bundle(self):
+        self.disk.parent.rename(self.root / "unbundled")
+        with self.assertRaisesRegex(ValueError, "MacFreeSpace"):
+            self.check()
+
+    def test_rejects_wrong_disk_bundle_type(self):
+        (self.disk / "Info.plist").write_bytes(plistlib.dumps({"CFBundlePackageType": "APPL"}))
+        with self.assertRaisesRegex(ValueError, "MacFreeSpace"):
+            self.check()
+
+    def test_disk_files_must_be_the_candidates_own_files(self):
+        for name in ("report.py", "disk_audit.py", "example.json"):
+            with self.subTest(name=name):
+                path = self.engine / name
+                original = path.read_bytes()
+                path.write_bytes(b"stale")
+                with self.assertRaisesRegex(ValueError, name):
+                    self.check()
+                path.write_bytes(original)
+
+    def test_rejects_extra_importable_code(self):
+        (self.engine / "json.py").write_bytes(b"# unexpected")
+        with self.assertRaisesRegex(ValueError, "Engine"):
+            self.check()
+
+    def test_rejects_linked_disk_engine(self):
+        external = self.engine.rename(self.root / "external")
+        self.engine.symlink_to(external, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "symbolic link"):
+            self.check()
+
+    def test_rejects_disk_resources_on_iphone(self):
+        for name in ("MacLounge_MacFreeSpace.bundle", "report.py", "REPORT.PYC"):
+            with self.subTest(name=name):
+                item = self.phone / "Resources" / name
+                item.parent.mkdir(exist_ok=True)
+                if name.endswith(".bundle"):
+                    item.mkdir()
+                else:
+                    item.write_bytes(b"Mac only")
+                with self.assertRaisesRegex(ValueError, "iPhone"):
+                    self.check()
+                if item.is_dir():
+                    item.rmdir()
+                else:
+                    item.unlink()
+
+    def test_privacy_manifests_match_each_app_even_after_plist_conversion(self):
+        for dest in (self.mac / "Resources", self.phone):
+            with self.subTest(dest=dest):
+                path = dest / "PrivacyInfo.xcprivacy"
+                original = plistlib.loads(path.read_bytes())
+                path.write_bytes(plistlib.dumps({"NSPrivacyAccessedAPITypes": []}))
+                with self.assertRaisesRegex(ValueError, "PrivacyInfo"):
+                    self.check()
+                path.write_bytes(plistlib.dumps(original, fmt=plistlib.FMT_BINARY))
+                self.assertEqual(self.check(), "27B52")
 
     def test_rejects_inconsistent_archive_metadata(self):
         for name in ("MacLoungeMac", "MacLoungePhone"):

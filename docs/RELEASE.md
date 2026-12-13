@@ -35,6 +35,8 @@ python3 Scripts/check_archives.py "$maclounge_archives" --version 0.1.0 --build 
 
 The script checks both identifiers, versions, deployment targets, Mach-O executable platforms and Xcode build numbers. It checks the iPhone icon metadata and compiled resources, and reads the Hardened Runtime setting from the generated Mac Release project. Keep the output with the commit SHA and build logs. Verify the exported app signature, notarization, TestFlight processing and clean installation separately.
 
+Run the checker from the checkout that built both archives. It compares each app's privacy manifest with its source and checks the Mac's bundled [Disk Space](disk-space.md) engine and sample against that checkout. The iPhone app must exclude the Mac bundle and Python files. If a resource differs, confirm the checkout and rebuild both archives before signing. When changing the engine file set, review the list in `Scripts/check_archives.py` alongside the packaging change.
+
 ## Mac archive and notarization
 
 Generate the project from a clean checkout. Archive the **MacLoungeMac** Release scheme with the distribution team selected. In Xcode Organizer, choose **Developer ID** distribution and export the Developer ID Application–signed app. Use a keychain profile configured for the authorized Apple developer team. [Apple Developer ID](https://developer.apple.com/developer-id/)
@@ -79,6 +81,16 @@ When the signed Mac download and processed TestFlight build are available, have 
 4. Allow local network access when prompted. With both apps open on the same Wi-Fi network, unplug the cable and wait for **Connected via Wi-Fi**. On the iPhone, open the **…** menu, choose **Mac Actions**, then tap **Open Folder** once. The action runs immediately. Confirm that Finder opens **Downloads** on the Mac and that the iPhone reports success. If another folder opens, record the mismatch. Use **Reset to Downloads** on the Mac and repeat the action. A clean install should open Downloads without this step. Reconnect the cable and confirm the return to USB.
 
 Record both devices' OS versions, the release identifiers, and a short recording of the connection and first action. Keep device identifiers, registration codes, and personal data out of the recording.
+
+### Check Disk Space on a clean Mac
+
+Test the optional Mac utility separately so that installing its runtime cannot affect the first registration test.
+
+1. Before installing any developer tools, open **Inspect Disk Space…** from the Mac window. Choose **Explore a sample** and confirm the **Sample data · not a live scan** label and category list. Click the home icon to return to the start. Repeat from the menu bar.
+2. Use **Choose a folder** to select a local, unsynced test folder containing only two identical, disposable text files. Select **Duplicates** and click **Inspect**. If Python 3.14 is missing, record the guidance. Return to the start and confirm that the sample still opens.
+3. For a live check, use a [supported Python 3.14 installation](disk-space.md). Repeat the folder check and verify that the two files form one group. Use **Show in Finder** to confirm the paths. Leave both files intact. Record the runtime version and result without including paths in shared logs.
+
+### Check live readings
 
 During the same session, record the **CPU Usage** and **Memory Usage** cards switching every five seconds. Each card's title, reading, and graph should switch together. **Memory Pressure** stays visible on both cards. The other metric's current reading stays above the disk row, including memory used and total while the CPU card is active.
 
