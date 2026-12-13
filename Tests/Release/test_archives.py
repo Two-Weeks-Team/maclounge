@@ -157,6 +157,17 @@ class ArchiveTests(unittest.TestCase):
                         self.check()
             path.write_bytes(original)
 
+    def test_bundle_resources_have_case_sensitive_names(self):
+        for item in (self.phone / "repose-0.webp", self.engine, self.disk.parent):
+            with self.subTest(item=item):
+                temporary = item.rename(item.with_name("intermediate"))
+                changed = temporary.rename(item.with_name(item.name.swapcase()))
+                try:
+                    with self.assertRaisesRegex(ValueError, item.name):
+                        self.check()
+                finally:
+                    changed.rename(temporary).rename(item)
+
     def test_rejects_missing_and_stale_art(self):
         paths = [self.phone / "repose-0.webp", self.mac / "Resources/reach-1.webp"]
         if (SHARED / "Cat").is_dir():

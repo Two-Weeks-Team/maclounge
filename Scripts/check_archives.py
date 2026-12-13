@@ -1,4 +1,4 @@
-"""Check the two unsigned Release archives against the intended app version."""
+"""Check both Release archives against the checkout and intended app version."""
 
 import argparse
 import json
@@ -31,6 +31,9 @@ def require_file(path, archive=None):
         # These Xcode products are regular files, including their plist and icon inputs.
         current = archive
         for component in path.relative_to(archive).parts:
+            # Bundle lookups are case sensitive even on the default Mac filesystem.
+            if not current.is_dir() or component not in os.listdir(current):
+                raise ValueError(f"Missing or incorrectly named component {component} in {path}")
             current = current / component
             if current.is_symlink():
                 raise ValueError(f"Unexpected symbolic link in archive product {current}")
