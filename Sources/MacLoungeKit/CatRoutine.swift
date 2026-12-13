@@ -924,7 +924,9 @@ private struct Route {
                 var standing = entry.x
                 // A short gap is closed while the cat gets up, or while it settles, instead of by walking.
                 if abs(distance) > 0.002, abs(distance) <= CatPlan.slideLimit {
-                    if case let .clip(name, x, _, activity)? = exit.segment {
+                    // On the way home, shorten the approach to the cushion.
+                    // Moving the box jump instead would drag the planted paws.
+                    if target != .cushion, case let .clip(name, x, _, activity)? = exit.segment {
                         segments[segments.count - 1] = .slide(name, x: x, from: 0, to: distance, activity: activity)
                         cost += abs(distance) * 0.5
                         distance = 0

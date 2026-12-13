@@ -144,6 +144,37 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testComingHomeFromAnAdjacentBoxKeepsTheLandingFixed() throws {
+        let stage = Self.stage
+        var routes = 0
+        for layout in Self.layouts {
+            let box = stage.x(of: .box, in: layout)
+            let seat = stage.x(of: .cushion, in: layout)
+            guard abs(seat - box) < 0.4 else { continue }
+            let plan = CatPlan.home(stage, layout: layout, from: .box)
+            let sign = seat > box ? 1.0 : -1.0
+            var landing: Double?
+            var previous: Double?
+            for tick in 0..<Int(plan.prefixDuration * 60) {
+                let frame = plan.frames(at: Double(tick) / 60)[0]
+                let leaving = frame.clip.hasPrefix("box-leave-")
+                guard (leaving && frame.frame >= 17) || frame.clip.hasPrefix("cushion-settle-") else { continue }
+                let path = try XCTUnwrap(stage.clips[frame.clip]?.ground)
+                let foot = frame.x + (try XCTUnwrap(frame.drawing(on: path))).dx
+                if leaving {
+                    if landing == nil { landing = foot }
+                    XCTAssertEqual(foot, try XCTUnwrap(landing), accuracy: 0.00001)
+                }
+                if let previous { XCTAssertGreaterThanOrEqual(sign * (foot - previous), -0.00001) }
+                previous = foot
+            }
+            XCTAssertNotNil(landing)
+            XCTAssertEqual(try XCTUnwrap(previous), seat, accuracy: 0.00001)
+            routes += 1
+        }
+        XCTAssertEqual(routes, 4)
+    }
+
     func testBoxTakeoffAndLandingStayOnTheFloorWhilePlanted() throws {
         for side in ["l", "r"] {
             for entering in [true, false] {
