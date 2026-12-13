@@ -98,7 +98,33 @@ final class Inspector: ObservableObject {
     }
     private(set) var liveData: Data?
     private var localGroups: [[String]] = []
-    @Published var error: String?
+    private enum Failure {
+        case message(String), missingPython, unusablePython, missingCompression
+    }
+    @Published private var failure: Failure?
+    var needsPythonSetup: Bool {
+        switch failure {
+        case .missingPython, .unusablePython, .missingCompression: return true
+        case .message, nil: return false
+        }
+    }
+    private(set) var error: String? {
+        get {
+            switch failure {
+            case .missingPython:
+                return t("실시간 검사에는 Python 3.14가 필요합니다.", "Live inspections need Python 3.14.")
+            case .unusablePython:
+                return t("이 Mac의 Python 3.14를 사용할 수 없습니다. 설치 버전과 권한을 확인하세요.",
+                         "MacLounge can’t use this Python installation. Check the 3.14 version and permissions.")
+            case .missingCompression:
+                return t("압축 검증에는 압축 모듈이 포함된 Python 3.14가 필요합니다.",
+                         "Archive checks need Python 3.14 with compression support.")
+            case .message(let message): return message
+            case nil: return nil
+            }
+        }
+        set { failure = newValue.map(Failure.message) }
+    }
     @Published var running = false
     @Published private(set) var inspectedFiles = 0
     @Published var finished: Date?
@@ -221,8 +247,7 @@ final class Inspector: ObservableObject {
         }
         let candidates = runtimePaths.filter(FileManager.default.isExecutableFile(atPath:))
         guard !candidates.isEmpty else {
-            error = t("실시간 검사에는 Python 3.14가 필요합니다. python.org 또는 Homebrew로 설치하고 다시 시도하세요.",
-                      "Install Python 3.14 from python.org or Homebrew, then try again.")
+            failure = .missingPython
             return
         }
         let token = UUID(); request = token
@@ -236,8 +261,7 @@ final class Inspector: ObservableObject {
                 guard self.request == token else { return }
                 guard let runtime, InspectionRuntime(runtime.path) == runtime, let folder = self.folder else {
                     self.running = false
-                    self.error = self.t("Python 3.14 설치와 권한을 확인하세요. 이 계정의 Homebrew 또는 python.org 설치본이 필요합니다.",
-                                        "Check Python 3.14 and its permissions. Use your own Homebrew installation or the python.org installer.")
+                    self.failure = .unusablePython
                     return
                 }
                 self.run(python: runtime.path, root: root, folder: folder, token: token)
@@ -313,7 +337,7 @@ final class Inspector: ObservableObject {
                     switch task.terminationStatus {
                     case 20: self.error = self.t("압축 검증 한도 128MiB를 초과했습니다. 더 작은 폴더를 선택하세요.", "Compression verification exceeded 128 MiB. Select a smaller folder.")
                     case 21: self.error = self.t("검사 중 폴더가 바뀌었습니다. 다시 선택하세요.", "The folder changed during inspection. Select it again.")
-                    case 22: self.error = self.t("압축 모듈을 포함한 Python 3.14를 설치하세요.", "Install Python 3.14 with compression support.")
+                    case 22: self.failure = .missingCompression
                     case 23: self.error = self.t("폴더를 읽을 수 없습니다. 접근 권한을 확인하세요.", "Cannot read this folder. Check access permissions.")
                     case 24: self.error = self.t("내용 검사 한도 25만 개를 초과했습니다. 더 작은 폴더를 선택하세요.", "Content inspection exceeded 250,000 files. Select a smaller folder.")
                     default: self.error = self.t("검사를 마치지 못했습니다. 내장 디스크에서 보호·동기화 경로 밖의 폴더를 선택하세요.", "Inspection stopped. Try a local folder outside protected or synced locations.")

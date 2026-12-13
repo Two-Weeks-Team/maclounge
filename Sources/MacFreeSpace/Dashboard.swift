@@ -170,7 +170,7 @@ struct ContentView: View {
                 }.buttonStyle(.plain).help(t("검사 설정 및 언어", "Inspection settings and language"))
                     .accessibilityLabel(t("검사 설정 및 언어", "Inspection settings and language"))
                     .popover(isPresented: $options, arrowEdge: .bottom) { preferences }
-                if model.folder != nil {
+                if model.folder != nil && !model.needsPythonSetup {
                     Button(action: model.scan) {
                         Label(model.report == nil ? t("검사 시작", "Inspect") : t("다시 검사", "Rescan"),
                               systemImage: model.report == nil ? "play.fill" : "arrow.clockwise")
@@ -659,6 +659,31 @@ struct ContentView: View {
         }.font(.system(size: 12)).foregroundStyle(muted).padding(.horizontal, 24).frame(height: 36)
     }
 
+    func pythonSetup(_ message: String) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Label(t("검사 준비", "Set up live inspections"), systemImage: "externaldrive")
+                    .font(.title2.bold())
+                Text(message)
+                Text(t("python.org에서 Python 3.14 버전 중 가장 최근의 macOS 설치 프로그램을 선택하세요. 이 계정의 Homebrew로 설치해도 됩니다.",
+                       "On python.org, choose the newest macOS installer in the Python 3.14 series. You can also use Homebrew under your account."))
+                    .foregroundStyle(muted)
+                Link(destination: URL(string: "https://www.python.org/downloads/macos/")!) {
+                    Label(t("python.org에서 macOS 설치 프로그램 보기", "View macOS installers on python.org"),
+                          systemImage: "arrow.up.right.square")
+                }
+                Text(t("설치 후 다시 시도하면 선택한 폴더와 검사 방식으로 진행합니다.",
+                       "After installation, retry with the same folder and options."))
+                HStack(spacing: 12) {
+                    Button(t("다시 시도", "Retry inspection"), action: model.scan)
+                        .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    Button(t("예시로 둘러보기", "Explore a sample"), action: model.showExample)
+                    Button(t("처음으로", "Back to start")) { model.target(dataVolume); model.folder = nil }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(26)
+        }
+    }
+
     @ViewBuilder var mainPane: some View {
         if model.running {
             VStack(spacing: 14) {
@@ -685,6 +710,8 @@ struct ContentView: View {
             } else if report.groups.count == 1 || report.duplicates != nil || report.archive != nil {
                 focus(report)
             } else { table(report) }
+        } else if model.needsPythonSetup, let message = model.error {
+            pythonSetup(message)
         } else if model.folder != nil {
             VStack(alignment: .leading, spacing: 16) {
                 Text(t("검사 방식", "Inspection")).font(.title2).bold()
@@ -755,7 +782,7 @@ struct ContentView: View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 toolbar
-                if let error = model.error {
+                if let error = model.error, !model.needsPythonSetup {
                     Text(error).foregroundStyle(amber).padding(8).frame(maxWidth: .infinity).background(amber.opacity(0.08))
                 }
                 Divider()

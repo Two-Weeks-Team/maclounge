@@ -195,11 +195,57 @@ final class InspectorTests: XCTestCase {
         model.target(try makeFolder())
         model.scan()
         XCTAssertTrue(model.error?.contains("Python 3.14") == true)
+        XCTAssertTrue(model.needsPythonSetup)
         XCTAssertFalse(model.running)
         model.showExample()
+        XCTAssertFalse(model.needsPythonSetup)
+        XCTAssertNil(model.error)
         XCTAssertNotNil(model.report)
         XCTAssertNil(model.liveData)
         XCTAssertNil(model.copies(at: 0))
+    }
+
+    @MainActor
+    func testSetupRetriesSameComparisonAfterPythonBecomesAvailable() async throws {
+        let name = "DiskSpaceTests-" + UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        let candidate = try makeFolder().appendingPathComponent("python3.14")
+        let model = Inspector(runtimePaths: [candidate.path], preferences: prefs)
+        let folder = try makeFolder()
+        for file in ["a.txt", "b.txt"] {
+            try Data("identical text".utf8).write(to: folder.appendingPathComponent(file))
+        }
+        model.target(folder)
+        model.contentInspection = .duplicates
+        model.scan()
+        XCTAssertTrue(model.needsPythonSetup)
+        XCTAssertTrue(model.error?.contains("Python 3.14") == true)
+        let english = model.error
+        model.korean = true
+        XCTAssertNotEqual(english, model.error)
+        XCTAssertEqual(model.folder, folder)
+        XCTAssertNil(model.liveData)
+        let runtime = try XCTUnwrap(Inspector.runtimes.compactMap(InspectionRuntime.init).first)
+        try FileManager.default.createSymbolicLink(atPath: candidate.path, withDestinationPath: runtime.path)
+        let result = try await scan(model)
+        XCTAssertEqual(result.duplicates?.extraCopies, 1)
+        XCTAssertFalse(model.needsPythonSetup)
+        XCTAssertNil(model.error)
+    }
+
+    @MainActor
+    func testUnusableRuntimeOffersSetupUntilChangingFolders() async throws {
+        let model = Inspector(runtimePaths: ["/usr/bin/false"])
+        model.target(try makeFolder())
+        model.scan()
+        for _ in 0..<100 where model.running { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertFalse(model.running)
+        XCTAssertTrue(model.needsPythonSetup)
+        XCTAssertNil(model.report)
+        model.target(try makeFolder())
+        XCTAssertFalse(model.needsPythonSetup)
+        XCTAssertNil(model.error)
     }
 
     func testPanelMayFinishApplyingPermissionsAfterSelection() throws {
