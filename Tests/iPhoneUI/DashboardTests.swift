@@ -518,6 +518,12 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(recovered.waitForExistence(timeout: 5))
             XCTAssertTrue(recovered.label.contains("Connected via USB"))
             XCTAssertFalse(last.exists)
+            // Recovery replaces the help content while the Mac is still polling.
+            // Wait for the toolbar to settle before the single dismissal tap.
+            let done = app.buttons["Done"]
+            guard settledCenter(of: done, in: app) != nil, done.isHittable else {
+                return XCTFail("The recovered Connection Help page has no usable Done button.")
+            }
             closeManagementPage("Connection Help", in: app)
             XCTAssertFalse(help.exists)
         }

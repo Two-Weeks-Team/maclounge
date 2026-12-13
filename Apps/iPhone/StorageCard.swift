@@ -45,8 +45,16 @@ struct StorageCard: View {
                         Label("Last Move", systemImage: "checkmark.circle.fill")
                             .fontWeight(.semibold)
                             .foregroundStyle(DeviceFinish.signal)
-                        Text(verbatim: receipt.file)
-                            .fontWeight(.medium)
+                        actionLayout {
+                            Text(verbatim: receipt.name)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            if let size = receipt.size {
+                                Text(verbatim: size)
+                                    .monospacedDigit()
+                                    .layoutPriority(1)
+                            }
+                        }
                         Text(verbatim: "Moved to " + receipt.disk)
                         Text(verbatim: receipt.space)
                     }
@@ -54,7 +62,7 @@ struct StorageCard: View {
                     .foregroundStyle(DeviceFinish.screenInk)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text(verbatim: "Done. Moved \(receipt.file) to \(receipt.disk). \(receipt.space)"))
+                    .accessibilityLabel(Text(verbatim: receipt.summary))
                     .accessibilityAddTraits(.isStaticText)
                     .accessibilityIdentifier("storageResult")
                 } else if let result = resultText {
@@ -254,16 +262,29 @@ struct StorageCard: View {
         return " " + detail
     }
 
+    private struct MoveReceipt {
+        let name: String
+        let size: String?
+        let disk: String
+        let space: String
+
+        var summary: String {
+            let file = size.map { "\(name) (\($0))" } ?? name
+            return "Done. Moved \(file) to \(disk). \(space)"
+        }
+    }
+
     /// Use the same receipt for the visible lines and the spoken summary.
-    private var moveReceipt: (file: String, disk: String, space: String)? {
+    private var moveReceipt: MoveReceipt? {
         guard !flow.hidesNames, !resultIsProblem, let result = flow.result, result.outcome == .moved else {
             return nil
         }
         let record = flow.move.flatMap { $0.request.id == result.request ? $0 : nil }
         let item = result.file ?? record?.file
-        let file = item.map { "\($0.name) (\(Self.capacity($0.bytes)))" } ?? "the file"
-        let disk = result.destination ?? record?.destination ?? "the other disk"
-        return (file, disk, spaceChange(result, detailsDue: flow.awaitingFullResult && record != nil))
+        return MoveReceipt(name: item?.name ?? "the file",
+                           size: item.map { Self.capacity($0.bytes) },
+                           disk: result.destination ?? record?.destination ?? "the other disk",
+                           space: spaceChange(result, detailsDue: flow.awaitingFullResult && record != nil))
     }
 
     // A file's logical size and the disk's net change can differ substantially.
