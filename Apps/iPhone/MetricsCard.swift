@@ -9,6 +9,7 @@ struct MetricsCard: View {
     let diskFree: String?
     let diskTotal: String?
     @Binding var range: HistoryRange
+    let reviewDisk: (() -> Void)?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var axisMinimum: CGFloat = 38
@@ -237,13 +238,38 @@ struct MetricsCard: View {
     private var diskReading: some View {
         switch (diskFree, diskTotal) {
         case let (free?, total?):
-            DashboardMetricRow(title: "Disk Free / Total", value: "\(free) / \(total)", textStyle: .subheadline)
+            diskRow("Disk Free / Total", value: "\(free) / \(total)")
         case let (free?, nil):
-            DashboardMetricRow(title: "Disk Free", value: free, textStyle: .subheadline)
+            diskRow("Disk Free", value: free)
         case let (nil, total?):
-            DashboardMetricRow(title: "Disk Total", value: total, textStyle: .subheadline)
+            diskRow("Disk Total", value: total)
         case (nil, nil):
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func diskRow(_ title: String, value: String) -> some View {
+        let row = DashboardMetricRow(title: title, value: value, textStyle: .subheadline)
+        if let reviewDisk {
+            Button(action: reviewDisk) {
+                HStack(spacing: 6) {
+                    row
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(DeviceFinish.signal)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue(value)
+            .accessibilityHint("Review files on your Mac")
+            .accessibilityIdentifier("metric-\(title)")
+        } else {
+            row
         }
     }
 

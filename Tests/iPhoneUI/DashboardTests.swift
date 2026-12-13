@@ -554,6 +554,10 @@ final class DashboardTests: XCTestCase {
         }
         XCTAssertEqual(pressure.label, "Memory Pressure")
         XCTAssertEqual(pressure.value as? String, "Unavailable")
+        help.tap()
+        XCTAssertTrue(app.staticTexts["usbRecovery"].waitForExistence(timeout: 5))
+        XCTAssertFalse(last.exists, "Connection Help must not show a previous Mac’s last reading.")
+        closeManagementPage("Connection Help", in: app)
         XCTAssertEqual(try exchange { nonce in
             .poll(try SessionCipher.seal(update, key: key, challenge: nonce, direction: .toPhone))
         }.0, .rejected)
@@ -1058,6 +1062,62 @@ final class DashboardTests: XCTestCase {
         return XCTWaiter.wait(for: [shown], timeout: timeout) == .completed
     }
 
+    func testReviewFilesFromDiskReadingWithoutAStorageAlert() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                             diskFree: 300_000_000_000, memoryPressure: .normal, diskTotal: 500_000_000_000),
+            receipt: nil
+        )
+        let file = StorageFile(id: "video", name: "Trip.mov", bytes: 8_000_000_000)
+        let host = VisitHost(overlayLength: 1) { request in
+            switch request.kind {
+            case .scan: StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [file])
+            case .reveal: StorageReply(request: request.id, outcome: .revealed, file: file)
+            case .move: StorageReply(request: request.id, outcome: .unknown)
+            }
+        }
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        let disk = app.buttons["metric-Disk Free / Total"]
+        XCTAssertFalse(disk.exists, "A Mac with no storage field provides readings only.")
+        try withVisitHost(host, update: update, key: key) {
+            guard disk.waitForExistence(timeout: 6) else { return XCTFail("Shared disk space should open file review.") }
+            XCTAssertFalse(app.buttons["storageSignal"].exists)
+            saveScreenshot(app, named: "Disk reading with file review")
+            disk.tap()
+            let review = app.buttons["reviewFiles"]
+            guard review.waitForExistence(timeout: 5) else { return XCTFail("Review Files missing") }
+            XCTAssertTrue(app.staticTexts["storageSummary"].label.contains("Mac Disk Space"))
+            XCTAssertTrue(host.state.withLock { $0.storageRequests.isEmpty })
+            XCTAssertTrue(host.offeredVisits.isEmpty)
+            saveScreenshot(app, named: "Shared disk before requesting names")
+            review.tap()
+            let item = app.descendants(matching: .any)["storageFile"]
+            guard item.waitForExistence(timeout: 10) else { return XCTFail("No files received") }
+            item.tap()
+            XCTAssertFalse(app.buttons["reviewMove"].exists)
+            app.buttons["showInFinder"].tap()
+            XCTAssertTrue(waitFor(app.staticTexts["storageResult"], label: "Trip.mov is selected in Finder on your Mac.", timeout: 10))
+            XCTAssertTrue(app.buttons["reviewMove"].exists)
+            host.setSharesDiskSpace(false)
+            XCTAssertTrue(app.descendants(matching: .any)["metricsHistory"].waitForExistence(timeout: 6))
+            XCTAssertFalse(item.exists)
+            XCTAssertFalse(disk.exists)
+            host.setSharesDiskSpace(true)
+            XCTAssertTrue(disk.waitForExistence(timeout: 6))
+            disk.tap()
+            XCTAssertTrue(review.waitForExistence(timeout: 5))
+            XCTAssertFalse(item.exists)
+            XCTAssertFalse(app.buttons["reviewMove"].exists)
+            XCTAssertEqual(host.state.withLock { $0.storageRequests.map(\.kind) }, [.scan, .reveal(file: file.id)])
+            app.buttons["storageSignal"].tap()
+            XCTAssertTrue(disk.waitForExistence(timeout: 5))
+        }
+    }
+
     func testLowSpaceSuggestionVisitsOnceAndMovesOnlyTheFileFinderConfirmed() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
@@ -1460,9 +1520,7 @@ final class DashboardTests: XCTestCase {
             guard log.sharesDiskSpace else {
                 return MacStorage(notice: nil, reply: log.storageReplies.first?.withheld, withheld: true)
             }
-            // Like the Mac app, a Mac that has answered storage requests keeps sending the storage field after
-            // its suggestion closes. One that never had storage to share sends none, as earlier Macs did.
-            guard log.storageNotice != nil || !log.answered.isEmpty else { return nil }
+            // StorageSession.outbound also sends a storage field before the first alert when sharing is on.
             return MacStorage(notice: log.storageNotice, reply: log.storageReplies.first,
                               noticeAge: log.storageNotice == nil ? nil : 5)
         }

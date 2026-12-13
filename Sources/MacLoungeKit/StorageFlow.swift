@@ -250,6 +250,15 @@ public struct StorageFlow: Equatable, Sendable {
 
     private mutating func withdrawFiles() {
         withheld = true
+        // Revoking file access cancels even an unsent scan or a timed-out Finder selection.
+        // A later reply is acknowledged but cannot restore those files after sharing resumes.
+        switch step {
+        case let .waiting(request), let .unconfirmed(request):
+            if case .move = request.kind { break }
+            step = .idle
+            expiresAt = nil
+        case .idle: break
+        }
         notice = nil
         noticeAge = nil
         listing = nil

@@ -336,6 +336,29 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertEqual(flow.lostMove, move)
     }
 
+    func testFileReviewCannotCrossASharingInterruption() throws {
+        for stage in ["queued", "sent", "disconnected"] {
+            for kind in [StorageRequest.Kind.scan, .reveal(file: "a")] {
+                var flow = try revealedFlow()
+                let request = try XCTUnwrap(flow.submit(kind, now: 2))
+                if stage != "queued" { _ = flow.outbound(now: 2) }
+                if stage == "disconnected" { flow.disconnected() }
+                flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 3)
+                XCTAssertNil(flow.outbound(now: 3)?.request)
+                XCTAssertEqual(flow.step, .idle)
+                let late = kind == .scan
+                    ? StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [file])
+                    : StorageReply(request: request.id, outcome: .revealed, file: file)
+                flow.receive(MacStorage(notice: nil, reply: late), now: 4)
+                XCTAssertNil(flow.listing)
+                XCTAssertNil(flow.revealed)
+                XCTAssertNil(flow.result)
+                XCTAssertEqual(flow.outbound(now: 4)?.acknowledged, request.id)
+                XCTAssertNotNil(flow.submit(.scan, now: 5))
+            }
+        }
+    }
+
     func testDiskSpaceThatStopsBeingSharedWithdrawsFilesButKeepsTheMove() throws {
         var flow = try revealedFlow()
         let move = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))

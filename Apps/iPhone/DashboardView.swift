@@ -85,6 +85,7 @@ struct DashboardView: View {
             if !keeps { lcdPage = .readings }
         }
         .onChange(of: listedFiles) { _, files in
+            if let selectedFile, !files.contains(selectedFile) { self.selectedFile = nil }
             // When the Mac withdraws its files (sharing turned off, a new suggestion, another registration),
             // an open approval for one of them closes.
             if let shown = approval, !files.contains(shown.id) { approval = nil }
@@ -250,7 +251,8 @@ struct DashboardView: View {
                 pressure: link.metrics?.memoryPressure,
                 diskFree: link.metrics?.diskFree.map { capacity($0) },
                 diskTotal: link.metrics?.diskTotal.map { capacity($0) },
-                range: $historyRange
+                range: $historyRange,
+                reviewDisk: canReviewDisk ? { lcdPage = .storage } : nil
             )
             .opacity(lcdPage == .readings ? 1 : 0)
             .allowsHitTesting(lcdPage == .readings)
@@ -283,8 +285,7 @@ struct DashboardView: View {
         lcdPage == .storage || signalReason != nil
     }
 
-    /// Why the LCD offers the storage page from the readings, if it does. The signal is the only button to the
-    /// page besides the swipe, so a finished move's result stays reachable with VoiceOver and Switch Control.
+    /// A warning or move result remains reachable even when the disk reading is absent.
     private enum SignalReason { case suggestion, unconfirmedMove, moveResult(StorageReply.Outcome) }
 
     private var signalReason: SignalReason? {
@@ -302,11 +303,14 @@ struct DashboardView: View {
         return result
     }
 
-    /// The storage page stays while there is a suggestion, and while a move is unresolved or its result is
-    /// the latest, so its general state stays readable even after the Mac stops sharing disk space.
+    /// Older Macs can send capacity without the storage field needed to review files.
+    private var canReviewDisk: Bool {
+        !link.storage.hidesNames && (link.metrics?.diskFree != nil || link.metrics?.diskTotal != nil)
+    }
+
     private var keepsStoragePage: Bool {
         let storage = link.storage
-        if storage.notice != nil || storage.unresolvedMove != nil { return true }
+        if canReviewDisk || storage.notice != nil || storage.unresolvedMove != nil { return true }
         return latestMoveResult != nil
     }
 

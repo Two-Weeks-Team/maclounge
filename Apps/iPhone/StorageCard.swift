@@ -87,7 +87,8 @@ struct StorageCard: View {
     private var title: String {
         if flow.withheld { return "Disk Space Not Shared" }
         guard let notice = flow.notice else {
-            return flow.result?.outcome == .moved ? "File Moved" : "Moving a File"
+            if flow.unresolvedMove != nil { return "Moving a File" }
+            return flow.result?.outcome == .moved ? "File Moved" : "Mac Disk Space"
         }
         if notice.resolved { return "Disk Space Recovered" }
         if let diskFree, diskFree >= notice.threshold { return "Disk Space Recovering" }
