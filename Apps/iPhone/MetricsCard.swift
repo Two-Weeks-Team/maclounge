@@ -8,12 +8,12 @@ struct MetricsCard: View {
     let pressure: MemoryPressure?
     let diskFree: String?
     let diskTotal: String?
-    let reduceMotion: Bool
     @Binding var range: HistoryRange
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption2) private var axisMinimum: CGFloat = 38
     @State private var rotatingMetric = Metric.cpu
+    @AccessibilityFocusState private var focusedReading: Reading?
     @AppStorage("historyGraphDisplay") private var display = Display.automatic
 
     private enum Display: String, CaseIterable {
@@ -44,9 +44,19 @@ struct MetricsCard: View {
         }
     }
 
-    private var rotates: Bool { scenePhase == .active && display == .automatic }
+    private enum Reading: Hashable {
+        case primary(Metric), history(Metric), secondary(Metric)
+    }
 
-    private enum Metric {
+    private enum Rotation { case stopped, paused, running }
+
+    private var rotation: Rotation {
+        guard scenePhase == .active, display == .automatic else { return .stopped }
+        // Keep the currently focused value in the accessibility tree while it is being read.
+        return focusedReading == nil ? .running : .paused
+    }
+
+    private enum Metric: Hashable {
         case cpu, memory
 
         var title: String {
@@ -73,12 +83,15 @@ struct MetricsCard: View {
                     VStack(alignment: .leading, spacing: 5) {
                         rotatingContent { metric in
                             primaryReading(for: metric)
+                                .accessibilityFocused($focusedReading, equals: .primary(metric))
                         }
                         rotatingContent { metric in
                             plot(samples, now: now, metric: metric)
+                                .accessibilityFocused($focusedReading, equals: .history(metric))
                         }
                     }
-                    .animation(phaseAnimation, value: activeMetric)
+                    // Change the unit, numbers and graph together. A crossfade superimposes % and GB.
+                    .animation(nil, value: activeMetric)
                 }
 
                 Text("Now")
@@ -103,24 +116,30 @@ struct MetricsCard: View {
                 ZStack(alignment: .leading) {
                     DashboardMetricRow(title: "Memory", value: memoryValue,
                                        accessibilityTitle: "Memory Used / Total", textStyle: .subheadline)
+                        .accessibilityFocused($focusedReading, equals: .secondary(.memory))
                         .opacity(activeMetric == .cpu ? 1 : 0)
                         .accessibilityHidden(activeMetric != .cpu)
                     DashboardMetricRow(title: "CPU", value: cpuValue, textStyle: .subheadline)
+                        .accessibilityFocused($focusedReading, equals: .secondary(.cpu))
                         .opacity(activeMetric == .memory ? 1 : 0)
                         .accessibilityHidden(activeMetric != .memory)
                 }
-                .animation(phaseAnimation, value: activeMetric)
+                .animation(nil, value: activeMetric)
                 diskReading
             }
             .padding(.top, 4)
         }
-        .task(id: rotates) {
-            // Reset the hidden automatic phase on pinning, so resuming never
-            // flashes an old graph before starting the next CPU interval.
-            var reset = Transaction()
-            reset.disablesAnimations = true
-            withTransaction(reset) { rotatingMetric = .cpu }
-            guard rotates else { return }
+        .task(id: rotation) {
+            switch rotation {
+            case .stopped:
+                // Start the next automatic session on CPU even when Memory was last visible.
+                rotatingMetric = .cpu
+                return
+            case .paused:
+                return
+            case .running:
+                break
+            }
 
             while !Task.isCancelled {
                 do {
@@ -132,10 +151,6 @@ struct MetricsCard: View {
                 rotatingMetric = rotatingMetric == .cpu ? .memory : .cpu
             }
         }
-    }
-
-    private var phaseAnimation: Animation? {
-        reduceMotion ? nil : .easeInOut(duration: 0.30)
     }
 
     private func primaryReading(for metric: Metric) -> some View {

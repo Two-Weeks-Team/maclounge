@@ -248,7 +248,6 @@ struct DashboardView: View {
                 pressure: link.metrics?.memoryPressure,
                 diskFree: link.metrics?.diskFree.map { capacity($0) },
                 diskTotal: link.metrics?.diskTotal.map { capacity($0) },
-                reduceMotion: reduceMotion,
                 range: $historyRange
             )
             .opacity(lcdPage == .readings ? 1 : 0)
@@ -549,7 +548,7 @@ private extension ActionQueue.Feedback {
 }
 
 /// Hides a view from VoiceOver only while `hidden` is set. An explicit `accessibilityHidden(false)` would override
-/// the readings card's own hidden crossfade layer and expose both CPU and Memory graphs at once.
+/// the readings card's hidden layer and expose both CPU and Memory graphs at once.
 private struct HiddenFromVoiceOver: ViewModifier {
     let hidden: Bool
 
