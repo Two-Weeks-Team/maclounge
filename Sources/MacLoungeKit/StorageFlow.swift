@@ -96,7 +96,7 @@ public struct StorageFlow: Equatable, Sendable {
         awaitingSharing = true
         if let reply = record.reply {
             result = reply
-            if !needsDetails(reply) { refreshWhenShared = false }
+            if reply.outcome == .notShared { refreshWhenShared = false }
         } else {
             step = .unconfirmed(record.request)
         }
@@ -252,7 +252,8 @@ public struct StorageFlow: Equatable, Sendable {
                 let settled = move?.reply
                 settle(reply, now: now)
                 if move?.reply != settled, move?.request.id == reply.request {
-                    refreshWhenShared = needsDetails(reply)
+                    // Withheld failures omit the file, even for journalled moves.
+                    refreshWhenShared = reply.outcome != .notShared
                 }
             }
             if case let .waiting(request) = step, storage?.working == request.id { workingAt = now }
@@ -311,12 +312,6 @@ public struct StorageFlow: Equatable, Sendable {
         if let result, move?.request.id != result.request, unsentMoveID != result.request { self.result = nil }
     }
 
-    // A refusal before a move starts has no journal entry to query. Keep the
-    // name-free result instead of polling the Mac for a discarded explanation.
-    private func needsDetails(_ reply: StorageReply) -> Bool {
-        !reply.isFinal || (reply.outcome != .failed && reply.outcome != .notShared)
-    }
-
     private mutating func withdrawFiles() {
         withheld = true
         reviewID = nil
@@ -333,7 +328,8 @@ public struct StorageFlow: Equatable, Sendable {
         let general = reply.withheld
         if reply != general {
             move?.reply = general
-            refreshWhenShared = needsDetails(reply)
+            // A full failure without a file is a refusal before journalling.
+            refreshWhenShared = reply.outcome != .failed || reply.file != nil || !reply.isFinal
         }
         if result?.request == reply.request { result = general }
     }
@@ -343,7 +339,12 @@ public struct StorageFlow: Equatable, Sendable {
         acknowledge = reply.request
         // The full result of a move settled while disk space was not shared.
         if refreshWhenShared, !withheld, let move, move.request.id == reply.request, move.reply != nil {
-            if !reply.isFinal {
+            if move.reply?.outcome == .failed && reply.outcome == .unknown {
+                // A refusal first seen while sharing was off can only be identified
+                // by this lookup. Keep the confirmed failure and stop asking.
+                refreshWhenShared = false
+                lookupAfter = nil
+            } else if !reply.isFinal {
                 lookupAfter = now + Self.recheckDelay
             } else {
                 self.move?.reply = reply

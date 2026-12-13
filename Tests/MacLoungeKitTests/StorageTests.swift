@@ -403,7 +403,29 @@ final class StorageFlowTests: XCTestCase {
         XCTAssertEqual(restored.outbound(now: 5)?.lookup, request.id)
     }
 
-    func testRejectedMoveWithoutAFileNeedsNoDetailLookupWhenSharingResumes() throws {
+    func testFailedMoveRecoversItsJournalDetailsAfterSharingResumes() throws {
+        for hidden in [true, false] {
+            var flow = try revealedFlow(manual: true)
+            let request = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
+            _ = flow.outbound(now: 2)
+            let failed = StorageReply(request: request.id, outcome: .failed, file: file,
+                                      destination: "Backup", detail: "The file is locked.")
+            flow.receive(MacStorage(notice: nil, reply: hidden ? failed.withheld : failed, withheld: hidden), now: 3)
+            flow.receive(nil, now: 4)
+            let record = try XCTUnwrap(flow.move)
+            XCTAssertNil(record.reply?.detail)
+            var restored = StorageFlow(restoring: record)
+            restored.receive(MacStorage(notice: nil, reply: nil), now: 5)
+            let outbound = restored.outbound(now: 6)
+            XCTAssertNil(outbound?.request)
+            XCTAssertEqual(outbound?.lookup, request.id)
+            restored.receive(MacStorage(notice: nil, reply: failed), now: 7)
+            XCTAssertEqual(restored.result, failed)
+            XCTAssertNil(restored.outbound(now: 100)?.lookup)
+        }
+    }
+
+    func testRejectedMoveWithoutAFileDoesNotRepeatDetailLookupWhenSharingResumes() throws {
         for hidden in [false, true] {
             var flow = try revealedFlow(manual: true)
             let request = try XCTUnwrap(flow.submit(.move(file: "a", destination: "d"), now: 2))
@@ -411,14 +433,19 @@ final class StorageFlowTests: XCTestCase {
             let rejected = StorageReply(request: request.id, outcome: .failed, detail: "The file list changed.")
             flow.receive(MacStorage(notice: nil, reply: hidden ? rejected.withheld : rejected, withheld: hidden), now: 3)
             flow.receive(nil, now: 4)
-            var record = try XCTUnwrap(flow.move)
+            let record = try XCTUnwrap(flow.move)
             XCTAssertNil(record.reply?.detail)
-            XCTAssertNil(record.fullResultPending)
-            record.fullResultPending = true // Previously persisted after discarding the refusal detail.
+            if !hidden { XCTAssertNil(record.fullResultPending) }
             var restored = StorageFlow(restoring: record)
             restored.receive(MacStorage(notice: nil, reply: nil), now: 5)
+            if hidden {
+                // A generic failure received during withholding could have a journal entry.
+                XCTAssertEqual(restored.outbound(now: 6)?.lookup, request.id)
+                restored.receive(MacStorage(notice: nil, reply: StorageReply(request: request.id, outcome: .unknown)), now: 7)
+            }
             XCTAssertFalse(restored.awaitingFullResult)
-            XCTAssertNil(restored.outbound(now: 6)?.lookup)
+            XCTAssertEqual(restored.result?.outcome, .failed)
+            XCTAssertNil(restored.outbound(now: 100)?.lookup)
         }
     }
 
