@@ -21,18 +21,16 @@ public struct CompanionCel: Equatable, Sendable {
 
     static let walkWidth = 0.38
 
-    /// The shortest drawing lasts 8 canvas pixels / ~213 pixels per second.
-    /// The room's 12 Hz clock can skip it entirely during a walk.
+    /// Each drawing advances eight pixels while a planted paw travels eight pixels back.
+    static let walkFrames = 16
+    static let stepWidth = 8 * walkWidth / 370
     public static let walkSampleInterval: TimeInterval = 1.0 / 30
 
-    /// Balance both forepaw contacts with the loaded rear paw in drawings 2–4.
-    /// Keep the stride length and the final cushion step unchanged.
     static func step(distance: Double) -> (frame: Int, distance: Double) {
-        let pixels = distance * 370 / walkWidth
-        let stride = floor(pixels / 94) * 94
-        let offsets = [0.0, 17, 38, 52, 60, 81]
-        let index = offsets.lastIndex { $0 <= pixels - stride } ?? 0
-        return (index, (stride + offsets[index]) * walkWidth / 370)
+        // Travel is negative on the way off the cushion, before the floor cycle starts.
+        let index = floor(distance / stepWidth)
+        let frame = Int(index - floor(index / Double(walkFrames)) * Double(walkFrames))
+        return (frame, index * stepWidth)
     }
 
     static func rest(_ index: String, mirror: Bool = false) -> Self {
@@ -44,7 +42,7 @@ public struct CompanionCel: Equatable, Sendable {
     }
 
     static func walk(_ index: Int, left: Bool) -> Self {
-        Self("walk-\(index % 6)", mirror: left, width: walkWidth, height: 214, feet: 213)
+        Self("walk-\(index % walkFrames)", mirror: left, width: walkWidth, height: 214, feet: 213)
     }
 
     static func reach(_ index: Int, left: Bool) -> Self {
@@ -77,6 +75,7 @@ extension CatFrame {
         if isPurringOnFloor { return .rest("5", mirror: restFacesLeft) }
         let left = clip.hasSuffix("-l")
         if turning { return .rise(1, left: left) }
+        if standing { return .rise(3, left: left) }
         if clip.hasPrefix("walk-") { return .walk(frame, left: left) }
         if clip == "pet" || clip == "box-pet" {
             let blink = [2, 3, 5, 13, 15, 17, 19, 26, 28, 30]
@@ -91,7 +90,7 @@ extension CatFrame {
         if clip.hasPrefix("play-") || clip.hasPrefix("tap-") {
             let twice = clip.hasPrefix("play-")
             let distance = twice ? min(abs(frame - 10), abs(frame - 15)) : abs(frame - 9)
-            if distance >= 7 { return .walk(0, left: twice && frame > 15 ? !left : left) }
+            if distance >= 6 { return .rise(min(3, distance - 5), left: twice && frame > 15 ? !left : left) }
             return .reach(max(0, 3 - distance), left: left)
         }
         if clip.contains("-leave-") {
@@ -132,9 +131,11 @@ extension CatFrame {
 
 extension CatFrame {
     public func drawing(on path: [[Double]]) -> (cel: CompanionCel, dx: Double, dy: Double)? {
-        guard path.indices.contains(frame), path[frame].count == 2 else { return nil }
-        var dx = path[frame][0]
-        let dy = path[frame][1]
+        // Floor walks have one fixed ground line, independent of the number of drawings.
+        let sample = clip.hasPrefix("walk-") ? 0 : frame
+        guard path.indices.contains(sample), path[sample].count == 2 else { return nil }
+        var dx = path[sample][0]
+        let dy = path[sample][1]
         // The last steps on the cushion and the steps on the rug are one walk.
         // Register both the drawing and its position without moving the plan's anchor.
         let leaving = clip.hasPrefix("cushion-leave-")
@@ -146,8 +147,8 @@ extension CatFrame {
             let left = clip.hasSuffix("-l") == leaving
             let direction = left ? -1.0 : 1.0
             let travel = approachDistance + (dx - edge) * direction
-            // Snap to the next footfall from halfway through the final 13-pixel step.
-            let lead = leaving ? 6.5 * CompanionCel.walkWidth / 370 : 0
+            // Snap to the nearest step on departure so the final drawing meets the floor.
+            let lead = leaving ? CompanionCel.stepWidth / 2 : 0
             let step = CompanionCel.step(distance: travel + lead)
             let pose = isPurringOnFloor ? companion : CompanionCel.walk(step.frame, left: left)
             return (pose, dx + direction * (step.distance - travel), dy)

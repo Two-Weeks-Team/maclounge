@@ -117,7 +117,7 @@ extension LoungeItem {
 /// cache stays under a fixed number of bytes: the room, the props and the frames of the current action fit, and
 /// frames not drawn for a while are dropped and read again when needed.
 enum LoungeImages {
-    /// Allow room for both themes, props and the 22 companion drawings.
+    /// Allow room for both themes, props and the current companion drawings.
     static let byteLimit = 24 * 1024 * 1024
 
     private static let cache: NSCache<NSString, LoungePlatformImage> = {

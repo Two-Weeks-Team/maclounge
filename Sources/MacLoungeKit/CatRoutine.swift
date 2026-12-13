@@ -132,6 +132,7 @@ public struct CatFrame: Equatable, Sendable {
     /// Breathing, blinking and ear movements use the side the cat settled on.
     public var restFacesLeft = false
     var isPurringOnFloor = false
+    var standing = false
     /// Distance walked before climbing onto the cushion.
     var approachDistance = 0.0
     /// Stretch only the horizontal travel between the cushion and the floor.
@@ -732,8 +733,8 @@ public struct CatPlan: Sendable {
             let step = CompanionCel.step(distance: min(abs(to - from), local * stage.walkSpeed))
             return [CatFrame(clip: Self.walkClip(facing), frame: step.frame,
                              x: from + Double(facing) * step.distance)]
-        case let .hold(name, frame, x, _, _):
-            return [CatFrame(clip: name, frame: frame, x: x)]
+        case .hold:
+            return stillPose(segment).map { [$0.frame] } ?? []
         case let .turn(x, to):
             let facing = local < Self.turnTime / 2 ? -to : to
             return [CatFrame(clip: Self.walkClip(facing), frame: 0, x: x, turning: true)]
@@ -801,8 +802,10 @@ public struct CatPlan: Sendable {
             }
             return nil
         case let .hold(name, frame, x, _, activity):
-            let pose = CatFrame(clip: name, frame: frame, x: x)
+            var pose = CatFrame(clip: name, frame: frame, x: x)
             if Self.touchesToy(name) { return (pose, activity, floorPlace(pose)) }
+            // Keep the walk's ground anchor, but never freeze a foot mid-swing.
+            pose.standing = name.hasPrefix("walk-")
             return (pose, activity, .floor(x: x, facing: name.hasSuffix("-l") ? -1 : 1))
         case .slide, .walk, .turn:
             return nil

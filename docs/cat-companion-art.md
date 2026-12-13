@@ -13,14 +13,14 @@ Production work included isolating the art, reshaping the ears, editing the eyel
 | Platform | Frames | Use |
 | --- | --- | --- |
 | iPhone | `repose-0…5`, `repose-breath`, `repose-ear` | Loaf, breathing, ear flick and petting blink |
-| iPhone | `rise-0…3`, `walk-0…5` | Stand, depart and return |
+| iPhone | `rise-0…3`, `walk-0…15` | Stand, depart and return |
 | Both | `reach-0…3` | Bat the yarn on the phone and point to a selected Finder row on the Mac |
 
-Both apps load the original 22 drawings from `Apps/Shared/Cat`. The Mac editor uses the same resting pose and floor anchors as the phone. The room rig provides motion paths, prop geometry and paw contact times. See the [room source](../Art/Lounge/README.md).
+Both apps load the 32 drawings from `Apps/Shared/Cat`. The Mac editor uses the same resting pose and floor anchors as the phone. The room rig provides motion paths, prop geometry and paw contact times. See the [room source](../Art/Lounge/README.md).
 
-Use a consistent transparent canvas within each clip. The iPhone renderer draws at the room’s floor line. During a walk it requests 30 updates per second so the shortest pose (about 38 ms) fits between updates. Other clips follow the room’s 12 fps clock. The Mac renderer maps the contact paw in `reach-3` to the target. Reduce Motion uses the resting or contact cel for the corresponding state.
+Use a consistent transparent canvas within each clip. The iPhone renderer draws at the room’s floor line. During a walk it requests 30 updates per second so each pose (about 38 ms) fits between updates. Other clips follow the room’s 12 fps clock. The Mac renderer maps the contact paw in `reach-3` to the target. Reduce Motion uses the resting or contact cel for the corresponding state.
 
-The six walk drawings advance 17, 21, 14, 8, 21 and 13 pixels on the original canvas. The 94-pixel stride preserves the room’s travel speed. To check a replacement drawing, measure the horizontal centroid of each paw’s bottom three rows at alpha above 50%. Compare positions after adding the advances for the far forepaw (0–2), near hind paw (2–4) and near forepaw (3–5). These measurements estimate drift as the paw rolls. Check both directions in motion as well.
+The 16 walk drawings use the same forepaw and hind paw from the standing pose throughout the cycle. The four legs move independently beneath the coat. Each drawing advances eight pixels on the 370-pixel canvas. A planted foot travels eight pixels back. Check the near forepaw across frames 0–9 and the near hind paw across 12–15 then 0–5. Measure the horizontal centre of the bottom three rows above 50% alpha after adding the travel distance. Review both directions and the cushion transition in motion.
 
 The editable scene is `MacLounge-Companion.blend` in the production evidence folder. The two unedited Gemini downloads are identified by SHA-256:
 

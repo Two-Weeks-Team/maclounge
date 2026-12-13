@@ -52,8 +52,8 @@ final class CatRoutineTests: XCTestCase {
                 XCTAssertEqual(pose.cel, .walk(0, left: sign < 0))
                 XCTAssertEqual(pose.dx, out[17][0], accuracy: 0.00001)
             }
-            // A walk ending partway through its fourth drawing must not reset to a full stride.
-            let distance = 58 * CompanionCel.walkWidth / 370
+            // A walk ending between two drawings must not reset to a full stride.
+            let distance = 90 * CompanionCel.walkWidth / 370
             let end = 0.5 + back[0][0]
             let plan = CatPlan(stage: stage, prefix: [
                 .walk(from: end - sign * distance, to: end),
@@ -63,7 +63,7 @@ final class CatRoutineTests: XCTestCase {
             let last = plan.frames(at: boundary - 0.00001)[0]
             let first = plan.frames(at: boundary + 0.00001)[0]
             let pose = try XCTUnwrap(first.drawing(on: back))
-            XCTAssertEqual(last.companion, .walk(3, left: sign < 0))
+            XCTAssertEqual(last.companion, .walk(11, left: sign < 0))
             XCTAssertEqual(pose.cel, last.companion)
             XCTAssertEqual(first.x + pose.dx, last.x, accuracy: 0.00001)
             XCTAssertEqual(plan.place(at: boundary + 0.00001), .floor(x: first.x + pose.dx, facing: Int(sign)))
@@ -791,43 +791,45 @@ final class CatRoutineTests: XCTestCase {
             for index in 0..<clip.frames {
                 let cel = CatFrame(clip: name, frame: index, x: 0.5).companion
                 names.insert(cel.name)
+                if CatPlan.touchesToy(name), index == 0 || index == clip.frames - 1 {
+                    XCTAssertEqual(cel.name, "rise-3", "Start and end play with all paws planted")
+                }
                 XCTAssertEqual(cel.name == "reach-3", clip.contacts.contains(index), "\(name) frame \(index)")
                 if clip.contacts.contains(index) { XCTAssertEqual(cel.mirrored, name.hasSuffix("-r")) }
             }
         }
+        for i in 0..<CompanionCel.walkFrames { names.insert(CompanionCel.walk(i, left: false).name) }
         let shipped = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("Shared/Cat"),
                                                                    includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "webp" }.map { $0.deletingPathExtension().lastPathComponent }
         XCTAssertEqual(names, Set(shipped))
-        XCTAssertEqual(names.count, 22)
+        XCTAssertEqual(names.count, 32)
     }
 
     func testWalkingClockSamplesEveryDrawingAcrossTheStride() {
         let stage = Self.stage
         let interval = CompanionCel.walkSampleInterval
-        let stride = 94 * CompanionCel.walkWidth / 370 / stage.walkSpeed
+        let stride = 128 * CompanionCel.walkWidth / 370 / stage.walkSpeed
         for phase in 0..<20 {
             let start = Double(phase) / 20 * interval
             let frames = Swift.stride(from: start, to: stride, by: interval).map {
                 CompanionCel.step(distance: $0 * stage.walkSpeed).frame
             }
-            XCTAssertEqual(Set(frames), Set(0..<6), "Phase \(phase): \(frames)")
+            XCTAssertEqual(Set(frames), Set(0..<16), "Phase \(phase): \(frames)")
         }
     }
 
     func testLoadedPawsStayCloseToTheirContactPoints() {
-        // Centres of the lowest three opaque rows of each supporting paw, in
-        // walk-0...5 canvas pixels. Exclude the lifted foot during the handoff.
-        let farFront = [333.75, 316.73, 294.62]
-        let nearRear = [104.86, 95.44, 97.33]
-        let nearFront = [247.47, 245.55, 222.0]
-        let positions = [1.0, 24, 42, 54, 68, 86].map {
-            CompanionCel.step(distance: $0 * CompanionCel.walkWidth / 370).distance * 370 / CompanionCel.walkWidth
-        }
-        for (first, points, tolerance) in [(0, farFront, 2.0), (2, nearRear, 10.0), (3, nearFront, 6.5)] {
-            for i in 1..<points.count {
-                let shift = positions[first + i] - positions[first + i - 1]
-                XCTAssertLessThanOrEqual(abs(shift + points[i] - points[i - 1]), tolerance)
+        // Measured centres of the bottom three opaque rows. The hind stance
+        // crosses the loop boundary, starting at walk-12 and ending at walk-5.
+        let front = [283.86, 275.93, 268.22, 259.73, 251.95, 243.68, 235.84, 228.46, 220.28, 211.82]
+        let rear = [150.39, 142.64, 134.35, 126.48, 118.40, 110.43, 102.58, 94.65, 86.22, 78.40]
+        for (start, points) in [(0, front), (12, rear)] {
+            for (i, toe) in points.enumerated() {
+                let pixels = Double(start + i) * 8 + 0.5
+                let step = CompanionCel.step(distance: pixels * CompanionCel.walkWidth / 370)
+                let world = step.distance * 370 / CompanionCel.walkWidth + toe
+                XCTAssertEqual(world, Double(start * 8) + points[0], accuracy: 1)
             }
         }
     }
@@ -836,14 +838,14 @@ final class CatRoutineTests: XCTestCase {
         let stage = Self.stage
         for sign in [-1.0, 1.0] {
             let plan = CatPlan(stage: stage, prefix: [.walk(from: 0.5, to: 0.5 + sign * 0.3)], loop: [])
-            var pixels = 0.0
-            for (index, step) in [17.0, 21, 14, 8, 21, 13, 17].enumerated() {
+            for index in 0...16 {
+                let pixels = Double(index) * 8
                 let distance = pixels * CompanionCel.walkWidth / 370
                 let pose = plan.frames(at: (distance + 0.00001) / stage.walkSpeed)[0]
                 XCTAssertEqual(pose.x, 0.5 + sign * distance, accuracy: 1e-8)
-                XCTAssertEqual(pose.companion.name, "walk-\(index % 6)")
+                XCTAssertEqual(pose.companion.name, "walk-\(index % 16)")
                 XCTAssertEqual(pose.companion.mirrored, sign < 0)
-                pixels += step
+                XCTAssertNotNil(pose.drawing(on: stage.clips[pose.clip]?.ground ?? []))
             }
         }
     }
@@ -867,6 +869,7 @@ final class CatRoutineTests: XCTestCase {
                 for next in [result.plan, still] {
                     let look = try XCTUnwrap(next.still(at: 0))
                     XCTAssertEqual(look.frame.x, frame.x)
+                    XCTAssertEqual(look.frame.companion.name, "rise-3")
                     let pet = CatPetting(at: 8, place: place, held: [frame])
                     let held = pet.followingEdit(in: next, at: 8.2, reduceMotion: false)
                     XCTAssertEqual(held.at, pet.at)
@@ -1125,6 +1128,7 @@ final class CatRoutineTests: XCTestCase {
                 checkContinuity(away.prefix, from: (far, -side), "\(label) far")
                 XCTAssertTrue(away.prefix.contains { if case .hold = $0 { true } else { false } }, label)
                 XCTAssertEqual(away.activity(at: CatPlan.turnTime + 0.2), .watching)
+                XCTAssertEqual(away.frames(at: CatPlan.turnTime + 0.2).first?.companion, .rise(3, left: side < 0))
                 XCTAssertTrue(away.contactTimes.allSatisfy { $0.time > CatPlan.watchTime + 2 },
                               "\(label): a far cat does not cross the room to the ball at once")
             }

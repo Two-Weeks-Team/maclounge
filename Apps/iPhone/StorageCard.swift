@@ -377,7 +377,8 @@ struct StorageCard: View {
         switch result.outcome {
         case .revealed: return "\(name) is selected in Finder on your Mac."
         case .selectionDiffers: return "Finder shows a different selection. Nothing was moved."
-        case .finderNotAllowed: return "Allow MacLounge to control Finder on your Mac, then try again."
+        case .finderNotAllowed:
+            return "On your Mac, open System Settings → Privacy & Security → Automation. Turn on Finder under MacLounge, then tap Show in Finder again."
         case .moved:
             // While disk space is not shared only the general state shows.
             return "Done. The file was moved. \(hiddenWhy)"
