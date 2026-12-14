@@ -167,7 +167,8 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             reduced = prefersStill
             chasing = false
             falling = false
-            play([.clip(.sit)])
+            play([.clip(petting ? .purr : .sit)])
+            if petting { elapsed = CatMotion.purr.duration / 2 }
         }
         let time = now
         let dt = CGFloat(min(0.06, max(0, time - previous)))
@@ -242,7 +243,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             // While held, rock between the closed-eye poses. On release
             // either direction finishes in the same seated pose.
             if petting && clip == .purr && elapsed >= clip.duration * 0.75 {
-                current = .clip(.purr, reverse: !reverse)
+                if !reduced { current = .clip(.purr, reverse: !reverse) }
                 elapsed = clip.duration * 0.25
                 return
             }
