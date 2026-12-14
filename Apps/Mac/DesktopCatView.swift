@@ -116,7 +116,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                 routine = (routine + Int.random(in: 1...7)) % 8
                 switch routine {
                 case 0: queue = [.clip(.sit), .clip(.blink), .clip(.blink, reverse: true)]
-                case 1: queue = [.clip(.groom), .clip(.wash), .clip(.wash, reverse: true), .clip(.groom)]
+                case 1: queue = [.clip(.groom), .clip(.wash)]
                 case 2: queue = [.clip(.listen), .clip(.sit)]
                 case 3: queue = [.clip(.settle), .clip(.roll), .clip(.settle, reverse: true)]
                 case 4: queue = [.clip(.knead), .clip(.knead), .clip(.scratch)]
@@ -167,7 +167,8 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             reduced = prefersStill
             chasing = false
             falling = false
-            play([.clip(.sit)])
+            play([.clip(petting ? .purr : .sit)])
+            if petting { elapsed = CatMotion.purr.duration / 2 }
         }
         let time = now
         let dt = CGFloat(min(0.06, max(0, time - previous)))
@@ -239,6 +240,13 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         }
         switch current {
         case let .clip(clip, reverse):
+            // While held, rock between the closed-eye poses. On release
+            // either direction finishes in the same seated pose.
+            if petting && clip == .purr && elapsed >= clip.duration * 0.75 {
+                if !reduced { current = .clip(.purr, reverse: !reverse) }
+                elapsed = clip.duration * 0.25
+                return
+            }
             let progress = min(1, elapsed / clip.duration)
             display(clip.image(clip.index(at: reduced ? 0.5 : progress, reverse: reverse)))
             if !reduced && (clip == .happy || clip == .leap) {
@@ -248,8 +256,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                 move(CGPoint(x: origin.x, y: floorY + height * CGFloat(CatMotion.elevation(at: t))))
             }
             if progress >= 1 {
-                if petting { play([.clip(.purr)]) }
-                else if automatic && clip == .type && typing {
+                if automatic && clip == .type && typing {
                     play([.clip(.type)], automatic: true)
                 } else { advance() }
             }
@@ -338,7 +345,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
               .clip(.stride, reverse: true), .clip(.stretch), .clip(.sniff),
               .clip(.watch), .clip(.spring), .clip(.leap), .clip(.land), .clip(.swat), .clip(.swat, reverse: true),
               .clip(.stand, reverse: true), .clip(.sit), .clip(.blink), .clip(.blink, reverse: true),
-              .clip(.listen), .clip(.tail), .clip(.groom), .clip(.wash), .clip(.wash, reverse: true),
+              .clip(.listen), .clip(.tail), .clip(.groom), .clip(.wash),
               .clip(.scratch), .clip(.happy), .clip(.happy, reverse: true), .clip(.knead), .clip(.knead),
               .clip(.type), .clip(.type), .clip(.purr), .clip(.wave), .clip(.think), .clip(.alert),
               .clip(.bow), .clip(.bow, reverse: true), .clip(.carry), .clip(.land),
@@ -370,7 +377,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         switch item.title {
         case "Feed":
             play([.clip(.stand), .clip(.sniff), .clip(.lower), .clip(.eat), .clip(.eat), .clip(.eat),
-                  .clip(.lower, reverse: true), .clip(.stand, reverse: true), .clip(.groom)])
+                  .clip(.lower, reverse: true), .clip(.stand, reverse: true), .clip(.groom), .clip(.wash)])
         case "Play with Pointer":
             chasing = true
             play([.clip(.stand), .clip(.watch)])

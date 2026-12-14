@@ -25,6 +25,15 @@ Baseline 46e792f, 2026-12-14. Check the manual Mac visit at normal motion. Finde
 
 The other twelve card icons are single PNGs. The showcase includes alternating paw lifts, a two-paw reaction, grooming and a long sleeping hold. A preview cannot establish the installed app's exact delays. Keep the original MacLounge rig and artwork.
 
+## How to build a movement
+
+The public 480 × 480 showcase has 49 frames but only 34 distinct decoded RGBA images. Frames 0–3 repeat at 4–7. Frames 10–13 repeat at 14–17 and 18–21. Frames 26–28 return at 32–34. This supports short reusable actions with different holds. It does not tell us whether the artist used a model sheet or a video generator.
+
+1. Establish the character sheet first. Keep the same front, three-quarter, profile, walk, turn, jump and curled poses, fixed camera, paw dimensions and floor. Reuse these poses at cuts.
+2. Animate a continuous performance on the same 3D model. For a wash, start seated, lift the paw, lower the muzzle to meet it, lick, pass the paw over the cheek and lower it before the next action. The other paw carries the weight.
+3. Record the poses and exposure times in a lossless RGBA movie with frame numbers. Mark the cuts before extracting the strips. Decode every frame and compare it to the render before WebP encoding. The movie and sheet stay outside the app.
+4. Check the extracted actions in sequence and on their own. A seated gesture starts and returns within 100 silhouette pixels of the resting pose at alpha 128. The lick and wipe share a contact pose. Typing and kneading alternate paws four frames apart and both paws return to the floor between lifts.
+
 ## MacLounge acceptance criteria
 
 These are local targets. Measure a frame at its midpoint, verify boundary frames on both sides of each cut, and keep elapsed time separate from the number of screen captures. A contact sheet can verify poses but cannot prove a live trigger.

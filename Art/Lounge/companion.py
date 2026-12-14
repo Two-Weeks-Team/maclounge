@@ -8,9 +8,10 @@ from pathlib import Path
 from math import pi, sin, cos
 from mathutils import Euler
 
-if not bpy.app.background or "--" not in sys.argv or len(sys.argv) != sys.argv.index("--") + 2:
-    raise SystemExit("Run in background Blender with -- <new-output-directory>")
-root = Path(sys.argv[-1]).resolve()
+args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+if not bpy.app.background or not args or args[1:] not in ([], ["sheet"]):
+    raise SystemExit("Run in background Blender with -- <new-output-directory> [sheet]")
+root = Path(args[0]).resolve()
 root.mkdir(parents=True)
 (root / "renders").mkdir()
 s = bpy.data.scenes.new("MacLounge | Milk tea")
@@ -321,6 +322,7 @@ def draw(
     stretch=0,
     hang=0,
     food=0,
+    wrist_angle=0,
 ):
     start()
     R = rot(0, 0, heading)
@@ -470,6 +472,12 @@ def draw(
             else:
                 elbow = lerp(base, foot, 0.44) + pos(0, -9 - 9 * h, 4)
                 wrist = lerp(base, foot, 0.8) + pos(0, -5 - 10 * h, 1)
+                if name.startswith(("groom-", "wash-", "happy-", "wave-")):
+                    # Fold the elbow below the chest rather than foreshortening
+                    # the whole foreleg into a circle behind a raised paw.
+                    bend = smooth((foot[2] - 22) / 76)
+                    elbow = lerp(elbow, pos(side * 43, 54, 68 + max(0, foot[2] - 112) * .43), bend)
+                    wrist = lerp(wrist, foot + pos(side * 6, -9, -26), bend)
                 leg = [base, elbow, wrist, foot + pos(0, -3, 4), foot]
                 width = [23, 19, 15, 14, 6]
 
@@ -478,15 +486,22 @@ def draw(
 
             tube([rollup(k) for k in leg], width, legcolor, 7, 32, 3)
             sole = rollup(foot)
-            oval(sole, [14.5, 17, 12], np.array(white) * (0.84 if far else 1), RR, 1, detail=20)
+            lifted = front and foot[2] > 20 and wrist_angle > 0
+            paw = RR @ rot(-wrist_angle) if lifted else RR
+            oval(sole, [14.5, 17, 12], np.array(white) * (0.84 if far else 1), paw, 1, detail=20)
+            if lifted:
+                oval(sole + paw @ [0, 2, -11], [7, 5, 1.5], [226, 143, 142], paw, detail=12)
             for j in [-1, 0, 1]:
+                toe = sole + paw @ [j * 7, -10 + abs(j) * 2, -2]
                 oval(
-                    sole + RR @ [j * 7, -10 + abs(j) * 2, -2],
+                    toe,
                     [6.8, 8.1, 9.1],
                     np.array(white) * (0.84 if far else 1),
-                    RR,
+                    paw,
                     detail=12,
                 )
+                if lifted:
+                    oval(toe + paw @ [0, -2, -8.6], [2.6, 3, 1], [246, 168, 157], paw, detail=10)
     oval(
         rollup(sh + pos(0, 12, -2)),
         [54, 53, 50],
@@ -539,15 +554,11 @@ for i in range(8):
     c = cos(t)
     b = sin(t)
     frame("sit", i, breathe=1.6 * b, swish=0.18 * b, nod=-1.5 * c, tilt=0.021 * c)
-    frame(
-        "tail",
-        i,
-        swish=1.45 * sin(t),
-        ears=0.42 * (1 - c),
-        yaw=-0.58 * (1 - c) / 2,
-        spread=0.15 * b,
-        blink=0.4 * (1 - c),
-    )
+    # Finish the flick before the next seated gesture.
+    flick = 2 * pi * i / 7
+    turn = 1 - cos(flick)
+    frame("tail", i, swish=1.45 * sin(flick), ears=.42 * turn, yaw=-.29 * turn,
+          spread=.15 * sin(flick), blink=.4 * turn)
     frame(
         "listen",
         i,
@@ -557,33 +568,30 @@ for i in range(8):
         ears=-0.21 + 0.12 * c,
         nod=2 + 2 * b,
     )
-    frame(
-        "type",
-        i,
-        reach={side: (side * 20, 85, 12 + max(0, side * b) * 43) for side in (-1, 1)},
-        nod=-6 + 4 * cos(2 * t),
-        tilt=0.22 + 0.06 * b,
-        look=1.2 * c,
-    )
-    frame(
-        "knead",
-        i,
-        reach={side: (side * 20, 75, 12 + max(0, side * b) * 33) for side in (-1, 1)},
-        blink=.72 + .28 * abs(b),
-        mood=1,
-        tilt=0.09,
-        nod=-6 * b**2,
-    )
-    frame(
-        "groom",
-        i,
-        tilt=0.15 + 0.1 * b,
-        nod=-8 - 7 * b,
-        spread=-0.15,
-        blink=0.5 - 0.5 * c,
-        reach={-1: (-21, 93, 132 + 11 * b)},
-        mouth=max(0, b),
-    )
+    # Both paws plant between strokes. The shoulder follows the loaded leg.
+    beat = (0, .68, 1, .42, 0, -.72, -1, 0)[i]
+    pulse = sin(pi * i / 7) ** 2
+    for clip, height, depth in [("type", 44, 16), ("knead", 32, 8)]:
+        knead = clip == "knead"
+        frame(clip, i,
+              reach={side: (side * (19 + 5 * lift), 67 + depth * lift, 12 + height * lift)
+                     for side, lift in [(-1, max(0, -beat)), (1, max(0, beat))]},
+              nod=-6 * abs(beat), spread=.085 * beat, swish=-.24 * beat,
+              tilt=(.1 if knead else .22) * abs(beat), look=1.4 * beat,
+              blink=pulse if knead else 0, mood=pulse if knead else 0)
+    # The elbow bends first. Meet the tongue, then wipe past the ear and release.
+    for clip, path in [
+        ("groom", [(19, 12), (25, 25), (32, 54), (30, 82), (22, 102), (14, 105), (12, 108), (15, 112)]),
+        ("wash", [(15, 112), (34, 145), (49, 171), (54, 181), (55, 145), (50, 94), (32, 39), (19, 12)]),
+    ]:
+        x, z = path[i]
+        weight = (z - 12) / 100
+        touch = min(1, weight)
+        frame(clip, i, reach={-1: (-x, 67 + 28 * touch, z)},
+              nod=-12 * touch + 5 * pulse * (1 if clip == "wash" else -1),
+              tilt=.18 * touch, yaw=-.15 * weight, spread=-.13 * weight,
+              blink=touch, ears=.12 * touch, swish=.36 * touch,
+              mouth=(0, 0, 0, 0, .3, 1, .8, 0)[i] if clip == "groom" else 0)
     bite = sin(2 * pi * i / 7)
     frame(
         "eat",
@@ -625,18 +633,8 @@ for i in range(8):
         spread=-0.3 * (1 - c) / 2,
         nod=-8 * (1 - c),
     )
-    frame(
-        "purr",
-        i,
-        tilt=-0.15 - 0.12 * b,
-        nod=3 * b,
-        spread=0.19 * c,
-        blink=1,
-        mood=1,
-        ears=0.26,
-        swish=-0.25 * b,
-        mouth=0.7,
-    )
+    frame("purr", i, tilt=-.2 * pulse, nod=4 * pulse, spread=.22 * b * pulse,
+          blink=min(1, 2 * pulse), mood=pulse, ears=.26 * pulse, swish=-.32 * b * pulse, mouth=.7 * pulse)
     frame(
         "carry",
         i,
@@ -666,26 +664,12 @@ for i in range(8):
         low=.57 * dip, plume=.42, tilt=(.45 + .12 * b) * dip,
         nod=(-20 + 6 * c) * dip, yaw=.12 * b * dip, swish=.32 * b * dip,
     )
-    frame(
-        "wave",
-        i,
-        tilt=-0.09,
-        reach={1: (63 + 11 * b, 80, 137 + 9 * c)},
-        blink=0.5 - 0.5 * c,
-        mood=1,
-        mouth=0.65,
-        spread=-0.12,
-    )
-    frame(
-        "think",
-        i,
-        reach={1: (20, 85, 115 + 4 * c)},
-        yaw=0.19,
-        look=-1.8,
-        spread=0.26 * b,
-        swish=0.53 * c,
-        tilt=-0.15,
-    )
+    lift = (0, .21, .68, 1, .97, .83, .35, 0)[i]
+    frame("wave", i, tilt=-.09 * lift, wrist_angle=1.45 * lift,
+          reach={1: (19 + (55 + 16 * sin(i * 2.6)) * lift, 67 + 18 * lift, 12 + 139 * lift)},
+          blink=pulse, mood=lift, mouth=.65 * lift, spread=-.12 * lift, swish=-.35 * lift)
+    frame("think", i, yaw=.29 * pulse, look=-2 * pulse, spread=.24 * pulse,
+          swish=.48 * b * pulse, ears=-.13 * pulse, tilt=-.16 * pulse)
     frame(
         "alert",
         i,
@@ -695,7 +679,9 @@ for i in range(8):
         tilt=-0.09,
         spread=0.18 * c,
     )
-    frame("scratch", i, reach={-2: (-67, 45, 122 + 19 * b)}, tilt=-0.14, spread=-0.34, blink=1, mood=1)
+    rub = (0, .28, .82, 1, .77, 1, .35, 0)[i]
+    frame("scratch", i, reach={-2: (-42 - 25 * rub, 26 + 19 * rub, 12 + 120 * rub)},
+          tilt=-.14 * lift, spread=-.34 * lift, blink=lift, mood=lift, ears=.24 * rub)
     frame(
         "stretch",
         i,
@@ -729,7 +715,8 @@ for i in range(6):
         i,
         sit=1,
         tilt=-0.08 * b,
-        reach={side: (side * (19 + 21 * b), 72, 12 + 108 * b) for side in [-1, 1]},
+        reach={side: (side * (19 + 8 * b), 67 + 14 * b, 12 + 108 * b) for side in [-1, 1]},
+        wrist_angle=1.3 * b,
         blink=b,
         mood=1,
         mouth=b,
@@ -744,8 +731,7 @@ for i in range(6):
         reach={-1: (-19 - 11 * b, 56 + b * 96, 12 + 31 * sin(pi * b))},
         nod=-5 * b,
     )
-    frame("bow", i, heading=0.06, sit=1, tilt=0.27 * b, ears=0.32 * b, blink=b, nod=-24 * b)
-    frame("wash", i, blink=b, spread=-0.14 * b, reach={-1: (-23 - 11 * b, 87, 126 + 64 * b)}, tilt=0.12 * b)
+    frame("bow", i, sit=1, tilt=0.27 * b, ears=0.32 * b, blink=b, nod=-24 * b)
 for i in range(8):
     amount = float(smooth(i / 7))
     frame("lower", i, sit=0, heading=pi / 2 + (.44 - pi / 2) * amount,
@@ -813,7 +799,8 @@ for i in range(17):
 def batch(names):
     for name in names:
         draw(name, **frames[name])
-    (root / "poses.json").write_text(json.dumps(frames))
+    (root / "poses.json").write_text(json.dumps({name: frames[name] for name in names}))
 
 
-batch(frames)
+sheet = "stand-0 stand-3 stand-5 pivot-8 walk-0 walk-5 leap-4 sleep-0".split()
+batch(sheet if args[1:] else frames)
