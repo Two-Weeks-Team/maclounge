@@ -279,10 +279,16 @@ final class CatRoutineTests: XCTestCase {
         let standing = try silhouette("stand", 5)
         XCTAssertGreaterThan(standing.filter { $0 > 127 }.count, 10000)
         for (name, index) in [("watch", 0), ("watch", 7), ("spring", 0), ("land", 7),
-                              ("sniff", 0), ("sniff", 7), ("swat", 0), ("stretch", 0), ("stretch", 7), ("stride", 0)] {
+                              ("sniff", 0), ("sniff", 7), ("swat", 0), ("stretch", 0), ("stretch", 7),
+                              ("stride", 0), ("lower", 0)] {
             let frame = try silhouette(name, index)
             let changed = zip(standing, frame).filter { ($0 > 127) != ($1 > 127) }.count
             XCTAssertLessThan(changed, 100, "\(name)-\(index)")
+        }
+        let lowered = try silhouette("lower", 7)
+        for index in [0, 7] {
+            let bite = try silhouette("eat", index)
+            XCTAssertLessThan(zip(lowered, bite).filter { ($0 > 127) != ($1 > 127) }.count, 100)
         }
     }
 

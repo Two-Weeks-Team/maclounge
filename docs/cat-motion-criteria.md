@@ -66,4 +66,5 @@ For MacLounge also check iPhone recall, thinking, review, success, error and Red
 | Takeoff | 0–7 | 40 ms | Deepest crouch at 4, push off at 7 |
 | Flight | 0–8 | 40 ms | Forepaw extended at 4, height follows 4t(1−t) |
 | Landing | 0–7 | 40 ms | Lowest shoulders at 3, back to standing at 7 |
+| Lower to the bowl | 0–7 | 60 ms | Lower from standing, eat, then reverse the same poses before sitting |
 | Wake stretch | 0–7 | 187.5 ms | Hold the extension at 4 and settle back |

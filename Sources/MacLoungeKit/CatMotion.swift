@@ -2,7 +2,7 @@
 public enum CatMotion: String, CaseIterable, Sendable {
     case sit, tail, listen, type, knead, groom, eat, sleep, tuck, purr, carry, watch, sniff
     case wave, think, alert, scratch, stretch, blink, settle, stand, spring, leap, happy, swat, bow, wash, roll
-    case pivot, land, stride
+    case pivot, land, stride, lower
 
     /// Two original poses per 110 ms beat. Travel is measured in source pixels.
     public static let walkStep: Double = 0.055
@@ -34,6 +34,7 @@ public enum CatMotion: String, CaseIterable, Sendable {
         case .pivot: 0.68
         case .spring: 0.32
         case .land: 0.32
+        case .lower: 0.48
         case .leap: 0.36
         case .swat, .happy, .stride: 0.23
         case .stand: 0.33

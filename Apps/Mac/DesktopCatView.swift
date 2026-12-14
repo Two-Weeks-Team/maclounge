@@ -78,16 +78,18 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             if reduced { queue = [.clip(.sit)] }
             else if chasing {
                 let pointer = NSEvent.mouseLocation
+                let walking: Bool
+                if case .walk = current { walking = true } else { walking = false }
                 if !area.contains(pointer) {
                     chasing = false
-                    play([.clip(.listen)])
+                    var finish: [Move] = [.clip(.stand, reverse: true), .clip(.listen)]
+                    if walking { finish.insert(.clip(.stride, reverse: true), at: 0) }
+                    play(finish)
                     return
                 }
                 let distance = pointer.x - (window?.frame.midX ?? 0)
                 let turning = left != (distance < 0)
                 let pouncing = abs(distance) < bounds.width * 0.54 || roomToWalk(left: distance < 0) < 16
-                let walking: Bool
-                if case .walk = current { walking = true } else { walking = false }
                 if !walking && (turning || !pouncing) { queue.append(.clip(.stride)) }
                 if turning { queue.append(.turn) }
                 if pouncing {
@@ -332,7 +334,8 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
               .clip(.listen), .clip(.tail), .clip(.groom), .clip(.wash), .clip(.wash, reverse: true),
               .clip(.scratch), .clip(.happy), .clip(.happy, reverse: true), .clip(.knead), .clip(.knead),
               .clip(.type), .clip(.type), .clip(.purr), .clip(.wave), .clip(.think), .clip(.alert),
-              .clip(.bow), .clip(.bow, reverse: true), .clip(.carry), .clip(.eat), .clip(.settle),
+              .clip(.bow), .clip(.bow, reverse: true), .clip(.carry), .clip(.land),
+              .clip(.lower), .clip(.eat), .clip(.lower, reverse: true), .clip(.stand, reverse: true), .clip(.settle),
               .clip(.roll), .clip(.tuck), .clip(.sleep), .clip(.tuck, reverse: true), .clip(.settle, reverse: true)])
     }
 
@@ -358,7 +361,9 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         chasing = false
         lastInput = now
         switch item.title {
-        case "Feed": play([.clip(.stand), .clip(.sniff), .clip(.eat), .clip(.eat), .clip(.eat), .clip(.groom)])
+        case "Feed":
+            play([.clip(.stand), .clip(.sniff), .clip(.lower), .clip(.eat), .clip(.eat), .clip(.eat),
+                  .clip(.lower, reverse: true), .clip(.stand, reverse: true), .clip(.groom)])
         case "Play with Pointer":
             chasing = true
             play([.clip(.stand), .clip(.watch)])

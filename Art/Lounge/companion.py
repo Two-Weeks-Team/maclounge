@@ -377,6 +377,8 @@ def draw(
     if pivot is not None:
         for j in range(2, 6):
             tail[j][0] *= 1 - (pivot / 8) ** 3
+    if name.startswith(("watch-", "sniff-")):
+        tail[-1][0] += 16 * low
     for j in range(2, 6):
         tail[j][2] = max(tail[j][2], 23 - j * 0.8)
     tube(
@@ -496,8 +498,9 @@ def draw(
     )
     face(rollup(head), heading * 0.835 + yaw, tilt, roll if roll else spread, blink, mood, ears, look, mouth)
     if food:
-        oval(pos(0, 112, 14), [44, 34, 14], [93, 166, 143], R, detail=30)
-        oval(pos(0, 112, 22), [38, 29, 6], [194, 116, 66], R, detail=20)
+        bowl = rot(0, 0, .44)
+        oval(bowl @ [0, -112, 14], [44, 34, 14], [93, 166, 143], bowl, detail=30)
+        oval(bowl @ [0, -112, 22], [38, 29, 6], [194, 116, 66], bowl, detail=20)
     render(name)
 
 
@@ -565,14 +568,11 @@ for i in range(8):
     frame(
         "knead",
         i,
-        sit=0.35,
-        low=0.46,
-        heading=0.34,
-        reach={side: (side * 20, 94, 12 + max(0, side * b) * 20) for side in (-1, 1)},
-        blink=1,
+        reach={side: (side * 20, 75, 12 + max(0, side * b) * 33) for side in (-1, 1)},
+        blink=.72 + .28 * abs(b),
         mood=1,
-        tilt=0.18,
-        nod=6 * cos(t * 2),
+        tilt=0.09,
+        nod=-6 * b**2,
     )
     frame(
         "groom",
@@ -584,15 +584,16 @@ for i in range(8):
         reach={-1: (-21, 93, 132 + 11 * b)},
         mouth=max(0, b),
     )
+    bite = sin(2 * pi * i / 7)
     frame(
         "eat",
         i,
         heading=0.44,
         low=0.61,
         sit=0,
-        nod=-16 + 11 * b,
-        tilt=0.42 + 0.16 * c,
-        blink=(1 - b) * 0.46,
+        nod=-16 + 11 * bite,
+        tilt=0.42 + 0.16 * cos(2 * pi * i / 7),
+        blink=(1 - bite) * 0.46,
         mouth=0.75,
         food=1,
     )
@@ -745,6 +746,12 @@ for i in range(6):
     )
     frame("bow", i, heading=0.06, sit=1, tilt=0.27 * b, ears=0.32 * b, blink=b, nod=-24 * b)
     frame("wash", i, blink=b, spread=-0.14 * b, reach={-1: (-23 - 11 * b, 87, 126 + 64 * b)}, tilt=0.12 * b)
+for i in range(8):
+    amount = float(smooth(i / 7))
+    frame("lower", i, sit=0, heading=pi / 2 + (.44 - pi / 2) * amount,
+          low=.61 * amount, plume=.42 * (1 - amount), nod=-16 * amount,
+          tilt=.58 * amount, blink=.46 * amount, mouth=.75 * amount, food=i > 0)
+
 for clip, compression in [("spring", [0, .14, .42, .62, .66, .54, .31, 0]),
                           ("land", [0, .35, .56, .61, .45, .23, .08, 0])]:
     for i, amount in enumerate(compression):
