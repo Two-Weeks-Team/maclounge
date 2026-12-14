@@ -8,6 +8,13 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         case clip(CatMotion, reverse: Bool = false)
         case walk(cycles: Int)
         case turn
+
+        var settlingOnFloor: Bool {
+            switch self {
+            case .clip(.land, _), .clip(.stand, true): return true
+            default: return false
+            }
+        }
     }
 
     private var queue: [Move] = []
@@ -201,7 +208,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             }
             return
         }
-        if agent != agentPhase && grab == nil && window.frame.minY <= floorY + 1 {
+        if agent != agentPhase && grab == nil && !current.settlingOnFloor && window.frame.minY <= floorY + 1 {
             agentPhase = agent
             if !chasing {
                 switch agent {
@@ -223,7 +230,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             if typing || moved {
                 lastInput = time
                 if automatic, case .clip(.sleep, _) = current {
-                    play(Self.wake + [.clip(typing ? .type : .listen)])
+                    play(Self.wake + [.clip(typing ? .type : .listen)], automatic: true)
                 } else if automatic, typing, case .clip(let clip, _) = current,
                           [.sit, .listen, .blink, .tail].contains(clip) {
                     play([.clip(.type)], automatic: true)
