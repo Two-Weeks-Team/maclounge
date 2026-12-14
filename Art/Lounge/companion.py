@@ -554,15 +554,11 @@ for i in range(8):
     c = cos(t)
     b = sin(t)
     frame("sit", i, breathe=1.6 * b, swish=0.18 * b, nod=-1.5 * c, tilt=0.021 * c)
-    frame(
-        "tail",
-        i,
-        swish=1.45 * sin(t),
-        ears=0.42 * (1 - c),
-        yaw=-0.58 * (1 - c) / 2,
-        spread=0.15 * b,
-        blink=0.4 * (1 - c),
-    )
+    # Finish the flick before the next seated gesture.
+    flick = 2 * pi * i / 7
+    turn = 1 - cos(flick)
+    frame("tail", i, swish=1.45 * sin(flick), ears=.42 * turn, yaw=-.29 * turn,
+          spread=.15 * sin(flick), blink=.4 * turn)
     frame(
         "listen",
         i,
@@ -735,7 +731,7 @@ for i in range(6):
         reach={-1: (-19 - 11 * b, 56 + b * 96, 12 + 31 * sin(pi * b))},
         nod=-5 * b,
     )
-    frame("bow", i, heading=0.06 * b, sit=1, tilt=0.27 * b, ears=0.32 * b, blink=b, nod=-24 * b)
+    frame("bow", i, sit=1, tilt=0.27 * b, ears=0.32 * b, blink=b, nod=-24 * b)
 for i in range(8):
     amount = float(smooth(i / 7))
     frame("lower", i, sit=0, heading=pi / 2 + (.44 - pi / 2) * amount,

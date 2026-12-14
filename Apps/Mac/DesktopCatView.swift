@@ -239,6 +239,13 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         }
         switch current {
         case let .clip(clip, reverse):
+            // While held, rock between the closed-eye poses. On release
+            // either direction finishes in the same seated pose.
+            if petting && clip == .purr && elapsed >= clip.duration * 0.75 {
+                current = .clip(.purr, reverse: !reverse)
+                elapsed = clip.duration * 0.25
+                return
+            }
             let progress = min(1, elapsed / clip.duration)
             display(clip.image(clip.index(at: reduced ? 0.5 : progress, reverse: reverse)))
             if !reduced && (clip == .happy || clip == .leap) {
@@ -248,8 +255,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                 move(CGPoint(x: origin.x, y: floorY + height * CGFloat(CatMotion.elevation(at: t))))
             }
             if progress >= 1 {
-                if petting { play([.clip(.purr)]) }
-                else if automatic && clip == .type && typing {
+                if automatic && clip == .type && typing {
                     play([.clip(.type)], automatic: true)
                 } else { advance() }
             }

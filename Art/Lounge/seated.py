@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 # Frames in performance order. A minus sign plays a recovery in reverse.
-TAKE = "groom wash knead knead scratch type type purr wave think happy -happy bow -bow"
+TAKE = "groom wash knead knead scratch type type purr wave think happy -happy bow -bow tail"
 
 
 def model(root):

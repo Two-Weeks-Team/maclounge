@@ -43,9 +43,9 @@ blender --background --python Art/Lounge/companion.py -- .build/performance
 python3 Art/Lounge/seated.py .build/model .build/performance
 ```
 
-The sheet fixes the camera, proportions, coat and contact poses. [seated.py](../Art/Lounge/seated.py) compares the eight reference poses pixel by pixel and reads the exposure times from `CatMotion.swift`. The 8.940 s take includes the lick and cheek wipe (0–15), kneading and scratching (16–39), typing (40–55), purring, waving and thinking (56–79), then the hop gesture and bow (80–103). The Mac adds vertical travel at runtime.
+The sheet fixes the camera, proportions, coat and contact poses. [seated.py](../Art/Lounge/seated.py) compares the eight reference poses pixel by pixel and reads the exposure times from `CatMotion.swift`. The 9.700 s take includes the lick and cheek wipe (0–15), kneading and scratching (16–39), typing (40–55), purring, waving and thinking (56–79), the hop gesture and bow (80–103), then a tail flick (104–111). The Mac adds vertical travel at runtime.
 
-Review `seated/take.mov` and `seated/cuts.csv` in the performance directory. The exporter checks each timestamp and each decoded RGBA frame before packing ten strips. Only copy the reviewed `seated/cat-*.webp` files into `Apps/Shared/LoungeArt`. The other actions still use direct renders. Run `swift test --filter CatRoutineTests` to check the packaged images.
+Review `seated/take.mov` and `seated/cuts.csv` in the performance directory. The exporter checks each timestamp and each decoded RGBA frame before packing eleven strips. Only copy the reviewed `seated/cat-*.webp` files into `Apps/Shared/LoungeArt`. The other actions still use direct renders. Run `swift test --filter CatRoutineTests` to check the packaged images.
 
 See the [frame and activity checks](cat-motion-criteria.md) for the comparison with the public previews and the target timing of a Mac visit.
 

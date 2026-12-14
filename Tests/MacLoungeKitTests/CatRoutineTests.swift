@@ -278,12 +278,31 @@ final class CatRoutineTests: XCTestCase {
         }
         let seated = try silhouette("stand", 0)
         for (name, indices) in [("groom", [0]), ("wash", [7]), ("happy", [0]), ("bow", [0]),
-                                ("type", [0, 7]), ("knead", [0, 7]), ("wave", [0, 7]),
+                                ("type", [0, 7]), ("knead", [0, 7]), ("wave", [0, 7]), ("tail", [0, 7]),
                                 ("think", [0, 7]), ("purr", [0, 7]), ("scratch", [0, 7])] {
             for index in indices {
                 let frame = try silhouette(name, index)
                 let changed = zip(seated, frame).filter { ($0 > 127) != ($1 > 127) }.count
                 XCTAssertLessThan(changed, 100, "\(name)-\(index)")
+            }
+        }
+        // Compare the front footprints at the shared floor, excluding the hind paws.
+        func footprint(_ frame: [UInt8], _ columns: Range<Int>) -> [Int] {
+            columns.filter { frame[301 * 400 + $0] >= 128 }
+        }
+        for columns in [170..<194, 206..<230] {
+            let planted = footprint(seated, columns)
+            XCTAssertGreaterThan(planted.count, 5)
+            for index in 0..<CatMotion.bow.count {
+                let actual = footprint(try silhouette("bow", index), columns)
+                XCTAssertEqual(actual, planted, "bow-\(index)")
+            }
+            for action in [CatMotion.knead, .type] {
+                for index in 0..<action.count {
+                    let lifted = columns.lowerBound < 200 ? (5...6).contains(index) : (1...3).contains(index)
+                    let actual = footprint(try silhouette(action.rawValue, index), columns)
+                    XCTAssertEqual(actual, lifted ? [] : planted, "\(action)-\(index)")
+                }
             }
         }
         let lick = try silhouette("groom", 7)
