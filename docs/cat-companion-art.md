@@ -28,7 +28,7 @@ Reduce Motion keeps the desktop cat still between interactions. Pointer play and
 
 Each lock of fur grows from a fixed mesh sample. Its taper follows the local cheek, bib or tail, and the undercoat shortens near the floor. In profile the far legs stand slightly apart. This offset fades during stride entry so the walk uses its original contact points. During the roll, the paws lift clear of the belly and curl to expose the pads.
 
-Review the profile, paw contacts and whiskers at 190 × 152 points as well as at source resolution. A frame passes the crop check if all four borders are fully transparent. Check both the source PNG and the decoded WebP tile.
+Review the profile, paw contacts and whiskers at 190 × 152 points as well as at source resolution. A frame passes the crop check if all four borders are fully transparent. Check both the source PNG and the decoded WebP tile. During tuck and sleep the body must keep a broad contact near the floor. Whiskers bend against it and are excluded from the height calculation.
 
 The generator produces 293 RGBA frames in 36 clips and a pose manifest. The app reads 32 individual WebPs in `Apps/Shared/Cat` for walk, rise, repose and reach. Each of the other 32 clips is a horizontal strip in `Apps/Shared/LoungeArt`, joined in numerical order. The strips use WebP quality 91 and the single frames use 93, both with alpha quality 95. The renderer plays the first half of the curl strip to fall asleep and reverses it to wake.
 

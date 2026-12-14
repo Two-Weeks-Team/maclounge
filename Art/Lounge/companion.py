@@ -173,7 +173,7 @@ def tube(control, radii, color, k=6, ring=16, fluff=0, comb=(0, 0, -1), full=Tru
     surface(p, n, hue, fluff, comb, full)
 
 
-def face(origin, yaw, tilt, roll, blink, mood, ears, look, mouth):
+def face(origin, yaw, tilt, roll, blink, mood, ears, look, mouth, floor=None):
     R = rot(0, 0, yaw) @ rot(tilt, roll, 0)
 
     def at(x, y, z):
@@ -209,9 +209,15 @@ def face(origin, yaw, tilt, roll, blink, mood, ears, look, mouth):
         return np.stack([1.18 * x, .45 + .38 * y, -.84 + .74 * z], axis=2)
 
     ball([0, 0, 0], [66, 55, 57], fur, fluff=8, comb=cheeks, detail=72, warp=shape)
+    whiskers = []
     for sign in (-1, 1):
         base = at(sign * 38, 0, 32)
         E = R @ rot(0.06, sign * (0.37 + ears), sign * .23)
+
+        if floor is not None:
+            # Fold the ear back before its tip touches down.
+            clearance = (base + E @ [0, 0, 50])[2] - floor
+            E = E @ rot(1.42 * smooth((14 - clearance) / 30))
 
         def earshape(q):
             q[:, :, 0] *= 1.0 - 0.7 * q[:, :, 2]
@@ -236,7 +242,7 @@ def face(origin, yaw, tilt, roll, blink, mood, ears, look, mouth):
                   base + E @ [sign * (14 - 5 * j), -14, 13 + 5 * j]],
                  [4, 2, .08], white, fluff=2, ring=10)
         W = R @ rot(0, sign * (-0.04), sign * 0.36)
-        eye_center = at(sign * 26, -50.8, 1)
+        eye_center = at(sign * 26, -52.3, 1)
 
         def eye(u, v, w):
             return eye_center + W @ [u, v, w]
@@ -272,25 +278,21 @@ def face(origin, yaw, tilt, roll, blink, mood, ears, look, mouth):
             ball([sign * (11 + 4 * j), -64 + j * 1.2, -14 - (j % 2) * 3],
                  [.85, .6, .8], [161, 117, 107], full=False)
         for j in range(3):
-            line(
-                [
-                    (sign * 19, -57, -15 - j * 4),
-                    (sign * 45, -65, -14 - j * 6),
-                    (sign * (83 - j * 3), -71, -12 - j * 13),
-                ],
-                [.36, .78, .1],
-                [87, 64, 69],
-            )
+            whiskers.append([at(sign * 19, -57, -15 - j * 4),
+                             at(sign * 45, -65, -14 - j * 6),
+                             at(sign * (83 - j * 3), -71, -12 - j * 13)])
 
     if mouth > 0.05:
         ball([0, -57, -24], [7, 4, 8 * mouth], [177, 77, 91])
         ball([0, -60, -25], [6, 3, 6 * mouth], [255, 142, 144])
+
     def nose(v):
         v[:, :, 0] *= 1 + .54 * v[:, :, 2]
         return v
 
     ball([0, -63, -13], [6.4, 4, 4.8], dark, detail=18, warp=nose)
     ball([0, -66, -12], [5.5, 1.7, 3.2], [218, 127, 121], detail=12, warp=nose)
+    return whiskers
 
 
 def start():
@@ -302,10 +304,16 @@ def start():
     rand = np.random.default_rng(721)
 
 
-def render(name):
+def render(name, whiskers):
+    # The body supports the cat. Whiskers flex against the floor.
+    lowest = min(part[:, 2].min() for part in pts)
+    floor = lowest if name.startswith("roll-") or lowest < -9 else 0
+    for strand in whiskers:
+        for point in strand:
+            point[2] = max(point[2], floor + 3)
+        tube(strand, [.36, .78, .1], [87, 64, 69], 4, 8, full=False)
     p = np.vstack(pts).astype("f") / 100
-    if name.startswith("roll-") or p[:, 2].min() < -0.09:
-        p[:, 2] -= p[:, 2].min()
+    p[:, 2] -= floor / 100
     if name.startswith("reach-") or (name.startswith("pivot-") and int(name[6:]) > 8):
         p[:, 0] *= -1
     col = np.clip(np.vstack(colors) / 255, 0, 1) ** 2.18
@@ -417,8 +425,15 @@ def draw(
         tail[-1][0] += 16 * low
     for j in range(2, 6):
         tail[j][2] = max(tail[j][2], 30 - max(0, j - 3) * 4)
+    tail = list(map(rollup, tail))
+    if roll:
+        # Swing the plume out behind the hips as the body rolls over it.
+        for j in range(2, 6):
+            t = (j - 1) / 4
+            behind = pos(-44 * t, -82 - 83 * t, 46 + 20 * t)
+            tail[j] = lerp(tail[j], behind, smooth(-shift * 1.3))
     tube(
-        list(map(rollup, tail)),
+        tail,
         [9, 18, 26, 28, 22, 1],
         lambda t, p: tint([179, 132, 109], [68, 52, 65], t * 1.05),
         11,
@@ -529,7 +544,9 @@ def draw(
                 width = [24, 20, 14, 13, 6]
 
             def legcolor(t, p):
-                return tint([247, 230, 211], [101, 77, 81], (t - .14) * 1.37) * (0.82 if far else 1.0)
+                # Blend the upper foreleg into the coat at the shoulder.
+                top = [232, 207, 191] if front else [247, 230, 211]
+                return tint(top, [101, 77, 81], (t - .14) * 1.37) * (0.82 if far else 1.0)
 
             tube([rollup(k) for k in leg], width, legcolor, 8, 38, 3.8)
             sole = rollup(foot)
@@ -580,12 +597,17 @@ def draw(
                   lock(-13 * u + 4 * sway, -1, -22 + 6 * sway)],
                  [10, 9, 5.5, .24], lambda t, p: tint([238, 215, 200], white, .27 + .8 * t),
                  k=5, ring=14, fluff=5, comb=RR @ [-u * .72, -.45, -1])
-    face(rollup(head), heading * 0.835 + yaw, tilt, roll if roll else spread, blink, mood, ears, look, mouth)
+    head = rollup(head)
+    floor = None
+    if roll:
+        floor = min(part[:, 2].min() for part in pts)
+        head[2] = max(head[2], floor + 64 + 11 * abs(shift))
+    whiskers = face(head, heading * .835 + yaw, tilt, roll or spread, blink, mood, ears, look, mouth, floor)
     if food:
         bowl = rot(0, 0, .44)
         oval(bowl @ [0, -112, 14], [44, 34, 14], [93, 166, 143], bowl, detail=30)
         oval(bowl @ [0, -112, 22], [38, 29, 6], [194, 116, 66], bowl, detail=20)
-    render(name)
+    render(name, whiskers)
 
 
 frames = {}

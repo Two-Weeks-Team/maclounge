@@ -276,6 +276,14 @@ final class CatRoutineTests: XCTestCase {
             let data = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
             return (0..<(400 * 320)).map { data[4 * $0 + 3] }
         }
+        // A whisker alone can reach the floor while the sleeping body floats.
+        for action in [CatMotion.tuck, .sleep] {
+            for index in 0..<action.count {
+                let frame = try silhouette(action.rawValue, index)
+                let contact = frame[(300 * 400)..<(301 * 400)].filter { $0 >= 128 }
+                XCTAssertGreaterThan(contact.count, 12, "\(action)-\(index)")
+            }
+        }
         let seated = try silhouette("stand", 0)
         for (name, indices) in [("groom", [0]), ("wash", [7]), ("happy", [0]), ("bow", [0]),
                                 ("type", [0, 7]), ("knead", [0, 7]), ("wave", [0, 7]), ("tail", [0, 7]),
