@@ -262,7 +262,7 @@ final class CatRoutineTests: XCTestCase {
         XCTAssertEqual(CatMotion.elevation(at: 1), 0)
     }
 
-    func testDesktopActionsMeetInTheSameStandingPose() throws {
+    func testDesktopActionsMeetInTheirContactPoses() throws {
         let art = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Apps/Shared/LoungeArt")
         func silhouette(_ name: String, _ index: Int) throws -> [UInt8] {
@@ -276,6 +276,20 @@ final class CatRoutineTests: XCTestCase {
             let data = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
             return (0..<(400 * 320)).map { data[4 * $0 + 3] }
         }
+        let seated = try silhouette("stand", 0)
+        for (name, indices) in [("groom", [0]), ("wash", [7]), ("happy", [0]), ("bow", [0]),
+                                ("type", [0, 7]), ("knead", [0, 7]), ("wave", [0, 7]),
+                                ("think", [0, 7]), ("purr", [0, 7]), ("scratch", [0, 7])] {
+            for index in indices {
+                let frame = try silhouette(name, index)
+                let changed = zip(seated, frame).filter { ($0 > 127) != ($1 > 127) }.count
+                XCTAssertLessThan(changed, 100, "\(name)-\(index)")
+            }
+        }
+        let lick = try silhouette("groom", 7)
+        let wipe = try silhouette("wash", 0)
+        XCTAssertLessThan(zip(lick, wipe).filter { ($0 > 127) != ($1 > 127) }.count, 100)
+        XCTAssertGreaterThan(zip(lick, seated).filter { ($0 > 127) != ($1 > 127) }.count, 1000)
         let standing = try silhouette("stand", 5)
         XCTAssertGreaterThan(standing.filter { $0 > 127 }.count, 10000)
         for (name, index) in [("watch", 0), ("watch", 7), ("spring", 0), ("land", 7),

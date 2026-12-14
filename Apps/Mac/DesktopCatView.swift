@@ -116,7 +116,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                 routine = (routine + Int.random(in: 1...7)) % 8
                 switch routine {
                 case 0: queue = [.clip(.sit), .clip(.blink), .clip(.blink, reverse: true)]
-                case 1: queue = [.clip(.groom), .clip(.wash), .clip(.wash, reverse: true), .clip(.groom)]
+                case 1: queue = [.clip(.groom), .clip(.wash)]
                 case 2: queue = [.clip(.listen), .clip(.sit)]
                 case 3: queue = [.clip(.settle), .clip(.roll), .clip(.settle, reverse: true)]
                 case 4: queue = [.clip(.knead), .clip(.knead), .clip(.scratch)]
@@ -338,7 +338,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
               .clip(.stride, reverse: true), .clip(.stretch), .clip(.sniff),
               .clip(.watch), .clip(.spring), .clip(.leap), .clip(.land), .clip(.swat), .clip(.swat, reverse: true),
               .clip(.stand, reverse: true), .clip(.sit), .clip(.blink), .clip(.blink, reverse: true),
-              .clip(.listen), .clip(.tail), .clip(.groom), .clip(.wash), .clip(.wash, reverse: true),
+              .clip(.listen), .clip(.tail), .clip(.groom), .clip(.wash),
               .clip(.scratch), .clip(.happy), .clip(.happy, reverse: true), .clip(.knead), .clip(.knead),
               .clip(.type), .clip(.type), .clip(.purr), .clip(.wave), .clip(.think), .clip(.alert),
               .clip(.bow), .clip(.bow, reverse: true), .clip(.carry), .clip(.land),
@@ -370,7 +370,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         switch item.title {
         case "Feed":
             play([.clip(.stand), .clip(.sniff), .clip(.lower), .clip(.eat), .clip(.eat), .clip(.eat),
-                  .clip(.lower, reverse: true), .clip(.stand, reverse: true), .clip(.groom)])
+                  .clip(.lower, reverse: true), .clip(.stand, reverse: true), .clip(.groom), .clip(.wash)])
         case "Play with Pointer":
             chasing = true
             play([.clip(.stand), .clip(.watch)])

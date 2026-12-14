@@ -20,7 +20,7 @@ public enum CatMotion: String, CaseIterable, Sendable {
         switch self {
         case .roll, .pivot: 17
         case .leap: 9
-        case .blink, .settle, .stand, .happy, .swat, .bow, .wash, .stride: 6
+        case .blink, .settle, .stand, .happy, .swat, .bow, .stride: 6
         default: 8
         }
     }
@@ -38,7 +38,7 @@ public enum CatMotion: String, CaseIterable, Sendable {
         case .leap: 0.36
         case .swat, .happy, .stride: 0.23
         case .stand: 0.33
-        case .type, .wash, .bow: 0.38
+        case .type, .bow: 0.38
         default: 0.76
         }
     }
