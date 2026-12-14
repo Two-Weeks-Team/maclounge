@@ -29,7 +29,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
     private var lastInput = 0.0
     private var agentPhase: AgentUpdate.Phase = .ready
     private var routine = 0
-    private var turned = false
+    private var pointer = CGPoint.zero
     private var pounceTarget: CGPoint?
     private var menuOpened: Double?
     private var reduced = false
@@ -44,6 +44,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         setAccessibilityHelp("Pet the cat. Right-click for activities or to send it home.")
         toolTip = "Pet, drag or right-click for activities"
         previous = now
+        pointer = NSEvent.mouseLocation
         lastInput = now
         play(reduced ? [.clip(.sit)] : [.walk(48), .clip(.stand, reverse: true), .clip(.wave)])
     }
@@ -72,7 +73,8 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                 if left != (distance < 0) { queue.append(.turn) }
                 if abs(distance) < bounds.width * 0.54 {
                     pounceTarget = pointer
-                    queue += [.clip(.watch), .clip(.spring), .clip(.leap), .clip(.swat), .clip(.swat, reverse: true)]
+                    queue += [.clip(.watch), .clip(.spring), .clip(.leap), .clip(.land),
+                              .clip(.swat), .clip(.swat, reverse: true)]
                 } else {
                     let steps = Int((abs(distance) - 42) / stride)
                     queue.append(.walk(min(12, max(1, steps))))
@@ -83,25 +85,29 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                 else { queue = [.clip(.settle), .clip(.tuck), .clip(.sleep)] }
             }
             else {
-                switch routine % 8 {
+                // Shuffle the idle activity without repeating the previous choice.
+                routine = (routine + Int.random(in: 1...7)) % 8
+                switch routine {
                 case 0: queue = [.clip(.sit), .clip(.blink), .clip(.blink, reverse: true)]
                 case 1: queue = [.clip(.groom), .clip(.wash), .clip(.wash, reverse: true), .clip(.groom)]
                 case 2: queue = [.clip(.listen), .clip(.sit)]
                 case 3: queue = [.clip(.settle), .clip(.roll), .clip(.settle, reverse: true)]
                 case 4: queue = [.clip(.knead), .clip(.knead), .clip(.scratch)]
                 case 5: queue = [.clip(.stand), .clip(.stretch), .walk(64), .clip(.sniff), .clip(.stand, reverse: true)]
-                case 6: queue = [.clip(.sit), .clip(.tail), .clip(.listen)]
+                case 6: queue = [.clip(.tail), .clip(.happy), .clip(.happy, reverse: true), .clip(.sit)]
                 default: queue = [.clip(.stand), .walk(72), .turn, .walk(32), .clip(.stand, reverse: true)]
                 }
-                routine += 1
             }
         }
         current = queue.removeFirst()
-        turned = false
         started = now
         origin = window?.frame.origin ?? .zero
         if case .walk = current, origin.x <= area.minX + stride || origin.x >= area.maxX - bounds.width - stride {
-            left = origin.x > area.midX
+            let inward = origin.x > area.midX
+            if left != inward {
+                queue.insert(current, at: 0)
+                current = .turn
+            }
         }
     }
 
@@ -152,14 +158,14 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             let point = window.frame.origin
             move(CGPoint(x: point.x + velocity.dx * dt, y: point.y + velocity.dy * dt))
             if window.frame.minX <= area.minX || window.frame.maxX >= area.maxX { velocity.dx *= -0.35 }
-            display(CatMotion.leap.image(velocity.dy < -350 ? 5 : 3))
+            display(CatMotion.leap.image(velocity.dy < -350 ? 8 : 4))
             if window.frame.minY <= floorY + 1 {
                 falling = false
-                play([.clip(.spring, reverse: true), .clip(.sniff), .clip(.stand, reverse: true)])
+                play([.clip(.land), .clip(.sniff), .clip(.stand, reverse: true)])
             }
             return
         }
-        if agent != agentPhase && grab == nil {
+        if agent != agentPhase && grab == nil && window.frame.minY <= floorY + 1 {
             agentPhase = agent
             if !chasing {
                 switch agent {
@@ -171,13 +177,23 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
                 }
             }
         }
-        // Only elapsed idle time is read. No key codes or text enter the animation.
-        if automatic && !reduced && !chasing && grab == nil {
-            let typing = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 0.28
-            if typing {
+        // Observe pointer movement and elapsed keyboard idle time. Never read keys or text.
+        var typing = false
+        if !reduced && !chasing && grab == nil {
+            typing = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown) < 0.28
+            let position = NSEvent.mouseLocation
+            let moved = pointer != position
+            pointer = position
+            if typing || moved {
                 lastInput = time
-                if case .clip(.sleep, _) = current { play([.clip(.tuck, reverse: true), .clip(.settle, reverse: true), .clip(.type)]) }
-                else if case .clip = current { play([.clip(.type), .clip(.type)]) }
+                if automatic, case .clip(.sleep, _) = current {
+                    play([.clip(.tuck, reverse: true), .clip(.settle, reverse: true),
+                          .clip(.stand), .clip(.stretch), .clip(.stand, reverse: true),
+                          .clip(typing ? .type : .listen)])
+                } else if automatic, typing, case .clip(let clip, _) = current,
+                          [.sit, .listen, .blink, .tail].contains(clip) {
+                    play([.clip(.type)], automatic: true)
+                }
             }
         }
         let elapsed = time - started
@@ -186,25 +202,32 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
             let progress = min(1, elapsed / clip.duration)
             display(clip.image(clip.index(at: reduced ? 0.5 : progress, reverse: reverse)))
             if !reduced && (clip == .happy || clip == .leap) {
-                let t = CGFloat(clip == .happy ? (reverse ? 1 + progress : progress) / 2 : progress)
+                let t = clip == .happy ? (reverse ? 1 + progress : progress) / 2 : progress
                 let targetHeight = (pounceTarget?.y ?? floorY + 135) - floorY - 59
                 let height = clip == .happy ? 42.0 : (chasing ? min(185, max(12, targetHeight)) : 76)
-                move(CGPoint(x: origin.x, y: floorY + height * 4 * t * (1 - t)))
+                move(CGPoint(x: origin.x, y: floorY + height * CGFloat(CatMotion.elevation(at: t))))
             }
             if progress >= 1 {
-                if petting { play([.clip(.purr)]) } else { advance() }
+                if petting { play([.clip(.purr)]) }
+                else if automatic && clip == .type && typing {
+                    play([.clip(.type)], automatic: true)
+                } else { advance() }
             }
         case let .walk(steps):
-            let step = min(steps, Int(elapsed * (chasing ? 42 : 22)))
+            let step = min(steps, Int(elapsed / (chasing ? 0.032 : CatMotion.walkStep)))
             let x = origin.x + (left ? -1 : 1) * CGFloat(step) * stride
             move(CGPoint(x: x, y: floorY))
             display("walk-\(step % 16)")
             if step == steps || x < area.minX || x > area.maxX - bounds.width { advance() }
         case .turn:
-            let t = min(1, elapsed / 0.52)
-            if t >= 0.5 && !turned { left.toggle(); turned = true; needsDisplay = true }
-            display(CatMotion.stand.image(Int((abs(1 - 2 * t) * 5).rounded())))
-            if t >= 1 { advance() }
+            let t = min(1, elapsed / CatMotion.pivot.duration)
+            if t >= 1 {
+                left.toggle()
+                display("walk-0")
+                advance()
+            } else {
+                display(CatMotion.pivot.image(CatMotion.pivot.index(at: t, reverse: false)))
+            }
         }
     }
 
@@ -269,7 +292,7 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
 
     private func showcase() {
         play([.clip(.stand), .walk(32), .turn, .walk(32), .clip(.stretch), .clip(.sniff),
-              .clip(.watch), .clip(.spring), .clip(.leap), .clip(.swat), .clip(.swat, reverse: true),
+              .clip(.watch), .clip(.spring), .clip(.leap), .clip(.land), .clip(.swat), .clip(.swat, reverse: true),
               .clip(.stand, reverse: true), .clip(.sit), .clip(.blink), .clip(.blink, reverse: true),
               .clip(.listen), .clip(.tail), .clip(.groom), .clip(.wash), .clip(.wash, reverse: true),
               .clip(.scratch), .clip(.happy), .clip(.happy, reverse: true), .clip(.knead), .clip(.knead),
@@ -305,10 +328,11 @@ final class DesktopCatView: VisitCatView, NSMenuDelegate {
         case "Play with Pointer":
             chasing = true
             play([.clip(.watch)])
-        case "Jump": play([.clip(.stand), .clip(.spring), .clip(.leap), .clip(.stand, reverse: true)])
+        case "Jump": play([.clip(.stand), .clip(.spring), .clip(.leap), .clip(.land), .clip(.stand, reverse: true)])
         case "Roll Over": play([.clip(.settle), .clip(.roll), .clip(.settle, reverse: true)])
         case "Take a Nap": play([.clip(.settle), .clip(.tuck), .clip(.sleep), .clip(.sleep),
-                                 .clip(.tuck, reverse: true), .clip(.settle, reverse: true)])
+                                 .clip(.tuck, reverse: true), .clip(.settle, reverse: true),
+                                 .clip(.stand), .clip(.stretch), .clip(.stand, reverse: true)])
         case "Show All Moves": showcase()
         case "Go Home": onPress?()
         default: break

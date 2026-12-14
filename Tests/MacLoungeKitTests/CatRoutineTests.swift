@@ -236,6 +236,26 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testDesktopWalkPivotAndTouchdownTiming() throws {
+        XCTAssertEqual(16 * CatMotion.walkStep, 0.88, accuracy: 1e-8)
+        for (name, count) in [("pivot", 17), ("spring", 8), ("leap", 9), ("land", 8)] {
+            let clip = try XCTUnwrap(CatMotion(rawValue: name))
+            XCTAssertEqual(clip.count, count)
+            for index in 0..<count {
+                let t = (Double(index) + 0.5) / Double(count)
+                XCTAssertEqual(clip.index(at: t, reverse: false), index)
+                XCTAssertEqual(clip.index(at: t, reverse: true), count - index - 1)
+            }
+        }
+        for i in 0...16 {
+            let t = Double(i) / 16
+            XCTAssertEqual(CatMotion.elevation(at: t), CatMotion.elevation(at: 1 - t))
+        }
+        XCTAssertEqual(CatMotion.elevation(at: 0), 0)
+        XCTAssertEqual(CatMotion.elevation(at: 0.5), 1)
+        XCTAssertEqual(CatMotion.elevation(at: 1), 0)
+    }
+
     func testMotionStripsFitTheirClips() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Apps/Shared/LoungeArt")

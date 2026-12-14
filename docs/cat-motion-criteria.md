@@ -53,6 +53,16 @@ For MacLounge also check iPhone recall, thinking, review, success, error and Red
 ## Frame checks
 
 - Keep the orthographic camera, 400 × 320 source canvas, paw mesh size and floor at row 302. Every frame must have visible pixels and a transparent border. No resizing between poses.
-- For a right-facing walk, near front contact spans frames 0–9 and near rear contact spans 12–15 and 0–5. Measure the alpha-weighted footprint region on rows 299–302 using pixels with alpha ≥ 128. Allow at most one source pixel of drift after adding travel. Mirror for the other direction. Far paws are recessed for depth.
+- For a right-facing walk, near front contact spans frames 0–9 and near rear contact spans 12–15 and 0–5. Average the x positions of pixels with alpha ≥ 128 on rows 299–302 in the footprint. Allow at most one source pixel of drift after adding travel. Mirror for the other direction. Far paws are recessed for depth.
 - Inspect every pose of the pivot, takeoff, flight and landing. A turn begins and ends in the walking stance. Flight starts and finishes at zero elevation and peaks halfway. The landing starts at the end of flight and finishes standing. No changes to artwork scale, no in-air direction flip on a stationary release.
 - Record zero-based indices, start time, duration, and image bounds of each asset. For a running window also record capture time and window coordinates. Keep skipped or duplicate captures distinct from missing source frames.
+
+| Mac movement | Source frames | Nominal duration per frame | Check |
+| --- | --- | --- | --- |
+| Normal walk | 0–15 | 55 ms | 880 ms per cycle, faster in play mode |
+| Pivot | 0–16 | 40 ms | Front view at 8, profile changes sides at 16 |
+| Sit or stand | 0–5 | 55 ms | Reverse to sit |
+| Takeoff | 0–7 | 40 ms | Deepest crouch at 4, push off at 7 |
+| Flight | 0–8 | 40 ms | Forepaw extended at 4, height follows 4t(1−t) |
+| Landing | 0–7 | 40 ms | Lowest shoulders at 3, back to standing at 7 |
+| Wake stretch | 0–7 | 187.5 ms | Hold the extension at 4 and settle back |
