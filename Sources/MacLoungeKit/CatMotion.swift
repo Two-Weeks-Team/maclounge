@@ -2,10 +2,15 @@
 public enum CatMotion: String, CaseIterable, Sendable {
     case sit, tail, listen, type, knead, groom, eat, sleep, tuck, purr, carry, watch, sniff
     case wave, think, alert, scratch, stretch, blink, settle, stand, spring, leap, happy, swat, bow, wash, roll
-    case pivot, land
+    case pivot, land, stride
 
     /// Two original poses per 110 ms beat. Travel is measured in source pixels.
     public static let walkStep: Double = 0.055
+
+    /// Each turn begins on walk-0. Reserve a complete cycle before moving.
+    public static func walkSteps(cycles: Int, available: Int) -> Int {
+        min(cycles, max(0, available / 16)) * 16
+    }
 
     public static func elevation(at t: Double) -> Double {
         4 * t * (1 - t)
@@ -15,7 +20,7 @@ public enum CatMotion: String, CaseIterable, Sendable {
         switch self {
         case .roll, .pivot: 17
         case .leap: 9
-        case .blink, .settle, .stand, .happy, .swat, .bow, .wash: 6
+        case .blink, .settle, .stand, .happy, .swat, .bow, .wash, .stride: 6
         default: 8
         }
     }
@@ -30,7 +35,7 @@ public enum CatMotion: String, CaseIterable, Sendable {
         case .spring: 0.32
         case .land: 0.32
         case .leap: 0.36
-        case .swat, .happy: 0.23
+        case .swat, .happy, .stride: 0.23
         case .stand: 0.33
         case .type, .wash, .bow: 0.38
         default: 0.76

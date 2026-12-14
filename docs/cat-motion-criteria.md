@@ -61,6 +61,7 @@ For MacLounge also check iPhone recall, thinking, review, success, error and Red
 | --- | --- | --- | --- |
 | Normal walk | 0–15 | 55 ms | 880 ms per cycle, faster in play mode |
 | Pivot | 0–16 | 40 ms | Front view at 8, profile changes sides at 16 |
+| Enter or leave a stride | 0–5 | 230 / 6 ms | Bridge between standing and walk-0 before or after full cycles |
 | Sit or stand | 0–5 | 55 ms | Reverse to sit |
 | Takeoff | 0–7 | 40 ms | Deepest crouch at 4, push off at 7 |
 | Flight | 0–8 | 40 ms | Forepaw extended at 4, height follows 4t(1−t) |

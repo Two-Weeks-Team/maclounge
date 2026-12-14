@@ -310,6 +310,7 @@ def draw(
     mouth=0,
     step=None,
     pivot=None,
+    stride_in=1,
     swish=0,
     plume=0,
     up=0,
@@ -328,10 +329,10 @@ def draw(
         return R @ [x, -f, h]
 
     hip = pos(0, -54 + sit * 35, 98 - sit * 39 - low * 36 + up + hang * 22)
-    sh = pos(0, 51 - sit * 38, 115 + sit * 6 - low * 53 + up + stretch * (-65) + hang * 24 + breathe)
+    sh = pos(0, 51 - sit * 38, 115 + sit * 6 - low * 53 + up - 52 * stretch + hang * 24 + breathe)
     if step is not None:
-        hip[2] += 4 * cos((step - 3) * pi / 4)
-        sh[2] += 3.4 * cos((step + 1) * pi / 4)
+        hip[2] += stride_in * 4 * cos((step - 3) * pi / 4)
+        sh[2] += stride_in * 3.4 * cos((step + 1) * pi / 4)
     shift = sin(roll)
 
     def rollup(p):
@@ -355,7 +356,7 @@ def draw(
         pos(-60 - 34 * sit, -157 + 203 * sit, 52 + plume * 38 + swish * 14 - sit * 26 - low * 25 + up),
         pos(-63 - 14 * sit, -186 + 260 * sit, 51 + plume * 38 + swish * 18 - sit * 25 - low * 26 + up),
     ]
-    if name.startswith(("spring-", "land-")):
+    if name.startswith(("spring-", "land-", "watch-", "sniff-", "swat-")):
         # A crouch keeps the tail behind the body instead of wrapping it like a nap.
         for j in range(2, 6):
             tail[j][2] += low * 24
@@ -426,8 +427,9 @@ def draw(
             if step is not None:
                 t = (step - (0 if front else 12) - (8 if side == 1 else 0)) % 16
                 swing = max(0, (t - 9) / 7)
-                h = sin(pi * swing)
-                foot += pos(0, (36 - 8 * t + 128 * smooth(swing)), (24 if front else 20) * h**2)
+                h = sin(pi * swing) * stride_in
+                lift = 9 * sin(pi * stride_in) if front else 0
+                foot += pos(0, (36 - 8 * t + 128 * smooth(swing)) * stride_in, (24 if front else 20) * h**2 + lift)
                 if pivot is not None:
                     # Two alternating diagonal supports per quarter turn. Move each
                     # paw between world-space anchors while the shoulders keep turning.
@@ -442,7 +444,7 @@ def draw(
                     foot = lerp(anchor(k), anchor(k + 1), u)
                     h = sin(pi * u)
                     foot[2] += 13 * h
-                base += pos(0, (foot[0] - base[0]) * 0.19, 0)
+                base += pos(0, (foot[0] - base[0]) * 0.19 * stride_in, 0)
             if hang:
                 foot = base + pos(0, 6 * side, -88 if front else -69)
             if front and reach and side in reach:
@@ -645,29 +647,23 @@ for i in range(8):
         ears=0.45,
         mouth=0.46,
     )
+    # Enter and leave these actions in the same planted profile as stand-5.
+    dip = sin(pi * i / 7) ** 2 / sin(3 * pi / 7) ** 2
     frame(
         "watch",
         i,
-        heading=0.74,
+        heading=pi / 2 - .35 * dip,
         sit=0,
-        low=0.59,
-        yaw=0.08 * b,
-        look=1.6 * c,
-        swish=0.72 * b,
-        nod=-5 + 4 * b,
-        ears=-0.08,
-        spread=0.095 * c,
+        low=.45 * dip, plume=.42, yaw=.08 * b * dip, look=1.6 * c * dip,
+        swish=.72 * b * dip, nod=(-5 + 4 * b) * dip, ears=-.08 * dip, spread=.095 * c * dip,
     )
     frame(
         "sniff",
         i,
         sit=0,
-        heading=1.15,
-        low=0.57,
-        tilt=0.45 + 0.12 * b,
-        nod=-20 + 6 * c,
-        yaw=0.12 * b,
-        swish=0.32 * b,
+        heading=pi / 2 - .3 * dip,
+        low=.57 * dip, plume=.42, tilt=(.45 + .12 * b) * dip,
+        nod=(-20 + 6 * c) * dip, yaw=.12 * b * dip, swish=.32 * b * dip,
     )
     frame(
         "wave",
@@ -704,15 +700,17 @@ for i in range(8):
         i,
         sit=0,
         heading=pi / 2,
-        stretch=(1 - c) * 0.5,
+        stretch=dip,
         plume=0.42,
-        tilt=0.14 * (1 - c),
-        nod=-7 * b,
-        blink=(1 - c) * 0.5,
-        mouth=(1 - c) * 0.46,
+        tilt=.28 * dip,
+        nod=-7 * b * dip,
+        blink=dip,
+        mouth=.92 * dip,
     )
 for i in range(6):
     b = i / 5
+    frame("stride", i, sit=0, heading=pi / 2, step=0, stride_in=b,
+          swish=-.251 * b, plume=.42 + .10 * b, nod=-1.224 * b, tilt=.046 * b)
     frame("repose", i, sit=0, low=1, heading=1.26, yaw=-0.79, blink=b, tilt=-0.15 * b, nod=b * 3, mood=1)
     frame("blink", i, blink=b)
     frame("settle", i, sit=1 - b, heading=b * 1.26, low=b, yaw=-0.79 * b, nod=-6 * sin(pi * b))
@@ -739,10 +737,10 @@ for i in range(6):
     frame(
         "swat",
         i,
-        heading=1.34,
+        heading=pi / 2 - .23 * b,
         sit=0,
-        low=0.58,
-        reach={-1: (-30, 75 + b * 77, 12 + 31 * sin(pi * b))},
+        low=.58 * b, plume=.42,
+        reach={-1: (-19 - 11 * b, 56 + b * 96, 12 + 31 * sin(pi * b))},
         nod=-5 * b,
     )
     frame("bow", i, heading=0.06, sit=1, tilt=0.27 * b, ears=0.32 * b, blink=b, nod=-24 * b)
@@ -753,7 +751,7 @@ for clip, compression in [("spring", [0, .14, .42, .62, .66, .54, .31, 0]),
         lift = max(0, (i - 4) / 3) ** 2 if clip == "spring" else 0
         frame(clip, i, sit=0, heading=pi / 2, low=amount, nod=3 * lift - 8 * amount,
               plume=.42 + .1 * lift, tilt=-.12 * lift,
-              reach={side: (side * 19, 56 + (42 if side < 0 else 30) * lift, 12 + 36 * lift) for side in [-1, 1]}
+              reach={side: (side * 19, 56 + (42 if side < 0 else 30) * lift, 12 + 36 * lift + (6 if side > 0 else 0)) for side in [-1, 1]}
               | {side * 2: (side * 42, -59, 12 + (6 if side > 0 else 0)) for side in [-1, 1]})
 for i in range(9):
     t = i / 8
@@ -761,7 +759,7 @@ for i in range(9):
     frame("leap", i, sit=0, heading=pi / 2, plume=.52 - .10 * t,
           nod=3 * (1 - t), tilt=-.12 * (1 - t) + .18 * arc,
           reach={side: (side * 19, 56 + (42 if side < 0 else 30) * (1 - t) + (28 if side < 0 else 7) * arc,
-                        12 + 36 * (1 - t) + (20 if side < 0 else 0) * arc) for side in [-1, 1]}
+                        12 + 36 * (1 - t) + (20 * arc if side < 0 else 6)) for side in [-1, 1]}
           | {side * 2: (side * 42, -59 - (23 if side < 0 else 5) * arc,
                         12 + (6 if side > 0 else 0) + 28 * arc) for side in [-1, 1]})
 

@@ -238,6 +238,12 @@ final class CatRoutineTests: XCTestCase {
 
     func testDesktopWalkPivotAndTouchdownTiming() throws {
         XCTAssertEqual(16 * CatMotion.walkStep, 0.88, accuracy: 1e-8)
+        for available in 0...96 {
+            let steps = CatMotion.walkSteps(cycles: 4, available: available)
+            XCTAssertLessThanOrEqual(steps, min(64, available))
+            XCTAssertEqual(steps % 16, 0)
+            XCTAssertLessThan(min(64, available) - steps, 16)
+        }
         for (name, count) in [("pivot", 17), ("spring", 8), ("leap", 9), ("land", 8)] {
             let clip = try XCTUnwrap(CatMotion(rawValue: name))
             XCTAssertEqual(clip.count, count)
@@ -254,6 +260,30 @@ final class CatRoutineTests: XCTestCase {
         XCTAssertEqual(CatMotion.elevation(at: 0), 0)
         XCTAssertEqual(CatMotion.elevation(at: 0.5), 1)
         XCTAssertEqual(CatMotion.elevation(at: 1), 0)
+    }
+
+    func testDesktopActionsMeetInTheSameStandingPose() throws {
+        let art = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Apps/Shared/LoungeArt")
+        func silhouette(_ name: String, _ index: Int) throws -> [UInt8] {
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(art.appendingPathComponent("cat-\(name).webp") as CFURL, nil))
+            let strip = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let tile = try XCTUnwrap(strip.cropping(to: CGRect(x: 400 * index, y: 0, width: 400, height: 320)))
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: 400, height: 320, bitsPerComponent: 8,
+                                             bytesPerRow: 1600, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.draw(tile, in: CGRect(x: 0, y: 0, width: 400, height: 320))
+            let data = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            return (0..<(400 * 320)).map { data[4 * $0 + 3] }
+        }
+        let standing = try silhouette("stand", 5)
+        XCTAssertGreaterThan(standing.filter { $0 > 127 }.count, 10000)
+        for (name, index) in [("watch", 0), ("watch", 7), ("spring", 0), ("land", 7),
+                              ("sniff", 0), ("sniff", 7), ("swat", 0), ("stretch", 0), ("stretch", 7), ("stride", 0)] {
+            let frame = try silhouette(name, index)
+            let changed = zip(standing, frame).filter { ($0 > 127) != ($1 > 127) }.count
+            XCTAssertLessThan(changed, 100, "\(name)-\(index)")
+        }
     }
 
     func testMotionStripsFitTheirClips() throws {
