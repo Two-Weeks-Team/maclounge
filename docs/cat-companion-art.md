@@ -26,7 +26,9 @@ Reduce Motion keeps the desktop cat still between interactions. Pointer play and
 
 [companion.py](../Art/Lounge/companion.py) builds and poses the meshes in background Blender. Each frame uses a 400 × 320 orthographic camera and the same floor at row 302. One walk cycle advances 128 pixels over 16 poses. Each loaded paw moves back eight pixels for each eight-pixel step. The tests decode the bundled WebP images and measure the two near paws across their stance phases.
 
-Run the generator with Blender 5.2 in background mode and pass a new output directory after `--`. It produces 247 RGBA frames in 32 clips and a pose manifest. The app reads 32 individual WebPs in `Apps/Shared/Cat` for walk, rise, repose and reach. Each of the other 28 clips is a horizontal strip in `Apps/Shared/LoungeArt`, joined in numerical order. The strips use WebP quality 91 and the single frames use 93, both with alpha quality 95. The renderer plays the first half of the curl strip to fall asleep and reverses it to wake.
+Run the generator with Blender 5.2 in background mode and pass a new output directory after `--`. It produces 291 RGBA frames in 36 clips and a pose manifest. The app reads 32 individual WebPs in `Apps/Shared/Cat` for walk, rise, repose and reach. Each of the other 32 clips is a horizontal strip in `Apps/Shared/LoungeArt`, joined in numerical order. The strips use WebP quality 91 and the single frames use 93, both with alpha quality 95. The renderer plays the first half of the curl strip to fall asleep and reverses it to wake.
+
+See the [frame and activity checks](cat-motion-criteria.md) for the comparison with the public previews and the target timing of a Mac visit.
 
 The [room rig](../Art/Lounge/README.md) supplies movement paths, props and yarn contacts. The Finder visit uses the tip of the extended paw in `reach-3`. Earlier illustrated poses and their provenance remain in the repository history.
 

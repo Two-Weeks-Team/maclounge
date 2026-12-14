@@ -271,7 +271,7 @@ def render(name):
     p = np.vstack(pts).astype("f") / 100
     if name.startswith("roll-") or p[:, 2].min() < -0.09:
         p[:, 2] -= p[:, 2].min()
-    if name.startswith("reach-"):
+    if name.startswith("reach-") or (name.startswith("pivot-") and int(name[6:]) > 8):
         p[:, 0] *= -1
     col = np.clip(np.vstack(colors) / 255, 0, 1) ** 2.18
     idx = np.vstack(faces).astype(np.int32)
@@ -309,6 +309,8 @@ def draw(
     look=0,
     mouth=0,
     step=None,
+    pivot=None,
+    stride_in=1,
     swish=0,
     plume=0,
     up=0,
@@ -327,10 +329,10 @@ def draw(
         return R @ [x, -f, h]
 
     hip = pos(0, -54 + sit * 35, 98 - sit * 39 - low * 36 + up + hang * 22)
-    sh = pos(0, 51 - sit * 38, 115 + sit * 6 - low * 53 + up + stretch * (-65) + hang * 24 + breathe)
+    sh = pos(0, 51 - sit * 38, 115 + sit * 6 - low * 53 + up - 52 * stretch + hang * 24 + breathe)
     if step is not None:
-        hip[2] += 4 * cos((step - 3) * pi / 4)
-        sh[2] += 3.4 * cos((step + 1) * pi / 4)
+        hip[2] += stride_in * 4 * cos((step - 3) * pi / 4)
+        sh[2] += stride_in * 3.4 * cos((step + 1) * pi / 4)
     shift = sin(roll)
 
     def rollup(p):
@@ -354,7 +356,11 @@ def draw(
         pos(-60 - 34 * sit, -157 + 203 * sit, 52 + plume * 38 + swish * 14 - sit * 26 - low * 25 + up),
         pos(-63 - 14 * sit, -186 + 260 * sit, 51 + plume * 38 + swish * 18 - sit * 25 - low * 26 + up),
     ]
-    if sit > 0 or low > 0:
+    if name.startswith(("spring-", "land-", "watch-", "sniff-", "swat-")):
+        # A crouch keeps the tail behind the body instead of wrapping it like a nap.
+        for j in range(2, 6):
+            tail[j][2] += low * 24
+    elif sit > 0 or low > 0:
         for j in range(2, 6):
             t = (j - 1) / 4
             rest = pos(
@@ -363,6 +369,16 @@ def draw(
                 30 + (1 - t) * 7 + swish * t * 15,
             )
             tail[j] = lerp(tail[j], rest, max(sit, low))
+    if stretch:
+        # Lift the plume from its root as the shoulders sink.
+        for j in range(2, 6):
+            f, z = [(-108, 119), (-134, 160), (-130, 192), (-101, 203)][j - 2]
+            tail[j] = lerp(tail[j], pos(-12, f, z), stretch)
+    if pivot is not None:
+        for j in range(2, 6):
+            tail[j][0] *= 1 - (pivot / 8) ** 3
+    if name.startswith(("watch-", "sniff-")):
+        tail[-1][0] += 16 * low
     for j in range(2, 6):
         tail[j][2] = max(tail[j][2], 23 - j * 0.8)
     tube(
@@ -406,16 +422,31 @@ def draw(
             z = 12 + (6 if far else 0)
             foot = pos(
                 side * (19 if front else 42),
-                (56 + 11 * sit + 32 * low + 46 * stretch if front else -59 + 85 * sit + 25 * low),
+                (56 + 11 * sit + 32 * low + (66 if far else 82) * stretch if front else -59 + 85 * sit + 25 * low),
                 z,
             )
             h = 0
             if step is not None:
                 t = (step - (0 if front else 12) - (8 if side == 1 else 0)) % 16
                 swing = max(0, (t - 9) / 7)
-                h = sin(pi * swing)
-                foot += pos(0, (36 - 8 * t + 128 * smooth(swing)), (24 if front else 20) * h**2)
-                base += pos(0, (foot[0] - base[0]) * 0.19, 0)
+                h = sin(pi * swing) * stride_in
+                lift = 9 * sin(pi * stride_in) if front else 0
+                foot += pos(0, (36 - 8 * t + 128 * smooth(swing)) * stride_in, (24 if front else 20) * h**2 + lift)
+                if pivot is not None:
+                    # Two alternating diagonal supports per quarter turn. Move each
+                    # paw between world-space anchors while the shoulders keep turning.
+                    offset = 2 if (side == 1) == front else 0
+                    def anchor(k):
+                        angle = (1 - k / 2) * pi / 2
+                        stride = (36 - 8 * t + 128 * smooth(swing)) * (1 - k / 2)
+                        depth = (56 if front else -59) + stride
+                        return rot(0, 0, angle) @ [side * (19 if front else 38), -depth, 12 + (6 if side == 1 else 0) * (1 - k / 2)]
+                    k = int(pivot >= offset + 4)
+                    u = float(smooth((pivot - offset - k * 4) / 2))
+                    foot = lerp(anchor(k), anchor(k + 1), u)
+                    h = sin(pi * u)
+                    foot[2] += 13 * h
+                base += pos(0, (foot[0] - base[0]) * 0.19 * stride_in, 0)
             if hang:
                 foot = base + pos(0, 6 * side, -88 if front else -69)
             if front and reach and side in reach:
@@ -467,8 +498,9 @@ def draw(
     )
     face(rollup(head), heading * 0.835 + yaw, tilt, roll if roll else spread, blink, mood, ears, look, mouth)
     if food:
-        oval(pos(0, 112, 14), [44, 34, 14], [93, 166, 143], R, detail=30)
-        oval(pos(0, 112, 22), [38, 29, 6], [194, 116, 66], R, detail=20)
+        bowl = rot(0, 0, .44)
+        oval(bowl @ [0, -112, 14], [44, 34, 14], [93, 166, 143], bowl, detail=30)
+        oval(bowl @ [0, -112, 22], [38, 29, 6], [194, 116, 66], bowl, detail=20)
     render(name)
 
 
@@ -494,6 +526,14 @@ for i in range(16):
         tilt=0.046 * cos(2 * t),
         ears=0.04 * sin(t),
     )
+for i in range(17):
+    phase = 8 - abs(i - 8)
+    turn = phase / 8
+    frame("pivot", i, sit=0, heading=(1 - turn) * pi / 2, pivot=phase, step=0,
+          yaw=(-0.29 if i < 8 else 0.29) * sin(pi * turn),
+          nod=-1.22 - 4 * sin(phase * pi / 4) ** 2, tilt=0.046,
+          swish=-0.25 + 0.45 * sin(turn * pi), plume=0.52)
+
 for i in range(8):
     t = 2 * pi * i / 8
     c = cos(t)
@@ -528,14 +568,11 @@ for i in range(8):
     frame(
         "knead",
         i,
-        sit=0.35,
-        low=0.46,
-        heading=0.34,
-        reach={side: (side * 20, 94, 12 + max(0, side * b) * 20) for side in (-1, 1)},
-        blink=1,
+        reach={side: (side * 20, 75, 12 + max(0, side * b) * 33) for side in (-1, 1)},
+        blink=.72 + .28 * abs(b),
         mood=1,
-        tilt=0.18,
-        nod=6 * cos(t * 2),
+        tilt=0.09,
+        nod=-6 * b**2,
     )
     frame(
         "groom",
@@ -547,15 +584,16 @@ for i in range(8):
         reach={-1: (-21, 93, 132 + 11 * b)},
         mouth=max(0, b),
     )
+    bite = sin(2 * pi * i / 7)
     frame(
         "eat",
         i,
         heading=0.44,
         low=0.61,
         sit=0,
-        nod=-16 + 11 * b,
-        tilt=0.42 + 0.16 * c,
-        blink=(1 - b) * 0.46,
+        nod=-16 + 11 * bite,
+        tilt=0.42 + 0.16 * cos(2 * pi * i / 7),
+        blink=(1 - bite) * 0.46,
         mouth=0.75,
         food=1,
     )
@@ -610,29 +648,23 @@ for i in range(8):
         ears=0.45,
         mouth=0.46,
     )
+    # Enter and leave these actions in the same planted profile as stand-5.
+    dip = sin(pi * i / 7) ** 2 / sin(3 * pi / 7) ** 2
     frame(
         "watch",
         i,
-        heading=0.74,
+        heading=pi / 2 - .35 * dip,
         sit=0,
-        low=0.59,
-        yaw=0.08 * b,
-        look=1.6 * c,
-        swish=0.72 * b,
-        nod=-5 + 4 * b,
-        ears=-0.08,
-        spread=0.095 * c,
+        low=.45 * dip, plume=.42, yaw=.08 * b * dip, look=1.6 * c * dip,
+        swish=.72 * b * dip, nod=(-5 + 4 * b) * dip, ears=-.08 * dip, spread=.095 * c * dip,
     )
     frame(
         "sniff",
         i,
         sit=0,
-        heading=1.15,
-        low=0.57,
-        tilt=0.45 + 0.12 * b,
-        nod=-20 + 6 * c,
-        yaw=0.12 * b,
-        swish=0.32 * b,
+        heading=pi / 2 - .3 * dip,
+        low=.57 * dip, plume=.42, tilt=(.45 + .12 * b) * dip,
+        nod=(-20 + 6 * c) * dip, yaw=.12 * b * dip, swish=.32 * b * dip,
     )
     frame(
         "wave",
@@ -668,16 +700,18 @@ for i in range(8):
         "stretch",
         i,
         sit=0,
-        heading=1.21,
-        stretch=(1 - c) * 0.5,
-        plume=(1 - c) * 0.43,
-        tilt=0.14 * (1 - c),
-        nod=-7 * b,
-        blink=(1 - c) * 0.5,
-        mouth=(1 - c) * 0.46,
+        heading=pi / 2,
+        stretch=dip,
+        plume=0.42,
+        tilt=.28 * dip,
+        nod=-7 * b * dip,
+        blink=dip,
+        mouth=.92 * dip,
     )
 for i in range(6):
     b = i / 5
+    frame("stride", i, sit=0, heading=pi / 2, step=0, stride_in=b,
+          swish=-.251 * b, plume=.42 + .10 * b, nod=-1.224 * b, tilt=.046 * b)
     frame("repose", i, sit=0, low=1, heading=1.26, yaw=-0.79, blink=b, tilt=-0.15 * b, nod=b * 3, mood=1)
     frame("blink", i, blink=b)
     frame("settle", i, sit=1 - b, heading=b * 1.26, low=b, yaw=-0.79 * b, nod=-6 * sin(pi * b))
@@ -689,26 +723,6 @@ for i in range(6):
         plume=0.42 * b,
         nod=-7 * sin(pi * b),
         yaw=-0.2 * sin(pi * b),
-    )
-    frame(
-        "spring",
-        i,
-        sit=0,
-        heading=pi / 2,
-        low=0.64 * (1 - b),
-        plume=0.48,
-        nod=-5 * (1 - b),
-        reach={side: (side * 24, 84 + b * 27, 12 + 37 * b) for side in [-1, 1]},
-    )
-    frame(
-        "leap",
-        i,
-        sit=0,
-        heading=pi / 2,
-        plume=0.52,
-        nod=3,
-        reach={side: (side * 24, 99 - 42 * b, 48 - 36 * b) for side in [-1, 1]}
-        | {side * 2: (side * 31, -85 + 33 * b, 12 + 25 * sin(pi * b)) for side in [-1, 1]},
     )
     frame(
         "happy",
@@ -724,14 +738,38 @@ for i in range(6):
     frame(
         "swat",
         i,
-        heading=1.34,
+        heading=pi / 2 - .23 * b,
         sit=0,
-        low=0.58,
-        reach={-1: (-30, 75 + b * 77, 12 + 31 * sin(pi * b))},
+        low=.58 * b, plume=.42,
+        reach={-1: (-19 - 11 * b, 56 + b * 96, 12 + 31 * sin(pi * b))},
         nod=-5 * b,
     )
     frame("bow", i, heading=0.06, sit=1, tilt=0.27 * b, ears=0.32 * b, blink=b, nod=-24 * b)
     frame("wash", i, blink=b, spread=-0.14 * b, reach={-1: (-23 - 11 * b, 87, 126 + 64 * b)}, tilt=0.12 * b)
+for i in range(8):
+    amount = float(smooth(i / 7))
+    frame("lower", i, sit=0, heading=pi / 2 + (.44 - pi / 2) * amount,
+          low=.61 * amount, plume=.42 * (1 - amount), nod=-16 * amount,
+          tilt=.58 * amount, blink=.46 * amount, mouth=.75 * amount, food=i > 0)
+
+for clip, compression in [("spring", [0, .14, .42, .62, .66, .54, .31, 0]),
+                          ("land", [0, .35, .56, .61, .45, .23, .08, 0])]:
+    for i, amount in enumerate(compression):
+        lift = max(0, (i - 4) / 3) ** 2 if clip == "spring" else 0
+        frame(clip, i, sit=0, heading=pi / 2, low=amount, nod=3 * lift - 8 * amount,
+              plume=.42 + .1 * lift, tilt=-.12 * lift,
+              reach={side: (side * 19, 56 + (42 if side < 0 else 30) * lift, 12 + 36 * lift + (6 if side > 0 else 0)) for side in [-1, 1]}
+              | {side * 2: (side * 42, -59, 12 + (6 if side > 0 else 0)) for side in [-1, 1]})
+for i in range(9):
+    t = i / 8
+    arc = sin(pi * t)
+    frame("leap", i, sit=0, heading=pi / 2, plume=.52 - .10 * t,
+          nod=3 * (1 - t), tilt=-.12 * (1 - t) + .18 * arc,
+          reach={side: (side * 19, 56 + (42 if side < 0 else 30) * (1 - t) + (28 if side < 0 else 7) * arc,
+                        12 + 36 * (1 - t) + (20 * arc if side < 0 else 6)) for side in [-1, 1]}
+          | {side * 2: (side * 42, -59 - (23 if side < 0 else 5) * arc,
+                        12 + (6 if side > 0 else 0) + 28 * arc) for side in [-1, 1]})
+
 frame("repose", "ear", sit=0, low=1, heading=1.26, yaw=-0.79, ears=0.32, look=-1)
 frame("repose", "breath", sit=0, low=1, heading=1.26, yaw=-0.79, breathe=2.7, nod=-0.9)
 for i in range(4):

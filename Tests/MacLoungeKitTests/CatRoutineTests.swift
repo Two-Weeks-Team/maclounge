@@ -236,6 +236,62 @@ final class CatRoutineTests: XCTestCase {
         }
     }
 
+    func testDesktopWalkPivotAndTouchdownTiming() throws {
+        XCTAssertEqual(16 * CatMotion.walkStep, 0.88, accuracy: 1e-8)
+        for available in 0...96 {
+            let steps = CatMotion.walkSteps(cycles: 4, available: available)
+            XCTAssertLessThanOrEqual(steps, min(64, available))
+            XCTAssertEqual(steps % 16, 0)
+            XCTAssertLessThan(min(64, available) - steps, 16)
+        }
+        for (name, count) in [("pivot", 17), ("spring", 8), ("leap", 9), ("land", 8)] {
+            let clip = try XCTUnwrap(CatMotion(rawValue: name))
+            XCTAssertEqual(clip.count, count)
+            for index in 0..<count {
+                let t = (Double(index) + 0.5) / Double(count)
+                XCTAssertEqual(clip.index(at: t, reverse: false), index)
+                XCTAssertEqual(clip.index(at: t, reverse: true), count - index - 1)
+            }
+        }
+        for i in 0...16 {
+            let t = Double(i) / 16
+            XCTAssertEqual(CatMotion.elevation(at: t), CatMotion.elevation(at: 1 - t))
+        }
+        XCTAssertEqual(CatMotion.elevation(at: 0), 0)
+        XCTAssertEqual(CatMotion.elevation(at: 0.5), 1)
+        XCTAssertEqual(CatMotion.elevation(at: 1), 0)
+    }
+
+    func testDesktopActionsMeetInTheSameStandingPose() throws {
+        let art = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Apps/Shared/LoungeArt")
+        func silhouette(_ name: String, _ index: Int) throws -> [UInt8] {
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(art.appendingPathComponent("cat-\(name).webp") as CFURL, nil))
+            let strip = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let tile = try XCTUnwrap(strip.cropping(to: CGRect(x: 400 * index, y: 0, width: 400, height: 320)))
+            let ctx = try XCTUnwrap(CGContext(data: nil, width: 400, height: 320, bitsPerComponent: 8,
+                                             bytesPerRow: 1600, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.draw(tile, in: CGRect(x: 0, y: 0, width: 400, height: 320))
+            let data = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            return (0..<(400 * 320)).map { data[4 * $0 + 3] }
+        }
+        let standing = try silhouette("stand", 5)
+        XCTAssertGreaterThan(standing.filter { $0 > 127 }.count, 10000)
+        for (name, index) in [("watch", 0), ("watch", 7), ("spring", 0), ("land", 7),
+                              ("sniff", 0), ("sniff", 7), ("swat", 0), ("stretch", 0), ("stretch", 7),
+                              ("stride", 0), ("lower", 0)] {
+            let frame = try silhouette(name, index)
+            let changed = zip(standing, frame).filter { ($0 > 127) != ($1 > 127) }.count
+            XCTAssertLessThan(changed, 100, "\(name)-\(index)")
+        }
+        let lowered = try silhouette("lower", 7)
+        for index in [0, 7] {
+            let bite = try silhouette("eat", index)
+            XCTAssertLessThan(zip(lowered, bite).filter { ($0 > 127) != ($1 > 127) }.count, 100)
+        }
+    }
+
     func testMotionStripsFitTheirClips() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Apps/Shared/LoungeArt")
