@@ -277,10 +277,11 @@ final class CatRoutineTests: XCTestCase {
             return (0..<(400 * 320)).map { data[4 * $0 + 3] }
         }
         // A whisker alone can reach the floor while the sleeping body floats.
-        for action in [CatMotion.tuck, .sleep] {
+        for action in [CatMotion.tuck, .sleep, .roll] {
+            let row = action == .roll ? 298 : 300
             for index in 0..<action.count {
                 let frame = try silhouette(action.rawValue, index)
-                let contact = frame[(300 * 400)..<(301 * 400)].filter { $0 >= 128 }
+                let contact = frame[(row * 400)..<((row + 1) * 400)].filter { $0 >= 128 }
                 XCTAssertGreaterThan(contact.count, 12, "\(action)-\(index)")
             }
         }

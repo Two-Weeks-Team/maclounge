@@ -215,9 +215,11 @@ def face(origin, yaw, tilt, roll, blink, mood, ears, look, mouth, floor=None):
         E = R @ rot(0.06, sign * (0.37 + ears), sign * .23)
 
         if floor is not None:
-            # Fold the ear back before its tip touches down.
-            clearance = (base + E @ [0, 0, 50])[2] - floor
-            E = E @ rot(1.42 * smooth((14 - clearance) / 30))
+            # Bend each ear along the floor, preserving its pointed silhouette.
+            tip = base + E[:, 2] * 50
+            fold = max(0, floor + 6 - tip[2]) / 50
+            E[2, 2] += fold
+            E[0, 2] += sign * cos(roll) * .8 * fold
 
         def earshape(q):
             q[:, :, 0] *= 1.0 - 0.7 * q[:, :, 2]
@@ -573,8 +575,10 @@ def draw(
         x, y, z = v.transpose(2, 0, 1)
         return np.stack([x * (.28 + z), -.38 + y * .25, -1 + z * .22], axis=2)
 
+    # Flatten the bib under the chin as the cat rolls onto its back.
+    fold = smooth(1 - cos(roll))
     oval(
-        rollup(sh + pos(0, 14, -2)),
+        rollup(sh + pos(0, 14 - 26 * fold, -2 - 8 * fold)),
         [56, 53, 52],
         lambda x, y, z: tint([228, 204, 186], white, 1.0 - 0.58 * abs(x) - 0.78 * abs(z)),
         RR,
@@ -591,6 +595,11 @@ def draw(
             f = 14 + 49 * (1 - u**2) ** .5 + 1.6 * cos(5 * j)
             z = 23 * abs(u) - 18 + row * 16 + 4 * sway
 
+            if roll:
+                x *= 1 - fold
+                f = lerp(f, 15, fold)
+                z *= 1 - fold
+
             def lock(dx, df, dz):
                 return rollup(sh + pos(x + dx, f + df, z + dz))
             tube([lock(0, -12, 18), lock(0, -3, 1), lock(-3 * u, 1, -10),
@@ -601,7 +610,7 @@ def draw(
     floor = None
     if roll:
         floor = min(part[:, 2].min() for part in pts)
-        head[2] = max(head[2], floor + 64 + 11 * abs(shift))
+        head[2] = max(head[2], floor + 70 + 10 * abs(shift))
     whiskers = face(head, heading * .835 + yaw, tilt, roll or spread, blink, mood, ears, look, mouth, floor)
     if food:
         bowl = rot(0, 0, .44)
@@ -873,7 +882,7 @@ for i in range(4):
         nod=-4 * b,
     )
 for i in range(17):
-    t = i * pi / 8
+    t = (i % 16) * pi / 8
     frame(
         "roll",
         i,
