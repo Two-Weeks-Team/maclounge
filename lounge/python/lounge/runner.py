@@ -143,10 +143,15 @@ def settle(c, event):
 
 
 def handle(c, event, mode):
+    from .room_feed import refresh
+
     kind, e = c.ingest(event)
     # A resolved or unclear revision is settled in the ledger before any flow runs.
     settled = e.get("revision", {}).get("verdict") in ("resolved", "ambiguous")
-    return process(c, e, mode) if kind == "New" and not settled else e
+    out = process(c, e, mode) if kind == "New" and not settled else e
+    # A correction changes what every room following that promise shows.
+    refresh(c)
+    return out
 
 
 def resolve(c, r, choice, **kw):

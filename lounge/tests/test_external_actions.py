@@ -104,7 +104,8 @@ def propose(c, tool, day=17):
 
 def decide(c, r, kind="approve"):
     return c.decide(
-        dict(request_id=r["id"], type=kind, device="iphone", digest=r["digest"])
+        # Approved on the Mac: a phone approval also waits for the phone's confirmation, which test_phone_confirm covers.
+        dict(request_id=r["id"], type=kind, device="mac", digest=r["digest"])
     )
 
 

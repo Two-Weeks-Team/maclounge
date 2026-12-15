@@ -8,6 +8,8 @@ struct RoomView: View {
   @State private var selected: String?
   @State private var text = ""
   @State private var goal: String?
+  @State private var chosenRevision: Int?
+  @State private var changed: String?
   @State private var apps: Set<String> = []
   @State private var team = false
   @State private var answers: [String: String] = [:]
@@ -34,9 +36,21 @@ struct RoomView: View {
     }
     .frame(minWidth: 720, minHeight: 520)
     .onChange(of: room?.id) { _, _ in
-      goal = room?.info?.preselected
+      pick(room?.info?.preselected)
     }
-    .onAppear { goal = room?.info?.preselected }
+    .onChange(of: goal) { _, key in
+      if key != nil { chosenRevision = room?.info?.goals.first { $0.key == key }?.revision }
+    }
+    .onChange(of: room?.info) { _, info in
+      // The promise changed while the user was writing: nothing goes out on the old reading.
+      guard let goal, let chosenRevision else { return }
+      let now = info?.goals.first { $0.key == goal }
+      guard now?.revision != chosenRevision else { return }
+      self.goal = nil
+      self.chosenRevision = nil
+      changed = "고른 약속이 판본 \(chosenRevision)에서 \(now?.revision.map(String.init) ?? "목록 밖")로 바뀌었어요. 대화에서 바뀐 내용을 확인하고 다시 골라 주세요."
+    }
+    .onAppear { pick(room?.info?.preselected) }
   }
 
   @ViewBuilder private func detail(_ room: RoomOutbox.Room) -> some View {
@@ -90,12 +104,16 @@ struct RoomView: View {
           HStack {
             TextField("메시지", text: $text, axis: .vertical).lineLimit(1...4)
             Button("보내기") {
-              guard let goal else { return }
-              client.write(text, in: room.id, to: RoomAddress(goal: goal, mentions: apps.sorted(), team: team))
+              guard let address = room.info?.address(goal, mentions: apps.sorted(), team: team),
+                address.revision == chosenRevision
+              else { return }
+              client.write(text, in: room.id, to: address)
               text = ""
+              changed = nil
             }
             .disabled(goal == nil || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           }
+          if let changed { Text(verbatim: changed).foregroundStyle(.orange) }
           Text(
             goal == nil
               ? "어느 약속에 대한 요청인지 고르면 보낼 수 있어요."
@@ -104,6 +122,11 @@ struct RoomView: View {
         }
       }
     }
+  }
+
+  private func pick(_ key: String?) {
+    goal = key
+    chosenRevision = room?.info?.goals.first { $0.key == key }?.revision
   }
 
   @ViewBuilder private func row(_ task: RoomInfo.Task) -> some View {

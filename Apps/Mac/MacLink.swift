@@ -313,7 +313,8 @@ final class MacLink: ObservableObject {
                               lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
                               keepAwake: keepAwake.phoneStatus, roomCapabilities: [RoomSync.capability],
-                              room: roomFrame).fittingRoom()
+                              room: roomFrame,
+                              loungeConfirm: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneConfirm : nil }).fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -387,6 +388,7 @@ final class MacLink: ObservableObject {
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
         phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)
         if let lounge = BridgeClient.started, let room = phoneStatus.room { lounge.phone(room) }
+        BridgeClient.started?.phoneConfirmed(phoneStatus.loungeConfirmed)
         agent.receive(phoneStatus.agent)
         // A stop names the choice the phone saw, so one sent for an earlier choice cannot end a newer one.
         if let stop = phoneStatus.keepAwakeStop { keepAwake.send(.stopChoice(stop)) }
@@ -505,6 +507,7 @@ final class MacLink: ObservableObject {
     }
 
     private func markDisconnected() {
+        BridgeClient.started?.phoneLost()
         agent.location = .unknown
         pendingShows.disconnect { id in visits.drawingSkipped(id) }
         if let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {

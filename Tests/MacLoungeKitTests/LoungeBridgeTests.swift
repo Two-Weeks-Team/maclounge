@@ -202,3 +202,21 @@ extension LoungeBridgeTests {
     XCTAssertNil(LoungeDecisions.decision(in: event))
   }
 }
+
+extension LoungeBridgeTests {
+  func testAPhoneRunHeldForWantOfConfirmationSaysSoOnBothDevices() throws {
+    let card = try XCTUnwrap(LoungeCard.receipt(id: "r1", state: "blocked", reason: "phone_unconfirmed"))
+    XCTAssertEqual(card.kind, "notice")
+    XCTAssertTrue(card.title.contains("iPhone 확인"))
+    XCTAssertEqual(card.phoneChoices, [])
+    // A confirmation request travels with the poll and reads back; an older phone ignores the field.
+    let metrics = Metrics(cpuPercent: 1, memoryUsed: 1, memoryTotal: 2, diskFree: nil)
+    let ask = LoungeConfirm(requestID: "q", receiptID: "r1", nonce: "n")
+    let poll = try JSONDecoder().decode(
+      MacPoll.self, from: JSONEncoder().encode(MacPoll(metrics: metrics, receipt: nil, loungeConfirm: ask)))
+    XCTAssertEqual(poll.loungeConfirm, ask)
+    let status = try JSONDecoder().decode(
+      PhoneStatus.self, from: JSONEncoder().encode(PhoneStatus(action: nil, loungeConfirmed: "n")))
+    XCTAssertEqual(status.loungeConfirmed, "n")
+  }
+}

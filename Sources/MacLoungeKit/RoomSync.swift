@@ -13,6 +13,8 @@ public enum RoomSync {
   public static let keep = 200
   /// Lines a new phone gets of a room's history.
   public static let snapshotLines = 30
+  /// A room's promises and tasks, once encoded. A longer list is cut to the promises the room follows first.
+  public static let infoBudget = 3_000
 
   public static func supported(_ capabilities: [String]?) -> Bool {
     capabilities?.contains(capability) == true
@@ -103,9 +105,24 @@ public struct RoomInfo: Codable, Equatable, Sendable {
   }
   public let goals: [Goal]
   public let tasks: [Task]
-  public init(goals: [Goal], tasks: [Task]) {
+  /// Promises left out to fit the frame. The Mac window lists them.
+  public let more: Int?
+  public init(goals: [Goal], tasks: [Task], more: Int? = nil) {
     self.goals = goals
     self.tasks = tasks
+    self.more = more
+  }
+
+  /// The info cut to `budget` bytes: other promises go first, then the oldest tasks, then followed promises.
+  public func fitted(_ budget: Int = RoomSync.infoBudget) -> RoomInfo {
+    func size(_ info: RoomInfo) -> Int { (try? JSONEncoder().encode(info).count) ?? .max }
+    var goals = self.goals
+    var tasks = self.tasks
+    var cut: RoomInfo { RoomInfo(goals: goals, tasks: tasks, more: self.goals.count > goals.count ? self.goals.count - goals.count + (more ?? 0) : more) }
+    while size(cut) > budget, let i = goals.lastIndex(where: { !$0.followed }) { goals.remove(at: i) }
+    while size(cut) > budget, !tasks.isEmpty { tasks.removeLast() }
+    while size(cut) > budget, !goals.isEmpty { goals.removeLast() }
+    return cut
   }
 
   var digest: String {
@@ -120,15 +137,24 @@ public struct RoomInfo: Codable, Equatable, Sendable {
     let followed = goals.filter(\.followed)
     return followed.count == 1 ? followed[0].key : nil
   }
+
+  /// Where a message about this promise goes, at the revision shown now. Nil when the room no longer offers it.
+  public func address(_ goal: String?, mentions: [String] = [], team: Bool = false) -> RoomAddress? {
+    guard let item = goals.first(where: { $0.key == goal }), let revision = item.revision else { return nil }
+    return RoomAddress(goal: item.key, revision: revision, mentions: mentions, team: team)
+  }
 }
 
 /// Who a message is for. Nil apps means the room's rule (ChatGPT first).
 public struct RoomAddress: Codable, Equatable, Sendable {
   public let goal: String
+  /// The revision the user saw when choosing. The host makes no task if the promise changed since.
+  public let revision: Int
   public let mentions: [String]
   public let team: Bool
-  public init(goal: String, mentions: [String] = [], team: Bool = false) {
+  public init(goal: String, revision: Int, mentions: [String] = [], team: Bool = false) {
     self.goal = goal
+    self.revision = revision
     self.mentions = mentions
     self.team = team
   }
@@ -208,6 +234,8 @@ public struct RoomOutbox: Equatable, Sendable {
   private var acked: [String: Int] = [:]
   private var piecesSeen: [String: Int] = [:]
   private var infoSeen: [String: String] = [:]
+  /// The room served last, so a room that cannot make progress never holds up the others.
+  private var turn = 0
   private var confirmations: [String] = []
   private var taken: [String] = []
 
@@ -231,9 +259,9 @@ public struct RoomOutbox: Equatable, Sendable {
   public mutating func update(roomID: String, name: String, info: RoomInfo) {
     if let i = rooms.firstIndex(where: { $0.id == roomID }) {
       rooms[i].name = name
-      rooms[i].info = info
+      rooms[i].info = info.fitted()
     } else {
-      rooms.append(Room(id: roomID, name: name, lines: [], info: info))
+      rooms.append(Room(id: roomID, name: name, lines: [], info: info.fitted()))
     }
   }
 
@@ -267,12 +295,17 @@ public struct RoomOutbox: Equatable, Sendable {
   public mutating func next() -> RoomFrame? {
     let confirmed = confirmations.isEmpty ? nil : confirmations
     confirmations = []
-    for room in rooms.sorted(by: { $0.latest > $1.latest }) {
+    // Rooms take turns, so a large or stuck room never keeps the others waiting.
+    let order = rooms.indices.map { (turn + $0) % max(rooms.count, 1) }
+    for index in order {
+      let room = rooms[index]
+      turn = (index + 1) % rooms.count
       let have = acked[room.id]
       if have == nil {
         // A phone that has nothing of this room in this session starts from its recent lines, until it confirms.
         let start = room.lines.suffix(RoomSync.snapshotLines).first?.seq ?? 1
-        let lines = fill(room.lines.filter { $0.seq >= start }, room: room.id, next: start)
+        let lines = fill(
+          room.lines.filter { $0.seq >= start }, room: room.id, next: start, budget: RoomSync.frameBudget - infoBytes(room))
         if lines.isEmpty && room.info == nil { continue }
         return RoomFrame(
           sessionID: sessionID, kind: .snapshot, roomID: room.id, name: room.name, base: start - 1, lines: lines,
@@ -284,7 +317,10 @@ public struct RoomOutbox: Equatable, Sendable {
           info: info)
       }
       guard let have, have < room.latest else { continue }
-      let lines = fill(room.lines.filter { $0.seq > have }, room: room.id, next: have + 1)
+      let sendsInfo = infoSeen[room.id] != room.info?.digest
+      let lines = fill(
+        room.lines.filter { $0.seq > have }, room: room.id, next: have + 1,
+        budget: RoomSync.frameBudget - (sendsInfo ? infoBytes(room) : 0))
       if lines.isEmpty { continue }
       return RoomFrame(
         sessionID: sessionID, kind: .delta, roomID: room.id, name: room.name, lines: lines, confirmed: confirmed,
@@ -294,7 +330,11 @@ public struct RoomOutbox: Equatable, Sendable {
   }
 
   /// Whole lines up to the frame budget, or the next missing piece of a long line.
-  private func fill(_ lines: [RoomLine], room: String, next: Int) -> [RoomLine] {
+  private func infoBytes(_ room: Room) -> Int {
+    room.info.flatMap { try? JSONEncoder().encode($0).count } ?? 0
+  }
+
+  private func fill(_ lines: [RoomLine], room: String, next: Int, budget: Int) -> [RoomLine] {
     var out: [RoomLine] = []
     var size = 0
     for line in lines {
@@ -305,7 +345,7 @@ public struct RoomOutbox: Equatable, Sendable {
         return seen < pieces.count ? [pieces[seen]] : []
       }
       let bytes = (try? JSONEncoder().encode(line).count) ?? RoomSync.frameBudget
-      if size + bytes > RoomSync.frameBudget, !out.isEmpty { break }
+      if size + bytes > budget, !out.isEmpty { break }
       out.append(line)
       size += bytes
     }
@@ -416,7 +456,7 @@ public struct RoomInbox: Equatable, Sendable {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard let sessionID, let address, !trimmed.isEmpty, trimmed.count <= 2000,
       let room = rooms.first(where: { $0.id == roomID }),
-      room.info?.goals.contains(where: { $0.key == address.goal }) == true
+      room.info?.goals.contains(where: { $0.key == address.goal && $0.revision == address.revision }) == true
     else { return false }
     outgoing.append(
       RoomFrame(sessionID: sessionID, kind: .post, roomID: roomID, messageID: id, text: trimmed, address: address))

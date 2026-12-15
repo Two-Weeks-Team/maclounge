@@ -4,6 +4,8 @@ state with the next thing the user can do. Sent as a room_info bridge frame when
 Nothing here decides for the user. A room that follows several promises does not guess which one a message is about.
 """
 
+import json
+
 from cottage.core import require
 from cottage.revisions import OWNER
 
@@ -22,8 +24,11 @@ def title(c, object_key):
     return (row[1] or object_key, row[0]) if row else (object_key, None)
 
 
+OTHERS = 30
+
+
 def goals(c, room_id):
-    """The promises this room follows first, then every other open one it could start following."""
+    """The promises this room follows first, then the most recent other open ones it could start following."""
     followed = [
         k
         for (k,) in c.q(
@@ -38,12 +43,40 @@ def goals(c, room_id):
             OWNER,
         )
         if k not in followed
-    ]
+    ][:OTHERS]
     out = []
     for k in followed + others:
         name, revision = title(c, k)
-        out.append(dict(key=k, title=name, revision=revision, followed=k in followed))
+        out.append(
+            dict(key=k, title=name[:80], revision=revision, followed=k in followed)
+        )
     return out
+
+
+def revision_event(c, key, revision):
+    row = rooms.one(
+        c,
+        "SELECT e.data FROM revisions r JOIN events e ON e.id=r.event_id WHERE r.owner=? AND r.object_key=? AND r.revision=?",
+        OWNER,
+        key,
+        revision,
+    )
+    return json.loads(row[0]) if row else {}
+
+
+def changes(c, key, old, new):
+    """What differs between two revisions of a promise, in words the user can check."""
+    a, b = revision_event(c, key, old), revision_event(c, key, new)
+    pa, pb = a.get("payload") or {}, b.get("payload") or {}
+    out = []
+    for label, x, y in (
+        ("제목", a.get("subject"), b.get("subject")),
+        ("기한", pa.get("due_at") or pa.get("end"), pb.get("due_at") or pb.get("end")),
+        ("시작", pa.get("start"), pb.get("start")),
+    ):
+        if x != y and (x or y):
+            out.append(f"{label} {x or '없음'} → {y or '없음'}")
+    return f"판본 {old} → {new}" + (": " + ", ".join(out) if out else "")
 
 
 def state(c, assignment_id, room_id, goal_id, revision, status):
@@ -94,7 +127,22 @@ def info(c, room_id):
 
 
 def publish(c, room_id):
-    c.enqueue_bridge("room_info", info(c, room_id))
+    """Sends the room's promises and tasks when they differ from what the devices were last sent."""
+    body = info(c, room_id)
+    last = rooms.one(
+        c,
+        "SELECT body_json FROM bridge_queue WHERE kind='room_info' AND json_extract(body_json,'$.room_id')=?"
+        " ORDER BY seq DESC LIMIT 1",
+        room_id,
+    )
+    if last is None or json.loads(last[0]) != body:
+        c.enqueue_bridge("room_info", body)
+
+
+def refresh(c):
+    """After anything that may change a promise or a task: every room shows the ledger as it is now."""
+    for (room_id,) in c.q("SELECT id FROM rooms WHERE owner=?", OWNER):
+        publish(c, room_id)
 
 
 def room_of(c, assignment_id):
@@ -128,6 +176,22 @@ def write(c, b):
         )
         return dict(assignments=[], waiting=[])
     require(key in choices, "goal")
+    # The user chose a promise as it read then. If it changed before the message arrived, nothing goes out on the old
+    # reading: the room says what changed and the user chooses again.
+    revision = b.get("revision")
+    require(isinstance(revision, int) and not isinstance(revision, bool), "revision")
+    current = rooms.ledger_revision(c, room_id, key)
+    if revision != current:
+        rooms.post(c, room_id, "user", b["client_message_id"], text)
+        rooms.post(
+            c,
+            room_id,
+            "lounge",
+            f"changed:{b['client_message_id']}",
+            f"보낸 뒤 약속이 바뀌어 과제를 만들지 않았어요. {changes(c, key, revision, current)}."
+            " 바뀐 내용을 확인하고 다시 골라 보내 주세요.",
+        )
+        return dict(assignments=[], waiting=[], changed=True)
     out = rooms.ask(
         c,
         room_id,

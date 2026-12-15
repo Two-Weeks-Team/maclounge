@@ -76,8 +76,13 @@ def mock(c, req, receipt):
 
 
 def tick(c, now=None, execute=mock):
+    from .phone_confirm import gate
+
+    now = now or stamp()
+    # A run approved on the phone waits here for the phone's confirmation; claim_executable never takes it before.
+    gate(c, now)
     closed = []
-    for req, r in c.claim_executable(now or stamp()):
+    for req, r in c.claim_executable(now):
         try:
             result = execute(c, req, r)
         except Unknown as exc:

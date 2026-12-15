@@ -109,10 +109,13 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let roomCapabilities: [String]?
     /// One room frame, sent only to a phone that said it reads rooms and while the user shares the lounge.
     public let room: RoomFrame?
+    /// A run this phone approved, waiting for its confirmation after the cancel wait.
+    public let loungeConfirm: LoungeConfirm?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
-                keepAwake: KeepAwakeStatus? = nil, roomCapabilities: [String]? = nil, room: RoomFrame? = nil) {
+                keepAwake: KeepAwakeStatus? = nil, roomCapabilities: [String]? = nil, room: RoomFrame? = nil,
+                loungeConfirm: LoungeConfirm? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -124,12 +127,14 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.keepAwake = keepAwake
         self.roomCapabilities = roomCapabilities
         self.room = room
+        self.loungeConfirm = loungeConfirm
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
+        loungeConfirm = try? container.decodeIfPresent(LoungeConfirm.self, forKey: .loungeConfirm)
         loungeCard = try? container.decodeIfPresent(LoungeCard.self, forKey: .loungeCard)
         darkAppearance = try? container.decodeIfPresent(Bool.self, forKey: .darkAppearance)
         keepAwake = try? container.decodeIfPresent(KeepAwakeStatus.self, forKey: .keepAwake)
@@ -160,11 +165,13 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let roomCapabilities: [String]?
     /// Confirmations of room lines, or something the user wrote in a room.
     public let room: RoomFrame?
+    /// The nonce of a run confirmation, sent while this phone still holds the approval it gave in this session.
+    public let loungeConfirmed: String?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
                 catStage: PhoneVisit.Stage? = nil, keepAwakeStop: UUID? = nil, roomCapabilities: [String]? = nil,
-                room: RoomFrame? = nil) {
+                room: RoomFrame? = nil, loungeConfirmed: String? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
@@ -175,12 +182,14 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         self.keepAwakeStop = keepAwakeStop
         self.roomCapabilities = roomCapabilities
         self.room = room
+        self.loungeConfirmed = loungeConfirmed
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
+        loungeConfirmed = try? container.decodeIfPresent(String.self, forKey: .loungeConfirmed)
         agent = try? container.decodeIfPresent(AgentRequest.self, forKey: .agent)
         loungeReply = try? container.decodeIfPresent(LoungeReply.self, forKey: .loungeReply)
         catStage = try? container.decodeIfPresent(PhoneVisit.Stage.self, forKey: .catStage)
@@ -253,6 +262,6 @@ extension MacPoll {
         guard (plain.count + 28) * 4 / 3 + 64 > Wire.maximumBodyLength else { return self }
         return MacPoll(metrics: metrics, receipt: receipt, visit: visit, storage: storage, lounge: lounge, agent: agent,
                        loungeCard: loungeCard, darkAppearance: darkAppearance, keepAwake: keepAwake,
-                       roomCapabilities: roomCapabilities, room: nil)
+                       roomCapabilities: roomCapabilities, room: nil, loungeConfirm: loungeConfirm)
     }
 }

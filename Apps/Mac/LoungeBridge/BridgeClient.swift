@@ -25,6 +25,9 @@ final class BridgeClient: ObservableObject {
   private var outbox = RoomOutbox()
   /// Handoffs asked for in this run. The host replays old ones at every connection; only these touch the clipboard.
   private var askedHandoffs: Set<String> = []
+  /// A run the phone approved, waiting for the phone to confirm it. Sent with every poll until answered.
+  @Published private(set) var phoneConfirm: LoungeConfirm?
+  private var phoneConfirmDeadline: Date?
   @Published var connected = false
   @Published var error = ""
   lazy var collector = AXCollector()
@@ -232,6 +235,10 @@ final class BridgeClient: ObservableObject {
       room(kind, b)
       return
     }
+    if kind == "phone_confirm" {
+      askPhone(b)
+      return
+    }
     let id = (b["request_id"] ?? b["proposal_id"] ?? b["id"] ?? b["verdict_id"]) as? String
     guard let id else { return }
     if kind == "decided" {
@@ -309,7 +316,7 @@ final class BridgeClient: ObservableObject {
     send(
       "room_post",
       [
-        "room_id": roomID, "client_message_id": id, "text": text, "goal": address.goal,
+        "room_id": roomID, "client_message_id": id, "text": text, "goal": address.goal, "revision": address.revision,
         "mentions": address.mentions, "team": address.team,
       ])
   }
@@ -339,5 +346,50 @@ final class BridgeClient: ObservableObject {
       let address = post.address, let id = post.messageID
     else { return }
     write(text, in: roomID, to: address, id: id)
+  }
+
+  // MARK: Phone confirmation
+
+  private func askPhone(_ b: [String: Any]) {
+    guard let request = b["request_id"] as? String, let receipt = b["receipt_id"] as? String,
+      let nonce = b["nonce"] as? String, let deadline = (b["deadline"] as? String).flatMap(Self.date), deadline > Date()
+    else { return }  // The host replays old frames at each connection; an expired ask is already settled there.
+    let confirm = LoungeConfirm(requestID: request, receiptID: receipt, nonce: nonce)
+    guard shareWithPhone else {
+      // The phone cannot answer while the lounge is not shared with it: the host holds the run now.
+      answerPhone(confirm, ok: false, reason: "not_shared")
+      return
+    }
+    phoneConfirm = confirm
+    phoneConfirmDeadline = deadline
+  }
+
+  /// What the phone answered with its status.
+  func phoneConfirmed(_ nonce: String?) {
+    guard let confirm = phoneConfirm else { return }
+    if let deadline = phoneConfirmDeadline, deadline <= Date() {
+      phoneConfirm = nil  // The host has held it already.
+      return
+    }
+    guard nonce == confirm.nonce else { return }
+    answerPhone(confirm, ok: true, reason: "")
+  }
+
+  /// The phone link dropped while a confirmation waited: the host holds the run instead of waiting out the window.
+  func phoneLost() {
+    guard let confirm = phoneConfirm else { return }
+    answerPhone(confirm, ok: false, reason: "disconnected")
+  }
+
+  private func answerPhone(_ confirm: LoungeConfirm, ok: Bool, reason: String) {
+    phoneConfirm = nil
+    phoneConfirmDeadline = nil
+    send("phone_confirm", ["receipt_id": confirm.receiptID, "nonce": confirm.nonce, "ok": ok, "reason": reason])
+  }
+
+  private static func date(_ text: String) -> Date? {
+    let format = ISO8601DateFormatter()
+    format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return format.date(from: text)
   }
 }

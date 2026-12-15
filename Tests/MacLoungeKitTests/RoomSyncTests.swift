@@ -5,7 +5,7 @@ import XCTest
 final class RoomSyncTests: XCTestCase {
   private let info = RoomInfo(
     goals: [RoomInfo.Goal(key: "k1", title: "제안서 PDF", revision: 1, followed: true)], tasks: [])
-  private let to = RoomAddress(goal: "k1")
+  private let to = RoomAddress(goal: "k1", revision: 1)
 
   private func line(_ seq: Int, _ text: String = "", author: String = "ChatGPT") -> RoomLine {
     RoomLine(seq: seq, author: author, text: text.isEmpty ? "줄 \(seq)" : text)
@@ -107,7 +107,8 @@ final class RoomSyncTests: XCTestCase {
     XCTAssertTrue(phone.write("  영문으로 3줄만  ", in: "r", to: to, id: "p1"))
     XCTAssertFalse(phone.write("없는 방", in: "x", to: to, id: "p2"))
     XCTAssertFalse(phone.write("고르지 않음", in: "r", to: nil, id: "p3"))
-    XCTAssertFalse(phone.write("없는 약속", in: "r", to: RoomAddress(goal: "k9"), id: "p4"))
+    XCTAssertFalse(phone.write("없는 약속", in: "r", to: RoomAddress(goal: "k9", revision: 1), id: "p4"))
+    XCTAssertFalse(phone.write("지난 판본", in: "r", to: RoomAddress(goal: "k1", revision: 0), id: "p5"))
     XCTAssertEqual(phone.pending, 1)
     let post = phone.reply()!
     XCTAssertEqual(post.kind, .post)
@@ -203,5 +204,40 @@ final class RoomSyncTests: XCTestCase {
     XCTAssertNil(mac.receive(relaunched.reply()!))
     sync(&mac, &relaunched)
     XCTAssertEqual(relaunched.rooms.first?.lines.map(\.seq), [1, 2, 3])
+  }
+
+  func testManyPromisesStillReachThePhoneAndOtherRoomsKeepMoving() {
+    let metrics = Metrics(cpuPercent: 10, memoryUsed: 1, memoryTotal: 2, diskFree: nil)
+    var mac = RoomOutbox(sessionID: "s")
+    let goals = (1...100).map {
+      RoomInfo.Goal(
+        key: "calendar:google:work:promise/slot\($0)#calendar.ended", title: "고객 제안 회의 시안 검토 및 기한 확인 \($0)",
+        revision: 1, followed: $0 == 7)
+    }
+    mac.update(roomID: "A", name: "업무", info: RoomInfo(goals: goals, tasks: []))
+    mac.add(roomID: "A", name: "업무", line: line(1, "첫 메시지"))
+    mac.add(roomID: "B", name: "다른 방", line: line(1, "둘째 메시지"))
+    var phone = RoomInbox()
+    var dropped = 0
+    for _ in 0..<10 {
+      if let next = mac.next() {
+        let poll = MacPoll(metrics: metrics, receipt: nil, roomCapabilities: [RoomSync.capability], room: next)
+        if let frame = poll.fittingRoom().room { phone.apply(frame) } else { dropped += 1 }
+      }
+      if let reply = phone.reply() { _ = mac.receive(reply) }
+    }
+    XCTAssertEqual(dropped, 0)
+    XCTAssertEqual(Set(phone.rooms.map(\.id)), ["A", "B"])
+    let info = phone.rooms.first { $0.id == "A" }?.info
+    XCTAssertTrue(info?.goals.contains { $0.followed } == true, "the followed promise is kept")
+    XCTAssertEqual((info?.goals.count ?? 0) + (info?.more ?? 0), 100, "the phone knows how many were left out")
+  }
+
+  func testAChangedRevisionAsksForANewChoice() {
+    let v1 = RoomInfo(goals: [RoomInfo.Goal(key: "k1", title: "제안", revision: 1, followed: true)], tasks: [])
+    let v2 = RoomInfo(goals: [RoomInfo.Goal(key: "k1", title: "제안", revision: 2, followed: true)], tasks: [])
+    XCTAssertEqual(v1.address("k1"), RoomAddress(goal: "k1", revision: 1))
+    XCTAssertEqual(v2.address("k1")?.revision, 2)
+    XCTAssertNil(v2.address("k9"))
   }
 }

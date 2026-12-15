@@ -195,7 +195,7 @@ impl Core {
         if waiting > 0 {
             return Ok(json!([]));
         }
-        let rows=self.query("UPDATE receipts SET data=json_set(data,'$.state','executing') WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=? RETURNING request_id,data",vec![json!(at)])?;
+        let rows=self.query("UPDATE receipts SET data=json_set(data,'$.state','executing') WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=? AND (json_extract(data,'$.phone.confirmed_at') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM approval_decisions d WHERE d.id=receipts.request_id AND json_extract(d.data,'$.device')='iphone')) RETURNING request_id,data",vec![json!(at)])?;
         let mut claimed = vec![];
         for row in rows {
             let r: Value = serde_json::from_str(row[1].as_str().unwrap())?;

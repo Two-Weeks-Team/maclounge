@@ -627,7 +627,10 @@ class Core(History, Persistence, Proposals):
                 if self.q("SELECT 1 FROM inbox WHERE data!='' LIMIT 1"):
                     return out
                 for r in self.data(
-                    "SELECT data FROM receipts WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=?",
+                    "SELECT data FROM receipts WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=?"
+                    # A phone approval runs only once the same phone session confirmed it after the cancel wait.
+                    " AND (json_extract(data,'$.phone.confirmed_at') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM approval_decisions d"
+                    " WHERE d.id=receipts.request_id AND json_extract(d.data,'$.device')='iphone'))",
                     now,
                 ):
                     req = self.get("approval_requests", r["request_id"])

@@ -38,6 +38,11 @@ def incoming(c, f):
                 detail={},
             )
         )
+    elif kind == "phone_confirm":
+        from .phone_confirm import reply
+
+        # The host's own clock decides whether the answer came in time.
+        reply(c, b, now=f.get("received_at"))
     elif kind == "proposal_decision":
         require(b["type"] in ("approve", "reject"))
         c.decide_proposal(b["proposal_id"], b["type"], reason=b.get("reason", ""))
@@ -63,9 +68,11 @@ def room_frame(c, id, data):
 
 
 def drain(c):
+    handled = False
     for id, data in c.q(
         "SELECT id,data FROM inbox WHERE data!='' ORDER BY rowid LIMIT 100"
     ):
+        handled = True
         try:
             kind = json.loads(data).get("type")
         except (ValueError, AttributeError):
@@ -82,6 +89,11 @@ def drain(c):
             except (ValueError, TypeError, KeyError, IndexError):
                 c.enqueue_bridge("error", dict(ref=id, error="invalid or settled"))
             c.q("UPDATE inbox SET data='' WHERE id=?", id)
+    if handled:
+        # A correction, a decision or a room step can change what every room shows.
+        from .room_feed import refresh
+
+        refresh(c)
 
 
 async def client(c, reader, writer):

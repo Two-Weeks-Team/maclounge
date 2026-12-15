@@ -93,7 +93,12 @@ extension LoungeCard {
     case "pending_undo":
       return LoungeCard(id: id, kind: "receipt", title: "승인됨", fields: ["undo_until": undoUntil ?? ""])
     case "blocked":
-      let title = reason == "duplicate" ? "같은 작업이 이미 실행되어 다시 하지 않았어요" : "내용이 바뀌어 실행을 멈췄어요"
+      let title =
+        switch reason {
+        case "duplicate": "같은 작업이 이미 실행되어 다시 하지 않았어요"
+        case "phone_unconfirmed": "iPhone 확인이 없어 실행을 보류했어요. 새 요청에서 다시 승인해 주세요"
+        default: "내용이 바뀌어 실행을 멈췄어요"
+        }
       return LoungeCard(id: id, kind: "notice", title: title)
     case "unknown":
       return LoungeCard(id: id, kind: "notice", title: "실행 결과를 확인해 주세요")
@@ -141,6 +146,19 @@ public struct CatPhaseMixer: Sendable {
     guard let lounge else { return agent }
     if agent == .ready || lounge == .review { return lounge }
     return agentIsNewer ? agent : lounge
+  }
+}
+
+/// The host asks the phone that approved a run to confirm it once the cancel wait is over. The phone answers on its
+/// own while it still holds that approval from this session; the answer is not a new approval.
+public struct LoungeConfirm: Codable, Equatable, Sendable {
+  public let requestID: String
+  public let receiptID: String
+  public let nonce: String
+  public init(requestID: String, receiptID: String, nonce: String) {
+    self.requestID = requestID
+    self.receiptID = receiptID
+    self.nonce = nonce
   }
 }
 

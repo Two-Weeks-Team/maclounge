@@ -45,7 +45,8 @@ def request(c, body="12월 17일 전달", subject="시안"):
 
 def approve(c, r):
     return c.decide(
-        dict(request_id=r["id"], type="approve", device="iphone", digest=r["digest"])
+        # Approved on the Mac: a phone approval also waits for the phone's confirmation, which test_phone_confirm covers.
+        dict(request_id=r["id"], type="approve", device="mac", digest=r["digest"])
     )
 
 

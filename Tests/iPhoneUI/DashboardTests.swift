@@ -35,6 +35,17 @@ final class DashboardTests: XCTestCase {
             XCTAssertNil(answer.action)
             XCTAssertNil(answer.agent)
         }
+        // After the cancel wait the host asks the phone to confirm a run. The phone answers only for an approval it gave
+        // in this session, and never for one it rejected or never saw.
+        let approved = MacPoll(metrics: loungeMetrics, receipt: nil,
+                               loungeConfirm: LoungeConfirm(requestID: "synthetic-0", receiptID: "r0", nonce: "n0"))
+        XCTAssertEqual(try poll(approved, key: key).loungeConfirmed, "n0")
+        let rejected = MacPoll(metrics: loungeMetrics, receipt: nil,
+                               loungeConfirm: LoungeConfirm(requestID: "synthetic-2", receiptID: "r2", nonce: "n2"))
+        XCTAssertNil(try poll(rejected, key: key).loungeConfirmed)
+        let unseen = MacPoll(metrics: loungeMetrics, receipt: nil,
+                             loungeConfirm: LoungeConfirm(requestID: "elsewhere", receiptID: "r9", nonce: "n9"))
+        XCTAssertNil(try poll(unseen, key: key).loungeConfirmed)
         // A flow change shows on the phone without a decision, next to the Mac Agent setup hint.
         let proposal = LoungeCard(id: "synthetic-proposal", kind: "proposal", title: "흐름 변경", digest: "proposal-digest")
         let shown = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: proposal)
@@ -2386,11 +2397,37 @@ extension DashboardTests {
             }
             XCTAssertTrue(element(containing: "초안입니다", in: app).waitForExistence(timeout: 8))
             XCTAssertTrue(wait { task.label.contains("답변 도착") }, task.label)
+            // The chosen promise is corrected while the user writes again: the choice is dropped and the reason shown.
+            reveal(field, in: app)
+            field.tap()
+            field.typeText("다시")
+            XCTAssertTrue(send.isEnabled)
+            mac.change {
+                $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: [
+                    RoomInfo.Goal(key: "k1", title: "제안서 PDF", revision: 3, followed: true), goals[1],
+                ], tasks: []))
+            }
+            let changed = app.descendants(matching: .any)["roomGoalChanged"].firstMatch
+            XCTAssertTrue(wait { reveal(changed, in: app) }, "the change shows")
+            XCTAssertTrue(changed.label.contains("판본 2에서 3"), changed.label)
+            reveal(send, in: app)
+            XCTAssertFalse(send.isEnabled)
+            saveScreenshot(app, named: "Room - promise changed")
         }
         let post = try XCTUnwrap(mac.received.first)
         XCTAssertEqual(mac.received.count, 1, "the post reached the Mac once")
         XCTAssertEqual(post.text, "초안 써 줘")
-        XCTAssertEqual(post.address, RoomAddress(goal: "k1", mentions: ["claude"], team: false))
+        XCTAssertEqual(post.address, RoomAddress(goal: "k1", revision: 2, mentions: ["claude"], team: false))
+    }
+
+    /// Scrolls until the element is on screen, so a tap never lands on a hidden spot.
+    @discardableResult
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        for _ in 0..<6 {
+            if element.exists && element.isHittable { return true }
+            app.swipeUp()
+        }
+        return element.exists && element.isHittable
     }
 
     private func element(containing text: String, in app: XCUIApplication) -> XCUIElement {
@@ -2429,11 +2466,13 @@ extension DashboardTests {
             do {
                 mac.receive(try poll(update, key: key).room)
                 missed.withLock { $0 = 0 }
-            } catch TransportError.readTimedOut(Self.challengeStage) where missed.withLock({
+            } catch where missed.withLock({
                 $0 += 1
-                return $0 <= 3
+                return $0 <= 5
             }) {
-                print("Mock Mac: the phone did not open the connection in time; polling again")
+                // Room frames repeat until confirmed, so a lost exchange while XCUITest keeps the phone busy only
+                // delays them. Several in a row still end the test.
+                print("Mock Mac: poll failed (\(error)); polling again")
             } catch {
                 failure.withLock { $0 = error }
             }

@@ -1,0 +1,99 @@
+"""A run approved on the phone goes ahead only after the same phone session confirms it, once the cancel wait is over.
+
+The phone answers on its own when it still holds the approval it sent in this session; that answer is no new approval.
+No answer within WINDOW seconds, or a Mac that reports the phone gone, holds the run. The user approves again, on the
+latest material, when the phone is back. A run approved on the Mac, or by the CLI, never waits on the phone.
+"""
+
+from datetime import datetime
+
+from cottage.core import canonical, require, stamp, uid
+
+WINDOW = 5
+
+PHONE_RUNS = (
+    "SELECT r.data FROM receipts r JOIN approval_decisions d ON d.id=r.request_id"
+    " WHERE json_extract(r.data,'$.state')='pending_undo' AND json_extract(r.data,'$.undo_until')<=?"
+    " AND json_extract(d.data,'$.device')='iphone' AND json_extract(r.data,'$.phone.confirmed_at') IS NULL"
+)
+
+
+def later(now, seconds):
+    return stamp(datetime.fromisoformat(now.replace("Z", "+00:00")), seconds=seconds)
+
+
+def gate(c, now):
+    """Asks the phone for each run whose cancel wait ended, and holds each one whose answer did not come in time."""
+    for r in c.data(PHONE_RUNS, now):
+        phone = r.get("phone")
+        if phone is None:
+            ask(c, r, now)
+        elif phone["deadline"] <= now:
+            hold(c, r, "no_reply")
+
+
+def ask(c, r, now):
+    with c.tx():
+        phone = dict(nonce=uid(), asked_at=now, deadline=later(now, WINDOW))
+        (event,) = c.q(
+            "UPDATE receipts SET data=json_set(data,'$.phone',json(?)) WHERE id=? RETURNING event",
+            canonical(phone),
+            r["id"],
+        )[0]
+        c.enqueue_bridge(
+            "phone_confirm",
+            dict(
+                request_id=r["request_id"],
+                receipt_id=r["id"],
+                nonce=phone["nonce"],
+                deadline=phone["deadline"],
+            ),
+            event,
+        )
+
+
+def hold(c, r, why):
+    """The run stops before any effect. A new request on the same material goes to both devices."""
+    from cottage import revisions
+
+    with c.tx():
+        c.transition(
+            r["id"],
+            "pending_undo",
+            "blocked",
+            dict(reason="phone_unconfirmed", detail=why),
+        )
+        req = c.get("approval_requests", r["request_id"])
+        v = c.get("verdicts", req["verdict_id"])
+        if not revisions.current(c, v["event_id"]):
+            return None
+    # Approving again starts from the latest material, so the request is made outside the held run's transaction.
+    return c.request_approval(
+        dict(
+            verdict_id=req["verdict_id"],
+            tool=req["tool"],
+            args=req["args"],
+            evidence_ids=req["evidence_ids"],
+        )
+    )
+
+
+def reply(c, b, now=None):
+    """What the Mac reports from the phone: ok with the nonce the host issued, or that the phone is gone."""
+    now = now or stamp()
+    rows = c.data("SELECT data FROM receipts WHERE id=?", b["receipt_id"])
+    require(rows, "receipt")
+    r = rows[0]
+    phone = r.get("phone")
+    require(r["state"] == "pending_undo" and phone is not None, "settled")
+    require(b.get("nonce") == phone["nonce"], "nonce")
+    if b.get("ok") is not True:
+        return hold(c, r, str(b.get("reason") or "disconnected")[:40])
+    if now > phone["deadline"]:
+        return hold(c, r, "late")
+    c.q(
+        "UPDATE receipts SET data=json_set(data,'$.phone.confirmed_at',?) WHERE id=?",
+        now,
+        r["id"],
+    )
+    return dict(confirmed=r["id"])

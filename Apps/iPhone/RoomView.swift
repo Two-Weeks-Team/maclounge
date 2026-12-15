@@ -31,6 +31,9 @@ struct RoomScreen: View {
     let roomID: String
     @State private var text = ""
     @State private var goal: String?
+    /// The revision of the chosen promise when the user chose it.
+    @State private var chosenRevision: Int?
+    @State private var changed: String?
     @State private var apps: Set<String> = []
     @State private var team = false
     @FocusState private var typing: Bool
@@ -56,7 +59,7 @@ struct RoomScreen: View {
                 Section {
                     ForEach(room.info?.goals ?? []) { item in
                         Button {
-                            goal = item.key
+                            choose(item)
                         } label: {
                             Label {
                                 Text(verbatim: RoomGoalTitle.text(item))
@@ -69,6 +72,12 @@ struct RoomScreen: View {
                     }
                     if room.info?.goals.isEmpty ?? true {
                         Text("Mac이 약속 목록을 보내면 고를 수 있어요.").foregroundStyle(.secondary)
+                    }
+                    if let more = room.info?.more, more > 0 {
+                        Text("다른 약속 \(more)개는 Mac의 단톡방에서 고를 수 있어요.").foregroundStyle(.secondary)
+                    }
+                    if let changed {
+                        Text(verbatim: changed).foregroundStyle(.orange).accessibilityIdentifier("roomGoalChanged")
                     }
                 } header: {
                     Text("어느 약속에 대한 요청인가요?")
@@ -86,9 +95,9 @@ struct RoomScreen: View {
                         .lineLimit(2...6)
                         .accessibilityIdentifier("roomText")
                     Button("보내기", systemImage: "paperplane") {
-                        guard let goal else { return }
+                        guard let address = room.info?.address(goal, mentions: apps.sorted(), team: team),
+                              address.revision == chosenRevision else { return }
                         typing = false
-                        let address = RoomAddress(goal: goal, mentions: apps.sorted(), team: team)
                         if link.writeRoom(text, in: roomID, to: address) { text = "" }
                     }
                     .disabled(goal == nil || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -104,7 +113,27 @@ struct RoomScreen: View {
             }
         }
         .navigationTitle(room?.name ?? "")
-        .onAppear { if goal == nil { goal = room?.info?.preselected } }
+        .onAppear {
+            if goal == nil, let key = room?.info?.preselected, let item = room?.info?.goals.first(where: { $0.key == key }) {
+                choose(item)
+            }
+        }
+        .onChange(of: room?.info) { _, info in
+            // The promise changed while the user was writing: nothing goes out on the old reading.
+            guard let goal, let chosenRevision else { return }
+            let now = info?.goals.first { $0.key == goal }
+            guard now?.revision != chosenRevision else { return }
+            self.goal = nil
+            self.chosenRevision = nil
+            changed = now.map { "고른 약속이 판본 \(chosenRevision)에서 \($0.revision ?? 0)로 바뀌었어요. 대화에서 바뀐 내용을 확인하고 다시 골라 주세요." }
+                ?? "고른 약속이 목록에서 빠졌어요. 다시 골라 주세요."
+        }
+    }
+
+    private func choose(_ item: RoomInfo.Goal) {
+        goal = item.key
+        chosenRevision = item.revision
+        changed = nil
     }
 }
 
