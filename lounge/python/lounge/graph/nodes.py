@@ -65,7 +65,7 @@ def local_step(c, n, s):
             c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
             return dict(s, stop=True)
         vid = s["verdict"]["id"]
-        path = c.path.parent / "drafts" / vid / "note.md"
+        path = c.home / "drafts" / vid / "note.md"
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         content = scrub(
             e["subject"] + "\n" + text + "\n" + e["payload"].get("read_mail", "")

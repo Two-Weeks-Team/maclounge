@@ -118,7 +118,7 @@ fn main() -> Result<()> {
     let listener = UnixListener::bind(&sock)?;
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
     for s in listener.incoming() {
-        let path = home.join("lounge.db");
+        let path = home.join("v2").join("lounge.db");
         let s = s?;
         thread::spawn(move || {
             if handle(s, &path).is_err() {

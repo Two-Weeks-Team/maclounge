@@ -27,7 +27,7 @@ fn golden() {
 fn native_boundaries() -> anyhow::Result<()> {
     use cottage_core::{id, Core};
     use serde_json::json;
-    let c = Core::open(Path::new(":memory:"))?;
+    let c = Core::create(Path::new(":memory:"))?;
     let e = json!({"id":id(),"source":"paste","kind":"user_share","subject":"notice","url":null,"payload":{}});
     let first = c.ingest(e.clone())?;
     assert_eq!(first["kind"], "New");

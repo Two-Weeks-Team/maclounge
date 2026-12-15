@@ -2,7 +2,7 @@ from cottage.core import canonical, stamp
 
 
 def mock(c, req, receipt):
-    folder = c.path.parent / "mock"
+    folder = c.home / "mock"
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / (receipt["idempotency_key"] + ".json")
     with path.open("x") as f:
@@ -27,7 +27,7 @@ def mock_smtp(c, req, receipt):
     from email.message import EmailMessage
 
     key = receipt["idempotency_key"]
-    folder = c.path.parent / "outbox"
+    folder = c.home / "outbox"
     folder.mkdir(mode=0o700, exist_ok=True)
     msg = EmailMessage()
     msg["To"] = req["args"]["to"]
@@ -41,7 +41,7 @@ def mock_smtp(c, req, receipt):
 
 
 def mock_lookup(c, key):
-    path = c.path.parent / "smtp.jsonl"
+    path = c.home / "smtp.jsonl"
     if path.exists() and canonical(key) in path.read_text().splitlines():
         return dict(mock=True, key=key)
 
@@ -55,7 +55,7 @@ def local_files(c, req, receipt):
 
     args = req["args"]
     key = receipt["idempotency_key"]
-    folder = c.path.parent / "outbox"
+    folder = c.home / "outbox"
     folder.mkdir(mode=0o700, exist_ok=True)
     if req["tool"] == "send_email":
         obj = EmailMessage()

@@ -5,7 +5,7 @@ use regex::Regex;
 use rusqlite::{
     params_from_iter,
     types::{Value as Sql, ValueRef},
-    Connection,
+    Connection, OpenFlags,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -48,11 +48,66 @@ pub fn scrub(s: &str) -> (String, Vec<String>) {
     }
     (result, removed)
 }
+/// Ledger schema version. The Python host upgrades older stores on a checked copy before use.
+pub const VERSION: i64 = 2;
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../../../python/cottage/migrations/001.sql"),
+    include_str!("../../../python/cottage/migrations/002.sql"),
+];
+fn settle(db: &Connection) -> Result<()> {
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "secure_delete", "ON")?;
+    Ok(())
+}
+fn connect(db: &Connection) -> Result<()> {
+    db.busy_timeout(std::time::Duration::from_secs(10))?;
+    db.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
+}
 pub struct Core(pub Connection);
 impl Core {
+    /// Open an existing store at the current version. Nothing is written before the check.
     pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connect(&db)?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        ensure!(
+            version == VERSION,
+            "store version {version}, expected {VERSION}"
+        );
+        settle(&db)?;
+        Ok(Self(db))
+    }
+    /// Create a new store. Refuses a file that already holds tables.
+    pub fn create(path: &Path) -> Result<Self> {
         let db = Connection::open(path)?;
-        db.execute_batch(include_str!("../../../python/cottage/schema.sql"))?;
+        connect(&db)?;
+        db.execute_batch("BEGIN IMMEDIATE")?;
+        let built = (|| -> Result<()> {
+            let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            let tables: i64 = db.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='table'",
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(version == 0 && tables == 0, "store already exists");
+            for sql in MIGRATIONS {
+                db.execute_batch(sql)?;
+            }
+            db.pragma_update(None, "user_version", VERSION)?;
+            Ok(())
+        })();
+        match built {
+            Ok(()) => db.execute_batch("COMMIT")?,
+            Err(e) => {
+                db.execute_batch("ROLLBACK")?;
+                return Err(e);
+            }
+        }
+        settle(&db)?;
         Ok(Self(db))
     }
     // All user values travel as bound scalar parameters. Structured records use canonical JSON.

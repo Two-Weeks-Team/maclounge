@@ -1,7 +1,4 @@
-PRAGMA journal_mode=WAL;
-PRAGMA busy_timeout=10000;
-PRAGMA foreign_keys=ON;
-PRAGMA secure_delete=ON;
+-- Lounge v1 tables, as shipped before revisions. Never edit: v1 stores and new stores both start here.
 CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, dedupe_key TEXT UNIQUE NOT NULL, data TEXT NOT NULL, processed INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS evidence(id TEXT PRIMARY KEY,event TEXT REFERENCES events ON DELETE CASCADE,data TEXT);
 CREATE TABLE IF NOT EXISTS verdicts(id TEXT PRIMARY KEY,event TEXT REFERENCES events ON DELETE CASCADE,data TEXT CHECK(json_array_length(data,'$.evidence_ids')>0));
@@ -25,4 +22,3 @@ CREATE TABLE IF NOT EXISTS graph_proposal_decisions(id TEXT PRIMARY KEY,data TEX
 CREATE TABLE IF NOT EXISTS rhythms(name TEXT PRIMARY KEY,cron TEXT,tz TEXT,catch_up TEXT,last TEXT);
 CREATE TABLE IF NOT EXISTS timers(id TEXT PRIMARY KEY,event TEXT REFERENCES events ON DELETE CASCADE,due TEXT,data TEXT);
 CREATE TABLE IF NOT EXISTS seen(flow TEXT,key TEXT,at TEXT,event TEXT REFERENCES events ON DELETE CASCADE,PRIMARY KEY(flow,key));
-PRAGMA user_version=1;

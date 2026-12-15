@@ -12,7 +12,7 @@ from .paths import ROOT
 
 
 def token_for(c):
-    p = c.path.parent / "token"
+    p = c.home / "token"
     if not p.exists():
         try:
             with os.fdopen(

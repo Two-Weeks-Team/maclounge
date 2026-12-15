@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import sys
 import threading
 from contextlib import contextmanager
@@ -14,6 +13,7 @@ from uuid6 import uuid7
 from .history import History
 from .persistence import Persistence
 from .proposals import Proposals
+from .store import open_current, prepare
 
 try:
     from . import _core
@@ -134,19 +134,18 @@ def check_args(tool, args):
 
 class Core(History, Persistence, Proposals):
     def __init__(self, path, backend=BACKEND):
+        """path names the store, such as <home>/lounge.db. Its ledger file is <home>/v2/lounge.db."""
         self.path = Path(path)
+        self.home = self.path.parent
         self.backend = backend
         self.lock = threading.RLock()
         self.depth = 0
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.path.touch(mode=0o600, exist_ok=True)
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.file = prepare(self.path)
         if backend == "rust":
-            self.db = _core.Database(str(path))
+            self.db = _core.Database(str(self.file))
         else:
-            self.db = sqlite3.connect(
-                str(path), isolation_level=None, check_same_thread=False
-            )
-            self.db.executescript(Path(__file__).with_name("schema.sql").read_text())
+            self.db = open_current(self.file)
 
     def q(self, sql, *args):
         with self.lock:

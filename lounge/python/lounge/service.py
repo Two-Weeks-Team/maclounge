@@ -20,7 +20,7 @@ def cycle(c, mode):
     from langgraph.types import Command
 
     for key, event, data in c.q(
-        "SELECT id,event,data FROM timers WHERE json_extract(data,'$.wait') IS NOT NULL AND (due<=? OR (json_extract(data,'$.wait')='next' AND EXISTS (SELECT 1 FROM events WHERE processed=0 AND id!=timers.event)))",
+        "SELECT id,event,data FROM timers WHERE json_extract(data,'$.wait') IS NOT NULL AND json_extract(data,'$.legacy_v1') IS NULL AND (due<=? OR (json_extract(data,'$.wait')='next' AND EXISTS (SELECT 1 FROM events WHERE processed=0 AND id!=timers.event)))",
         stamp(),
     ):
         import json
@@ -40,7 +40,7 @@ def cycle(c, mode):
     ):
         resolve(c, r, "reject", message="expired")
     for r in c.data(
-        "SELECT a.data FROM approval_requests a JOIN approval_decisions d ON a.id=d.id JOIN verdicts v ON v.id=json_extract(a.data,'$.verdict_id') WHERE json_extract(d.data,'$.type')!='edit' AND NOT EXISTS (SELECT 1 FROM node_runs n WHERE n.event=a.event AND json_extract(n.data,'$.run_id')=json_extract(v.data,'$.run_id') AND json_extract(n.data,'$.node_id')=json_extract(v.data,'$.node_id') AND json_extract(n.data,'$.outcome')='ok')"
+        "SELECT a.data FROM approval_requests a JOIN approval_decisions d ON a.id=d.id JOIN verdicts v ON v.id=json_extract(a.data,'$.verdict_id') WHERE json_extract(d.data,'$.type') NOT IN ('edit','needs_review') AND json_extract(a.data,'$.legacy_v1') IS NULL AND NOT EXISTS (SELECT 1 FROM node_runs n WHERE n.event=a.event AND json_extract(n.data,'$.run_id')=json_extract(v.data,'$.run_id') AND json_extract(n.data,'$.node_id')=json_extract(v.data,'$.node_id') AND json_extract(n.data,'$.outcome')='ok')"
     ):
         resume(c, r)
     tick(c, execute=mock if mode == "replay" else local_files)
@@ -92,12 +92,12 @@ def run(c, mode, canvas=True):
         from .connections import live_model
 
         live_model()  # Validate provider and credentials before claiming work.
-    with (c.path.parent / "runner.lock").open("a") as lock:
+    with (c.home / "runner.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         c.recover()
         native = shutil.which("cottaged") if c.backend == "rust" else None
         daemon = subprocess.Popen(
-            [native, str(c.path.parent)]
+            [native, str(c.home)]
             if native
             else [sys.executable, "-m", "lounge.cli", "daemon"]
         )

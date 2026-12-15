@@ -36,7 +36,7 @@ def correct(c, id, decision, note=""):
 
 
 def profile(c):
-    root = c.path.parent
+    root = c.home
     path = root / "AGENTS.md"
     base = root / "profile.md"
     if not base.exists():
@@ -68,7 +68,7 @@ def pref(c, id, action):
 
 
 def forget(c, event=None):
-    root = c.path.parent
+    root = c.home
     with c.tx():
         events = [event] if event else [x for (x,) in c.q("SELECT id FROM events")]
         for eid in events:
