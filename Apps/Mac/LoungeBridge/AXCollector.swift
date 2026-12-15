@@ -8,6 +8,9 @@ final class AXCollector: ObservableObject {
   @Published private(set) var statuses: [AXSupport.AppStatus] = []
   /// Why reading is stopped now, if it is.
   @Published private(set) var stopReason: String?
+  /// Whether collection is on. Every callback checks it first, so one scheduled before the user turned collection
+  /// off, or before a revoked permission turned it off, reads nothing and registers nothing.
+  @Published private(set) var collecting = false
   /// The screen is locked. Set by the lounge from the system's lock notifications.
   var locked = false
   private var watch = AXSupport.Watch()
@@ -20,7 +23,7 @@ final class AXCollector: ObservableObject {
   private var observer: AXObserver?
   private var observedWindow: AXUIElement?
   private var observedPID: pid_t?
-  private var lastTick = Date()
+  private var clock = AXSupport.Clock(now: Date())
 
   private func detach() {
     if let observer {
@@ -32,8 +35,9 @@ final class AXCollector: ObservableObject {
   }
 
   private func observeFrontmost() {
+    guard collecting else { return }
     detach()
-    lastTick = Date()
+    clock.reset(Date())
     guard allowedToRead(), let app = NSWorkspace.shared.frontmostApplication,
       let bundle = app.bundleIdentifier, apps.contains(bundle) else { return }
     let pid = app.processIdentifier
@@ -67,6 +71,11 @@ final class AXCollector: ObservableObject {
   }
 
   func refreshStatuses() {
+    // The apps the profile allows show before collection is turned on, so the user sees what it would read.
+    let profile =
+      (try? String(contentsOf: BridgeClient.home.appending(path: "AGENTS.md"), encoding: .utf8))
+      ?? ""
+    names = AXSupport.allowed(profile: profile)
     let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
     statuses = names.map { name in
       let bundle = AXSupport.known[name]
@@ -80,14 +89,16 @@ final class AXCollector: ObservableObject {
   private func allowedToRead() -> Bool {
     watch.check(trusted: AXIsProcessTrusted(), locked: locked, secureInput: IsSecureEventInputEnabled())
     if stopReason != watch.reason { stopReason = watch.reason }
-    if watch.stops.contains(.revoked), timer != nil { stopReading() }
+    if watch.stops.contains(.revoked), collecting { stopReading() }
+    // Time while reading is not allowed is never counted as time on a page.
+    if !watch.reads { clock.reset(Date()) }
     return watch.reads
   }
 
   private func windowChanged() {
-    guard allowedToRead(), let observer, let pid = observedPID,
+    guard collecting, allowedToRead(), let observer, let pid = observedPID,
       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
-    lastTick = Date()
+    clock.reset(Date())
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.1)
     guard let value = get(app, "AXFocusedWindow"), CFGetTypeID(value) == AXUIElementGetTypeID() else { return }
@@ -100,6 +111,7 @@ final class AXCollector: ObservableObject {
     AXObserverAddNotification(observer, window, kAXTitleChangedNotification as CFString, nil)
   }
   private func stopReading() {
+    collecting = false
     if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
     activation = nil
     detach()
@@ -112,12 +124,10 @@ final class AXCollector: ObservableObject {
   func enable(_ enabled: Bool) {
     stopReading()
     watch = AXSupport.Watch()
-    let profile =
-      (try? String(contentsOf: BridgeClient.home.appending(path: "AGENTS.md"), encoding: .utf8))
-      ?? ""
-    names = AXSupport.allowed(profile: profile)
     refreshStatuses()
-    guard enabled, allowedToRead() || !watch.stops.contains(.revoked) else { return }
+    guard enabled else { return }
+    collecting = true
+    guard allowedToRead() || !watch.stops.contains(.revoked) else { return }
     apps = Set(names.compactMap { AXSupport.known[$0] })
     activation = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -149,16 +159,12 @@ final class AXCollector: ObservableObject {
     return nil
   }
   private func sample() {
-    guard allowedToRead(), let app = NSWorkspace.shared.frontmostApplication,
+    guard collecting, allowedToRead(), let app = NSWorkspace.shared.frontmostApplication,
       let bundle = app.bundleIdentifier
     else { return }
     if apps.contains(bundle), observedPID != app.processIdentifier { observeFrontmost() }
-    let now = Date()
-    let delta = now.timeIntervalSince(lastTick)
-    guard delta >= 1 else { return }
-    let elapsed = min(2, Int(delta))
-    // Keep fractional timer drift without counting a sleep interval as activity.
-    lastTick = delta > 3 ? now : lastTick.addingTimeInterval(Double(elapsed))
+    let elapsed = clock.tick(Date(), reads: true)
+    guard elapsed > 0 else { return }
     let name = app.localizedName ?? bundle
     func send(_ kind: String, _ title: String, _ url: String?, _ payload: [String: Any]) {
       var event: [String: Any] = [

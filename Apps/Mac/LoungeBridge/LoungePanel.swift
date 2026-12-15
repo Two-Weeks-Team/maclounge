@@ -7,7 +7,6 @@ struct LoungePanel: View {
   @ObservedObject var client = BridgeClient.shared
   @ObservedObject var collector = BridgeClient.shared.collector
   @State var share = ""
-  @State var monitor = false
   @State private var trusted = AXIsProcessTrusted()
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -20,10 +19,11 @@ struct LoungePanel: View {
       }
       Toggle("등록한 iPhone에 카드와 승인 요청 보내기", isOn: $client.shareWithPhone)
       if trusted {
-        Toggle("허용 앱의 문서 체류 시간 수집", isOn: $monitor).onChange(of: monitor) { _, on in
-          client.collector.enable(on)
-        }
-        AXAppList(collector: collector, on: monitor)
+        // The switch shows what the collector does, so a permission revoked while it ran shows as off.
+        Toggle(
+          "허용 앱의 문서 체류 시간 수집",
+          isOn: Binding(get: { collector.collecting }, set: { collector.enable($0) }))
+        AXAppList(collector: collector, on: collector.collecting)
       } else {
         Button("손쉬운 사용 권한 요청…") {
           let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -52,8 +52,7 @@ struct LoungePanel: View {
     }.padding(22).frame(minWidth: 510, minHeight: 435)
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
         trusted = AXIsProcessTrusted()
-        if !trusted {
-          monitor = false
+        if !trusted, collector.collecting {
           client.collector.enable(false)
         }
         client.collector.refreshStatuses()

@@ -108,4 +108,26 @@ public enum AXSupport {
       if secureInput { stops.insert(.secureInput) } else { stops.remove(.secureInput) }
     }
   }
+
+  /// Seconds of reading to count at each sample. Time while reading is not allowed, and any gap longer than the
+  /// sampling timer, count as nothing; samples closer than a second count later.
+  public struct Clock: Equatable, Sendable {
+    private var last: Date
+    public init(now: Date) { last = now }
+
+    /// Starts over from now, as when reading begins or is not allowed.
+    public mutating func reset(_ now: Date) { last = now }
+
+    public mutating func tick(_ now: Date, reads: Bool) -> Int {
+      let delta = now.timeIntervalSince(last)
+      guard reads, delta <= 3 else {
+        last = now
+        return 0
+      }
+      guard delta >= 1 else { return 0 }
+      let counted = min(2, Int(delta))
+      last = last.addingTimeInterval(Double(counted))  // Keeps fractional drift for the next sample.
+      return counted
+    }
+  }
 }

@@ -46,4 +46,32 @@ final class AXSupportTests: XCTestCase {
     tick()
     XCTAssertEqual(reads, 3)
   }
+
+  func testBlockedTimeAndLongGapsAreNeverCountedAsReading() {
+    let t0 = Date(timeIntervalSince1970: 10_000)
+    var clock = AXSupport.Clock(now: t0)
+    var counted = 0
+    var now = t0
+    func step(_ seconds: Double, reads: Bool = true) {
+      now.addTimeInterval(seconds)
+      counted += clock.tick(now, reads: reads)
+    }
+    step(2)
+    XCTAssertEqual(counted, 2)
+    step(32, reads: false)  // Locked for 32 seconds.
+    step(0.01)  // The sample right after unlock.
+    step(60, reads: false)  // Secure input for a minute.
+    step(0.01)
+    XCTAssertEqual(counted, 2, "locked and secure time count nothing")
+    step(2)
+    XCTAssertEqual(counted, 4)
+    step(40)  // The Mac slept between samples.
+    XCTAssertEqual(counted, 4)
+
+    // Starting while locked counts nothing until two seconds after unlock.
+    var locked = AXSupport.Clock(now: t0)
+    XCTAssertEqual(locked.tick(t0.addingTimeInterval(30), reads: false), 0)
+    XCTAssertEqual(locked.tick(t0.addingTimeInterval(30.01), reads: true), 0)
+    XCTAssertEqual(locked.tick(t0.addingTimeInterval(32.01), reads: true), 2)
+  }
 }
