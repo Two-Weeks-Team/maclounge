@@ -25,10 +25,17 @@ def local_step(c, n, s):
         since = stamp(seconds=-int(count) * dict(s=1, m=60, h=3600, d=86400)[unit])
         with c.tx():
             args = (s["flow"], sha(canonical(key)))
-            if c.q(
-                "SELECT 1 FROM seen WHERE flow=? AND key=? AND at>=? AND event!=?",
+            earlier = c.q(
+                "SELECT event FROM seen WHERE flow=? AND key=? AND at>=? AND event!=?",
                 *args,
                 since,
+                eid,
+            )
+            # A newer revision of the same item is not a repeat of the older one.
+            if earlier and not c.q(
+                "SELECT 1 FROM revisions a JOIN revisions b ON a.owner=b.owner AND a.object_key=b.object_key"
+                " WHERE a.event_id=? AND b.event_id=? AND b.revision>a.revision",
+                earlier[0][0],
                 eid,
             ):
                 reason = "duplicate"

@@ -355,6 +355,36 @@ def test_host_cycle_never_resumes_upgraded_requests(tmp_path, monkeypatch, backe
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
+def test_items_seen_before_the_upgrade_stay_seen(tmp_path, backend):
+    from cottage import revisions
+
+    legacy = tmp_path / "lounge.db"
+    item = dict(
+        source="feed",
+        kind="posting",
+        subject="공고",
+        url="https://example.org/a",
+        payload=dict(text="마감 17일"),
+    )
+    db = sqlite3.connect(legacy)
+    for sql in store.statements((store.FOLDER / "001.sql").read_text()):
+        db.execute(sql)
+    db.execute("PRAGMA user_version=1")
+    old = dict(item, id="v1event", ts=PAST)
+    db.execute(
+        "INSERT INTO events VALUES(?,?,?,1)",
+        (old["id"], revisions.legacy_key(old), canonical(old)),
+    )
+    db.commit()
+    db.close()
+    c = Core(legacy, backend)
+    kind, e = c.ingest(item)
+    assert kind == "Duplicate" and e["id"] == "v1event"
+    kind, e = c.ingest(dict(item, payload=dict(text="마감 18일")))
+    assert kind == "New" and e["revision"]["revision"] == 2
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
 def test_commitment_links_v2(tmp_path, backend):
     legacy = tmp_path / "lounge.db"
     v1_store(legacy)

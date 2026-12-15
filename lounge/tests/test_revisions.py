@@ -1,0 +1,293 @@
+"""A changed commitment replaces the pending action; a repeat never runs anything twice."""
+
+import json
+import time
+
+import pytest
+from cottage import core
+from cottage.core import Core, stamp
+from lounge.executor import tick
+from lounge.paths import ROOT
+
+BACKENDS = ["ref"] + (["rust"] if core._core else [])
+
+
+@pytest.fixture(params=BACKENDS)
+def c(request, tmp_path):
+    return Core(tmp_path / "lounge.db", request.param)
+
+
+def meeting(version, day, **extra):
+    e = json.loads((ROOT / "fixtures/meeting.json").read_text())
+    e["payload"].update(
+        source_account="google:work",
+        occurrence="slot1",
+        source_version=version,
+        read_mail=f"12월 {day}일 전달",
+        **extra,
+    )
+    return e
+
+
+def mail(message, text, **extra):
+    payload = dict(
+        source_account="gmail:work", thread_id="t1", message_id=message, text=text
+    )
+    payload.update(extra)
+    return dict(
+        source="mail", kind="mail_received", subject="시안 일정", payload=payload
+    )
+
+
+def propose(c, e, body):
+    ev = c.add_evidence(dict(event_id=e["id"], source_ref="mail", excerpt=body))
+    v = c.record_verdict(
+        dict(event_id=e["id"], decision="act", evidence_ids=[ev["id"]])
+    )
+    return c.request_approval(
+        dict(
+            verdict_id=v["id"],
+            tool="send_email",
+            evidence_ids=v["evidence_ids"],
+            args=dict(to="min@example.invalid", subject="시안", body=body),
+        )
+    )
+
+
+def approve(c, r):
+    return c.decide(
+        dict(request_id=r["id"], type="approve", device="cli", digest=r["digest"])
+    )
+
+
+def run(c):
+    # Both ticks fall after the 10 second undo window.
+    tick(c, stamp(seconds=11))
+    tick(c, stamp(seconds=12))
+    return sorted(
+        json.loads(f.read_text())["args"]["body"]
+        for f in (c.home / "mock").glob("*.json")
+    )
+
+
+def open_requests(c):
+    return [
+        r
+        for (r,) in c.q(
+            "SELECT a.id FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL"
+        )
+    ]
+
+
+def asks(c):
+    return [v for v in c.data("SELECT data FROM verdicts") if v["decision"] == "ask"]
+
+
+def test_revision_before_approval_blocks_the_old_request(c):
+    _, first = c.ingest(meeting(1, 17))
+    old = propose(c, first, "12월 17일 전달")
+    kind, second = c.ingest(meeting(2, 18))
+    assert kind == "New" and second["revision"] == dict(
+        object_key=second["revision"]["object_key"], revision=2, verdict="revised"
+    )
+    assert open_requests(c) == []
+    with pytest.raises(ValueError):
+        approve(c, old)
+    assert run(c) == []
+    # Only the new revision can be approved, and it runs once.
+    approve(c, propose(c, second, "12월 18일 전달"))
+    assert run(c) == ["12월 18일 전달"]
+
+
+@pytest.mark.parametrize("delay", [0, 9])
+def test_revision_inside_the_undo_window_blocks_the_run(c, delay):
+    _, first = c.ingest(meeting(1, 17))
+    rec = approve(c, propose(c, first, "12월 17일 전달"))
+    time.sleep(delay)
+    assert stamp() < rec["undo_until"]
+    c.ingest(meeting(2, 18))
+    assert [r["state"] for r in c.data("SELECT data FROM receipts")] == ["blocked"]
+    assert run(c) == []
+
+
+def test_events_keep_the_published_contract(c):
+    import jsonschema
+
+    schema = json.loads((ROOT / "schemas/event.json").read_text())
+    _, first = c.ingest(meeting(1, 17))
+    _, second = c.ingest(meeting(2, 18))
+    _, unclear = c.ingest(meeting(2, 19))
+    for e in (first, second, unclear, c.get("events", second["id"])):
+        jsonschema.validate(e, schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(
+            dict(second, revision=dict(second["revision"], verdict="unchanged")), schema
+        )
+
+
+def test_controls(c):
+    _, first = c.ingest(meeting(1, 17))
+    rec = approve(c, propose(c, first, "12월 17일 전달"))
+    # The same item again, and an older copy, keep the approval and add nothing.
+    assert c.ingest(meeting(1, 17))[0] == "Duplicate"
+    assert c.ingest(meeting(0, 16))[0] == "Duplicate"
+    assert (
+        c.ingest(meeting(1, 17, read_calendar="시안 검토  ·  참여자 민, 진"))[0]
+        == "Duplicate"
+    )
+    assert [r["state"] for r in c.data("SELECT data FROM receipts")] == ["pending_undo"]
+    assert run(c) == ["12월 17일 전달"]
+    assert run(c) == ["12월 17일 전달"]
+    assert rec["state"] == "pending_undo"
+
+
+def test_direct_cancel_stays_cancelled(c):
+    _, first = c.ingest(meeting(1, 17))
+    r = propose(c, first, "12월 17일 전달")
+    approve(c, r)
+    c.cancel(r["id"])
+    assert run(c) == []
+    assert c.ingest(meeting(1, 17))[0] == "Duplicate"
+    assert run(c) == []
+
+
+def test_same_version_with_other_facts_asks(c):
+    _, first = c.ingest(meeting(3, 17))
+    propose(c, first, "12월 17일 전달")
+    kind, e = c.ingest(meeting(3, 18))
+    assert kind == "New" and e["revision"]["verdict"] == "ambiguous"
+    assert open_requests(c) == [] and len(asks(c)) == 1
+    assert c.q("SELECT processed FROM events WHERE id=?", e["id"]) in ([(1,)], [[1]])
+    # The Mac and phone key cards by id; the question card must carry one.
+    (card,) = [b["body"] for b in c.next_bridge(0, 1000) if b["type"] == "card"]
+    assert card["id"] == e["id"] and card["question"]
+
+
+def test_back_to_the_first_text_is_a_new_revision(c):
+    revisions = [c.ingest(meeting(None, day)) for day in (17, 18, 17)]
+    assert [k for k, _ in revisions] == ["New", "New", "New"]
+    assert [e["revision"]["revision"] for _, e in revisions] == [1, 2, 3]
+
+
+def test_other_occurrence_and_account_stay_apart(c):
+    _, first = c.ingest(meeting(1, 17))
+    propose(c, first, "12월 17일 전달")
+    other = meeting(1, 18)
+    other["payload"]["occurrence"] = "slot2"
+    assert c.ingest(other)[1]["revision"]["revision"] == 1
+    other = meeting(1, 18)
+    other["payload"]["source_account"] = "google:home"
+    assert c.ingest(other)[1]["revision"]["revision"] == 1
+    assert len(open_requests(c)) == 1
+
+
+def test_reading_flow_lets_a_newer_revision_through(c):
+    from lounge.graph.nodes import local_step
+
+    node = dict(id="seen", type="dedupe", params=dict(key="event.url", window="24h"))
+
+    def step(e):
+        s = dict(event=e, flow="reading", version=1, run_id=core.uid())
+        return local_step(c, node, s).get("stop", False)
+
+    posting = dict(
+        source="feed", kind="posting", subject="공고", url="https://example.org/a"
+    )
+    _, first = c.ingest(dict(posting, payload=dict(text="마감 17일")))
+    _, second = c.ingest(dict(posting, payload=dict(text="마감 18일")))
+    _, shared = c.ingest(
+        dict(posting, source="paste", kind="user_share", payload=dict(text="마감 18일"))
+    )
+    assert second["revision"]["revision"] == 2
+    assert [step(first), step(second), step(shared)] == [False, False, True]
+
+
+def test_new_mail_in_the_same_thread_revises_the_commitment(c):
+    _, m1 = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    old = propose(c, m1, "17일에 드립니다")
+    kind, m2 = c.ingest(
+        mail(
+            "m2",
+            "죄송해요, 18일로 미뤄 주세요.",
+            in_reply_to="m1",
+            quoted="시안은 17일까지 드릴게요.",
+        )
+    )
+    assert (
+        kind == "New" and m2["revision"]["object_key"] == m1["revision"]["object_key"]
+    )
+    assert m2["revision"]["revision"] == 2
+    assert open_requests(c) == []
+    with pytest.raises(ValueError):
+        approve(c, old)
+    approve(c, propose(c, m2, "18일에 드립니다"))
+    assert run(c) == ["18일에 드립니다"]
+    links = c.q(
+        "SELECT message_id,link_basis FROM commitment_links ORDER BY message_id"
+    )
+    assert [tuple(x) for x in links] == [("m2", "reply_ref")]
+
+
+def test_same_subject_in_another_thread_is_not_merged(c):
+    _, m1 = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    propose(c, m1, "17일에 드립니다")
+    _, other = c.ingest(mail("x9", "시안은 18일까지 드릴게요.", thread_id="t9"))
+    assert other["revision"]["revision"] == 1
+    assert len(open_requests(c)) == 1
+
+
+def test_quote_only_change_is_not_a_revision(c):
+    _, m1 = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    propose(c, m1, "17일에 드립니다")
+    kind, _ = c.ingest(
+        mail(
+            "m2",
+            "시안은 17일까지 드릴게요.",
+            in_reply_to="m1",
+            quoted="예전 메일: 16일",
+        )
+    )
+    assert kind == "Duplicate"
+    assert len(open_requests(c)) == 1
+
+
+def test_two_commitments_in_one_thread_ask_once(c):
+    _, a = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    _, b = c.ingest(mail("m2", "견적은 20일까지 드릴게요.", in_reply_to="m1"))
+    propose(c, b, "20일에 드립니다")
+    c.ingest(mail("n1", "다른 계약 건도 확인 부탁드려요.", thread_id="t2"))
+    # m2 revised m1, so t1 holds one commitment with two messages. Link a second one by calendar.
+    _, cal = c.ingest(meeting(1, 17))
+    _, m3 = c.ingest(
+        mail("m3", "회의 자료도 17일까지요.", calendar_uid="review", occurrence="slot1")
+    )
+    assert m3["revision"]["object_key"] == cal["revision"]["object_key"]
+    propose(c, m3, "회의 자료 17일")
+    assert len(open_requests(c)) == 2
+    kind, m4 = c.ingest(mail("m4", "그럼 둘 다 다음 주로 미룰게요."))
+    assert kind == "New" and m4["revision"]["verdict"] == "ambiguous"
+    assert open_requests(c) == [] and len(asks(c)) == 1
+    assert run(c) == []
+
+
+def test_direct_reply_closes_without_a_new_action(c):
+    _, m1 = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    propose(c, m1, "17일에 드립니다")
+    cards = len(c.next_bridge(0, 1000))
+    kind, reply = c.ingest(
+        mail("r1", "네, 17일에 보내드릴게요.", in_reply_to="m1", sent_by_owner=True)
+    )
+    assert kind == "New" and reply["revision"]["verdict"] == "resolved"
+    assert open_requests(c) == [] and asks(c) == []
+    new = [b["type"] for b in c.next_bridge(0, 1000)[cards:]]
+    assert new == ["decided"]
+    assert run(c) == []
+
+
+def test_reply_to_an_older_message_asks(c):
+    c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    c.ingest(mail("m2", "18일로 바꿔 주세요.", in_reply_to="m1"))
+    kind, reply = c.ingest(
+        mail("r1", "네, 17일에 보내드릴게요.", in_reply_to="m1", sent_by_owner=True)
+    )
+    assert reply["revision"]["verdict"] == "ambiguous" and len(asks(c)) == 1

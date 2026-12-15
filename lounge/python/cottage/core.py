@@ -233,47 +233,15 @@ class Core(History, Persistence, Proposals):
         )
         if e["source"] in ("mac", "mac_ax"):
             e.update(clean({k: e[k] for k in ("subject", "url", "payload")}))
-        if self.backend == "rust":
-            result = self.native("ingest", e)
-            return result["kind"], result["event"]
-        key = sha("|".join(e[k] or "" for k in ("source", "kind", "url", "subject")))
+        from . import revisions
+
+        e["identity"] = i = revisions.identity(e)
         with self.tx():
-            rows = self.data("SELECT data FROM events WHERE dedupe_key=?", key)
-            if rows:
-                orig = rows[0]
-                ev = self.add_evidence(
-                    dict(
-                        event_id=orig["id"],
-                        source_ref="local",
-                        excerpt="Already received",
-                    )
-                )
-                self.record_verdict(
-                    dict(
-                        event_id=orig["id"],
-                        decision="silent",
-                        reason_code="duplicate",
-                        rationale="이미 처리한 항목입니다.",
-                        evidence_ids=[ev["id"]],
-                        run_id=uid(),
-                    )
-                )
-                return "Duplicate", orig
-            e.update(
-                dedupe_key=key,
-                graph_versions=dict(
-                    self.q(
-                        "SELECT flow_id,max(version) FROM graph_versions GROUP BY flow_id"
-                    )
-                ),
-            )
-            self.q(
-                "INSERT INTO events(id,dedupe_key,data) VALUES(?,?,?)",
-                e["id"],
-                key,
-                canonical(e),
-            )
-            return "New", e
+            i["legacy"] = revisions.legacy(self, e, i)
+            if self.backend == "rust":
+                result = self.native("ingest", e)
+                return result["kind"], result["event"]
+            return revisions.ingest(self, e)
 
     def next_pending_events(self, limit=10):
         return self.data(
@@ -396,6 +364,8 @@ class Core(History, Persistence, Proposals):
         )
 
     def decide(self, d):
+        from . import revisions
+
         with self.tx():
             id = d["request_id"]
             r = self.get("approval_requests", id)
@@ -413,6 +383,7 @@ class Core(History, Persistence, Proposals):
             )
             require(d["digest"] == r["digest"] == digest(r), "digest")
             require(not self.wait_decision(id), "settled")
+            require(kind == "reject" or revisions.current(self, event), "revised")
             if r["expires_at"] <= now:
                 require(kind == "reject", "expired")
             decision = dict(

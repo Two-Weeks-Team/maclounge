@@ -14,7 +14,8 @@ from xml.etree import ElementTree
 
 import httpx
 from bs4 import BeautifulSoup
-from cottage.core import canonical, require, scrub, sha
+from cottage import revisions
+from cottage.core import canonical, require, scrub
 
 PROVIDERS = {
     "openai": ("langchain_openai", "OPENAI_API_KEY"),
@@ -168,21 +169,18 @@ def refresh(c, client=None):
         for href, title, body in entries(url, *download(client, url)):
             title = scrub(title)[0]
             href = scrub(href)[0]
+            event = dict(
+                source="feed",
+                kind="posting",
+                subject=title,
+                url=href,
+                payload=dict(text=scrub(body)[0]),
+            )
+            # Polling skips a posting whose facts are unchanged; a changed one becomes a new revision.
             with c.tx():
-                if c.q(
-                    "SELECT 1 FROM events WHERE dedupe_key=?",
-                    sha("|".join(("feed", "posting", href, title))),
-                ):
+                if revisions.known(c, event):
                     continue
-                result, _ = c.ingest(
-                    dict(
-                        source="feed",
-                        kind="posting",
-                        subject=title,
-                        url=href,
-                        payload=dict(text=scrub(body)[0]),
-                    )
-                )
+                result, _ = c.ingest(event)
                 count += int(result == "New")
     return count
 

@@ -76,6 +76,42 @@ def test_feed_and_source(tmp_path, monkeypatch):
             download(client, "https://localhost/")
 
 
+def test_changed_posting_at_the_same_url_is_judged_again(tmp_path, monkeypatch):
+    from lounge.connections import refresh
+    from lounge.runner import seed
+
+    body = {"text": "마감 17일"}
+
+    def respond(req):
+        item = f"<item><title>공고</title><link>https://example.org/a</link><description>{body['text']}</description></item>"
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/rss+xml"},
+            content=f"<rss><channel>{item}</channel></rss>".encode(),
+        )
+
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *a, **kw: [(2, 1, 6, "", ("93.184.216.34", 443))]
+    )
+    c = Core(tmp_path / "db")
+    seed(c)
+    config = tmp_path / "feeds.json"
+    config.write_text(json.dumps(["https://example.org/feed"]))
+    monkeypatch.setenv("LOUNGE_FEEDS", str(config))
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        counts = []
+        for text in ["마감 17일", "마감   17일", "마감 18일"]:
+            body["text"] = text
+            counts.append(refresh(c, client))
+    assert counts == [1, 0, 1]
+    assert [e["payload"]["text"] for e in c.next_pending_events(10)] == [
+        "마감 17일",
+        "마감 18일",
+    ]
+    # Polling an unchanged posting writes nothing.
+    assert c.q("SELECT count(*) FROM verdicts") in ([(0,)], [[0]])
+
+
 @contextmanager
 def synthetic_server():
     requests = []

@@ -100,7 +100,9 @@ def process(c, e, mode):
 
 def handle(c, event, mode):
     kind, e = c.ingest(event)
-    return process(c, e, mode) if kind == "New" else e
+    # A resolved or unclear revision is settled in the ledger before any flow runs.
+    settled = e.get("revision", {}).get("verdict") in ("resolved", "ambiguous")
+    return process(c, e, mode) if kind == "New" and not settled else e
 
 
 def resolve(c, r, choice, **kw):

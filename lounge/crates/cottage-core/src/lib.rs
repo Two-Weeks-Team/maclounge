@@ -1,5 +1,6 @@
 pub mod expression;
 mod ledger;
+mod revision;
 use anyhow::{ensure, Result};
 use regex::Regex;
 use rusqlite::{
