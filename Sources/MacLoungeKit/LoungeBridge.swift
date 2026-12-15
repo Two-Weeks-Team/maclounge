@@ -91,3 +91,21 @@ public struct LoungeReply: Codable, Equatable, Sendable {
     self.choice = choice
   }
 }
+
+public enum LoungePrivacy {
+  /// Redact before the first persistent copy, including offline spooling.
+  public static func scrub(_ input: String) -> String {
+    let masks = [
+      ("email_address", #"(?i)[\w.%+-]+@[\w.-]+\.[a-z]{2,}"#),
+      ("token", #"(?i)(?:sk-|ghp_|xox)[\w./+=-]+"#),
+      ("resident", #"\b\d{6}-\d{7}\b"#),
+      ("card", #"\b(?:\d[ -]?){15}\d\b"#),
+      ("secret", #"[A-Za-z0-9+/=_-]{32,}"#),
+      ("phone", #"\+?\d[\d ().-]{7,}\d"#),
+    ]
+    return masks.reduce(input) { text, rule in
+      text.replacingOccurrences(
+        of: rule.1, with: "[removed:\(rule.0)]", options: .regularExpression)
+    }
+  }
+}

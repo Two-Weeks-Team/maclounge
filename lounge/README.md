@@ -1,0 +1,86 @@
+# 라운지 · MacLounge #32
+
+읽은 문서와 회의의 근거를 찾아 초안을 만들고, 집중 중에는 급하지 않은 카드를 보류합니다. 사내 회의의 후속 메일을 반복해서 거절하면 메모로 바꾸는 흐름을 제안합니다. **현재 재현 범위는 합성 입력과 모의 실행입니다.** [검증 기록](EVIDENCE.md)에 버전, 결과와 미검증 항목을 구분했습니다.
+
+## 키 없이 실행하기
+
+저장소 루트에서 시작합니다. macOS 또는 Linux, Python 3.12, Rust stable, Node 22.12 이상을 사용합니다. 의존성 설치에는 인터넷이 필요합니다. 아래 세 명령 묶음은 같은 셸에서 실행합니다.
+
+```sh
+python3.12 -m venv .venv
+unset CONDA_PREFIX
+. .venv/bin/activate
+export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+export LOUNGE_HOME="$(mktemp -d)"
+cd lounge
+python -m pip install 'maturin>=1.8,<2' pytest
+(cd canvas && npm ci && npm run build)
+maturin develop --locked
+cargo build --locked -p cottaged
+export PATH="$PWD/target/debug:$PATH"
+lounge init --preset 1
+lounge doctor
+```
+
+```sh
+work="$(mktemp -d)"
+lounge run --replay --fixtures meeting --out "$work/meeting"
+lounge run --replay --fixtures demo --out "$work/demo"
+python tests/check_export.py "$work/demo/runs.jsonl"
+LOUNGE_REF=1 lounge run --replay --fixtures demo --out "$work/reference"
+python tests/check_export.py "$work/reference/runs.jsonl"
+lounge eval --out "$work/eval"
+cat "$work/eval/metrics.json"
+```
+
+각 fixture는 출력 경로 아래 새 임시 DB에 기록하고 `runs.jsonl`을 내보냅니다. 다시 실행할 때는 새 경로를 쓰세요. 별도의 `LOUNGE_HOME`에 저장되는 상시 서비스와 데이터가 섞이지 않습니다. 출력에는 원문과 인자가 들어갈 수 있으므로 합성 예시만 공유하세요.
+
+- `meeting`은 지난 상태, 일정과 메일을 조회해 근거가 있는 판정과 초안을 만들고 사용자 승인을 모의합니다. 시험 시계를 승인 11초 뒤로 옮겨 파일 하나만 생성합니다.
+- `demo`는 문서 120초와 재방문, 회의 전후, 집중과 하루 보고, 질문과 침묵을 거칩니다. 사내 회의 메일을 세 번 거절한 뒤 밤과 아침을 모의합니다. 회의 초안 9건 중 7건이 바뀌는 전후 경로를 검토하고 승인합니다. 다음 회의의 메모와 되돌린 뒤의 이메일 초안을 비교합니다. 총 18개 이벤트와 흐름 이력 등 25줄, 모의 영수증 2건이 기대값입니다.
+- `eval`은 [봉인한 합성 기대값](quality/SEALED)과 대조합니다. 판정 120건, 프로필별 같은 문서 20건씩, 개선 20건과 별도 스트레스 사례를 다룹니다. 개선 시험 12건은 모두 제안 보류가 정답입니다. 독립 평가자의 판정, 실제 성공률, 절약 시간이나 모델 속도를 나타내지 않습니다.
+
+## 검증과 자료 재생성
+
+```sh
+cargo fmt --check
+cargo test --workspace --locked
+LOUNGE_KILLS=100 python -m pytest -qs
+LOUNGE_REF=1 python -m pytest -q tests/test_expression.py
+(cd quality && shasum -a 256 -c SEALED)
+(cd canvas && npx playwright install chromium && bash check.sh)
+(cd canvas && node materials.mjs "$work/demo" "$work/eval" "$work/materials" "$(git rev-parse HEAD)")
+```
+
+마지막 명령에는 FFmpeg, 한글 글꼴과 이전 단계의 Playwright 캡처가 필요합니다. 소스 ZIP에서는 Git 명령 부분을 ZIP 주석의 커밋 ID로 대체합니다. 출력은 편집 가능한 HTML, PDF 10쪽, 자막으로 설명하는 무음 MP4입니다. 등록 팀명과 실제 평가 결과가 없는 검토본입니다.
+
+Docker용 명령은 아래와 같습니다. 이미지 빌드와 컨테이너 결과는 [기록](EVIDENCE.md)을 확인하세요.
+
+```sh
+docker build -t lounge:issue32 .
+mkdir -p "$work/container"
+docker run --rm --network none -v "$work/container:/out" lounge:issue32 lounge run --replay --fixtures demo
+python tests/check_export.py "$work/container/runs.jsonl"
+```
+
+## 서비스와 제어
+
+`lounge run --replay`는 로컬 소켓과 127.0.0.1의 7788 포트를 엽니다. 다른 셸에서 같은 가상환경과 LOUNGE_HOME으로 `lounge canvas` 또는 `lounge watch`를 실행합니다. `--no-canvas`로 서버를 끌 수 있습니다. 녹화 키와 일치하지 않는 입력은 재생할 수 없습니다. `--fixtures demo`는 별도 일회성 실행입니다.
+
+| 할 일 | 명령 |
+| --- | --- |
+| 이력 조회 및 내보내기 | `lounge trace --event EVENT_ID`, `lounge trace --export runs.jsonl` |
+| 내용 수정 후 새 요청 검토 | `lounge approve REQUEST_ID --edit args.json` |
+| 승인, 거절, 10초 이내 취소 | `lounge approve REQUEST_ID`, `lounge approve REQUEST_ID --reject "사유"`, `lounge cancel REQUEST_ID` |
+| 선호 후보 확인 | `lounge correct VERDICT_ID silent --note "사유"`, `lounge prefs list`, `lounge prefs confirm PREF_ID` |
+| 흐름 검사 및 변경 | `lounge graph show meeting`, `lounge graph edit meeting --version 1 --file flow.json`, `lounge graph history meeting` |
+| 개선과 복원 | `lounge improve --now`, `lounge proposals list`, `lounge proposals approve PROPOSAL_ID`, `lounge graph rollback meeting --to 1` |
+| 원장 삭제 | `lounge forget --event EVENT_ID`, `lounge forget --all` |
+
+삭제는 해당 저장소의 이벤트와 연관 자료에 적용됩니다. 원본 입력 파일, 별도 내보내기, 외부 백업은 남습니다. 전체 삭제 후에도 기본 프로필과 흐름 버전은 유지합니다. Mac 앱을 연결할 때는 같은 기본 경로인 `~/Library/Application Support/Lounge`를 사용합니다. 위 격리 시험은 앱을 연결하지 않습니다. Mac 빌드 방법은 [기존 README](../README.md)를 따릅니다. 접근성 수집은 macOS 권한이 필요하고 iPhone 공유는 별도 선택입니다.
+
+## 구현 노트
+
+- 기존 MacLounge의 고양이, 시스템 상태, iPhone 거실과 통신·빌드를 재사용합니다. 이번에 Mac의 LoungeBridge, 접근성 표본 수집과 대기열, 카드, WKWebView 및 iPhone 응답을 추가했습니다.
+- [흐름](flows)은 LangGraph로 컴파일합니다. [에이전트](python/lounge/agent.py)는 Deep Agents SDK의 `create_deep_agent`와 읽기 도구, 판정, 초안, `interrupt_on`을 사용합니다. 재생 모델 응답은 직접 작성한 합성 도구 호출입니다. 승인 내용과 근거의 해시가 맞아야 하며 편집하면 재승인합니다. 실행기는 승인된 영수증을 한 번만 가져갑니다.
+- Rust와 Python 참조 구현이 SQLite WAL 원장을 사용합니다. 체크포인트, 복구, 신호, 버전과 제안 등 일부 로직은 공통 Python 계층에 있습니다. [개선](python/lounge/graph/improve.py)은 소규모 사내 회의에 한정됩니다. 격리된 재생에서 최근 14일과 해당 흐름의 개발 사례를 비교합니다. 정기 실행은 한국 시각 02시, 카드 전달은 08시입니다. 승인된 버전은 새 이벤트에만 적용됩니다.
+- 실환경 검증은 남아 있습니다. 합성 재생에는 외부 모델 호출도 실제 메일·일정 접근도 없습니다. 서비스의 모델 경로는 설정된 외부 공급자에게 자료를 보낼 수 있습니다. 승인 후 로컬 파일 준비까지만 지원하며 실제 송신, 캘린더 변경과 Mac 명령은 실행하지 않습니다. 입력 가져오기는 명시한 로컬 JSON 범위입니다. 외부 구독·계정 연동, LangSmith 기록, 실기기와 신규 Mac 설치, 실제 4주 평가를 검증하지 않았습니다.

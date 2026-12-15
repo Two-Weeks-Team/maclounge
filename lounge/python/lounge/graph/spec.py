@@ -169,6 +169,16 @@ def _validate(s):
                 raise GraphError("schema", id)
         if ty == "filter":
             expr(p["if"], {})
+        if ty == "branch" and (
+            set(p["cases"][-1]) != {"else"}
+            or any(set(case) != {"if", "to"} for case in p["cases"][:-1])
+        ):
+            raise GraphError("schema", id)
+        if ty == "approval" and (
+            not p["actions"]
+            or set(p["allowed_decisions"]) != {"approve", "edit", "reject"}
+        ):
+            raise GraphError("schema", id)
         if ty == "branch" and "else" not in p["cases"][-1]:
             raise GraphError("schema", id)
         for tool in p.get("tools", []) + ([p["tool"]] if ty == "read" else []):
@@ -182,7 +192,7 @@ def _validate(s):
             ):
                 raise GraphError("unknown_tool", id)
         for tool in p.get("actions", []) + ([p["tool"]] if ty == "action" else []):
-            if tool not in ACTIONS:
+            if tool not in ACTIONS or tool == "run_mac_action":
                 raise GraphError("unknown_tool", id)
         if ty in ("approval", "action") and id not in s["policy"]["locked_nodes"]:
             raise GraphError("locked", id)
@@ -201,10 +211,13 @@ def _validate(s):
         if (
             ty == "agent"
             and p.get("actions")
-            and not any(
-                nodes[t]["type"] == "approval"
-                and set(p["actions"]) <= set(nodes[t]["params"]["actions"])
-                for t in adjacency[id]
+            and (
+                not adjacency[id]
+                or not all(
+                    nodes[t]["type"] == "approval"
+                    and set(p["actions"]) <= set(nodes[t]["params"]["actions"])
+                    for t in adjacency[id]
+                )
             )
         ):
             raise GraphError("unapproved_action", id)

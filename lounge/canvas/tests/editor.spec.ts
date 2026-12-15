@@ -19,14 +19,23 @@ test("persist a connected node, inspect seven changes, apply and restore", async
     .first()
     .click();
   await expect(page.locator("tbody tr")).toHaveCount(7);
+  await expect(page.getByText("활성 v1")).toBeVisible({ timeout: 2000 });
   await page.screenshot({ path: "test-results/compare.png", fullPage: true });
+  await page.locator("tbody tr").first().click();
+  await expect(page.locator(".plot .blue").first()).toBeVisible();
+  await page.screenshot({ path: "test-results/path.png", fullPage: true });
   await page.getByRole("button", { name: "승인", exact: true }).click();
   await expect(page.getByText("활성 v2")).toBeVisible();
-  await expect(page.locator('[data-id="small"]')).toBeVisible();
+  await expect(page.locator('.workspace [data-id="small"]')).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "회의 앞뒤", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("tbody tr")).toHaveCount(0);
   await page.screenshot({ path: "test-results/editor.png", fullPage: true });
   await page.getByRole("button", { name: "v1로 되돌리기" }).click();
   await expect(page.getByText("활성 v3")).toBeVisible();
   await expect(page.locator('[data-id="small"]')).toHaveCount(0);
+  await page.screenshot({ path: "test-results/rollback.png", fullPage: true });
   const hashes = await page
     .locator("[data-hash]")
     .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("data-hash")));

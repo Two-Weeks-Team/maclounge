@@ -104,7 +104,8 @@ def forget(c, event=None):
         if event is None:
             for table in "store_items graph_proposals graph_proposal_decisions bridge_queue signals preferences timers seen inbox checkpoints checkpoint_writes".split():
                 c.q("DELETE FROM " + table)
-            (root / "smtp.jsonl").unlink(missing_ok=True)
+            for name in ("smtp.jsonl", "extra.jsonl"):
+                (root / name).unlink(missing_ok=True)
         if (root / "profile.md").exists():
             profile(c)
     c.q("PRAGMA wal_checkpoint(TRUNCATE)")

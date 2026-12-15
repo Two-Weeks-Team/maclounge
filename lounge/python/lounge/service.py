@@ -11,12 +11,29 @@ from cottage.core import require, stamp
 from .daemon import drain
 from .executor import local_files, mock, tick
 from .graph.improve import improve
-from .runner import process, resolve, resume
+from .runner import process, resolve, resume, drive
 from .sources import focus, report
 
 
 def cycle(c, mode):
     drain(c)
+    from langgraph.types import Command
+
+    for key, event, data in c.q(
+        "SELECT id,event,data FROM timers WHERE json_extract(data,'$.wait') IS NOT NULL AND (due<=? OR (json_extract(data,'$.wait')='next' AND EXISTS (SELECT 1 FROM events WHERE processed=0 AND id!=timers.event)))",
+        stamp(),
+    ):
+        import json
+
+        pending = json.loads(data)
+        c.q("DELETE FROM timers WHERE id=?", key)
+        drive(
+            c,
+            c.get("events", event),
+            pending["flow"],
+            pending["mode"],
+            Command(resume=True),
+        )
     for r in c.data(
         "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL AND json_extract(a.data,'$.expires_at')<=?",
         stamp(),
@@ -27,9 +44,16 @@ def cycle(c, mode):
     ):
         resume(c, r)
     tick(c, execute=mock if mode == "replay" else local_files)
-    for fire in c.rhythm_due(stamp()):
+    for fire in sorted(c.rhythm_due(stamp()), key=lambda f: f["ts"]):
         if fire["name"] == "nightly_improve":
-            improve(c)
+            try:
+                improve(c, defer=True)
+            except Exception as error:
+                c.enqueue_bridge(
+                    "error", dict(operation="improve", error=type(error).__name__)
+                )
+        elif fire["name"] == "morning_brief":
+            c.publish_morning()
         elif fire["name"] == "day_report" and mode == "live":
             c.ingest(report(c))
     for e in c.next_pending_events(1):

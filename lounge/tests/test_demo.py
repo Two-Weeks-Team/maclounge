@@ -30,6 +30,12 @@ def test_demo(c):
     assert len([t for t in rows if t["signals"]]) >= 3
     (p,) = c.data("SELECT data FROM graph_proposals")
     assert p["status"] == "approved" and len(p["simulation"]["changed"]) == 7
+    assert p["simulation"]["quality_dev_count"] == 10
+    assert (
+        p["simulation"]["quality_dev_before"]
+        == p["simulation"]["quality_dev_after"]
+        == 1
+    )
     first, second, last = c.list_graph_versions("meeting")
     assert last["spec_hash"] == first["spec_hash"] != second["spec_hash"]
     assert rows[-2]["drafts"][0]["type"] == "note" and not rows[-2]["approval_requests"]

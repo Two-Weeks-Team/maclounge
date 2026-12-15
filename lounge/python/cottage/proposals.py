@@ -18,7 +18,28 @@ class Proposals:
                     result.append(item)
             return result
 
-    def create_proposal(self, item):
+    def publish_morning(self):
+        with self.tx():
+            for p in self.pending_proposals():
+                if p.pop("deferred", False):
+                    self.notify_proposal(p)
+                    self.save_proposal(p)
+
+    def notify_proposal(self, p):
+        self.enqueue_bridge(
+            "proposal",
+            dict(
+                proposal_id=p["id"],
+                flow_id=p["flow_id"],
+                title=p["title"],
+                rationale=p.get("rationale"),
+                changed_count=len(p["simulation"]["changed"]),
+                canvas_path="/canvas/proposals/" + p["id"],
+            ),
+        )
+        self.enqueue_bridge("cat_state", dict(state="bring"))
+
+    def create_proposal(self, item, *, defer=False):
         from lounge.graph.patch import apply_patch
 
         with self.tx():
@@ -50,23 +71,14 @@ class Proposals:
                 patch_hash=key,
                 created_at=c.stamp(),
                 status="pending" if better else "discarded",
+                deferred=better and defer,
                 before=base["spec"],
                 after=after,
                 langsmith_compare_url=None,
             )
             self.q("INSERT INTO graph_proposals VALUES(?,?)", p["id"], c.canonical(p))
-            if better:
-                self.enqueue_bridge(
-                    "proposal",
-                    dict(
-                        proposal_id=p["id"],
-                        flow_id=flow,
-                        title=p["title"],
-                        changed_count=len(sim["changed"]),
-                        canvas_path="/canvas/proposals/" + p["id"],
-                    ),
-                )
-                self.enqueue_bridge("cat_state", dict(state="bring"))
+            if better and not defer:
+                self.notify_proposal(p)
             return p
 
     def decide_proposal(self, id, decision, patch=None, reason=""):

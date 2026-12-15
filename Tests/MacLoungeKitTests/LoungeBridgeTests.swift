@@ -41,3 +41,20 @@ final class LoungeBridgeTests: XCTestCase {
     XCTAssertEqual(collector.droppedFields, 1)
   }
 }
+
+extension LoungeBridgeTests {
+  func testOfflineTitleAndPhoneScope() throws {
+    let title = LoungePrivacy.scrub("a@example.invalid sk-synthetic 010-1234-5678")
+    XCTAssertFalse(title.contains("@"))
+    XCTAssertFalse(title.contains("synthetic"))
+    XCTAssertFalse(title.contains("1234"))
+    let card = LoungeCard(
+      id: "example", kind: "approval_request", title: "Meeting", digest: "abc",
+      fields: ["subject": "follow up"])
+    let reply = LoungeReply(card: card, choice: "approve")
+    let status = PhoneStatus(action: nil, loungeReply: reply)
+    let encoded = try JSONEncoder().encode(status)
+    XCTAssertEqual(try JSONDecoder().decode(PhoneStatus.self, from: encoded).loungeReply, reply)
+    XCTAssertNil(try JSONDecoder().decode(PhoneStatus.self, from: Data("{}".utf8)).loungeReply)
+  }
+}

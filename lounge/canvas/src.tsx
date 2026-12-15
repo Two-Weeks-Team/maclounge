@@ -276,7 +276,8 @@ function App() {
     mark(null);
     live({});
   }
-  function view(p) {
+  async function view(p) {
+    await load(p.flow_id);
     compare(p);
     edit(JSON.stringify(p.patch, null, 2));
     mark(null);
@@ -365,7 +366,7 @@ function App() {
             {p.title}
           </button>
         ))}
-        <h4>버전 기록</h4>
+        <h4>{spec.name} · 버전 기록</h4>
         {versions.map((v) => (
           <div data-hash={v.spec_hash} key={v.version}>
             <small>

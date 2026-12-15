@@ -162,6 +162,7 @@ final class MacLink: ObservableObject {
                 return
             }
             try store.save(candidate)
+            BridgeClient.shared.shareWithPhone = false
             agent.allowPhone = false
             agent.location = .unknown
             registration = candidate
@@ -183,6 +184,7 @@ final class MacLink: ObservableObject {
         guard !pairing else { return }
         do {
             try store.remove()
+            BridgeClient.shared.shareWithPhone = false
             agent.allowPhone = false
             agent.location = .unknown
             registration = nil
@@ -284,7 +286,7 @@ final class MacLink: ObservableObject {
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
-                              lounge: lounge.room, agent: agent.outbound, loungeCard: agent.allowPhone ? BridgeClient.shared.phoneCard : nil,
+                              lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.shared.shareWithPhone ? BridgeClient.shared.phoneCard : nil,
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -356,7 +358,7 @@ final class MacLink: ObservableObject {
         }
         apply(commands, interactive: phoneStatus.visit?.interactive == true)
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
-        if agent.allowPhone, let reply = phoneStatus.loungeReply { BridgeClient.shared.phone(reply) }
+        if BridgeClient.shared.shareWithPhone, let reply = phoneStatus.loungeReply { BridgeClient.shared.phone(reply) }
         agent.receive(phoneStatus.agent)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {

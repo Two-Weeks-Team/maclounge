@@ -8,6 +8,7 @@ final class BridgeClient: ObservableObject {
   static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
   @Published var cards: [LoungeCard] = []
   @Published var state = "sleep"
+  @Published var shareWithPhone = false
   @Published var connected = false
   @Published var error = ""
   lazy var collector = AXCollector()
@@ -97,12 +98,18 @@ final class BridgeClient: ObservableObject {
     } catch { self.error = "전송 대기열 저장 실패" }
   }
   func send(_ type: String, _ body: [String: Any], queue: Bool = true) {
+    func redact(_ input: Any) -> Any {
+      if let text = input as? String { return LoungePrivacy.scrub(text) }
+      if let values = input as? [String: Any] { return values.mapValues(redact) }
+      if let rows = input as? [Any] { return rows.map(redact) }
+      return input
+    }
     let random = UUID().uuidString.lowercased()
     let stamp = String(format: "%012llx", UInt64(Date().timeIntervalSince1970 * 1000))
     let id = stamp.prefix(8) + "-" + stamp.suffix(4) + "-7" + random.dropFirst(15)
     let frame: [String: Any] = [
       "v": 1, "id": String(id), "ts": ISO8601DateFormatter().string(from: Date()), "type": type,
-      "body": body,
+      "body": type == "event" ? redact(body) : body,
     ]
     guard var data = try? JSONSerialization.data(withJSONObject: frame), data.count < 120000 else {
       error = "입력이 너무 깁니다"

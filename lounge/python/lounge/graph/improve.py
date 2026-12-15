@@ -61,6 +61,28 @@ def replay(spec, event):
         )
 
 
+def dev_scores(before, after):
+    # Replay only the affected flow. Holdout cases never influence proposals.
+    from lounge.quality import cases
+
+    rows = [
+        row
+        for row in cases()
+        if row["split"] == "dev"
+        and row["event"]["kind"] in before["trigger"]["event_kinds"]
+    ]
+
+    def score(spec):
+        hits = 0
+        for row in rows:
+            verdict = replay(spec, row["event"])["verdict"]
+            if verdict and verdict["decision"] == row["expected"]:
+                hits += 1
+        return hits / len(rows)
+
+    return len(rows), score(before), score(after)
+
+
 def simulate(c, base, patch, signals):
     after = apply_patch(base, patch)
     events = c.data(
@@ -87,6 +109,7 @@ def simulate(c, base, patch, signals):
         for r in changed
         if r["before"] == "email" and r["after"] == "note"
     }
+    count, old_score, new_score = dev_scores(base["spec"], after)
     return dict(
         window_days=14,
         events=len(rows),
@@ -96,8 +119,9 @@ def simulate(c, base, patch, signals):
         metrics_after=dict(
             rejection=sum(x["event_id"] not in reduced for x in signals)
         ),
-        quality_dev_before=None,
-        quality_dev_after=None,
+        quality_dev_count=count,
+        quality_dev_before=old_score,
+        quality_dev_after=new_score,
     )
 
 
@@ -122,7 +146,7 @@ def candidates(c, base):
     return list(out.values())
 
 
-def improve(c, flow="meeting"):
+def improve(c, flow="meeting", *, defer=False):
     base = c.active_graph(flow)
     if flow != "meeting" or any(n["id"] == "small" for n in base["spec"]["nodes"]):
         return
@@ -174,7 +198,8 @@ def improve(c, flow="meeting"):
                 simulation=sim,
                 tools=audit,
                 run_id=uid(),
-            )
+            ),
+            defer=defer,
         )
         return result["item"]["id"]
 

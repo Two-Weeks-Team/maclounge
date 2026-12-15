@@ -4,7 +4,6 @@ import SwiftUI
 import WebKit
 
 struct LoungePanel: View {
-  @ObservedObject var agent: MacAgent
   @ObservedObject var client = BridgeClient.shared
   @State var share = ""
   @State var monitor = false
@@ -16,7 +15,7 @@ struct LoungePanel: View {
         Spacer()
         Button("흐름") { FlowWindow.show() }
       }
-      Toggle("등록한 iPhone에 카드와 승인 요청 보내기", isOn: $agent.allowPhone)
+      Toggle("등록한 iPhone에 카드와 승인 요청 보내기", isOn: $client.shareWithPhone)
       if AXIsProcessTrusted() {
         Toggle("허용 앱의 문서 체류 시간 수집", isOn: $monitor).onChange(of: monitor) { _, on in
           client.collector.enable(on)

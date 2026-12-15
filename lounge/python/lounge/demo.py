@@ -20,7 +20,8 @@ def demo(c, pause=False):
             elif i in (10, 11, 12):
                 resolve(c, r, "reject", message="사내 회의는 메모로 충분합니다.")
     tick(c, stamp(seconds=11))
-    p = improve(c)
+    p = improve(c, defer=True)
+    c.publish_morning()  # Advance the fixture to the next morning.
     if pause:
         return p
     c.decide_proposal(p["id"], "approve")

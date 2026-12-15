@@ -1,4 +1,7 @@
 import json
+from datetime import datetime, timedelta
+import re
+from cottage.core import canonical
 
 from cottage.core import require, stamp, uid
 from langgraph.types import Command
@@ -37,6 +40,23 @@ def drive(c, e, flow, mode, state):
     result = graph.invoke(state, cfg)
     if stops := result.get("__interrupt__"):
         value = stops[0].value
+        if "wait" in value:
+            params = value["wait"]
+            until = params["until"]
+            due = params.get("timeout", "24h") if until == "next" else until
+            if match := re.fullmatch(r"(\d+)([smhd])", due):
+                n, unit = match.groups()
+                due = stamp(seconds=int(n) * dict(s=1, m=60, h=3600, d=86400)[unit])
+            else:
+                due = stamp(datetime.fromisoformat(due))
+            c.q(
+                "INSERT OR REPLACE INTO timers VALUES(?,?,?,?)",
+                result["run_id"],
+                e["id"],
+                due,
+                canonical(dict(flow=flow, mode=mode, wait=until)),
+            )
+            return result
         require(
             len(stops) == 1 and len(value.get("action_requests", [])) == 1,
             "unsupported interrupt",

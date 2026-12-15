@@ -23,7 +23,7 @@ def calendar(start, end, rows):
                         ts=stamp(when),
                         source="calendar",
                         kind=kind,
-                        subject=row["title"],
+                        subject=row["title"] + " · " + row["start"],
                         payload=dict(
                             row,
                             external_id=row["id"],

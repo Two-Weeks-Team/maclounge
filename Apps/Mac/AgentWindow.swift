@@ -7,7 +7,7 @@ enum AgentWindow {
 
     static func show(_ agent: MacAgent) {
         if window == nil {
-            let host = NSHostingController(rootView: LoungePanel(agent: agent))
+            let host = NSHostingController(rootView: LoungePanel())
             let panel = NSWindow(contentViewController: host)
             panel.title = "Mac Agent"
             panel.styleMask = [.titled, .closable, .miniaturizable, .resizable]

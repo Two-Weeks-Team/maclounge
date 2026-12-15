@@ -87,3 +87,27 @@ def test_focus_gate(tmp_path):
     cycle(c, "live")
     t = c.trace(e["id"])
     assert t["verdicts"][0]["decision"] == "hold" and not t["approval_requests"]
+
+
+def test_no_bypass(capsys, tmp_path):
+    from lounge.graph.spec import validate, GraphError
+    import pytest
+
+    c = Core(tmp_path / "db")
+    seed(c)
+    spec = c.active_graph("meeting")["spec"]
+    spec["edges"].append({"from": "notes", "to": "brief_card"})
+    with pytest.raises(GraphError, match="unapproved_action"):
+        validate(spec)
+
+
+def test_forget_all_user_examples(tmp_path):
+    from lounge.controls import forget
+
+    c = Core(tmp_path / "db")
+    seed(c)
+    extra = tmp_path / "extra.jsonl"
+    extra.write_text('{"name":"synthetic"}')
+    forget(c)
+    assert not extra.exists()
+    assert c.active_graph("meeting")["version"] == 1
