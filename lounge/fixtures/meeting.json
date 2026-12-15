@@ -1,0 +1,16 @@
+{
+  "source": "calendar",
+  "kind": "calendar.ended",
+  "subject": "시안 검토",
+  "url": null,
+  "payload": {
+    "read_calendar": "시안 검토 · 참여자 민, 진",
+    "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+    "attendees": [
+      "min@example.invalid"
+    ],
+    "external_id": "review",
+    "internal_attendees": 2,
+    "external_attendees": 0
+  }
+}
