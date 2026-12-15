@@ -109,6 +109,16 @@ def build_goal_graph(c):
         h = head(c, s["object_key"])
         if h is None:
             return dict(outcome="gone")
+        (state,) = c.q(
+            "SELECT status FROM object_heads WHERE owner=? AND object_key=?",
+            s["owner"],
+            s["object_key"],
+        )[0]
+        if state == "resolved":
+            # The user already answered it themselves: nothing more to propose, approve or send.
+            return dict(
+                revision=h["revision"], event_id=h["event_id"], outcome="resolved"
+            )
         return dict(
             revision=h["revision"], event_id=h["event_id"], done=s["done"] + ["read"]
         )
@@ -143,6 +153,9 @@ def build_goal_graph(c):
             ):
                 return dict(reminded=s.get("reminded", []) + [s["request_id"]])
             return {}
+        if d["type"] == "edit" and d.get("replacement"):
+            # An edited draft is a new request for the same promise: wait on that one instead.
+            return dict(request_id=d["replacement"])
         return dict(done=s["done"] + ["wait"])
 
     def remind(s):
@@ -160,7 +173,12 @@ def build_goal_graph(c):
     def verify(s):
         d = decision(c, s["request_id"])
         if d["type"] != "approve":
-            return dict(outcome="rejected", done=s["done"] + ["verify"])
+            # A request left past its time is closed by the host, not refused by the user.
+            expired = d.get("message") == "expired"
+            return dict(
+                outcome="expired" if expired else "rejected",
+                done=s["done"] + ["verify"],
+            )
         r = receipt(c, s["request_id"])
         if r is None or r["state"] not in SETTLED:
             # Done only after the receipt is read again and says so.
@@ -177,6 +195,8 @@ def build_goal_graph(c):
             budget="계속 바뀌어서 멈췄어요. 직접 확인해 주세요",
             unknown="결과를 확인하지 못했어요. 다시 보내지 않았어요",
             rejected="거절해서 이 약속은 여기서 멈췄어요",
+            expired="결정 기한이 지나 보내지 않았어요. 필요하면 다시 준비할게요",
+            resolved="직접 답장해서 이 약속은 마무리됐어요",
         )
         if s.get("outcome") in titles:
             card_once(
@@ -259,6 +279,9 @@ def signal(c, s, wanted, now):
     h = head(c, s["object_key"])
     if h and h["revision"] != wanted.get("revision"):
         return dict(kind="revision")
+    if wanted["wait"] == "decision" and (d := decision(c, wanted["request"])):
+        if d["type"] == "edit":
+            return dict(kind="decision", request=wanted["request"])
     if wanted["wait"] == "request" and current_request(c, s["event_id"]):
         return dict(kind="request")
     if wanted["wait"] == "decision":

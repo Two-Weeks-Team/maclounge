@@ -168,3 +168,47 @@ def test_a_host_stopped_inside_a_step_picks_the_goal_up_again(c, monkeypatch):
     advance(again)
     assert goal(again)["outcome"] == "done" and len(files(again)) == 1
     assert len(again.trace(a["id"])["receipts"]) == 1
+
+
+def test_an_edited_draft_is_followed_to_its_own_result(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    r = request_of(c, a["id"])
+    resolve(c, r, "edit", edited_args=dict(r["args"], subject="편집"))
+    advance(c)
+    # Editing is not refusing: no stop card, and the goal now waits on the edited request.
+    assert goal(c)["outcome"] is None and goal(c)["waiting"] == ["decision"]
+    assert not cards(c, "goal-finish")
+    resolve(c, request_of(c, a["id"]), "approve")
+    tick(c, stamp(seconds=11))
+    advance(c)
+    assert goal(c)["outcome"] == "done" and len(files(c)) == 1
+
+
+def test_a_promise_the_user_answered_themselves_ends_without_sending(c):
+    from test_revisions import mail, propose
+
+    _, m = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    propose(c, m, "17일에 드립니다")
+    advance(c)
+    c.ingest(
+        mail("r1", "네, 17일에 보내드릴게요.", in_reply_to="m1", sent_by_owner=True)
+    )
+    advance(c)
+    assert goal(c)["outcome"] == "resolved" and goal(c)["waiting"] == []
+    (end,) = cards(c, "goal-finish")
+    assert "직접 답장" in end["title"]
+    assert not tick(c, stamp(days=1)) and not files(c)
+
+
+def test_an_expired_request_reads_apart_from_a_refusal(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    r = request_of(c, a["id"])
+    c.q("UPDATE approval_requests SET data=json_set(data,'$.expires_at','2000')")
+    resolve(c, r, "approve")
+    advance(c)
+    assert goal(c)["outcome"] == "expired"
+    (end,) = cards(c, "goal-finish")
+    assert "기한이 지나" in end["title"] and "거절" not in end["title"]
+    assert not tick(c, stamp(days=1)) and not files(c)
