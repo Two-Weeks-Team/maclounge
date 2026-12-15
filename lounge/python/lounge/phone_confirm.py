@@ -79,16 +79,27 @@ def again(c, receipt_id):
         # A correction already replaced this material: its own request is the one to approve.
         note(c, receipt_id, "stale", True)
         return None
-    new = c.request_approval(
-        dict(
-            verdict_id=req["verdict_id"],
-            tool=req["tool"],
-            args=req["args"],
-            evidence_ids=req["evidence_ids"],
-        )
+    asked = dict(
+        verdict_id=req["verdict_id"],
+        tool=req["tool"],
+        args=req["args"],
+        evidence_ids=req["evidence_ids"],
     )
+    # A host stopped after making the request but before noting it here made it already: link that one.
+    new = successor(c, r["request_id"]) or c.request_approval(asked)
     note(c, receipt_id, "replacement", new["id"])
     return new
+
+
+def successor(c, request_id):
+    """The request made again for the same material after this one, decided or not, if there is one."""
+    rows = c.data(
+        "SELECT b.data FROM approval_requests a JOIN approval_requests b"
+        " ON json_extract(b.data,'$.digest')=json_extract(a.data,'$.digest') AND b.rowid>a.rowid"
+        " WHERE a.id=? ORDER BY b.rowid LIMIT 1",
+        request_id,
+    )
+    return rows[0] if rows else None
 
 
 def note(c, receipt_id, key, value):

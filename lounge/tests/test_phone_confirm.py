@@ -256,3 +256,33 @@ def test_a_hold_whose_new_request_was_never_made_gets_one_at_the_next_tick(c):
     assert fresh == request(c)["id"]
     tick(c, now=later(after, 3))
     assert state(c, rec)["result"]["replacement"] == fresh
+
+
+def test_a_stop_between_the_new_request_and_its_link_leaves_one_request(
+    followed, monkeypatch
+):
+    from lounge import phone_confirm
+
+    c = followed
+    rec = approve(c, "iphone")
+    goals(c)
+    after = later(rec["undo_until"], 1)
+    tick(c, now=after)
+    real = phone_confirm.note
+
+    def stop(c, receipt_id, key, value):
+        raise SystemExit(73)
+
+    monkeypatch.setattr(phone_confirm, "note", stop)
+    with pytest.raises(SystemExit):
+        tick(c, now=later(after, 6))
+    monkeypatch.setattr(phone_confirm, "note", real)
+    tick(c, now=later(after, 7))
+    tick(c, now=later(after, 8))
+    open_ = c.q(
+        "SELECT count(*) FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL"
+    )[0][0]
+    assert open_ == 1 and state(c, rec)["result"]["replacement"] == request(c)["id"]
+    r = request(c)
+    c.decide(dict(request_id=r["id"], digest=r["digest"], device="mac", type="reject"))
+    assert goals(c) == [("rejected", []), ("rejected", [])] and ran(c) == 0
