@@ -315,3 +315,31 @@ def test_the_user_stops_old_handoffs_to_move_on_to_the_new_revision(c, room):
     with pytest.raises(ValueError, match="grant"):
         handoff.paste(c, old[0], "늦은 답")
     assert results(c) == 0
+
+
+def test_a_task_sent_to_the_app_is_never_carried_by_hand_and_the_reverse(c, room):
+    t, x = Synthetic(), task(c, room)
+    call = local.dispatch(c, x, t)
+    for step in (
+        handoff.export,
+        handoff.stop,
+        lambda c, x: handoff.paste(c, x, "손으로 붙인 답"),
+    ):
+        with pytest.raises(ValueError, match="local"):
+            step(c, x)
+    assert local.status(c, call["id"], t)["status"] == "sent" and results(c) == 0
+    assert t.cancelled == []
+    y = task(c, room, 2)
+    handoff.export(c, y)
+    with pytest.raises(ValueError, match="handoff"):
+        local.dispatch(c, y, t)
+    assert len(t.sent) == 1
+
+
+def test_a_reply_without_its_room_is_not_stored(c, room):
+    t, x = Synthetic(), task(c, room)
+    call = local.dispatch(c, x, t)
+    reply = answer_to(call, result_id="r1", revision=1, answer="방 없는 답")
+    t.replies[call["remote_ref"]] = reply
+    assert local.status(c, call["id"], t)["reason"] == "refused:mismatch"
+    assert results(c) == 0

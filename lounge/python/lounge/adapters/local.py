@@ -23,7 +23,10 @@ def dispatch(c, assignment_id, transport):
     require(transport.cost() == 0, "cost")
     call_id, new = reserve(c, assignment_id, "local")
     if not new:
-        return call_of(c, call_id)
+        call = call_of(c, call_id)
+        # A task the user is carrying by hand is never sent to the app as well.
+        require(call["adapter"] == "local", "handoff")
+        return call
     a = rooms.one(
         c,
         "SELECT recipient_id,room_id,revision,purpose FROM assignments WHERE id=?",
@@ -85,12 +88,14 @@ def status(c, call_id, transport, now=None):
         " WHERE a.id=?",
         call["assignment_id"],
     )
-    # The reply must name this very task, from the app and account it was sent to. Anything else is not stored.
-    if (got.get("assignment_id"), got.get("app"), got.get("account")) != (
-        call["assignment_id"],
-        app,
-        account,
-    ):
+    # The reply must name this very task and room, from the app and account it was sent to. Anything else, a missing
+    # room included, is not stored.
+    if (
+        got.get("assignment_id"),
+        got.get("app"),
+        got.get("account"),
+        got.get("room_id"),
+    ) != (call["assignment_id"], app, account, call["room_id"]):
         set_call(c, call_id, status="failed", reason="refused:mismatch")
         return call_of(c, call_id)
     try:
@@ -114,6 +119,7 @@ def status(c, call_id, transport, now=None):
 def cancel(c, call_id, transport):
     """Stops the task here at once. The call reads cancelled only when the app itself confirmed it."""
     call = call_of(c, call_id)
+    require(call["adapter"] == "local", "handoff")
     rooms.withdraw(c, call["assignment_id"])
     if call["status"] in ("answered", "failed", "cancelled"):
         return call

@@ -12,6 +12,13 @@ from lounge import rooms
 
 from . import call_of, reserve, set_call
 
+
+def local_call(c, assignment_id):
+    """Refuses a task that went to the app itself: only the app can answer or stop that one."""
+    row = rooms.one(c, "SELECT adapter FROM calls WHERE assignment_id=?", assignment_id)
+    require(row is None or row[0] == "handoff", "local")
+
+
 PURPOSE_TEXT = dict(
     draft="초안을 써 주세요",
     review="검토해 주세요",
@@ -26,6 +33,8 @@ def export(c, assignment_id):
     shown = rooms.project_for(c, who, assignment_id) if who else None
     require(shown is not None, "grant")
     call_id, new = reserve(c, assignment_id, "handoff")
+    # A task already sent to the app is not carried by hand as well.
+    require(call_of(c, call_id)["adapter"] == "handoff", "local")
     if new:
         set_call(c, call_id, status="sent")
     (app, purpose) = rooms.one(
@@ -43,6 +52,7 @@ def export(c, assignment_id):
 
 def paste(c, assignment_id, answer):
     """Takes back what the user copied from the app, for the revision the task was made for."""
+    local_call(c, assignment_id)
     row = rooms.one(
         c, "SELECT recipient_id,revision FROM assignments WHERE id=?", assignment_id
     )
@@ -61,6 +71,7 @@ def paste(c, assignment_id, answer):
 def stop(c, assignment_id):
     """The user stops carrying a task. They are the only way it travels, so it is over: a later paste is refused and
     the room may give the next revision its own task."""
+    local_call(c, assignment_id)
     rooms.withdraw(c, assignment_id)
     call = rooms.one(
         c, "SELECT id,status FROM calls WHERE assignment_id=?", assignment_id
