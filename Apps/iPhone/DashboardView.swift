@@ -33,7 +33,74 @@ struct DashboardView: View {
         }
     }
 
+    @AppStorage("classicDashboard") private var classic = false
+
     var body: some View {
+        GeometryReader { viewport in
+            let fullHeight = viewport.size.height + viewport.safeAreaInsets.top + viewport.safeAreaInsets.bottom
+            if let dark = link.darkAppearance, !classic, link.isPaired, lcdPage == .readings,
+               dynamicTypeSize <= .large, fullHeight >= 2 * viewport.size.width {
+                LivingRoomView(link: link, dark: dark, reduceMotion: reduceMotion,
+                               range: $historyRange, memoryText: memory,
+                               diskText: capacity(link.metrics?.diskFree),
+                               review: keepsStoragePage ? { lcdPage = .storage } : nil) {
+                    roomHeader
+                }
+                .ignoresSafeArea()
+                .preferredColorScheme(dark ? .dark : .light)
+                .accessibilityHidden(page != nil)
+            } else {
+                dashboard.preferredColorScheme(.light)
+            }
+        }
+        .onChange(of: link.catCue) { _, cue in
+            guard let cue else { return }
+            if cue.reason == .lowSpace {
+                announcement = CatAnnouncement(id: cue.id, text: "Your Mac is low on disk space. Review files above.")
+            }
+            link.visitForCue(reduceMotion: reduceMotion)
+        }
+        .onChange(of: link.canInviteCat) { _, canInvite in
+            if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
+        }
+        .onChange(of: keepsStoragePage) { _, keeps in
+            if !keeps { lcdPage = .readings }
+        }
+        .onChange(of: listedFiles) { _, files in
+            if let selectedFile, !files.contains(selectedFile) { self.selectedFile = nil }
+            if let shown = approval, !files.contains(shown.id) { approval = nil }
+        }
+        .sheet(item: $approval) { file in
+            StorageMoveApproval(file: file, folder: link.storage.listing?.folder ?? "the folder",
+                                destinations: link.storage.listing?.destinations ?? []) { disk in
+                link.requestStorage(.move(file: file.id, destination: disk.id))
+            }
+        }
+        .fullScreenCover(item: $page) { current in
+            NavigationStack {
+                Group {
+                    switch current {
+                    case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
+                                                       storageProblem: link.loungeStorageProblem,
+                                                       catIsHome: link.visit.stage == .home)
+                    case .settings: MacSettingsView(link: link)
+                    case .connectionHelp: ConnectionHelpView(link: link)
+                    case .agent: PhoneAgentView(link: link)
+                    }
+                }
+                .navigationTitle(current.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { page = nil }
+                    }
+                }
+            }
+            .preferredColorScheme(.light)
+        }
+    }
+
+    private var dashboard: some View {
         GeometryReader { viewport in
             let loungeWidth = min(viewport.size.width - 32, 460)
             ScrollView {
@@ -71,53 +138,41 @@ struct DashboardView: View {
         }
         .clipped()
         .background(SatinMetal().ignoresSafeArea())
-        .onChange(of: link.catCue) { _, cue in
-            guard let cue else { return }
-            if cue.reason == .lowSpace {
-                announcement = CatAnnouncement(id: cue.id, text: "Your Mac is low on disk space. Review files above.")
-            }
-            // One short visit per cue, now or once the cat is home again while the cue is still current.
-            link.visitForCue(reduceMotion: reduceMotion)
-        }
-        .onChange(of: link.canInviteCat) { _, canInvite in
-            if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
-        }
-        .onChange(of: keepsStoragePage) { _, keeps in
-            if !keeps { lcdPage = .readings }
-        }
-        .onChange(of: listedFiles) { _, files in
-            if let selectedFile, !files.contains(selectedFile) { self.selectedFile = nil }
-            // When the Mac withdraws its files (sharing turned off, a new suggestion, another registration),
-            // an open approval for one of them closes.
-            if let shown = approval, !files.contains(shown.id) { approval = nil }
-        }
-        .sheet(item: $approval) { file in
-            StorageMoveApproval(file: file, folder: link.storage.listing?.folder ?? "the folder",
-                                destinations: link.storage.listing?.destinations ?? []) { disk in
-                link.requestStorage(.move(file: file.id, destination: disk.id))
-            }
-        }
-        .fullScreenCover(item: $page) { current in
-            NavigationStack {
-                Group {
-                    switch current {
-                    case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
-                                                       storageProblem: link.loungeStorageProblem,
-                                                       catIsHome: link.visit.stage == .home)
-                    case .settings: MacSettingsView(link: link)
-                    case .connectionHelp: ConnectionHelpView(link: link)
-                    case .agent: PhoneAgentView(link: link)
+    }
+
+    private var roomHeader: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 9) {
+                Image(systemName: "laptopcomputer").font(.system(size: 22))
+                Text("Mac").font(.system(size: 18, weight: .bold))
+                Circle().fill(link.status == .live ? Color.mint : .orange).frame(width: 7, height: 7)
+                Text(statusTitle).font(.system(size: 13, weight: .semibold))
+                    .accessibilityIdentifier("linkStatus")
+                Spacer(minLength: 0)
+                if link.status != .live {
+                    Button { page = .connectionHelp } label: {
+                        Image(systemName: "questionmark.circle").frame(width: 44, height: 44)
                     }
+                    .accessibilityLabel("Connection Help")
+                    .accessibilityIdentifier("connectionHelp")
                 }
-                .navigationTitle(current.title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { page = nil }
-                    }
-                }
+                managementMenu.background(.thinMaterial, in: Circle().inset(by: 4))
             }
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .padding(.horizontal, 20)
+            if let error = link.errorMessage {
+                Text(error).padding(7).background(.regularMaterial, in: Capsule())
+            } else if link.status == .stale {
+                LastReadingLabel(link: link).padding(7).background(.regularMaterial, in: Capsule())
+                    .accessibilityIdentifier("lastReading")
+            } else if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
+                Text(feedback.title(for: action)).padding(7).background(.regularMaterial, in: Capsule())
+                    .accessibilityIdentifier("actionFeedback")
+            }
+            if showsStorageSignal { storageSignal.background(.regularMaterial, in: Circle()) }
         }
+        .font(.footnote.weight(.semibold))
+        .tint(.primary)
     }
 
     private var header: some View {
@@ -164,7 +219,14 @@ struct DashboardView: View {
             }
             .disabled(!link.canInviteCat)
 
-            Button("Decorate Lounge", systemImage: "paintbrush") { page = .decorate }
+            if link.darkAppearance != nil, dynamicTypeSize <= .large {
+                Button(classic ? "Living Room" : "Classic Dashboard", systemImage: "rectangle.2.swap") {
+                    classic.toggle()
+                }
+            }
+            if classic || link.darkAppearance == nil || dynamicTypeSize > .large {
+                Button("Decorate Lounge", systemImage: "paintbrush") { page = .decorate }
+            }
             Button("Settings", systemImage: "gearshape") { page = .settings }
         } label: {
             Image(systemName: "ellipsis")

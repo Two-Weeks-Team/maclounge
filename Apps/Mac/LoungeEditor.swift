@@ -250,7 +250,7 @@ struct LoungeEditorView: View {
                 Button("Save") { model.save() }
                     .keyboardShortcut("s")
                     .disabled(!model.canSave)
-                    .help("Save the room and send it to the iPhone")
+                    .help("Save the room and send it to Classic Dashboard on the iPhone")
                     .accessibilityIdentifier("loungeSave")
             }
         }
@@ -312,6 +312,9 @@ struct LoungeEditorView: View {
                 if let error = model.saveError ?? model.loadProblem {
                     Text(error).foregroundStyle(.red).lineLimit(2)
                         .accessibilityIdentifier("loungeEditorProblem")
+                } else {
+                    Text("On iPhone, choose Classic Dashboard to see this layout.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
             }

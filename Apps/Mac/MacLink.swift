@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MacLoungeHost
 import MacLoungeKit
@@ -283,7 +284,8 @@ final class MacLink: ObservableObject {
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
-                              lounge: lounge.room, agent: agent.outbound)
+                              lounge: lounge.room, agent: agent.outbound,
+                              darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {

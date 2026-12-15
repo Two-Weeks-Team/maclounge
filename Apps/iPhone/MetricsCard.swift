@@ -213,7 +213,8 @@ struct MetricsCard: View {
             .font(.system(.caption2, design: .monospaced))
             .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(DeviceFinish.screenInk)
-            graph(samples, start: now - range.seconds, metric: metric)
+            UsageGraph(samples: samples, start: now - range.seconds, range: range, memory: metric == .memory)
+                .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
                 .overlay(alignment: .topLeading) {
                     if count < 2 {
                         ViewThatFits(in: .horizontal) {
@@ -367,20 +368,30 @@ struct MetricsCard: View {
         .accessibilityValue(range.displayName)
         .accessibilityIdentifier("metricsHistoryRangeMenu")
     }
+}
 
-    private func graph(_ samples: [MetricsHistory.Sample], start: TimeInterval, metric: Metric) -> some View {
-        Canvas(rendersAsynchronously: true) { context, size in
-            let plotHeight = max(0, size.height - 4)
+struct UsageGraph: View {
+    let samples: [MetricsHistory.Sample]
+    let start: TimeInterval
+    let range: HistoryRange
+    let memory: Bool
+    var highlightLatest = false
+
+    var body: some View {
+        let color = highlightLatest ? (memory ? Color.cyan : Color.mint) : DeviceFinish.signal
+        return Canvas(rendersAsynchronously: true) { context, size in
+            let inset: CGFloat = highlightLatest ? 4 : 2
+            let plotHeight = max(0, size.height - 2 * inset)
             var grid = Path()
             for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                let y = 2 + fraction * plotHeight
+                let y = inset + fraction * plotHeight
                 grid.move(to: CGPoint(x: 0, y: y))
                 grid.addLine(to: CGPoint(x: size.width, y: y))
             }
             for fraction in [0.25, 0.50, 0.75] {
                 let x = fraction * size.width
-                grid.move(to: CGPoint(x: x, y: 2))
-                grid.addLine(to: CGPoint(x: x, y: plotHeight + 2))
+                grid.move(to: CGPoint(x: x, y: inset))
+                grid.addLine(to: CGPoint(x: x, y: plotHeight + inset))
             }
             context.stroke(grid, with: .color(.white.opacity(0.12)), lineWidth: 0.5)
 
@@ -388,12 +399,12 @@ struct MetricsCard: View {
             var starts = Path()
             var previousHadValue = false
             for sample in samples {
-                guard let fraction = metric.fraction(in: sample) else {
+                guard let fraction = memory ? sample.usage : sample.cpuPercent.map({ $0 / 100 }) else {
                     previousHadValue = false
                     continue
                 }
-                let x = (sample.receivedAt - start) / range.seconds * size.width
-                let point = CGPoint(x: x, y: 2 + (1 - fraction) * plotHeight)
+                let x = (sample.receivedAt - start) / range.seconds * (size.width - (highlightLatest ? 4 : 0))
+                let point = CGPoint(x: x, y: inset + (1 - fraction) * plotHeight)
                 if previousHadValue, !sample.breakBefore {
                     curve.addLine(to: point)
                 } else {
@@ -402,10 +413,17 @@ struct MetricsCard: View {
                 }
                 previousHadValue = true
             }
-            context.stroke(curve, with: .color(DeviceFinish.signal), lineWidth: 1)
-            context.fill(starts, with: .color(DeviceFinish.signal))
+            if highlightLatest {
+                context.addFilter(.shadow(color: color.opacity(0.65), radius: 3))
+            }
+            context.stroke(curve, with: .color(color), lineWidth: highlightLatest ? 1.8 : 1)
+            context.fill(starts, with: .color(color))
+            if highlightLatest, previousHadValue, let end = curve.currentPoint {
+                let dot = Path(ellipseIn: CGRect(x: end.x - 3, y: end.y - 3, width: 6, height: 6))
+                context.fill(dot, with: .color(color))
+                context.stroke(dot, with: .color(.white), lineWidth: 0.8)
+            }
         }
         .clipped()
-        .background(.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
     }
 }

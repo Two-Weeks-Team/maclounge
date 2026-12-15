@@ -10,7 +10,6 @@ struct MacLoungePhoneApp: App {
     var body: some Scene {
         WindowGroup {
             DashboardView(link: link)
-                .preferredColorScheme(.light)
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     guard phase != .inactive else { return }
                     let isActive = phase == .active

@@ -118,7 +118,12 @@ extension LoungeItem {
 /// frames not drawn for a while are dropped and read again when needed.
 enum LoungeImages {
     /// Allow room for both themes, props and the current companion drawings.
+    #if canImport(UIKit)
+    // During twilight, two 3× room layers share the cache with the current and next cat strips.
+    static let byteLimit = 40 * 1024 * 1024
+    #else
     static let byteLimit = 24 * 1024 * 1024
+    #endif
 
     private static let cache: NSCache<NSString, LoungePlatformImage> = {
         let cache = NSCache<NSString, LoungePlatformImage>()
