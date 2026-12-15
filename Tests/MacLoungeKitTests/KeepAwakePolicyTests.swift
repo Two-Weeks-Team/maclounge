@@ -150,7 +150,12 @@ final class KeepAwakePolicyTests: XCTestCase {
         lounge.catState("wait", event: "A", title: nil, at: nine + 600)
         XCTAssertEqual(lounge.title("lounge:A", calendar: calendar), "고객 제안 회의 · since 09:00")
         XCTAssertEqual(lounge.title("lounge:B", calendar: calendar), "고객 제안 회의 · since 09:05")
+        // Same subject in the same minute: numbered by start order, and only while both are there.
+        lounge.catState("work", event: "C", title: "고객 제안 회의", at: nine + 5)
+        XCTAssertEqual(lounge.title("lounge:A", calendar: calendar), "고객 제안 회의 · since 09:00 (1)")
+        XCTAssertEqual(lounge.title("lounge:C", calendar: calendar), "고객 제안 회의 · since 09:00 (2)")
         lounge.catState("sleep", event: "A")
         XCTAssertNil(lounge.title("lounge:A", calendar: calendar))
+        XCTAssertEqual(lounge.title("lounge:C", calendar: calendar), "고객 제안 회의 · since 09:00")
     }
 }

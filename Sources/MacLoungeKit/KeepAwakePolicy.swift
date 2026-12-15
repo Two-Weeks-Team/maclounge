@@ -179,6 +179,15 @@ public struct LoungeTasks: Equatable, Sendable {
     /// still read differently by their start time.
     public func title(_ key: String, calendar: Calendar = .current) -> String? {
         guard tasks[key] != nil else { return nil }
+        let label = base(key, calendar: calendar)
+        // Same subject in the same minute: number them in the order they began, only when they collide.
+        let twins = tasks.keys.filter { base($0, calendar: calendar) == label }
+            .sorted { (started[$0] ?? .distantPast, $0) < (started[$1] ?? .distantPast, $1) }
+        guard twins.count > 1, let place = twins.firstIndex(of: key) else { return label }
+        return "\(label) (\(place + 1))"
+    }
+
+    private func base(_ key: String, calendar: Calendar) -> String {
         let name = titles[key] ?? "Lounge task"
         guard let since = started[key] else { return name }
         let time = calendar.dateComponents([.hour, .minute], from: since)
