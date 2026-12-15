@@ -6,6 +6,38 @@ import UIKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testLoungeReviewOnPairedPhone() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        for (index, choice) in ["approve", "cancel", "reject"].enumerated() {
+            let receipt = choice == "cancel"
+            let card = LoungeCard(id: "synthetic-\(index)", kind: receipt ? "receipt" : "approval_request",
+                                  title: receipt ? "승인됨" : "시안 검토", digest: receipt ? "" : "test-digest-\(index)",
+                                  fields: receipt ? [:] : ["to": "min@example.invalid", "body": "시안을 정리합니다."])
+            let update = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card)
+            XCTAssertNil(try poll(update, key: key).loungeReply)
+            try withDashboardUpdates(update, key: key) {
+                if index == 0 {
+                    openManagementMenu(in: app)
+                    tapMenuItem("Mac Agent", in: app)
+                }
+                let button = app.buttons["lounge-" + choice]
+                guard button.waitForExistence(timeout: 5) else { return XCTFail("Missing " + choice) }
+                XCTAssertTrue(button.isEnabled)
+                if index == 0 { saveScreenshot(app, named: "Lounge approval") }
+                button.tap()
+                XCTAssertFalse(button.isEnabled)
+            }
+            let answer = try poll(update, key: key)
+            XCTAssertEqual(answer.loungeReply, LoungeReply(card: card, choice: choice))
+            XCTAssertNil(answer.action)
+            XCTAssertNil(answer.agent)
+        }
+        XCTAssertNil(try poll(MacPoll(metrics: loungeMetrics, receipt: nil), key: key).loungeReply)
+    }
+
     func testLivingRoomUsesMacAppearanceAndRealReadings() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]

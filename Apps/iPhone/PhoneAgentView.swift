@@ -13,11 +13,14 @@ struct PhoneAgentView: View {
                     ForEach(card.fields.keys.sorted(), id: \.self) { key in
                         Text(verbatim: key + " · " + (card.fields[key] ?? ""))
                     }
-                    if ["approval_request","proposal"].contains(card.kind) {
+                    if ["approval_request", "proposal"].contains(card.kind) {
                         Button("승인") { link.loungeReply = LoungeReply(card: card, choice: "approve") }
+                            .accessibilityIdentifier("lounge-approve")
                         Button("거절", role: .destructive) { link.loungeReply = LoungeReply(card: card, choice: "reject") }
+                            .accessibilityIdentifier("lounge-reject")
                     } else if card.kind == "receipt" {
                         Button("되돌리기") { link.loungeReply = LoungeReply(card: card, choice: "cancel") }
+                            .accessibilityIdentifier("lounge-cancel")
                     }
                 }.disabled(link.loungeReply != nil)
             }
@@ -56,10 +59,9 @@ struct PhoneAgentView: View {
                         }
                     }
                 }
-            } else {
-                Section("Connect Mac Agent") {
-                    Text("Open Mac Agent in MacLounge on your Mac and turn on Allow iPhone requests.")
-                    Text("Both devices need a version with Mac Agent.").foregroundStyle(.secondary)
+            } else if link.loungeCard == nil {
+                Section("라운지") {
+                    Text("Mac에서 라운지를 열고 등록한 iPhone에 카드와 승인 요청 보내기를 켜세요.")
                 }
             }
         }

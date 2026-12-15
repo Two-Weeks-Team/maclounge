@@ -193,7 +193,7 @@ final class BridgeClient: ObservableObject {
     }
     guard ["approval_request", "proposal", "card"].contains(kind) else { return }
     var fields = b["preview"] as? [String: String] ?? [:]
-    for key in ["one_line", "question", "canvas_path", "expires_at"] {
+    for key in ["one_line", "question", "rationale", "canvas_path", "expires_at"] {
       fields[key] = b[key] as? String
     }
     fields["근거"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
