@@ -36,6 +36,13 @@ class Relay:
         return r.json()
 
 
+# A share that is not settled: reserved before the call (the host may have stopped right after the relay stored it),
+# unknown after a lost answer, failed when the relay refused. Each is looked up before anything is sent again.
+OPEN_UNSURE = ("reserved", "unknown", "failed")
+# Every share the relay may still hold, closed when the ledger stops allowing it or the relay stops.
+OPEN = ("reserved", "sent", "waiting", "unknown")
+
+
 def task(c, assignment_id):
     row = rooms.one(
         c,
@@ -69,7 +76,7 @@ def share(c, assignment_id, relay):
     call_id, new = reserve(c, assignment_id, "guest")
     call = call_of(c, call_id)
     require(call["adapter"] == "guest", "handoff")
-    if not new and call["status"] not in ("unknown", "failed"):
+    if not new and call["status"] not in OPEN_UNSURE:
         return dict(call=call, token=None)
     try:
         held = None if new else relay.call("GET", f"/host/assignments/{assignment_id}")
@@ -83,10 +90,17 @@ def share(c, assignment_id, relay):
                     **{k: t[k] for k in t if k != "recipient_id"},
                 ),
             )
+        # A retry cannot know whether the token of the lost attempt reached anyone, so it asks for a fresh one. The
+        # relay ends the old one; the user gives the new one to the app.
         token = relay.call(
             "POST",
             "/host/principal",
-            dict(app=t["app"], account=t["account"], until=t["expires_at"]),
+            dict(
+                app=t["app"],
+                account=t["account"],
+                until=t["expires_at"],
+                rotate=not new,
+            ),
         )
     except ValueError as e:
         # The relay answered and refused: nothing of this task is on it.
@@ -97,7 +111,10 @@ def share(c, assignment_id, relay):
         raise
     set_call(c, call_id, status="sent", remote_ref=assignment_id, reason="")
     return dict(
-        call=call_of(c, call_id), token=token["token"], expires_at=token["expires_at"]
+        call=call_of(c, call_id),
+        token=token["token"],
+        expires_at=token["expires_at"],
+        replaced_earlier_token=bool(token.get("rotated")),
     )
 
 
@@ -139,7 +156,8 @@ def sync(c, relay):
     out = []
     for call_id, aid in rooms.one_all(
         c,
-        "SELECT id,assignment_id FROM calls WHERE adapter='guest' AND status IN ('sent','waiting','unknown')",
+        "SELECT id,assignment_id FROM calls WHERE adapter='guest' AND status IN (?,?,?,?)",
+        *OPEN,
     ):
         t = task(c, aid)
         if rooms.project_for(c, t["recipient_id"], aid) is None:
@@ -160,7 +178,8 @@ def disconnect(c, relay):
     read = set(got["read"])
     for call_id, aid in rooms.one_all(
         c,
-        "SELECT id,assignment_id FROM calls WHERE adapter='guest' AND status IN ('sent','waiting','unknown')",
+        "SELECT id,assignment_id FROM calls WHERE adapter='guest' AND status IN (?,?,?,?)",
+        *OPEN,
     ):
         set_call(
             c,

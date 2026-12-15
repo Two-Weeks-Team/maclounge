@@ -111,7 +111,8 @@ def create(home, host_token):
                 body["app"],
                 body["account"],
             )
-            if held and parse(held[0][0]) > now():
+            rotated = bool(held) and bool(body.get("rotate"))
+            if held and parse(held[0][0]) > now() and not rotated:
                 until = max(until, parse(held[0][0]))
                 q(
                     "UPDATE principals SET expires_at=? WHERE app=? AND account=?",
@@ -128,7 +129,7 @@ def create(home, host_token):
                 digest(token),
                 iso(until),
             )
-        return dict(token=token, expires_at=iso(until))
+        return dict(token=token, expires_at=iso(until), rotated=rotated)
 
     @app.post("/host/share")
     def share(body: dict, request: Request):

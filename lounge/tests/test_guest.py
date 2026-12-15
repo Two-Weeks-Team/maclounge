@@ -364,3 +364,52 @@ def test_the_relay_must_be_on_this_machine():
     ):
         with pytest.raises(ValueError, match="local"):
             guest.Relay(url, "t")
+
+
+def test_a_lost_token_answer_is_recovered_with_a_fresh_token_and_no_resend(
+    c, room, relay
+):
+    r, url, _ = relay
+    (x,) = ask(c, room)
+    lose_after(r, "/host/principal")
+    with pytest.raises(httpx.HTTPError):
+        guest.share(c, x, r)
+    sent = []
+    original = r.call
+
+    def watch(method, p, body=None):
+        sent.append(p)
+        return original(method, p, body)
+
+    r.call = watch
+    again = guest.share(c, x, r)
+    assert "/host/share" not in sent
+    assert again["token"] and again["replaced_earlier_token"] is True
+    assert [
+        t["assignment_id"] for t in tool(url, again["token"], "list_assignments").json()
+    ] == [x]
+
+
+def test_a_share_left_reserved_by_a_host_that_stopped_is_closed_later(c, room, relay):
+    r, url, _ = relay
+    x, y = ask(c, room)[0], ask(c, room, 2)[0]
+    token = guest.share(c, x, r)["token"]
+    original = r.call
+
+    def stop(method, p, body=None):
+        got = original(method, p, body)
+        if p == "/host/share":
+            raise SystemExit  # The host ends here, before it writes anything about the call.
+        return got
+
+    r.call = stop
+    with pytest.raises(SystemExit):
+        guest.share(c, y, r)
+    r.call = original
+    assert rooms.one(c, "SELECT status FROM calls WHERE assignment_id=?", y) == (
+        "reserved",
+    )
+    rooms.revoke(c, room["grant"])
+    assert {d["assignment_id"] for d in guest.sync(c, r)} == {x, y}
+    assert tool(url, token, "list_assignments").json() == []
+    assert tool(url, token, "read_assignment", assignment_id=y).status_code == 410
