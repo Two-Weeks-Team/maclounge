@@ -49,11 +49,11 @@ struct RoomScreen: View {
                 }
                 if let tasks = room.info?.tasks, !tasks.isEmpty {
                     Section {
-                        ForEach(tasks) { task in RoomTaskRow(task: task, onPhone: true) }
+                        ForEach(tasks) { task in RoomTaskControls(link: link, roomID: roomID, task: task) }
                     } header: {
                         Text("과제")
                     } footer: {
-                        Text("전달문 복사, 답 붙여넣기와 중단은 Mac의 라운지 단톡방에서 해요.")
+                        Text("전달문을 복사해 앱에 직접 전달하고, 받은 답을 붙여 넣어 돌려주세요. 붙여 넣은 답은 이 과제의 판본에만 반영돼요.")
                     }
                 }
                 Section {
@@ -160,6 +160,64 @@ struct RoomLineRow: View {
             Text(verbatim: line.text).textSelection(.enabled)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A task with the step its state allows: copy the handoff, carry back the answer, or stop it.
+struct RoomTaskControls: View {
+    @ObservedObject var link: PhoneLink
+    let roomID: String
+    let task: RoomInfo.Task
+    @State private var answer = ""
+    @State private var confirmStop = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            RoomTaskRow(task: task, onPhone: false)
+            if RoomTaskAction.handoff.fits(task) {
+                Button("전달문 복사", systemImage: "doc.on.doc") {
+                    _ = link.actOnRoomTask(.handoff, task: task.id, in: roomID)
+                }
+                .disabled(link.rooms.sending(.handoff, on: task.id))
+                .accessibilityIdentifier("roomHandoff")
+            }
+            if let copied = link.copiedHandoff, copied.task == task.id {
+                Text(copied.copied ? "전달문을 복사했어요. 앱에 붙여 넣어 전달해 주세요." : "전달문이 길어 iPhone으로 받지 못했어요. Mac의 단톡방에서 복사해 주세요.")
+                    .font(.footnote)
+                    .foregroundStyle(copied.copied ? .green : .orange)
+                    .accessibilityIdentifier("roomHandoffCopied")
+            }
+            if RoomTaskAction.paste.fits(task) {
+                TextField("받은 답", text: $answer, axis: .vertical)
+                    .lineLimit(2...6)
+                    .accessibilityIdentifier("roomAnswer")
+                HStack {
+                    PasteButton(payloadType: String.self) { strings in
+                        if let first = strings.first { answer = first }
+                    }
+                    .labelStyle(.titleAndIcon)
+                    Button("답 보내기") {
+                        if link.actOnRoomTask(.paste, task: task.id, in: roomID, text: answer) { answer = "" }
+                    }
+                    .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || link.rooms.sending(.paste, on: task.id))
+                    .accessibilityIdentifier("roomPaste")
+                    Spacer()
+                    Button("중단", role: .destructive) { confirmStop = true }
+                        .disabled(link.rooms.sending(.stop, on: task.id))
+                        .accessibilityIdentifier("roomStop")
+                }
+                .buttonStyle(.borderless)
+            }
+            if [RoomTaskAction.handoff, .paste, .stop].contains(where: { link.rooms.sending($0, on: task.id) }) {
+                ProgressView("Mac에 보내는 중").accessibilityIdentifier("roomTaskSending")
+            }
+        }
+        .confirmationDialog("이 과제를 중단할까요?", isPresented: $confirmStop, titleVisibility: .visible) {
+            Button("과제 중단", role: .destructive) { _ = link.actOnRoomTask(.stop, task: task.id, in: roomID) }
+        } message: {
+            Text("늦게 온 답은 반영하지 않아요.")
+        }
     }
 }
 

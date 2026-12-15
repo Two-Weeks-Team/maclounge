@@ -2384,9 +2384,38 @@ extension DashboardTests {
             let task = app.descendants(matching: .any)["roomTask"].firstMatch
             XCTAssertTrue(task.waitForExistence(timeout: 8))
             XCTAssertTrue(task.label.contains("직접 전달 대기"), task.label)
-            XCTAssertTrue(task.label.contains("다음: 전달문 복사 (Mac)"), task.label)
+            XCTAssertTrue(task.label.contains("다음: 전달문 복사"), task.label)
             XCTAssertTrue(wait { !app.descendants(matching: .any)["roomPending"].exists }, "the Mac confirmed the post")
             saveScreenshot(app, named: "Room - waiting for handoff")
+            // The user copies the handoff on the phone: the Mac asks the host and sends the text back.
+            let handoff = app.buttons["roomHandoff"]
+            XCTAssertTrue(wait { reveal(handoff, in: app) }, "the copy button shows")
+            handoff.tap()
+            let copied = app.descendants(matching: .any)["roomHandoffCopied"].firstMatch
+            XCTAssertTrue(wait { reveal(copied, in: app) }, "the copy is confirmed")
+            XCTAssertTrue(copied.label.contains("복사했어요"), copied.label)
+            saveScreenshot(app, named: "Room - handoff copied")
+            mac.change {
+                $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
+                    RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "사용자 전달 중",
+                                  next: "답 붙여넣기 또는 중단"),
+                ]))
+            }
+            let answer = app.descendants(matching: .any)["roomAnswer"].firstMatch
+            XCTAssertTrue(wait { reveal(answer, in: app) }, "the answer field shows")
+            answer.tap()
+            answer.typeText("초안입니다")
+            let paste = app.buttons["roomPaste"]
+            XCTAssertTrue(reveal(paste, in: app))
+            paste.tap()
+            XCTAssertTrue(wait { mac.tasks.contains { $0.action == .paste } }, "the answer reached the Mac")
+            let stop = app.buttons["roomStop"]
+            XCTAssertTrue(reveal(stop, in: app))
+            stop.tap()
+            let confirm = app.buttons["과제 중단"]
+            XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+            confirm.tap()
+            XCTAssertTrue(wait { mac.tasks.contains { $0.action == .stop } }, "the stop reached the Mac")
             // The answer the user carried back arrives, labelled as such.
             mac.change {
                 $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 4, author: "Claude", text: "초안입니다",
@@ -2414,6 +2443,8 @@ extension DashboardTests {
             XCTAssertFalse(send.isEnabled)
             saveScreenshot(app, named: "Room - promise changed")
         }
+        XCTAssertEqual(mac.tasks.map(\.action), [.handoff, .paste, .stop], "each step reached the Mac once")
+        XCTAssertEqual(mac.tasks.first { $0.action == .paste }?.text, "초안입니다")
         let post = try XCTUnwrap(mac.received.first)
         XCTAssertEqual(mac.received.count, 1, "the post reached the Mac once")
         XCTAssertEqual(post.text, "초안 써 줘")
@@ -2496,7 +2527,15 @@ private final class RoomMac: @unchecked Sendable {
     func next() -> RoomFrame? { lock.withLock { outbox.next() } }
     func receive(_ frame: RoomFrame?) {
         guard let frame else { return }
-        lock.withLock { if let post = outbox.receive(frame) { posts.append(post) } }
+        lock.withLock {
+            guard let taken = outbox.receive(frame) else { return }
+            posts.append(taken)
+            // As the Mac app does once the host answers a handoff the phone asked for.
+            if taken.action == .handoff, let room = taken.roomID, let task = taken.taskID {
+                outbox.handoff(roomID: room, task: task, text: "[Claude에게] 초안을 써 주세요\n(과제 \(task))")
+            }
+        }
     }
-    var received: [RoomFrame] { lock.withLock { posts } }
+    var received: [RoomFrame] { lock.withLock { posts.filter { $0.kind == .post } } }
+    var tasks: [RoomFrame] { lock.withLock { posts.filter { $0.kind == .task } } }
 }

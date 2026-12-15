@@ -25,6 +25,8 @@ final class BridgeClient: ObservableObject {
   private var outbox = RoomOutbox()
   /// Handoffs asked for in this run. The host replays old ones at every connection; only these touch the clipboard.
   private var askedHandoffs: Set<String> = []
+  /// Handoffs the phone asked for in this run. The text goes to the phone, not to the Mac's clipboard.
+  private var phoneHandoffs: Set<String> = []
   /// A run the phone approved, waiting for the phone to confirm it. Sent with every poll until answered.
   @Published private(set) var phoneConfirm: LoungeConfirm?
   private var phoneConfirmDeadline: Date?
@@ -298,9 +300,11 @@ final class BridgeClient: ObservableObject {
       else { return }
       outbox.update(roomID: roomID, name: name, info: info)
     case "room_handoff":
-      guard let task = b["assignment_id"] as? String, askedHandoffs.remove(task) != nil,
-        let text = b["text"] as? String
-      else { return }
+      guard let task = b["assignment_id"] as? String, let text = b["text"] as? String else { return }
+      if phoneHandoffs.remove(task) != nil {
+        outbox.handoff(roomID: roomID, task: task, text: text)
+      }
+      guard askedHandoffs.remove(task) != nil else { return }
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(text, forType: .string)
       copiedHandoff = text
@@ -342,8 +346,20 @@ final class BridgeClient: ObservableObject {
 
   /// What the phone sent about rooms. A post it wrote goes to the host once.
   func phone(_ frame: RoomFrame) {
-    guard shareWithPhone, let post = outbox.receive(frame), let text = post.text, let roomID = post.roomID,
-      let address = post.address, let id = post.messageID
+    guard shareWithPhone, let taken = outbox.receive(frame) else { return }
+    if taken.kind == .task, let task = taken.taskID {
+      // The same three steps as the Mac window, asked from the phone. The host checks each against the task again.
+      switch taken.action {
+      case .handoff:
+        phoneHandoffs.insert(task)
+        send("room_handoff", ["assignment_id": task])
+      case .paste: if let text = taken.text { paste(text, for: task) }
+      case .stop: stop(task)
+      case nil: break
+      }
+      return
+    }
+    guard let text = taken.text, let roomID = taken.roomID, let address = taken.address, let id = taken.messageID
     else { return }
     write(text, in: roomID, to: address, id: id)
   }

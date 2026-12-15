@@ -240,4 +240,53 @@ final class RoomSyncTests: XCTestCase {
     XCTAssertEqual(v2.address("k1")?.revision, 2)
     XCTAssertNil(v2.address("k9"))
   }
+
+  func testThePhoneCopiesAHandoffCarriesBackAnAnswerAndStopsATaskOnce() throws {
+    var mac = RoomOutbox(sessionID: "s")
+    let waiting = RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서", revision: 2, state: "직접 전달 대기", next: "전달문 복사")
+    mac.update(roomID: "r", name: "방", info: RoomInfo(goals: [], tasks: [waiting]))
+    var phone = RoomInbox()
+    phone.apply(try XCTUnwrap(mac.next()))
+    // Only the step the task's state allows is queued.
+    XCTAssertFalse(phone.act(.paste, on: "a1", in: "r", text: "답"))
+    XCTAssertFalse(phone.act(.handoff, on: "nope", in: "r"))
+    XCTAssertTrue(phone.act(.handoff, on: "a1", in: "r", id: "h1"))
+    XCTAssertFalse(phone.act(.handoff, on: "a1", in: "r"), "one request at a time")
+    let ask = try XCTUnwrap(phone.reply())
+    XCTAssertEqual(ask.kind, .task)
+    let taken = try XCTUnwrap(mac.receive(ask))
+    XCTAssertEqual(taken.action, .handoff)
+    XCTAssertNil(mac.receive(ask), "a resend acts once")
+    // The host answers; the text goes before lines, until the phone holds it.
+    mac.add(roomID: "r", name: "방", line: RoomLine(seq: 1, author: "라운지", text: "줄"))
+    mac.handoff(roomID: "r", task: "a1", text: "[Claude에게] 초안")
+    let sent = try XCTUnwrap(mac.next())
+    XCTAssertEqual(sent.kind, .handoff)
+    XCTAssertEqual(sent.confirmed, ["h1"])
+    phone.apply(sent)
+    XCTAssertEqual(phone.handoffs["a1"], .some("[Claude에게] 초안"))
+    XCTAssertEqual(phone.pending, 0)
+    _ = mac.receive(try XCTUnwrap(phone.reply()))
+    XCTAssertNotEqual(mac.next()?.kind, .handoff, "the phone holds it")
+    // A handoff too long for a frame arrives as none.
+    mac.handoff(roomID: "r", task: "a1", text: String(repeating: "가", count: 3_000))
+    XCTAssertNil(try XCTUnwrap(mac.next()).text)
+
+    let carrying = RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서", revision: 2, state: "사용자 전달 중", next: "답 붙여넣기 또는 중단")
+    mac.update(roomID: "r", name: "방", info: RoomInfo(goals: [], tasks: [carrying]))
+    // The phone takes the long handoff's notice and the new state, confirming each, as polls do.
+    for _ in 0..<4 {
+      guard let f = mac.next() else { break }
+      phone.apply(f)
+      _ = mac.receive(try XCTUnwrap(phone.reply()))
+    }
+    XCTAssertEqual(phone.handoffs["a1"], .some(nil))
+    XCTAssertEqual(phone.rooms.first?.info?.tasks.first?.next, "답 붙여넣기 또는 중단")
+    XCTAssertFalse(phone.act(.paste, on: "a1", in: "r", text: "  "))
+    XCTAssertTrue(phone.act(.paste, on: "a1", in: "r", text: "초안입니다", id: "p1"))
+    XCTAssertTrue(phone.act(.stop, on: "a1", in: "r", id: "s1"))
+    let paste = try XCTUnwrap(mac.receive(try XCTUnwrap(phone.reply())))
+    XCTAssertEqual(paste.action, .paste)
+    XCTAssertEqual(paste.text, "초안입니다")
+  }
 }

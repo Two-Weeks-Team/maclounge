@@ -2,6 +2,7 @@ import Foundation
 import MacLoungeKit
 import Network
 import OSLog
+import UIKit
 
 @MainActor
 final class PhoneLink: ObservableObject {
@@ -17,6 +18,18 @@ final class PhoneLink: ObservableObject {
     func writeRoom(_ text: String, in roomID: String, to address: RoomAddress) -> Bool {
         rooms.write(text, in: roomID, to: address)
     }
+    /// A step on a room task from the phone. A handoff asked for here is copied to this phone's clipboard when it comes.
+    func actOnRoomTask(_ action: RoomTaskAction, task: String, in roomID: String, text: String? = nil) -> Bool {
+        guard rooms.act(action, on: task, in: roomID, text: text) else { return false }
+        if action == .handoff {
+            askedHandoffs.insert(task)
+            copiedHandoff = nil
+        }
+        return true
+    }
+    /// The task whose handoff this phone copied in this session, or that was too long to copy here.
+    @Published private(set) var copiedHandoff: (task: String, copied: Bool)?
+    private var askedHandoffs: Set<String> = []
     @Published private(set) var metricsHistory = MetricsHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
@@ -376,6 +389,8 @@ final class PhoneLink: ObservableObject {
         loungeReply = nil
         rooms = RoomInbox()
         macSendsRooms = false
+        askedHandoffs = []
+        copiedHandoff = nil
         approvedInSession = []
         loungeConfirmed = nil
         agent = nil
@@ -635,7 +650,14 @@ final class PhoneLink: ObservableObject {
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             // The confirmation repeats the user's own approval from this session. Nothing else answers it.
             loungeConfirmed = poll.loungeConfirm.flatMap { approvedInSession.contains($0.requestID) ? $0.nonce : nil }
-            if let frame = poll.room { rooms.apply(frame) }
+            if let frame = poll.room {
+                rooms.apply(frame)
+                if frame.kind == .handoff, let task = frame.taskID, askedHandoffs.remove(task) != nil {
+                    // Only a copy the user asked for on this phone, in this session, touches the clipboard.
+                    if let text = frame.text { UIPasteboard.general.string = text }
+                    copiedHandoff = (task, frame.text != nil)
+                }
+            }
             if agent != poll.agent { agent = poll.agent }
             if let pendingAgent, time >= agentDeadline || pendingAgent.session != agent?.session ||
                 agent?.id == pendingAgent.id || agent?.phase == .busy {

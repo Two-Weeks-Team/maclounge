@@ -170,6 +170,10 @@ public struct RoomFrame: Codable, Equatable, Sendable {
     case ack
     /// Phone to Mac: something the user wrote in a room.
     case post
+    /// Phone to Mac: copy a task's handoff, carry back an answer, or stop the task.
+    case task
+    /// Mac to phone: the handoff text the phone asked for.
+    case handoff
   }
 
   public let v: Int
@@ -194,12 +198,18 @@ public struct RoomFrame: Codable, Equatable, Sendable {
   public let infos: [String: String]?
   /// Phone to Mac: which promise a post is about and who it is for.
   public let address: RoomAddress?
+  /// The task a task or handoff frame is about.
+  public let taskID: String?
+  /// Phone to Mac: what to do with the task.
+  public let action: RoomTaskAction?
+  /// Phone to Mac: the handoffs the phone holds, so the Mac stops sending them.
+  public let handoffs: [String]?
 
   public init(
     sessionID: String, kind: Kind, roomID: String? = nil, name: String? = nil, base: Int? = nil,
     lines: [RoomLine]? = nil, acks: [String: Int]? = nil, pieces: [String: Int]? = nil, messageID: String? = nil,
     text: String? = nil, confirmed: [String]? = nil, info: RoomInfo? = nil, infos: [String: String]? = nil,
-    address: RoomAddress? = nil
+    address: RoomAddress? = nil, taskID: String? = nil, action: RoomTaskAction? = nil, handoffs: [String]? = nil
   ) {
     v = 2
     self.sessionID = sessionID
@@ -216,6 +226,25 @@ public struct RoomFrame: Codable, Equatable, Sendable {
     self.info = info
     self.infos = infos
     self.address = address
+    self.taskID = taskID
+    self.action = action
+    self.handoffs = handoffs
+  }
+}
+
+/// What the user does with a task from the phone, the same three steps the Mac window offers.
+public enum RoomTaskAction: String, Codable, Sendable {
+  case handoff, paste, stop
+
+  /// The longest answer the phone carries back, and the longest handoff the Mac sends to the phone.
+  public static let longest = 6_000
+
+  /// Whether the task's next step allows this action now.
+  public func fits(_ task: RoomInfo.Task) -> Bool {
+    switch self {
+    case .handoff: task.next == "전달문 복사"
+    case .paste, .stop: task.next == "답 붙여넣기 또는 중단"
+    }
   }
 }
 
@@ -238,6 +267,21 @@ public struct RoomOutbox: Equatable, Sendable {
   private var turn = 0
   private var confirmations: [String] = []
   private var taken: [String] = []
+  /// Handoff texts the phone asked for and does not hold yet, oldest first.
+  private var handoffs: [(room: String, task: String, text: String?)] = []
+
+  public static func == (a: RoomOutbox, b: RoomOutbox) -> Bool {
+    a.sessionID == b.sessionID && a.rooms == b.rooms && a.acked == b.acked && a.piecesSeen == b.piecesSeen
+      && a.infoSeen == b.infoSeen && a.turn == b.turn && a.confirmations == b.confirmations && a.taken == b.taken
+      && a.handoffs.map(\.task) == b.handoffs.map(\.task)
+  }
+
+  /// The handoff text for a task the phone asked to copy. A text too long for one frame goes as none, and the phone
+  /// says to copy it on the Mac.
+  public mutating func handoff(roomID: String, task: String, text: String) {
+    handoffs.removeAll { $0.task == task }
+    handoffs.append((roomID, task, text.utf8.count <= RoomTaskAction.longest ? text : nil))
+  }
 
   public init(sessionID: String = UUID().uuidString) {
     self.sessionID = sessionID
@@ -274,16 +318,31 @@ public struct RoomOutbox: Equatable, Sendable {
       acked = [:]
       piecesSeen = [:]
       infoSeen = [:]
+      handoffs = []
       return nil
     }
     // The phone says what it holds now, whole. A phone that relaunched with nothing gets each room again.
     acked = frame.acks ?? [:]
     piecesSeen = frame.pieces ?? [:]
     infoSeen = frame.infos ?? [:]
-    guard frame.kind == .post, let id = frame.messageID, let room = frame.roomID,
-      rooms.contains(where: { $0.id == room }), let text = frame.text, !text.isEmpty, text.count <= 2000,
-      frame.address != nil
-    else { return nil }
+    let held = Set(frame.handoffs ?? [])
+    handoffs.removeAll { held.contains($0.task) }
+    guard let id = frame.messageID, let room = frame.roomID, rooms.contains(where: { $0.id == room }) else { return nil }
+    switch frame.kind {
+    case .post:
+      guard let text = frame.text, !text.isEmpty, text.count <= 2000, frame.address != nil else { return nil }
+    case .task:
+      guard let task = frame.taskID, let action = frame.action,
+        rooms.first(where: { $0.id == room })?.info?.tasks.contains(where: { $0.id == task }) == true
+      else { return nil }
+      if action == .paste {
+        guard let text = frame.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          text.utf8.count <= RoomTaskAction.longest
+        else { return nil }
+      }
+    default:
+      return nil
+    }
     if !confirmations.contains(id) { confirmations.append(id) }
     guard !taken.contains(id) else { return nil }
     taken.append(id)
@@ -295,6 +354,12 @@ public struct RoomOutbox: Equatable, Sendable {
   public mutating func next() -> RoomFrame? {
     let confirmed = confirmations.isEmpty ? nil : confirmations
     confirmations = []
+    // The user waits for a handoff they asked for: it goes before room lines.
+    if let first = handoffs.first {
+      return RoomFrame(
+        sessionID: sessionID, kind: .handoff, roomID: first.room, text: first.text, confirmed: confirmed,
+        taskID: first.task)
+    }
     // Rooms take turns, so a large or stuck room never keeps the others waiting.
     let order = rooms.indices.map { (turn + $0) % max(rooms.count, 1) }
     for index in order {
@@ -370,6 +435,8 @@ public struct RoomInbox: Equatable, Sendable {
   public private(set) var rooms: [Room] = []
   /// What the user wrote that the Mac has not confirmed. Sent one at a time until it is.
   public private(set) var outgoing: [RoomFrame] = []
+  /// Handoff texts received, by task. Nil text: too long for the phone, copy it on the Mac.
+  public private(set) var handoffs: [String: String?] = [:]
 
   public init() {}
 
@@ -381,12 +448,17 @@ public struct RoomInbox: Equatable, Sendable {
       rooms = []
       outgoing = outgoing.map {
         RoomFrame(
-          sessionID: frame.sessionID, kind: .post, roomID: $0.roomID, messageID: $0.messageID, text: $0.text,
-          address: $0.address)
+          sessionID: frame.sessionID, kind: $0.kind, roomID: $0.roomID, messageID: $0.messageID, text: $0.text,
+          address: $0.address, taskID: $0.taskID, action: $0.action)
       }
+      handoffs = [:]
     }
     if let confirmed = frame.confirmed {
       outgoing.removeAll { confirmed.contains($0.messageID ?? "") }
+    }
+    if frame.kind == .handoff, let task = frame.taskID {
+      handoffs[task] = .some(frame.text)
+      return
     }
     guard let id = frame.roomID, let lines = frame.lines else { return }
     var room =
@@ -439,12 +511,14 @@ public struct RoomInbox: Equatable, Sendable {
     let acks = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.through) })
     let pieces = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.parts.count) })
     let infos = Dictionary(uniqueKeysWithValues: rooms.compactMap { r in r.info.map { (r.id, $0.digest) } })
+    let held = handoffs.isEmpty ? nil : handoffs.keys.sorted()
     if let post = outgoing.first {
       return RoomFrame(
-        sessionID: sessionID, kind: .post, roomID: post.roomID, acks: acks, pieces: pieces, messageID: post.messageID,
-        text: post.text, infos: infos, address: post.address)
+        sessionID: sessionID, kind: post.kind, roomID: post.roomID, acks: acks, pieces: pieces,
+        messageID: post.messageID, text: post.text, infos: infos, address: post.address, taskID: post.taskID,
+        action: post.action, handoffs: held)
     }
-    return RoomFrame(sessionID: sessionID, kind: .ack, acks: acks, pieces: pieces, infos: infos)
+    return RoomFrame(sessionID: sessionID, kind: .ack, acks: acks, pieces: pieces, infos: infos, handoffs: held)
   }
 
   /// Something the user wrote. It shows in the room only once the host sends it back as a line.
@@ -463,5 +537,31 @@ public struct RoomInbox: Equatable, Sendable {
     return true
   }
 
-  public var pending: Int { outgoing.count }
+  /// A step on a task, from the phone. Queued only while the task's next step allows it; a resend acts once.
+  @discardableResult
+  public mutating func act(
+    _ action: RoomTaskAction, on taskID: String, in roomID: String, text: String? = nil, id: String = UUID().uuidString
+  ) -> Bool {
+    guard let sessionID, let task = rooms.first(where: { $0.id == roomID })?.info?.tasks.first(where: { $0.id == taskID }),
+      action.fits(task), !outgoing.contains(where: { $0.taskID == taskID && $0.action == action })
+    else { return false }
+    var answer: String?
+    if action == .paste {
+      let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty, trimmed.utf8.count <= RoomTaskAction.longest else { return false }
+      answer = trimmed
+    }
+    if action == .handoff { handoffs.removeValue(forKey: taskID) }
+    outgoing.append(
+      RoomFrame(sessionID: sessionID, kind: .task, roomID: roomID, messageID: id, text: answer, taskID: taskID,
+                action: action))
+    return true
+  }
+
+  /// Whether a step on this task waits for the Mac.
+  public func sending(_ action: RoomTaskAction, on taskID: String) -> Bool {
+    outgoing.contains { $0.taskID == taskID && $0.action == action }
+  }
+
+  public var pending: Int { outgoing.filter { $0.kind == .post }.count }
 }
