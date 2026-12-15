@@ -92,12 +92,14 @@ if __name__ == "__main__":
             ["swift", "build", "--show-bin-path"], cwd=ROOT.parent, text=True
         ).strip()
     )
-    # Xcode SwiftPM emits an archive, classic SwiftPM emits per-file objects.
-    objects = (
-        [bin_dir / "libMacLoungeKit.a"]
-        if (bin_dir / "libMacLoungeKit.a").exists()
-        else sorted((bin_dir / "MacLoungeKit.build").glob("*.swift.o"))
-    )
+    # Xcode SwiftPM can emit a single object for a target or an archive for a
+    # product. Classic SwiftPM emits per-file objects.
+    if (bin_dir / "MacLoungeKit.o").is_file():
+        objects = [bin_dir / "MacLoungeKit.o"]
+    elif (bin_dir / "libMacLoungeKit.a").is_file():
+        objects = [bin_dir / "libMacLoungeKit.a"]
+    else:
+        objects = sorted((bin_dir / "MacLoungeKit.build").glob("*.swift.o"))
     assert objects, "Build the Swift package before this test"
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         probe = Path(tmp) / "probe"
