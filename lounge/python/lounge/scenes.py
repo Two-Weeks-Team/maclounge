@@ -358,7 +358,7 @@ def record(c, out):
             )
         )
     return dict(
-        ledger=str(c.home.relative_to(out)),
+        ledger=str(c.home.resolve().relative_to(Path(out).resolve())),
         profile=sha((c.home / "AGENTS.md").read_text())
         if (c.home / "AGENTS.md").exists()
         else "default",
@@ -372,7 +372,7 @@ def record(c, out):
 
 
 def reproduce(out):
-    out = Path(out)
+    out = Path(out).resolve()
     # Never remove what is already there: a folder in use stops the run before anything is written.
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise FileExistsError(
@@ -428,7 +428,7 @@ def check_claims(out):
     The record must hold every scene, each scene every ledger left on disk, and each ledger
     exactly what reading it again gives. Paths may not leave the output folder.
     """
-    out = Path(out)
+    out = Path(out).resolve()
     problems = []
     source = out / "scenes.jsonl"
     try:

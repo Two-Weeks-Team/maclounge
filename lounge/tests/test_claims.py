@@ -4,7 +4,7 @@ import json
 import shutil
 
 import pytest
-from lounge.scenes import check_claims, reproduce
+from lounge.scenes import check_claims, main, reproduce
 
 
 @pytest.fixture(scope="module")
@@ -169,3 +169,11 @@ def test_file_linked_outside_is_rejected(copy, tmp_path):
     path.unlink()
     path.symlink_to(target)
     assert ("R01", "file " + f["name"]) in check_claims(copy)
+
+
+def test_relative_output_folder_runs_to_the_end(tmp_path, monkeypatch):
+    # The README runs the command with a folder relative to the working directory.
+    monkeypatch.chdir(tmp_path)
+    main("rust")
+    assert check_claims("rust") == []
+    assert check_claims(tmp_path / "rust") == []
