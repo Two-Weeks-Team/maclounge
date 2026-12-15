@@ -56,6 +56,8 @@ def cycle(c, mode):
             c.publish_morning()
         elif fire["name"] == "day_report" and mode == "live":
             c.ingest(report(c))
+    if mode == "live":
+        attend(c)
     for e in c.next_pending_events(1):
         try:
             if (
@@ -72,6 +74,41 @@ def cycle(c, mode):
                 "error", dict(event_id=e["id"], error=type(error).__name__), e["id"]
             )
             print("event failed", e["id"], type(error).__name__, file=sys.stderr)
+
+
+FOCUS_S = 1500
+
+
+def attend(c):
+    """Tell the devices when focus starts and ends. After it ends, one card lists what waited."""
+    focused = focus(c, dict(kind="")) >= FOCUS_S
+    if focused == getattr(c, "focused", None):
+        return
+    c.focused = focused
+    with c.tx():
+        c.enqueue_bridge("attention", dict(focused=focused))
+        held = (
+            []
+            if focused
+            else c.q(
+                "SELECT id,event FROM timers WHERE json_extract(data,'$.reason_code')='focus' ORDER BY due"
+            )
+        )
+        if not held:
+            return
+        subjects = [c.get("events", event)["subject"] for _, event in held]
+        for key, _ in held:
+            c.q("DELETE FROM timers WHERE id=?", key)
+        c.enqueue_bridge(
+            "card",
+            dict(
+                id="focus-" + held[0][0],
+                title=f"집중하는 동안 {len(held)}건을 미뤄 두었어요",
+                one_line=" · ".join(subjects),
+                held=[event for _, event in held],
+            ),
+        )
+        c.enqueue_bridge("cat_state", dict(state="bring", key="focus-" + held[0][0]))
 
 
 def feed_loop(c, stop):

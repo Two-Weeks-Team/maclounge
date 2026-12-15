@@ -23,6 +23,7 @@ final class BridgeClient: ObservableObject {
   private var spool = [Data]()
   private var buffer = Data()
   private var pendingPhone: String?
+  private var attention = Attention()
   private var cursor = 0
   private let directory: URL
   private var file: URL { directory.appending(path: "spool.ndjson") }
@@ -47,6 +48,20 @@ final class BridgeClient: ObservableObject {
       spool = data.split(separator: 10).map { Data($0) + Data([10]) }
     }
     connect()
+  }
+  /// The cat moves only when the policy says so. Focus holds it still; one summary follows.
+  private func attend(_ input: AttentionInput) {
+    let decision = Attention.reduce(previous: attention, input: input)
+    attention = decision.attention
+    if decision.transition { state = attention.shown ?? "sleep" }
+    if !decision.announce.isEmpty {
+      NSAccessibility.post(
+        element: NSApp as Any, notification: .announcementRequested,
+        userInfo: [
+          .announcement: "라운지에서 확인할 일 \(decision.announce.count)건이 있어요",
+          .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
+    }
   }
   private func connect() {
     let connection = NWConnection(
@@ -177,7 +192,13 @@ final class BridgeClient: ObservableObject {
       return
     }
     if kind == "cat_state" {
-      state = b["state"] as? String ?? "sleep"
+      let next = b["state"] as? String ?? "sleep"
+      let item = b["key"] as? String ?? b["verdict_id"] as? String ?? "lounge"
+      attend(.state(next, key: "\(item)/\(next)", urgent: b["urgent"] as? Bool ?? false))
+      return
+    }
+    if kind == "attention" {
+      attend(.focus(b["focused"] as? Bool ?? false))
       return
     }
     let id = (b["request_id"] ?? b["proposal_id"] ?? b["id"] ?? b["verdict_id"]) as? String
