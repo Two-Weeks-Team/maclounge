@@ -1,0 +1,113 @@
+import Foundation
+@testable import MacLoungeKit
+import XCTest
+
+final class KeepAwakePolicyTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func run(_ events: [KeepAwakeEvent], from state: KeepAwakeState = KeepAwakeState()) -> KeepAwakeState {
+        events.reduce(state, KeepAwakePolicy.reduce)
+    }
+
+    func testOffByDefaultAndNothingWithoutAgreement() {
+        let fresh = KeepAwakeState()
+        XCTAssertEqual(fresh.mode, .off)
+        XCTAssertNil(KeepAwakePolicy.status(fresh, at: now))
+        XCTAssertFalse(KeepAwakePolicy.holds(run([.tasks(["agent:1": .running])]), at: now))
+        let chosen = run([.choose(.untilStopped)])
+        XCTAssertFalse(KeepAwakePolicy.holds(chosen, at: now))
+        XCTAssertEqual(KeepAwakePolicy.status(chosen, at: now), "Keep Awake is waiting for your OK")
+        XCTAssertTrue(KeepAwakePolicy.holds(run([.agree], from: chosen), at: now))
+        // Changing the choice asks again.
+        XCTAssertFalse(KeepAwakePolicy.holds(run([.agree, .choose(.timed, until: now + 600)], from: chosen), at: now))
+    }
+
+    func testTaskHoldCoversOnlyThePickedTask() {
+        var state = run([.tasks(["agent:1": .running, "lounge:a": .running]), .choose(.task("agent:1")), .agree])
+        XCTAssertTrue(KeepAwakePolicy.holds(state, at: now))
+        // The other task ending changes nothing.
+        state = KeepAwakePolicy.reduce(state, .tasks(["agent:1": .running]))
+        XCTAssertTrue(KeepAwakePolicy.holds(state, at: now))
+        // Waiting for approval or a reply releases; resuming takes it again for the same task.
+        state = KeepAwakePolicy.reduce(state, .tasks(["agent:1": .paused]))
+        XCTAssertFalse(KeepAwakePolicy.holds(state, at: now))
+        XCTAssertEqual(KeepAwakePolicy.status(state, at: now), "Keep Awake paused while the task waits")
+        state = KeepAwakePolicy.reduce(state, .tasks(["agent:1": .running]))
+        XCTAssertTrue(KeepAwakePolicy.holds(state, at: now))
+        // When it ends the choice ends, and the next, unrelated task does not inherit the agreement.
+        state = run([.tasks([:]), .tasks(["agent:2": .running])], from: state)
+        XCTAssertEqual(state.mode, .off)
+        XCTAssertFalse(KeepAwakePolicy.holds(state, at: now))
+        // A task that is not running cannot be agreed to.
+        XCTAssertFalse(run([.choose(.task("agent:9")), .agree]).agreed)
+    }
+
+    func testTimedHoldEndsOnTheClockEvenWithoutATick() {
+        for duration in KeepAwakePolicy.durations + [45 * 60] {
+            let end = now + duration
+            let state = run([.choose(.timed, until: end), .agree])
+            XCTAssertTrue(KeepAwakePolicy.holds(state, at: now))
+            XCTAssertEqual(KeepAwakePolicy.secondsLeft(state, at: now), Int(duration))
+            // The link loop may be stuck waiting on the phone; the hold still ends at its time.
+            XCTAssertTrue(KeepAwakePolicy.holds(state, at: end - 1))
+            XCTAssertFalse(KeepAwakePolicy.holds(state, at: end))
+            let expired = KeepAwakePolicy.reduce(state, .tick(end))
+            XCTAssertEqual(expired.mode, .off, "An expired hold does not come back.")
+            XCTAssertFalse(KeepAwakePolicy.holds(KeepAwakePolicy.reduce(expired, .agree), at: end))
+        }
+        XCTAssertFalse(run([.choose(.timed), .agree]).agreed, "A timed hold needs its end.")
+    }
+
+    func testBatteryIsASeparateChoice() {
+        let plugged = run([.choose(.untilStopped), .agree])
+        let battery = KeepAwakePolicy.reduce(plugged, .power(onBattery: true))
+        XCTAssertFalse(KeepAwakePolicy.holds(battery, at: now))
+        XCTAssertEqual(KeepAwakePolicy.status(battery, at: now), "Keep Awake paused: on battery power")
+        XCTAssertTrue(KeepAwakePolicy.holds(KeepAwakePolicy.reduce(battery, .power(onBattery: false)), at: now))
+        let allowed = run([.power(onBattery: true), .choose(.untilStopped, onBatteryToo: true), .agree])
+        XCTAssertTrue(KeepAwakePolicy.holds(allowed, at: now))
+    }
+
+    func testStopQuitAndFailureRelease() {
+        let held = run([.choose(.untilStopped), .agree])
+        XCTAssertFalse(KeepAwakePolicy.holds(run([.stop], from: held), at: now))
+        XCTAssertEqual(run([.quit], from: held), KeepAwakeState(), "Nothing carries over to the next launch.")
+        XCTAssertNil(run([.quit], from: held).id)
+        let failed = run([.failed("caffeinate stopped early")], from: held)
+        XCTAssertFalse(KeepAwakePolicy.holds(failed, at: now))
+        XCTAssertEqual(KeepAwakePolicy.status(failed, at: now), "Keep Awake failed: caffeinate stopped early")
+        XCTAssertFalse(KeepAwakePolicy.holds(run([.tick(now), .agree], from: failed), at: now), "Not retried on its own.")
+        XCTAssertTrue(KeepAwakePolicy.holds(run([.choose(.untilStopped), .agree], from: failed), at: now))
+    }
+
+    func testAStopFromThePhoneEndsOnlyTheChoiceItNames() throws {
+        let first = run([.choose(.untilStopped), .agree])
+        let a = try XCTUnwrap(first.id)
+        XCTAssertEqual(KeepAwakePolicy.phoneStatus(first, at: now)?.id, a)
+        // The phone's stop for A was lost; A ended on the Mac and the user agreed to B before it arrived.
+        var second = run([.stop, .choose(.timed, until: now + 1800), .agree], from: first)
+        let b = try XCTUnwrap(second.id)
+        XCTAssertNotEqual(a, b)
+        second = KeepAwakePolicy.reduce(second, .stopChoice(a))
+        XCTAssertTrue(KeepAwakePolicy.holds(second, at: now), "A late stop for A leaves B alone.")
+        // A stop the phone sends for B ends B.
+        second = KeepAwakePolicy.reduce(second, .stopChoice(b))
+        XCTAssertFalse(KeepAwakePolicy.holds(second, at: now))
+        XCTAssertNil(KeepAwakePolicy.phoneStatus(second, at: now))
+    }
+
+    func testStatusAndStopTravelBetweenMacAndPhone() throws {
+        let metrics = Metrics(cpuPercent: 1, memoryUsed: 1, memoryTotal: 2, diskFree: 1, memoryPressure: .normal, diskTotal: 2)
+        let line = KeepAwakeStatus(id: UUID(), text: "Mac stays awake until this task ends")
+        let poll = MacPoll(metrics: metrics, receipt: nil, keepAwake: line)
+        let decoded = try JSONDecoder().decode(MacPoll.self, from: JSONEncoder().encode(poll))
+        XCTAssertEqual(decoded.keepAwake, line)
+        let stop = UUID()
+        let status = try JSONDecoder().decode(PhoneStatus.self, from: JSONEncoder().encode(PhoneStatus(action: nil, keepAwakeStop: stop)))
+        XCTAssertEqual(status.keepAwakeStop, stop)
+        // Apps from before Keep Awake send neither field.
+        let older = try JSONDecoder().decode(MacPoll.self, from: JSONEncoder().encode(MacPoll(metrics: metrics, receipt: nil)))
+        XCTAssertNil(older.keepAwake)
+        XCTAssertNil(try JSONDecoder().decode(PhoneStatus.self, from: Data("{}".utf8)).keepAwakeStop)
+    }
+}

@@ -854,6 +854,41 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    func testKeepAwakeShowsOnThePhoneAndStopsFromIt() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let metrics = Metrics(cpuPercent: 12, memoryUsed: 8_000_000_000, memoryTotal: 16_000_000_000,
+                              diskFree: 50_000_000_000, memoryPressure: .normal, diskTotal: 100_000_000_000)
+        let first = KeepAwakeStatus(id: UUID(), text: "Mac stays awake until 4:00 PM")
+        let a = MacPoll(metrics: metrics, receipt: nil, keepAwake: first)
+        XCTAssertNil(try poll(a, key: key).keepAwakeStop)
+        let status = app.descendants(matching: .any)["keepAwakeStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5), "The phone shows what Keep Awake is doing on the Mac.")
+        XCTAssertTrue(status.label.contains("Mac stays awake until 4:00 PM"), status.label)
+        let stop = app.buttons["keepAwakeStop"]
+        reveal(stop, in: app)
+        XCTAssertTrue(stop.isHittable)
+        stop.tap()
+        XCTAssertEqual(try poll(a, key: key).keepAwakeStop, first.id, "Stop names the choice the phone showed.")
+        XCTAssertEqual(try poll(a, key: key).keepAwakeStop, first.id, "It repeats while the Mac still reports that choice.")
+
+        // The Mac ended A and the user agreed to B before the phone saw A go: the stop for A is dropped,
+        // and the phone can stop B with B's own ID.
+        let second = KeepAwakeStatus(id: UUID(), text: "Mac stays awake until this task ends")
+        let b = MacPoll(metrics: metrics, receipt: nil, keepAwake: second)
+        XCTAssertNil(try poll(b, key: key).keepAwakeStop, "A stop for an earlier choice is not carried over.")
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'this task ends'"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, "The phone shows the new choice.")
+        reveal(stop, in: app)
+        XCTAssertTrue(stop.isEnabled, "Stop is available again for the new choice.")
+        stop.tap()
+        XCTAssertEqual(try poll(b, key: key).keepAwakeStop, second.id)
+        XCTAssertNil(try poll(MacPoll(metrics: metrics, receipt: nil), key: key).keepAwakeStop)
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5), "The line goes once the Mac reports Keep Awake off.")
+    }
+
     func testInvitedCatVisitsTheMacOnceAndComesHome() throws {
         let app = XCUIApplication()
         // Both sides hold their visit clocks only while the cat is away, so the visit lasts until the test has

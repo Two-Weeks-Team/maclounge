@@ -15,6 +15,8 @@ final class BridgeClient: ObservableObject {
   static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
   @Published var cards: [LoungeCard] = []
   @Published var state = "sleep"
+  /// The goal or verdict the cat's state is about.
+  private(set) var item = "lounge"
   @Published var shareWithPhone = false
   @Published var connected = false
   @Published var error = ""
@@ -27,6 +29,15 @@ final class BridgeClient: ObservableObject {
   private var cursor = 0
   private let directory: URL
   private var file: URL { directory.appending(path: "spool.ndjson") }
+  /// The lounge task for Keep Awake: running while it works, paused while it waits for an approval.
+  var keepAwakeTask: (key: String, state: KeepAwakeTask)? {
+    switch state {
+    case "work": ("lounge:\(item)", .running)
+    case "wait": ("lounge:\(item)", .paused)
+    default: nil
+    }
+  }
+
   var phase: AgentUpdate.Phase? {
     switch state {
     case "wait": return .review
@@ -194,6 +205,7 @@ final class BridgeClient: ObservableObject {
     if kind == "cat_state" {
       let next = b["state"] as? String ?? "sleep"
       let item = b["key"] as? String ?? b["verdict_id"] as? String ?? "lounge"
+      self.item = item
       attend(.state(next, key: "\(item)/\(next)", urgent: b["urgent"] as? Bool ?? false))
       return
     }

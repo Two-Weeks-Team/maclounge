@@ -1,0 +1,112 @@
+import Foundation
+@testable import MacLoungeHost
+import MacLoungeKit
+import XCTest
+
+@MainActor
+final class KeepAwakeControllerTests: XCTestCase {
+    private final class FakeHold: KeepAwakeHold {
+        let pid: Int32 = 1
+        var onExit: (@Sendable (Int32) -> Void)?
+        var ended = false
+        func end() { ended = true }
+    }
+
+    private var starts: [Int?] = []
+    private var holds: [FakeHold] = []
+
+    private func controller() -> KeepAwakeController {
+        KeepAwakeController { seconds in
+            self.starts.append(seconds)
+            let hold = FakeHold()
+            self.holds.append(hold)
+            return hold
+        }
+    }
+
+    func testTaskHoldFollowsOnlyThePickedTask() {
+        let keep = controller()
+        keep.update(tasks: ["agent:1": .running, "lounge:a": .running], onBattery: false)
+        XCTAssertTrue(starts.isEmpty, "Nothing runs before the user agrees.")
+        keep.send(.choose(.task("agent:1")))
+        keep.send(.agree)
+        XCTAssertEqual(starts, [nil])
+        keep.update(tasks: ["agent:1": .paused, "lounge:a": .running], onBattery: false)
+        XCTAssertTrue(holds[0].ended, "Waiting for approval releases the hold.")
+        keep.update(tasks: ["agent:1": .running], onBattery: false)
+        XCTAssertEqual(starts.count, 2, "Resuming the same task takes it again.")
+        keep.update(tasks: [:], onBattery: false)
+        keep.update(tasks: ["agent:2": .running], onBattery: false)
+        XCTAssertTrue(holds[1].ended)
+        XCTAssertEqual(starts.count, 2, "A later task does not inherit the agreement.")
+        XCTAssertNil(keep.status)
+    }
+
+    func testTimedHoldPassesItsSecondsAndEndsWhenTheSystemEndsIt() async {
+        let keep = controller()
+        let now = Date()
+        keep.send(.choose(.timed, until: now + 1800), now: now)
+        keep.send(.agree, now: now)
+        XCTAssertEqual(starts, [1800])
+        // The request ending by itself well before its time is a failure, not success.
+        holds[0].onExit?(1)
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(keep.hold)
+        XCTAssertEqual(keep.state.failure, "caffeinate stopped early (status 1)")
+        keep.update(tasks: [:], onBattery: false)
+        XCTAssertEqual(starts.count, 1, "A failed hold is not retried until the user chooses again.")
+    }
+
+    func testBatteryPausesUnlessChosen() {
+        let keep = controller()
+        keep.send(.choose(.untilStopped))
+        keep.send(.agree)
+        XCTAssertEqual(starts.count, 1)
+        keep.update(tasks: [:], onBattery: true)
+        XCTAssertTrue(holds[0].ended)
+        XCTAssertEqual(keep.status, "Keep Awake paused: on battery power")
+        keep.update(tasks: [:], onBattery: false)
+        XCTAssertEqual(starts.count, 2)
+        keep.send(.stop)
+        XCTAssertTrue(holds[1].ended)
+    }
+
+    /// Runs the real caffeinate for a few seconds and reads `pmset -g assertions`: only the lounge's own request
+    /// appears and goes, and every other process's request is left as it was.
+    func testRealRequestIsOnlyTheLoungesOwn() async throws {
+        let before = try Self.assertions()
+        let keep = KeepAwakeController()
+        keep.send(.choose(.timed, until: Date() + 30))
+        keep.send(.agree)
+        let pid = try XCTUnwrap(keep.hold?.pid)
+        try await Task.sleep(for: .milliseconds(500))
+        let during = try Self.assertions()
+        XCTAssertTrue(during.contains { $0.pid == pid && $0.type == "PreventUserIdleSystemSleep" }, "\(during)")
+        keep.send(.stop)
+        try await Task.sleep(for: .milliseconds(500))
+        let after = try Self.assertions()
+        XCTAssertFalse(after.contains { $0.pid == pid })
+        let others = { (list: [Assertion]) in Set(list.filter { $0.pid != pid && $0.name != "caffeinate" }) }
+        XCTAssertEqual(others(before).subtracting(others(after)), [], "Other requests stay.")
+    }
+
+    private struct Assertion: Hashable { let pid: Int32; let name: String; let type: String }
+
+    private static func assertions() throws -> [Assertion] {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["-g", "assertions"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
+        let line = try Regex(#"pid (\d+)\(([^)]*)\): \[[^\]]*\] \S+ (\w+)"#)
+        return text.split(separator: "\n").compactMap { row in
+            guard let m = try? line.firstMatch(in: String(row)), let pid = Int32(m.output[1].substring ?? "") else { return nil }
+            return Assertion(pid: pid, name: String(m.output[2].substring ?? ""), type: String(m.output[3].substring ?? ""))
+        }
+    }
+}

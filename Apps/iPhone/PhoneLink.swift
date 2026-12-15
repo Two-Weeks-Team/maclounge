@@ -7,6 +7,12 @@ import OSLog
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
     @Published private(set) var darkAppearance: Bool?
+    /// The Mac's Keep Awake line, present only while it is on there.
+    @Published private(set) var keepAwake: KeepAwakeStatus?
+    /// The choice the user asked to stop. Sent with every reply while the Mac still reports that choice.
+    @Published private(set) var keepAwakeStop: UUID?
+
+    func stopKeepAwake() { keepAwakeStop = keepAwake?.id }
     @Published private(set) var metricsHistory = MetricsHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
@@ -343,6 +349,7 @@ final class PhoneLink: ObservableObject {
 
     private func resetReadings() {
         darkAppearance = nil
+        keepAwake = nil
         metrics = nil
         lastReading = nil
         metricsHistory = MetricsHistory()
@@ -614,6 +621,9 @@ final class PhoneLink: ObservableObject {
             lastReading = (Date(), route)
             self.metrics = poll.metrics
             if darkAppearance != poll.darkAppearance { darkAppearance = poll.darkAppearance }
+            if keepAwake != poll.keepAwake { keepAwake = poll.keepAwake }
+            // Once the Mac reports a different choice or none, an earlier stop is done or out of date.
+            if poll.keepAwake?.id != keepAwakeStop { keepAwakeStop = nil }
             metricsHistory.record(poll.metrics, at: time)
             lastReceivedAt = time
             if activeRoute != route {
@@ -652,7 +662,8 @@ final class PhoneLink: ObservableObject {
                                                                earlierTheme: earlierTheme)
             let status = PhoneStatus(action: action, visit: visitSignal,
                                      storage: outboundStorage,
-                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage)
+                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage,
+                                     keepAwakeStop: keepAwakeStop)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

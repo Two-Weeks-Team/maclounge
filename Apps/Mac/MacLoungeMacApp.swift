@@ -37,6 +37,8 @@ struct MacLoungeMacApp: App {
                     .tabItem { Label("Screen Recording", systemImage: "rectangle.dashed.badge.record") }
                 CatVisitSettings(link: appDelegate.link, focus: appDelegate.link.focus)
                     .tabItem { Label("Cat Visits", systemImage: "pawprint") }
+                KeepAwakeSettings(link: appDelegate.link, keepAwake: appDelegate.link.keepAwake)
+                    .tabItem { Label("Keep Awake", systemImage: "cup.and.saucer") }
             }
         }
     }
@@ -55,6 +57,7 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        link.keepAwake.send(.quit)
         link.agent.cancel()
         DiskSpaceWindow.cancelInspection()
         polling?.cancel()
@@ -83,6 +86,7 @@ private struct MacMenu: View {
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
         if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
+        KeepAwakeMenuItems(keepAwake: link.keepAwake)
         Button("라운지에 보내기…") { LoungeWindow.show() }.keyboardShortcut("l", modifiers: [.command,.shift])
         Button("흐름…") { FlowWindow.show() }
         Button("Mac Agent…") { AgentWindow.show(link.agent) }

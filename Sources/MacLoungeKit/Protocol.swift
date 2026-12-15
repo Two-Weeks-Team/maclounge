@@ -103,9 +103,12 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let agent: AgentUpdate?
     /// Absent on Macs predating the living room.
     public let darkAppearance: Bool?
+    /// What Keep Awake is doing, sent only while the user has it on. Earlier apps omit it.
+    public let keepAwake: KeepAwakeStatus?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
-                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil) {
+                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
+                keepAwake: KeepAwakeStatus? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -114,12 +117,14 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.agent = agent
         self.loungeCard = loungeCard
         self.darkAppearance = darkAppearance
+        self.keepAwake = keepAwake
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         loungeCard = try? container.decodeIfPresent(LoungeCard.self, forKey: .loungeCard)
         darkAppearance = try? container.decodeIfPresent(Bool.self, forKey: .darkAppearance)
+        keepAwake = try? container.decodeIfPresent(KeepAwakeStatus.self, forKey: .keepAwake)
         agent = try? container.decodeIfPresent(AgentUpdate.self, forKey: .agent)
         metrics = try container.decode(Metrics.self, forKey: .metrics)
         receipt = try container.decodeIfPresent(ActionReceipt.self, forKey: .receipt)
@@ -141,10 +146,12 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let loungeReply: LoungeReply?
     public let agent: AgentRequest?
     public let catStage: PhoneVisit.Stage?
+    /// Asks the Mac to stop the Keep Awake choice with this ID. Sent until the Mac reports that choice gone.
+    public let keepAwakeStop: UUID?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
-                catStage: PhoneVisit.Stage? = nil) {
+                catStage: PhoneVisit.Stage? = nil, keepAwakeStop: UUID? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
@@ -152,6 +159,7 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         self.agent = agent
         self.loungeReply = loungeReply
         self.catStage = catStage
+        self.keepAwakeStop = keepAwakeStop
     }
 
     public init(from decoder: Decoder) throws {
@@ -159,6 +167,7 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         agent = try? container.decodeIfPresent(AgentRequest.self, forKey: .agent)
         loungeReply = try? container.decodeIfPresent(LoungeReply.self, forKey: .loungeReply)
         catStage = try? container.decodeIfPresent(PhoneVisit.Stage.self, forKey: .catStage)
+        keepAwakeStop = try? container.decodeIfPresent(UUID.self, forKey: .keepAwakeStop)
         action = try container.decodeIfPresent(ActionRequest.self, forKey: .action)
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
         storage = try? container.decodeIfPresent(PhoneStorage.self, forKey: .storage)

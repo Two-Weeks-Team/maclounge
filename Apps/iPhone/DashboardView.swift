@@ -140,6 +140,18 @@ struct DashboardView: View {
         .background(SatinMetal().ignoresSafeArea())
     }
 
+    /// What Keep Awake is doing on the Mac, with a way to stop it at once.
+    private func keepAwakeLine(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            Label(text, systemImage: "cup.and.saucer")
+                .accessibilityIdentifier("keepAwakeStatus")
+            Button("Stop") { link.stopKeepAwake() }
+                .disabled(link.keepAwakeStop != nil && link.keepAwakeStop == link.keepAwake?.id)
+                .accessibilityLabel("Stop Keep Awake")
+                .accessibilityIdentifier("keepAwakeStop")
+        }
+    }
+
     private var roomHeader: some View {
         VStack(spacing: 6) {
             HStack(spacing: 9) {
@@ -168,6 +180,9 @@ struct DashboardView: View {
             } else if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
                 Text(feedback.title(for: action)).padding(7).background(.regularMaterial, in: Capsule())
                     .accessibilityIdentifier("actionFeedback")
+            }
+            if let keepAwake = link.keepAwake {
+                keepAwakeLine(keepAwake.text).padding(7).background(.regularMaterial, in: Capsule())
             }
             if showsStorageSignal { storageSignal.background(.regularMaterial, in: Circle()) }
         }
@@ -294,6 +309,11 @@ struct DashboardView: View {
                             .font(.caption)
                             .foregroundStyle(DeviceFinish.screenInk)
                             .accessibilityIdentifier("actionFeedback")
+                    }
+                    if let keepAwake = link.keepAwake {
+                        keepAwakeLine(keepAwake.text)
+                            .font(.caption)
+                            .foregroundStyle(DeviceFinish.screenInk)
                     }
                 }
                 HStack(spacing: 8) {

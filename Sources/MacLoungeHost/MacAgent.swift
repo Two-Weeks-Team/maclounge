@@ -14,6 +14,8 @@ public final class MacAgent: ObservableObject {
     @Published public private(set) var question = ""
     @Published public private(set) var message = ""
     @Published public private(set) var proposal: AgentPlan?
+    /// A new value for every request, so Keep Awake can follow one task and not the next.
+    public private(set) var request = UUID()
     public private(set) var phoneID: UUID?
     public var onPhoneRequest: (() -> Void)?
     private var session = UUID()
@@ -28,6 +30,15 @@ public final class MacAgent: ObservableObject {
     init(plan: @escaping (String, CatLocation) async throws -> AgentPlan, execute: @escaping (AgentPlan) async throws -> String) {
         self.plan = plan
         self.execute = execute
+    }
+
+    /// This request for Keep Awake: running while Codex plans or the plan runs, paused while it waits for review.
+    public var keepAwakeTask: (key: String, state: KeepAwakeTask)? {
+        switch phase {
+        case .busy, .thinking, .running: ("agent:\(request)", .running)
+        case .review: ("agent:\(request)", .paused)
+        case .ready, .done, .failed: nil
+        }
     }
 
     public var outbound: AgentUpdate? {
@@ -53,6 +64,7 @@ public final class MacAgent: ObservableObject {
     }
 
     private func start(_ text: String, phone: UUID?) {
+        request = UUID()
         phoneID = phone
         question = text
         phase = .thinking
