@@ -9,6 +9,7 @@ import stat
 from cottage.core import HOME, Core, canonical, require, stamp, uid
 
 from .controls import correct
+from .paths import ROOT
 
 
 def incoming(c, f):
@@ -49,6 +50,11 @@ def incoming(c, f):
     else:
         raise ValueError("unknown frame")
 
+
+# The frame types a host takes, shared with cottaged.
+ACCEPTED = frozenset(
+    json.loads((ROOT / "schemas/host-frames.json").read_text())["accepted"]
+)
 
 ROOM_FRAMES = ("room_post", "room_handoff", "room_paste", "room_stop")
 
@@ -118,16 +124,17 @@ async def client(c, reader, writer):
                 require(
                     f["v"] == 1 and len(f["id"]) == 36 and isinstance(f["body"], dict)
                 )
+                ok = f["type"] == "hello" or f["type"] in ACCEPTED
                 if f["type"] == "hello":
                     cursor = f["body"].get("after_seq", 0)
-                else:
+                elif ok:
                     # The host's own clock decides whether a cancel came in time.
                     c.q(
                         "INSERT OR IGNORE INTO inbox VALUES(?,?)",
                         f["id"],
                         canonical(dict(f, received_at=stamp())),
                     )
-                send("ack", dict(ref=f["id"], ok=True))
+                send("ack", dict(ref=f["id"], ok=ok))
                 if f["type"] == "hello":
                     send("hello_ack", dict(backend="python-ref", core_version="1"))
             except asyncio.TimeoutError:

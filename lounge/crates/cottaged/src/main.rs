@@ -49,17 +49,8 @@ fn handle(mut stream: UnixStream, path: &Path) -> Result<()> {
                 let key = f["id"].as_str().ok_or_else(|| anyhow::anyhow!("id"))?;
                 ensure!(key.len() == 36 && f["v"] == 1 && f["body"].is_object());
                 let kind = f["type"].as_str().unwrap_or("");
-                let valid = matches!(
-                    kind,
-                    "event"
-                        | "approval_decision"
-                        | "proposal_decision"
-                        | "correct"
-                        | "cancel"
-                        | "ignored"
-                        | "hello"
-                        | "action_result"
-                );
+                // The same list the Python host reads, so both take exactly the same frames.
+                let valid = kind == "hello" || accepted().iter().any(|k| k == kind);
                 if kind == "hello" {
                     cursor = Some(f["body"]["after_seq"].as_i64().unwrap_or(0));
                 } else if valid {
@@ -99,6 +90,17 @@ fn handle(mut stream: UnixStream, path: &Path) -> Result<()> {
         }
     }
 }
+fn accepted() -> Vec<String> {
+    let list: Value = serde_json::from_str(include_str!("../../../schemas/host-frames.json"))
+        .expect("schemas/host-frames.json");
+    list["accepted"]
+        .as_array()
+        .expect("accepted")
+        .iter()
+        .filter_map(|k| k.as_str().map(String::from))
+        .collect()
+}
+
 fn main() -> Result<()> {
     let home = PathBuf::from(
         std::env::args()

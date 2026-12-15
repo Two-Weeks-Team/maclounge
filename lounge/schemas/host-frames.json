@@ -1,0 +1,18 @@
+{
+  "$comment": "Frame types a Lounge host takes from the Mac app. Both hosts read this list: the Python daemon at start, cottaged at build time. A type not listed is answered ok=false and never stored.",
+  "version": 1,
+  "accepted": [
+    "event",
+    "approval_decision",
+    "proposal_decision",
+    "correct",
+    "cancel",
+    "ignored",
+    "action_result",
+    "phone_confirm",
+    "room_post",
+    "room_handoff",
+    "room_paste",
+    "room_stop"
+  ]
+}
