@@ -60,7 +60,7 @@ Docker용 명령은 아래와 같습니다. 이미지 빌드와 컨테이너 결
 ```sh
 docker build -t lounge:issue32 .
 mkdir -p "$work/container"
-docker run --rm --network none -v "$work/container:/out" lounge:issue32 lounge run --replay --fixtures demo
+docker run --rm --user "$(id -u):$(id -g)" --network none -v "$work/container:/out" lounge:issue32 lounge run --replay --fixtures demo
 python tests/check_export.py "$work/container/runs.jsonl"
 ```
 

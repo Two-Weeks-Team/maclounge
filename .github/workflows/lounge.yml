@@ -45,7 +45,7 @@ jobs:
       - run: |
           docker build -t lounge:ci .
           mkdir out
-          docker run --rm --network none -v "$PWD/out:/out" lounge:ci lounge run --replay --fixtures demo
+          docker run --rm --user "$(id -u):$(id -g)" --network none -v "$PWD/out:/out" lounge:ci lounge run --replay --fixtures demo
           python tests/check_export.py out/runs.jsonl
   swift-socket:
     runs-on: macos-15

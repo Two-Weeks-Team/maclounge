@@ -9,7 +9,7 @@
 ```sh
 docker build --progress plain -t lounge:latest .
 mkdir -p out
-docker run --rm -it -v "$PWD/out:/out" lounge:latest lounge run --replay --fixtures demo
+docker run --rm --user "$(id -u):$(id -g)" -it -v "$PWD/out:/out" lounge:latest lounge run --replay --fixtures demo
 python3 tests/check_export.py out/runs.jsonl
 wc -l out/runs.jsonl
 ```
