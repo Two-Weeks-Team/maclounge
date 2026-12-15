@@ -75,7 +75,7 @@ RULES = dict(
 )
 
 
-DATE = r"\d{4}[-./]\d{1,2}[-./]\d{1,2}"
+DATE = r"\d{4}(?:[-/]\d{1,2}[-/]\d{1,2}|\. ?\d{1,2}\. ?\d{1,2}\.?)"
 
 
 def mask_keeping_dates(s, name):
@@ -138,8 +138,9 @@ ACTIONS = {
 KST = timezone(timedelta(hours=9))  # Asia/Seoul, the rhythm zone. No daylight saving.
 DATE_FORMS = [
     (r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일", "ymd"),
-    (r"(?<!\d)(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?!\d)", "ymd"),
+    (r"(?<!\d)(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?!\d)", "ymd"),
     (r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일", "md"),
+    (r"(?<![\d/.])(\d{1,2})/(\d{1,2})(?![\d/])", "md"),
     (
         r"(?<![\d월])(\d{1,2})\s*일(?!\s*(?:간|동안|째|차|이내|이상|이하|마다))",
         "d",
@@ -154,7 +155,8 @@ def days(text):
     for pattern, parts in DATE_FORMS:
         for m in re.finditer(pattern, text):
             values = dict(zip(parts, map(int, m.groups())))
-            found.add((values.get("y"), values.get("m"), values["d"]))
+            if 1 <= values.get("m", 1) <= 12 and 1 <= values["d"] <= 31:
+                found.add((values.get("y"), values.get("m"), values["d"]))
         # Each date is read once, by its fullest form.
         text = re.sub(pattern, lambda m: " " * len(m.group(0)), text)
     return found

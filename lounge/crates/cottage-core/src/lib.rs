@@ -59,12 +59,15 @@ pub fn scrub(s: &str) -> (String, Vec<String>) {
 }
 /// Hide matches of a number rule but keep a calendar date it also covers, such as 2026-12-17.
 fn mask_keeping_dates(s: &str, rule: &Regex, name: &str, count: &mut usize) -> String {
-    static DATE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\d{4}[-./]\d{1,2}[-./]\d{1,2}$").unwrap());
-    static HEAD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\d{4}[-./]\d{1,2}[-./]\d{1,2}\s+").unwrap());
-    static TAIL: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\s+\d{4}[-./]\d{1,2}[-./]\d{1,2}$").unwrap());
+    static DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\d{4}(?:[-/]\d{1,2}[-/]\d{1,2}|\. ?\d{1,2}\. ?\d{1,2}\.?)$").unwrap()
+    });
+    static HEAD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\d{4}(?:[-/]\d{1,2}[-/]\d{1,2}|\. ?\d{1,2}\. ?\d{1,2}\.?)\s+").unwrap()
+    });
+    static TAIL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\s+\d{4}(?:[-/]\d{1,2}[-/]\d{1,2}|\. ?\d{1,2}\. ?\d{1,2}\.?)$").unwrap()
+    });
     let mut out = String::with_capacity(s.len());
     let mut last = 0;
     for m in rule.find_iter(s) {
