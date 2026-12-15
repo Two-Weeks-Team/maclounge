@@ -26,9 +26,15 @@ final class LivingRoomTests: XCTestCase {
         for tick in 0..<Int(RoomMotion.duration * 26) {
             let start = RoomMotion.pose(at: Double(tick) / 26)
             var landed = false
+            var crouched = false
             for step in 0...72 {
                 let pose = RoomMotion.departure(from: start, progress: Double(step) / 72)
                 if pose.clip == "land" { landed = true }
+                if pose.clip == "spring" { crouched = true }
+                if pose.clip == "leap" {
+                    if start.clip == "leap" { XCTAssertGreaterThanOrEqual(pose.frame, start.frame) }
+                    else { XCTAssertTrue(crouched) }
+                }
                 if pose.clip == "walk" {
                     XCTAssertEqual(pose.y, 664)
                     if start.y < 664 { XCTAssertTrue(landed) }

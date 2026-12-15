@@ -49,7 +49,10 @@ struct RoomCat: View {
         }
         .onChange(of: visit.stage) { _, stage in
             if stage == .leaving { departure = homePose }
-            if stage == .home { start = now }
+            if stage == .home {
+                departure = nil
+                start = now
+            }
             reaction = nil
         }
         .task(id: reaction?.start) {
@@ -109,7 +112,7 @@ struct RoomCat: View {
                 .mask {
                     if dining { RimCutout(depth: depth) } else { Rectangle() }
                 }
-                .contentShape(Rectangle().inset(by: 10))
+                .contentShape(Ellipse().inset(by: pose.x < 120 && y >= 660 ? 25 : 10))
                 .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                     guard !stroked, hypot(drag.translation.width, drag.translation.height) >= 12 else { return }
                     stroked = true
@@ -139,6 +142,13 @@ struct RoomCat: View {
         case "groom", "wash": "Grooming"
         case "sleep", "tuck", "dream": "Sleeping"
         case "purr": "Purring"
+        case "roll": "Rolling over"
+        case "stretch": "Stretching"
+        case "happy": "Hopping"
+        case "wave": "Waving"
+        case "knead": "Kneading"
+        case "lower": "Leaning over the bowl"
+        case "stand": "Changing position"
         case "left", "right", "listen": "Listening"
         default: "Resting"
         }

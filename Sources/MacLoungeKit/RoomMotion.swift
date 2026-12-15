@@ -124,16 +124,19 @@ public enum RoomMotion {
         }
         let walkStart = jump ? 0.44 : (start.y > 664 ? 0.1 : 0)
         if jump && t < walkStart {
-            let launch = start.clip == "leap" ? 0.0 : 0.10
+            let ready = start.y > 664 ? 0.1 : 0
+            let airborne = start.clip == "leap"
+            let launch = airborne ? 0.0 : ready + 0.10
             if t < launch {
                 pose.clip = "spring"
-                pose.frame = min(7, Int(t / launch * 8))
+                pose.frame = min(7, Int((t - ready) * 80))
                 pose.y = min(664, start.y)
             } else if t < 0.34 {
                 let f = (t - launch) / (0.34 - launch)
                 let arc = pow(sqrt(18.0) + sqrt(18 + drop), 2)
                 pose.clip = "leap"
-                pose.frame = min(8, Int(f * 9))
+                let first = airborne ? start.frame : 0
+                pose.frame = min(8, first + Int(f * Double(9 - first)))
                 pose.x = start.x + (landing - start.x) * f
                 pose.y = 664 - drop * (1 - f) - arc * f * (1 - f)
                 pose.tilt = sin(.pi * f) * atan2(drop - arc * (1 - 2 * f), abs(landing - start.x) + 35)
