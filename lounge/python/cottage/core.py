@@ -75,12 +75,43 @@ RULES = dict(
 )
 
 
+DATE = r"\d{4}[-./]\d{1,2}[-./]\d{1,2}"
+
+
+def mask_keeping_dates(s, name):
+    """Hide matches of a number rule but keep a calendar date it also covers, such as 2026-12-17."""
+    count = 0
+
+    def one(m):
+        nonlocal count
+        text = m.group(0)
+        if re.fullmatch(DATE, text):
+            return text
+        head = re.match(rf"{DATE}\s+", text)
+        if head:
+            rest, n = mask_keeping_dates(text[head.end() :], name)
+            count += n
+            return head.group(0) + rest
+        tail = re.search(rf"\s+{DATE}$", text)
+        if tail:
+            rest, n = mask_keeping_dates(text[: tail.start()], name)
+            count += n
+            return rest + tail.group(0)
+        count += 1
+        return f"[removed:{name}]"
+
+    return re.sub(RULES[name], one, s), count
+
+
 def scrub(s):
     if BACKEND == "rust":
         return _core.scrub(s)
     removed = []
     for name, pattern in RULES.items():
-        s, n = re.subn(pattern, f"[removed:{name}]", s)
+        if name in ("card", "phone"):
+            s, n = mask_keeping_dates(s, name)
+        else:
+            s, n = re.subn(pattern, f"[removed:{name}]", s)
         if n:
             removed.append(name)
     return s, removed
@@ -104,33 +135,83 @@ ACTIONS = {
 }
 
 
+KST = timezone(timedelta(hours=9))  # Asia/Seoul, the rhythm zone. No daylight saving.
+DATE_FORMS = [
+    (r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일", "ymd"),
+    (r"(?<!\d)(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?!\d)", "ymd"),
+    (r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일", "md"),
+    (
+        r"(?<![\d월])(\d{1,2})\s*일(?!\s*(?:간|동안|째|차|이내|이상|이하|마다))",
+        "d",
+    ),
+]
+
+
 def days(text):
-    """Calendar days a text names, as (month, day). Relative words such as 내일 name none."""
-    found = {
-        (int(m), int(d))
-        for m, d in re.findall(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", text)
-    }
-    found |= {(int(m), int(d)) for m, d in re.findall(r"\d{4}-(\d{2})-(\d{2})", text)}
+    """Calendar dates a text names, as (year, month, day) with None for a part it leaves out.
+    Relative words such as 내일 name none."""
+    found = set()
+    for pattern, parts in DATE_FORMS:
+        for m in re.finditer(pattern, text):
+            values = dict(zip(parts, map(int, m.groups())))
+            found.add((values.get("y"), values.get("m"), values["d"]))
+        # Each date is read once, by its fullest form.
+        text = re.sub(pattern, lambda m: " " * len(m.group(0)), text)
     return found
+
+
+def in_source(source, ref):
+    """The full dates a source can mean, read on the day it arrived (KST). A date without a year is this
+    year's, or next year's too once it has passed; a day without a month is this month's or the next."""
+    out = set()
+    for y, m, d in source:
+        months = (
+            [m]
+            if m
+            else [ref.month, ref.month % 12 + 1]
+            if d < ref.day
+            else [ref.month]
+        )
+        for month in months:
+            if y:
+                out.add((y, month, d))
+                continue
+            years = [ref.year]
+            if (month, d) < (ref.month, ref.day) or (not m and month < ref.month):
+                years.append(ref.year + 1)
+            out |= {(year, month, d) for year in years}
+    return out
+
+
+def named_in(dates, source, ref):
+    """Every date a draft names must be one its sources name. A part the draft leaves out matches any."""
+    known = in_source(source, ref)
+    return all(
+        any(
+            d == kd and (m is None or m == km) and (y is None or y == ky)
+            for ky, km, kd in known
+        )
+        for y, m, d in dates
+    )
 
 
 def grounded(event, excerpts, tool, args):
     """An action may only use the recipient and the dates its own sources name."""
     p = event["payload"]
-    source = " ".join(excerpts)
+    source = days(" ".join(excerpts))
+    ref = datetime.fromisoformat(event["ts"]).astimezone(KST)
     if tool == "send_email":
         people = set(p.get("attendees", [])) | {p.get("from"), p.get("reply_to")}
         require(args["to"] in people, "recipient")
-        require(days(args["subject"] + " " + args["body"]) <= days(source), "date")
+        require(
+            named_in(days(args["subject"] + " " + args["body"]), source, ref), "date"
+        )
     if tool == "create_event":
-        local = timezone(
-            timedelta(hours=9)
-        )  # Asia/Seoul, the rhythm zone. No daylight saving.
-        start = datetime.fromisoformat(args["start"]).astimezone(local)
+        start = datetime.fromisoformat(args["start"]).astimezone(KST)
         named = days(args["title"] + " " + args["description"]) | {
-            (start.month, start.day)
+            (start.year, start.month, start.day)
         }
-        require(named <= days(source), "date")
+        require(named_in(named, source, ref), "date")
 
 
 def check_args(tool, args):
