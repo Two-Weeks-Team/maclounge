@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "if"
+  ],
+  "properties": {
+    "if": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

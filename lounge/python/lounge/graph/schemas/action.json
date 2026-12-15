@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tool"
+  ],
+  "properties": {
+    "tool": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

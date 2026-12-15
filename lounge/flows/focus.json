@@ -1,0 +1,64 @@
+{
+  "spec": "lounge.graph/v1",
+  "id": "focus",
+  "name": "집중과 하루 보고",
+  "trigger": {
+    "event_kinds": [
+      "focus_summary",
+      "day_report"
+    ]
+  },
+  "state": {},
+  "nodes": [
+    {
+      "id": "t",
+      "type": "trigger",
+      "params": {},
+      "pos": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "report",
+      "type": "agent",
+      "params": {
+        "mode": "focus",
+        "skill": "day-report",
+        "tools": [
+          "read_mac_activity"
+        ],
+        "actions": []
+      },
+      "pos": [
+        225,
+        0
+      ]
+    },
+    {
+      "id": "report_card",
+      "type": "card",
+      "params": {
+        "template": "report"
+      },
+      "pos": [
+        450,
+        0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "t",
+      "to": "report"
+    },
+    {
+      "from": "report",
+      "to": "report_card"
+    }
+  ],
+  "policy": {
+    "locked_nodes": [],
+    "max_steps": 40
+  }
+}

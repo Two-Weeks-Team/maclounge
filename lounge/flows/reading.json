@@ -1,0 +1,140 @@
+{
+  "spec": "lounge.graph/v1",
+  "id": "reading",
+  "name": "읽을거리",
+  "trigger": {
+    "event_kinds": [
+      "page_dwell",
+      "user_share",
+      "posting",
+      "mail_received"
+    ]
+  },
+  "state": {},
+  "nodes": [
+    {
+      "id": "t",
+      "type": "trigger",
+      "params": {},
+      "pos": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "seen",
+      "type": "dedupe",
+      "params": {
+        "key": "event.url",
+        "window": "24h"
+      },
+      "pos": [
+        225,
+        0
+      ]
+    },
+    {
+      "id": "attention",
+      "type": "attention",
+      "params": {
+        "min_dwell_s": 120
+      },
+      "pos": [
+        450,
+        0
+      ]
+    },
+    {
+      "id": "judge",
+      "type": "agent",
+      "params": {
+        "mode": "reading",
+        "skill": "reading-triage",
+        "tools": [
+          "read_source",
+          "read_prior_state"
+        ],
+        "actions": [
+          "create_event"
+        ]
+      },
+      "pos": [
+        675,
+        0
+      ]
+    },
+    {
+      "id": "ok",
+      "type": "approval",
+      "params": {
+        "actions": [
+          "create_event"
+        ],
+        "allowed_decisions": [
+          "approve",
+          "edit",
+          "reject"
+        ]
+      },
+      "pos": [
+        900,
+        0
+      ]
+    },
+    {
+      "id": "calendar",
+      "type": "action",
+      "params": {
+        "tool": "create_event"
+      },
+      "pos": [
+        1125,
+        0
+      ]
+    },
+    {
+      "id": "show",
+      "type": "card",
+      "params": {
+        "template": "summary"
+      },
+      "pos": [
+        1350,
+        0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "t",
+      "to": "seen"
+    },
+    {
+      "from": "seen",
+      "to": "attention"
+    },
+    {
+      "from": "attention",
+      "to": "judge"
+    },
+    {
+      "from": "judge",
+      "to": "ok"
+    },
+    {
+      "from": "ok",
+      "to": "calendar"
+    },
+    {
+      "from": "calendar",
+      "to": "show"
+    }
+  ],
+  "policy": {
+    "locked_nodes": [
+      "ok",
+      "calendar"
+    ],
+    "max_steps": 40
+  }
+}
