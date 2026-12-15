@@ -102,6 +102,13 @@ extension LoungeCard {
     }
   }
   /// Choices a registered iPhone may send. Flow proposals need the comparison view on the Mac.
+  /// What replaces a card when the ledger refused the decision made on it. It offers no choice, so neither device
+  /// keeps waiting on an answer that will never come, and the reason shows on both.
+  public static func refused(id: String) -> LoungeCard {
+    LoungeCard(
+      id: id, kind: "notice", title: "이 결정은 반영되지 않았어요",
+      fields: ["이유": "만료됐거나 이미 처리된 요청이에요. 최신 카드를 확인해 주세요."])
+  }
   public var phoneChoices: [String] {
     switch kind {
     case "approval_request": return ["approve", "reject"]
@@ -195,5 +202,15 @@ public struct LoungeAXCollector {
       totals.removeAll()
     }
     return totals.isEmpty ? nil : totals
+  }
+}
+
+/// Frames the Mac app keeps for the lounge host until it confirms them.
+public enum LoungeSpool {
+  /// Whether an earlier run left frames to send. It only reads: no folder or file is made.
+  public static func hasPending(at file: URL) -> Bool {
+    // FileManager reads the size now. URL resource values can be cached from an earlier look.
+    let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+    return size > 0
   }
 }

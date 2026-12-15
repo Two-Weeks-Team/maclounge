@@ -54,6 +54,11 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
             if let self { AgentWindow.show(self.link.agent) }
         }
         polling = Task { [link] in await link.run() }
+        // Decisions an earlier run could not deliver go out now, without waiting for the Lounge window to open.
+        // Nothing about the Lounge is touched when nothing is waiting.
+        if LoungeSpool.hasPending(at: BridgeClient.home.appending(path: "spool.ndjson")) {
+            _ = BridgeClient.shared
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

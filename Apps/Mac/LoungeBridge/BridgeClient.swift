@@ -25,6 +25,8 @@ final class BridgeClient: ObservableObject {
   private var spool = [Data]()
   private var buffer = Data()
   private var pendingPhone: String?
+  /// The card each decision frame was sent for, so a refusal from the ledger reaches that card.
+  private var decided = [String: String]()
   private var attention = Attention()
   private var cursor = 0
   private let directory: URL
@@ -123,7 +125,8 @@ final class BridgeClient: ObservableObject {
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     } catch { self.error = "전송 대기열 저장 실패" }
   }
-  func send(_ type: String, _ body: [String: Any], queue: Bool = true) {
+  @discardableResult
+  func send(_ type: String, _ body: [String: Any], queue: Bool = true) -> String? {
     func redact(_ input: Any) -> Any {
       if let text = input as? String { return LoungePrivacy.scrub(text) }
       if let values = input as? [String: Any] { return values.mapValues(redact) }
@@ -139,18 +142,19 @@ final class BridgeClient: ObservableObject {
     ]
     guard var data = try? JSONSerialization.data(withJSONObject: frame), data.count < 120000 else {
       error = "입력이 너무 깁니다"
-      return
+      return nil
     }
     data.append(10)
     if queue {
       guard spool.count < 1000 else {
         error = "대기열이 가득 찼습니다"
-        return
+        return nil
       }
       spool.append(data)
       save()
     }
     if connected { write(data) }
+    return String(id)
   }
   func phone(_ reply: LoungeReply) {
     guard let card = phoneCard, reply.id == card.id, reply.digest == card.digest,
@@ -164,17 +168,19 @@ final class BridgeClient: ObservableObject {
     _ card: LoungeCard, _ choice: String, device: String = "mac", edited: [String: String]? = nil,
     reason: String = ""
   ) {
+    var frame: String?
+    defer { if let frame { decided[frame] = card.id } }
     switch card.kind {
     case "proposal":
-      send("proposal_decision", ["proposal_id": card.id, "type": choice, "reason": reason])
-    case "receipt": send("cancel", ["receipt_id": card.id])
+      frame = send("proposal_decision", ["proposal_id": card.id, "type": choice, "reason": reason])
+    case "receipt": frame = send("cancel", ["receipt_id": card.id])
     case "approval_request":
       var body: [String: Any] = [
         "request_id": card.id, "digest": card.digest, "device": device, "type": choice,
         "message": reason,
       ]
       if let edited { body["edited_args"] = edited }
-      send("approval_decision", body)
+      frame = send("approval_decision", body)
     default: break
     }
   }
@@ -190,7 +196,13 @@ final class BridgeClient: ObservableObject {
     }
     if kind == "error" {
       error = "처리할 수 없는 요청입니다. 만료와 처리 상태를 확인하세요."
-      // Keep pendingPhone. The iPhone repeats its reply each poll, and the ledger would refuse it again.
+      // A refused decision replaces its card with a notice on the Mac and the phone. The phone then drops the reply
+      // it kept repeating, and nobody waits on a decision the ledger will never take.
+      if let ref = b["ref"] as? String, let id = decided.removeValue(forKey: ref) {
+        cards.removeAll { $0.id == id }
+        cards.append(.refused(id: id))
+        if pendingPhone == id { pendingPhone = nil }
+      }
       return
     }
     if kind == "cat_state" {

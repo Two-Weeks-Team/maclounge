@@ -146,4 +146,26 @@ extension LoungeBridgeTests {
     XCTAssertNil(sample(false, publicPage, 600))
     XCTAssertNil(collector.takeSummary())
   }
+
+  func testARefusedDecisionLeavesANoticeWithNoChoice() {
+    let card = LoungeCard(id: "r1", kind: "approval_request", title: "답장 보내기", digest: "d")
+    let notice = LoungeCard.refused(id: card.id)
+    XCTAssertEqual(notice.id, card.id)
+    XCTAssertNotEqual(notice, card, "the phone sees a new card and drops the reply it was holding")
+    XCTAssertEqual(notice.phoneChoices, [])
+    XCTAssertNotNil(notice.fields["이유"])
+  }
+
+  func testPendingSpoolIsReadWithoutCreatingAnything() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let file = folder.appending(path: "spool.ndjson")
+    XCTAssertFalse(LoungeSpool.hasPending(at: file))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "checking made nothing")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data().write(to: file)
+    XCTAssertFalse(LoungeSpool.hasPending(at: file))
+    try Data("{}\n".utf8).write(to: file)
+    XCTAssertTrue(LoungeSpool.hasPending(at: file))
+    try FileManager.default.removeItem(at: folder)
+  }
 }
