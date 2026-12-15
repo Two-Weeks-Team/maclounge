@@ -74,4 +74,22 @@ final class AXSupportTests: XCTestCase {
     XCTAssertEqual(locked.tick(t0.addingTimeInterval(30.01), reads: true), 0)
     XCTAssertEqual(locked.tick(t0.addingTimeInterval(32.01), reads: true), 2)
   }
+
+  func testTheFirstSampleAfterABlockCountsNothingEvenOnTheRegularTimer() {
+    let t0 = Date(timeIntervalSince1970: 10_000)
+    var clock = AXSupport.Clock(now: t0)
+    XCTAssertEqual(clock.tick(t0.addingTimeInterval(2), reads: true), 2)
+    // Locked at the next sample, still locked for 1.99 seconds, then the regular 2-second sample just after unlock.
+    XCTAssertEqual(clock.tick(t0.addingTimeInterval(4), reads: false), 0)
+    XCTAssertEqual(clock.tick(t0.addingTimeInterval(6), reads: true), 0)
+    XCTAssertEqual(clock.tick(t0.addingTimeInterval(8), reads: true), 2)
+    // The same for a block noted between samples.
+    clock.block(t0.addingTimeInterval(9))
+    XCTAssertEqual(clock.tick(t0.addingTimeInterval(10), reads: true), 0)
+    XCTAssertEqual(clock.tick(t0.addingTimeInterval(12), reads: true), 2)
+    // Reading that starts again after a block (collection turned back on) counts from then.
+    clock.block(t0.addingTimeInterval(13))
+    clock.reset(t0.addingTimeInterval(20))
+    XCTAssertEqual(clock.tick(t0.addingTimeInterval(22), reads: true), 2)
+  }
 }

@@ -113,14 +113,30 @@ public enum AXSupport {
   /// sampling timer, count as nothing; samples closer than a second count later.
   public struct Clock: Equatable, Sendable {
     private var last: Date
+    private var blocked = false
     public init(now: Date) { last = now }
 
-    /// Starts over from now, as when reading begins or is not allowed.
-    public mutating func reset(_ now: Date) { last = now }
+    /// Starts over from now, as when reading begins.
+    public mutating func reset(_ now: Date) {
+      last = now
+      blocked = false
+    }
+
+    /// Reading is not allowed now. The first allowed sample after this counts nothing, however long the timer
+    /// waited, since part of that wait was not allowed.
+    public mutating func block(_ now: Date) {
+      last = now
+      blocked = true
+    }
 
     public mutating func tick(_ now: Date, reads: Bool) -> Int {
       let delta = now.timeIntervalSince(last)
-      guard reads, delta <= 3 else {
+      guard reads else {
+        block(now)
+        return 0
+      }
+      guard !blocked, delta <= 3 else {
+        blocked = false
         last = now
         return 0
       }

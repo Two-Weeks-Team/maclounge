@@ -36,6 +36,7 @@ final class AXCollector: ObservableObject {
 
   private func observeFrontmost() {
     guard collecting else { return }
+    if reloadProfile() { refreshStatuses() }
     detach()
     clock.reset(Date())
     guard allowedToRead(), let app = NSWorkspace.shared.frontmostApplication,
@@ -70,12 +71,38 @@ final class AXCollector: ObservableObject {
     refreshStatuses()
   }
 
-  func refreshStatuses() {
-    // The apps the profile allows show before collection is turned on, so the user sees what it would read.
+  /// Whether the screen is locked now, from the session itself, so a collector started while locked knows it before
+  /// any lock notification arrives.
+  private static func screenLocked() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return (session["CGSSessionScreenIsLocked"] as? Bool) ?? ((session["CGSSessionScreenIsLocked"] as? Int) ?? 0 != 0)
+  }
+
+  /// Reads the allowed apps from the profile again. An app taken off the list, or a profile that is gone or empty,
+  /// stops every read of it at once, including the observer already registered for it.
+  @discardableResult
+  private func reloadProfile() -> Bool {
     let profile =
       (try? String(contentsOf: BridgeClient.home.appending(path: "AGENTS.md"), encoding: .utf8))
       ?? ""
-    names = AXSupport.allowed(profile: profile)
+    let now = AXSupport.allowed(profile: profile)
+    guard now != names else { return false }
+    names = now
+    if collecting {
+      apps = Set(names.compactMap { AXSupport.known[$0] })
+      if let pid = observedPID,
+        NSWorkspace.shared.runningApplications.first(where: { $0.processIdentifier == pid })?.bundleIdentifier
+          .map({ !apps.contains($0) }) ?? true
+      {
+        detach()
+      }
+    }
+    return true
+  }
+
+  func refreshStatuses() {
+    // The apps the profile allows show before collection is turned on, so the user sees what it would read.
+    reloadProfile()
     let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
     statuses = names.map { name in
       let bundle = AXSupport.known[name]
@@ -87,17 +114,23 @@ final class AXCollector: ObservableObject {
   /// Checks made before every read: the permission, the lock and secure input. A revoked permission turns
   /// collection off until the user turns it on again.
   private func allowedToRead() -> Bool {
-    watch.check(trusted: AXIsProcessTrusted(), locked: locked, secureInput: IsSecureEventInputEnabled())
+    watch.check(
+      trusted: AXIsProcessTrusted(), locked: locked || Self.screenLocked(), secureInput: IsSecureEventInputEnabled())
     if stopReason != watch.reason { stopReason = watch.reason }
     if watch.stops.contains(.revoked), collecting { stopReading() }
     // Time while reading is not allowed is never counted as time on a page.
-    if !watch.reads { clock.reset(Date()) }
+    if !watch.reads { clock.block(Date()) }
     return watch.reads
   }
 
   private func windowChanged() {
-    guard collecting, allowedToRead(), let observer, let pid = observedPID,
-      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+    guard collecting else { return }
+    // The settings list follows the profile too.
+    if reloadProfile() { refreshStatuses() }
+    guard allowedToRead(), let observer, let pid = observedPID,
+      let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == pid,
+      front.bundleIdentifier.map(apps.contains) ?? false
+    else { return }
     clock.reset(Date())
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.1)
@@ -159,7 +192,10 @@ final class AXCollector: ObservableObject {
     return nil
   }
   private func sample() {
-    guard collecting, allowedToRead(), let app = NSWorkspace.shared.frontmostApplication,
+    guard collecting else { return }
+    // The settings list follows the profile too.
+    if reloadProfile() { refreshStatuses() }
+    guard allowedToRead(), let app = NSWorkspace.shared.frontmostApplication,
       let bundle = app.bundleIdentifier
     else { return }
     if apps.contains(bundle), observedPID != app.processIdentifier { observeFrontmost() }
