@@ -6,14 +6,28 @@ import sys
 import threading
 import time
 
-from cottage.core import stamp
+from cottage.core import require, stamp
 
 from .daemon import drain
-from .executor import local_files, lookup, mock, tick
+from .executor import local_files, lookup, mock, recipient, tick
 from .graph.goals import advance
 from .graph.improve import improve
 from .runner import drive, process, resolve, resume
 from .sources import focus, report
+
+
+def delivery(mode):
+    """How approved actions leave: the replay mock, a synthetic recipient the user named, or local files.
+
+    LOUNGE_RECIPIENT_URL names a recipient on this machine for tests; no real mail or calendar is reached.
+    """
+    if mode == "replay":
+        return mock, lookup
+    url = os.environ.get("LOUNGE_RECIPIENT_URL")
+    if url:
+        require(url.startswith(("http://127.0.0.1:", "http://localhost:")), "recipient")
+        return recipient(url)
+    return local_files, lookup
 
 
 def cycle(c, mode):
@@ -44,7 +58,7 @@ def cycle(c, mode):
         "SELECT a.data FROM approval_requests a JOIN approval_decisions d ON a.id=d.id JOIN verdicts v ON v.id=json_extract(a.data,'$.verdict_id') WHERE json_extract(d.data,'$.type') NOT IN ('edit','needs_review') AND json_extract(a.data,'$.legacy_v1') IS NULL AND NOT EXISTS (SELECT 1 FROM node_runs n WHERE n.event=a.event AND json_extract(n.data,'$.run_id')=json_extract(v.data,'$.run_id') AND json_extract(n.data,'$.node_id')=json_extract(v.data,'$.node_id') AND json_extract(n.data,'$.outcome')='ok')"
     ):
         resume(c, r)
-    tick(c, execute=mock if mode == "replay" else local_files)
+    tick(c, execute=delivery(mode)[0])
     # Long-term goals read what the flows and the executor left and move on; they run no effect themselves.
     advance(c)
     for fire in sorted(c.rhythm_due(stamp()), key=lambda f: f["ts"]):
@@ -134,7 +148,8 @@ def run(c, mode, canvas=True):
         live_model()  # Validate provider and credentials before claiming work.
     with (c.home / "runner.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        c.recover(lambda key: lookup(c, key))
+        find = delivery(mode)[1]
+        c.recover(lambda key: find(c, key))
         native = shutil.which("cottaged") if c.backend == "rust" else None
         daemon = subprocess.Popen(
             [native, str(c.home)]

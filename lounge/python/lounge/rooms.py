@@ -31,6 +31,10 @@ def one(c, sql, *args):
     return tuple(rows[0]) if rows else None
 
 
+def one_all(c, sql, *args):
+    return [tuple(r) for r in c.q(sql, *args)]
+
+
 def identity(c, app, account, owner=OWNER):
     """The account an app joins with. A different account is a new principal: every earlier grant ends."""
     require(app in ROLE_OF, "app")

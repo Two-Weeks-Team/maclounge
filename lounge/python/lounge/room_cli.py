@@ -1,14 +1,17 @@
+
 """lounge room: a room the user runs by hand, with apps the user carries tasks to.
 
 No app account is linked here. Each app joins as the user's own relay ("relay" account), so every answer shows as
 passed on by the user. A real link to ChatGPT, Claude or Muse would join with its own account instead.
 """
 
+from pathlib import Path
+
 from cottage.core import require
 from cottage.revisions import OWNER
 
 from . import rooms
-from .adapters import handoff
+from .adapters import guest, handoff
 from .role_router import APPS
 
 # What each app may see when the user starts a room. Shown before anything is shared.
@@ -22,13 +25,27 @@ DEFAULT_GRANTS = dict(
 def parser(sub):
     p = sub.add_parser("room", help="run a room with ChatGPT, Claude and Muse by hand")
     p.add_argument(
-        "op", choices=["new", "list", "ask", "handoff", "paste", "stop", "show"]
+        "op",
+        choices=[
+            "new",
+            "list",
+            "ask",
+            "handoff",
+            "paste",
+            "stop",
+            "share",
+            "collect",
+            "unshare",
+            "show",
+        ],
     )
     p.add_argument("args", nargs="*")
     p.add_argument("--apps", default="chatgpt,claude,muse")
     p.add_argument("--to", action="append", default=[])
     p.add_argument("--team", action="store_true")
     p.add_argument("--key", help="the promise this message is about")
+    p.add_argument("--relay", help="room-guest URL, for share, collect and unshare")
+    p.add_argument("--relay-token", help="file holding the room-guest host token")
 
 
 def execute(c, a):
@@ -61,13 +78,23 @@ def execute(c, a):
     if a.op == "stop":
         (assignment,) = a.args
         return dict(call=handoff.stop(c, assignment))
+    if a.op in ("share", "collect", "unshare"):
+        require(a.relay and a.relay_token, "--relay")
+        relay = guest.Relay(a.relay, Path(a.relay_token).read_text().strip())
+        if a.op == "share":
+            (assignment,) = a.args
+            return guest.share(c, assignment, relay)
+        if a.op == "collect":
+            # Close what the ledger no longer allows before taking anything in.
+            return dict(closed=guest.sync(c, relay), results=guest.collect(c, relay))
+        return guest.disconnect(c, relay)
     if a.op == "paste":
         assignment, text = a.args
         return dict(result=handoff.paste(c, assignment, text))
     (room,) = a.args
     lines = rooms.messages(c, room)
     answers = c.q(
-        "SELECT i.app,r.answer,r.via,r.status,a.goal_id,r.revision FROM results r"
+        "SELECT i.app,r.answer,r.via,r.status,a.goal_id,r.revision,r.result_id FROM results r"
         " JOIN assignments a ON a.id=r.assignment_id JOIN identities i ON i.id=r.author_id"
         " WHERE a.room_id=? ORDER BY r.at",
         room,
@@ -77,7 +104,8 @@ def execute(c, a):
         answers=[
             dict(
                 who=rooms.NAMES[app]
-                + (" · 사용자 전달" if via == "user_relay" else ""),
+                + (" · 사용자 전달" if via == "user_relay" else "")
+                + (" · 중계" if result_id.startswith("guest:") else ""),
                 answer=text,
                 # An answer counts only while the promise is still at the revision it answered.
                 counts=status == "current"
@@ -85,6 +113,6 @@ def execute(c, a):
                 goal=goal,
                 revision=rev,
             )
-            for app, text, via, status, goal, rev in answers
+            for app, text, via, status, goal, rev, result_id in answers
         ],
     )

@@ -150,3 +150,55 @@ def local_files(c, req, receipt):
         raise PermissionError("disabled connector")
     plan = publish(c, receipt, folder, key + suffix, data)
     return dict(file=key + suffix, local_only=True, **plan)
+
+
+def recipient(url, timeout=1.0):
+    """Delivers approved mail and events to a recipient over HTTP, keyed by the run's idempotency key.
+
+    Returns (execute, lookup). A response that never comes is checked by lookup only; nothing is sent again. The plan
+    is stored before the request leaves, so a stopped run is looked up on recovery instead of being guessed.
+    """
+    import httpx
+
+    url = url.rstrip("/")
+    http = httpx.Client(timeout=timeout)
+    paths = dict(send_email="mail", create_event="events")
+
+    def lookup(c, key):
+        r = http.get(f"{url}/deliveries/{key}")
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        got = r.json()
+        return dict(delivered=got["kind"], id=got["id"], recovered=True)
+
+    def execute(c, req, receipt):
+        kind = paths.get(req["tool"])
+        if kind is None:
+            raise PermissionError("disabled connector")
+        key = receipt["idempotency_key"]
+        plan = dict(recipient=url, kind=kind)
+        c.q(
+            "UPDATE receipts SET data=json_set(data,'$.plan',json(?)) WHERE id=? AND json_extract(data,'$.state')='executing'",
+            canonical(plan),
+            receipt["id"],
+        )
+        try:
+            r = http.post(
+                f"{url}/{kind}", json=req["args"], headers={"idempotency-key": key}
+            )
+        except httpx.TimeoutException:
+            # It may have arrived. Ask, and never send it again.
+            try:
+                found = lookup(c, key)
+            except httpx.HTTPError:
+                found = None
+            if found is None:
+                raise Unknown("no answer from the recipient") from None
+            return found
+        except httpx.ConnectError:
+            raise ConnectionError("recipient unreachable") from None
+        r.raise_for_status()
+        return dict(delivered=kind, id=r.json()["id"])
+
+    return execute, lookup
