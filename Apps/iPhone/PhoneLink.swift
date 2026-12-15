@@ -6,6 +6,7 @@ import OSLog
 @MainActor
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
+    @Published private(set) var darkAppearance: Bool?
     @Published private(set) var metricsHistory = MetricsHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
@@ -339,6 +340,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func resetReadings() {
+        darkAppearance = nil
         metrics = nil
         lastReading = nil
         metricsHistory = MetricsHistory()
@@ -606,6 +608,7 @@ final class PhoneLink: ObservableObject {
             }
             lastReading = (Date(), route)
             self.metrics = poll.metrics
+            if darkAppearance != poll.darkAppearance { darkAppearance = poll.darkAppearance }
             metricsHistory.record(poll.metrics, at: time)
             lastReceivedAt = time
             if activeRoute != route {

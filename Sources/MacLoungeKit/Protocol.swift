@@ -100,19 +100,23 @@ public struct MacPoll: Codable, Equatable, Sendable {
     /// The room the Mac saved, sent whole with every poll. Earlier apps omit it.
     public let lounge: LoungeRoom?
     public let agent: AgentUpdate?
+    /// Absent on Macs predating the living room.
+    public let darkAppearance: Bool?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
-                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil) {
+                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, darkAppearance: Bool? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
         self.storage = storage
         self.lounge = lounge
         self.agent = agent
+        self.darkAppearance = darkAppearance
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        darkAppearance = try? container.decodeIfPresent(Bool.self, forKey: .darkAppearance)
         agent = try? container.decodeIfPresent(AgentUpdate.self, forKey: .agent)
         metrics = try container.decode(Metrics.self, forKey: .metrics)
         receipt = try container.decodeIfPresent(ActionReceipt.self, forKey: .receipt)

@@ -6,6 +6,74 @@ import UIKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testLivingRoomUsesMacAppearanceAndRealReadings() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: false), key: key) {
+            let cpu = app.buttons["cpuBowl"]
+            guard cpu.waitForExistence(timeout: 6) else { return XCTFail("Missing CPU bowl") }
+            XCTAssertEqual(cpu.value as? String, "37%")
+            let water = app.buttons["memoryBowl"]
+            XCTAssertEqual(water.value as? String, "79%")
+            XCTAssertTrue(app.buttons["loungeCat"].exists)
+            saveScreenshot(app, named: "Living room - light")
+            water.tap()
+            XCTAssertTrue(app.buttons["Memory Usage"].waitForExistence(timeout: 3))
+            app.buttons["30 min"].tap()
+            XCTAssertTrue(app.buttons["30 min"].isSelected)
+            saveScreenshot(app, named: "Living room - water and history")
+            cpu.tap()
+            XCTAssertTrue(app.buttons["CPU Usage"].waitForExistence(timeout: 3))
+        }
+        let busy = Metrics(cpuPercent: 100, memoryUsed: 0, memoryTotal: 100, diskFree: nil)
+        try withDashboardUpdates(MacPoll(metrics: busy, receipt: nil, darkAppearance: true), key: key) {
+            XCTAssertEqual(app.buttons["cpuBowl"].value as? String, "100%")
+            XCTAssertEqual(app.buttons["memoryBowl"].value as? String, "0%")
+            app.buttons["loungeToy"].tap()
+            saveScreenshot(app, named: "Living room - dark and yarn")
+            openManagementMenu(in: app)
+            tapMenuItem("Classic Dashboard", in: app)
+            XCTAssertTrue(app.descendants(matching: .any)["metricsHistory"].waitForExistence(timeout: 5))
+            openManagementMenu(in: app)
+            tapMenuItem("Living Room", in: app)
+            XCTAssertTrue(app.buttons["cpuBowl"].waitForExistence(timeout: 5))
+        }
+    }
+
+    func testLivingRoomTouchDiskAndVisit() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestHeldVisitClock",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let host = VisitHost(overlayLength: nil, holdsClock: true)
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: true)
+        try withVisitHost(host, update: update, key: key) {
+            let cat = app.buttons["loungeCat"]
+            guard app.buttons["cpuBowl"].waitForExistence(timeout: 8) else { return XCTFail("Missing room") }
+            let point = cat.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+            point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: 36, dy: 0)))
+            XCTAssertTrue(waitFor(cat, value: "purr", timeout: 2))
+            saveScreenshot(app, named: "Living room - petting")
+            app.buttons["diskFree"].tap()
+            XCTAssertTrue(app.buttons["reviewFiles"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Living room - disk review")
+            app.buttons["storageSignal"].tap()
+            XCTAssertTrue(app.buttons["memoryBowl"].waitForExistence(timeout: 5))
+            openManagementMenu(in: app)
+            tapMenuItem("Invite to Your Mac", in: app)
+            XCTAssertTrue(waitFor(app.staticTexts["visitStatus"], label: "Visiting your Mac", timeout: 15))
+            XCTAssertFalse(cat.exists)
+            saveScreenshot(app, named: "Living room - visiting the Mac")
+            app.buttons["callHome"].tap()
+            XCTAssertTrue(cat.waitForExistence(timeout: 10))
+            XCTAssertTrue(host.waitUntilNoVisit(timeout: 5))
+            XCTAssertEqual(host.offeredVisits.count, 1)
+        }
+    }
+
     func testTheCatRestsWhereTheMacPutTheCushionAndTheYarnBallMovesWithTheRoom() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestShowsCatPosition",
@@ -1765,7 +1833,7 @@ final class DashboardTests: XCTestCase {
             do {
                 let metrics = host.state.withLock { $0.missingCapacity } ? update.metrics.withoutDiskSpace() : update.metrics
                 status = try poll(MacPoll(metrics: metrics, receipt: nil, visit: outbound, storage: storage,
-                                          lounge: lounge), key: key)
+                                          lounge: lounge, darkAppearance: update.darkAppearance), key: key)
                 updates.updated()
             } catch {
                 host.state.withLock { $0.transportErrors += 1 }
