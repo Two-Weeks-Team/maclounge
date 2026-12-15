@@ -63,9 +63,12 @@ fn handle(mut stream: UnixStream, path: &Path) -> Result<()> {
                 if kind == "hello" {
                     cursor = Some(f["body"]["after_seq"].as_i64().unwrap_or(0));
                 } else if valid {
+                    // The host's own clock decides whether a cancel came in time; device clocks are display only.
+                    let mut stored = f.clone();
+                    stored["received_at"] = json!(now());
                     c.query(
                         "INSERT OR IGNORE INTO inbox VALUES(?,?)",
-                        vec![json!(key), json!(f.to_string())],
+                        vec![json!(key), json!(stored.to_string())],
                     )?;
                 }
                 send(&mut stream, "ack", &json!({"ref":key,"ok":valid}), 0)?;

@@ -51,7 +51,10 @@ fn native_boundaries() -> anyhow::Result<()> {
         json!({"request_id":r["id"],"type":"approve","device":"cli","digest":r["digest"]}),
     )?;
     assert_eq!(rec["state"], "pending_undo");
-    assert_eq!(c.cancel(r["id"].as_str().unwrap())?["state"], "cancelled");
+    assert_eq!(
+        c.cancel(r["id"].as_str().unwrap(), None)?["state"],
+        "cancelled"
+    );
     assert_eq!(c.claim_executable("2100-01-01T00:00:00.000Z")?, json!([]));
     Ok(())
 }

@@ -139,7 +139,19 @@ impl Core {
         Ok(out)
     }
     pub fn claim_executable(&self, at: &str) -> Result<Value> {
-        let tx = self.0.unchecked_transaction()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.0,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        // A cancel or correction may still wait in the inbox. Publish nothing until it is read.
+        let waiting: i64 =
+            self.0
+                .query_row("SELECT count(*) FROM inbox WHERE data!=''", [], |r| {
+                    r.get(0)
+                })?;
+        if waiting > 0 {
+            return Ok(json!([]));
+        }
         let rows=self.query("UPDATE receipts SET data=json_set(data,'$.state','executing') WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=? RETURNING request_id,data",vec![json!(at)])?;
         let mut claimed = vec![];
         for row in rows {
@@ -155,6 +167,28 @@ impl Core {
                     && req["digest"] == r["digest"],
                 "invalid approval"
             );
+            // One effect per intent: a second approval of the same work never runs.
+            let twins: i64 = self.0.query_row(
+                "SELECT count(*) FROM receipts x JOIN approval_requests a ON a.id=x.request_id WHERE x.id!=? \
+                 AND json_extract(x.data,'$.state') IN ('executing','done','unknown') \
+                 AND json_extract(a.data,'$.tool')=? AND json_extract(a.data,'$.args')=json(?)",
+                rusqlite::params![r["id"].as_str(), req["tool"].as_str(), req["args"].to_string()],
+                |x| x.get(0),
+            )?;
+            if twins > 0 {
+                let mut blocked = r.clone();
+                blocked["state"] = json!("blocked");
+                blocked["result"] = json!({"reason":"duplicate"});
+                self.0.execute(
+                    "UPDATE receipts SET data=? WHERE id=?",
+                    rusqlite::params![blocked.to_string(), r["id"].as_str()],
+                )?;
+                self.0.execute(
+                    "INSERT INTO bridge_queue(kind,body_json,created_at,event) SELECT 'receipt',?,?,event FROM receipts WHERE id=?",
+                    rusqlite::params![blocked.to_string(), now(), r["id"].as_str()],
+                )?;
+                continue;
+            }
             claimed.push(json!([req, r]));
         }
         tx.commit()?;

@@ -66,7 +66,8 @@ def test_claim(core):
     core.decide(decide(r))
     assert len(core.claim_executable(stamp(seconds=11))) == 1
     assert not core.claim_executable(stamp(days=1))
-    assert core.recover()[0]["state"] == "failed"
+    # Without a way to look the effect up, the host cannot know it failed.
+    assert core.recover()[0]["state"] == "unknown"
 
 
 def test_graph(core):

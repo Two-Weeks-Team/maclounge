@@ -211,7 +211,8 @@ impl Core {
    Ok(rec)
   })
     }
-    pub fn cancel(&self, key: &str) -> Result<Value> {
+    /// at: when the host received the cancel. A cancel stored in time stays valid when handled later.
+    pub fn cancel(&self, key: &str, at: Option<&str>) -> Result<Value> {
         self.atomic(|| {
             let (event, text): (String, String) = self.0.query_row(
                 "SELECT event,data FROM receipts WHERE request_id=?",
@@ -219,8 +220,11 @@ impl Core {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let mut rec: Value = serde_json::from_str(&text)?;
+            // at comes from the host daemon's own clock, never from a device.
+            let current = now();
+            let at = at.unwrap_or(&current);
             ensure!(
-                rec["state"] == "pending_undo" && field(&rec, "undo_until")? > now().as_str(),
+                rec["state"] == "pending_undo" && field(&rec, "undo_until")? > at,
                 "too late"
             );
             rec["state"] = json!("cancelled");

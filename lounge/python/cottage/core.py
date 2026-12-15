@@ -462,14 +462,17 @@ class Core(History, Persistence, Proposals):
             self.enqueue_bridge("receipt", rec, event)
             return rec
 
-    def cancel(self, request_id):
+    def cancel(self, request_id, at=None):
+        """at: when the host received the cancel. A cancel stored in time stays valid when handled later."""
         if self.backend == "rust":
-            return self.native("cancel", request_id)
+            return self.native("cancel", dict(request_id=request_id, at=at))
         with self.tx():
             rec = self.data("SELECT data FROM receipts WHERE request_id=?", request_id)[
                 0
             ]
-            require(stamp() < rec["undo_until"], "too late")
+            # at comes from the host daemon's own clock, never from a device.
+            at = at or stamp()
+            require(at < rec["undo_until"], "too late")
             return self.transition(rec["id"], "pending_undo", "cancelled", {})
 
     def claim_executable(self, now):
@@ -478,6 +481,9 @@ class Core(History, Persistence, Proposals):
                 return json.loads(self.db.claim(now))
             with self.tx():
                 out = []
+                # A cancel or correction may still wait in the inbox. Publish nothing until it is read.
+                if self.q("SELECT 1 FROM inbox WHERE data!='' LIMIT 1"):
+                    return out
                 for r in self.data(
                     "SELECT data FROM receipts WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=?",
                     now,
@@ -488,6 +494,19 @@ class Core(History, Persistence, Proposals):
                         d["type"] == "approve"
                         and digest(req) == req["digest"] == d["digest"] == r["digest"]
                     )
+                    # One effect per intent: a second approval of the same work never runs.
+                    if self.q(
+                        "SELECT 1 FROM receipts x JOIN approval_requests a ON a.id=x.request_id WHERE x.id!=?"
+                        " AND json_extract(x.data,'$.state') IN ('executing','done','unknown')"
+                        " AND json_extract(a.data,'$.tool')=? AND json_extract(a.data,'$.args')=json(?)",
+                        r["id"],
+                        req["tool"],
+                        canonical(req["args"]),
+                    ):
+                        self.transition(
+                            r["id"], "pending_undo", "blocked", dict(reason="duplicate")
+                        )
+                        continue
                     out.append(
                         (req, self.transition(r["id"], "pending_undo", "executing", {}))
                     )
@@ -496,22 +515,45 @@ class Core(History, Persistence, Proposals):
     def finish(self, id, ok, result):
         return self.transition(id, "executing", "done" if ok else "failed", result)
 
-    def recover(self, lookup=lambda key: None):
+    def recover(self, lookup=None):
+        """Settle runs that stopped while executing.
+
+        lookup(key) returns the verified result, None when the effect surely did not happen, or raises
+        when it cannot tell. Without a lookup nothing is known, so the run becomes unknown, never failed.
+        """
         out = []
         with self.tx():
             for r in self.data(
                 "SELECT data FROM receipts WHERE json_extract(data,'$.state')='executing'"
             ):
-                result = lookup(r["idempotency_key"])
-                out.append(
-                    self.finish(
-                        r["id"], bool(result), result or {"error": "interrupted"}
+                try:
+                    if lookup is None:
+                        raise LookupError("no lookup")
+                    result = lookup(r["idempotency_key"])
+                except Exception as exc:
+                    out.append(
+                        self.transition(
+                            r["id"],
+                            "executing",
+                            "unknown",
+                            dict(error=type(exc).__name__),
+                        )
                     )
-                )
+                    result = None
+                else:
+                    out.append(
+                        self.finish(
+                            r["id"], bool(result), result or {"error": "interrupted"}
+                        )
+                    )
                 if not result:
                     self.enqueue_bridge(
                         "card",
-                        dict(title="실행 중단 · 결과를 확인하세요", receipt_id=r["id"]),
+                        dict(
+                            id=r["id"],
+                            title="실행 중단 · 결과를 확인하세요",
+                            receipt_id=r["id"],
+                        ),
                         self.q("SELECT event FROM receipts WHERE id=?", r["id"])[0][0],
                     )
         return out

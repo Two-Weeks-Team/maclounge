@@ -69,6 +69,20 @@ extension LoungeBridgeTests {
     XCTAssertEqual(card("card").phoneChoices, [])
   }
 
+  func testStoppedRunsStayVisibleWithoutCancel() {
+    let waiting = LoungeCard.receipt(id: "r", state: "pending_undo", undoUntil: "2026-12-16T00:00:10.000Z")
+    XCTAssertEqual(waiting?.phoneChoices, ["cancel"])
+    XCTAssertEqual(waiting?.fields["undo_until"], "2026-12-16T00:00:10.000Z")
+    let revised = LoungeCard.receipt(id: "r", state: "blocked", reason: "revised")
+    XCTAssertEqual(revised?.title, "내용이 바뀌어 실행을 멈췄어요")
+    XCTAssertEqual(revised?.phoneChoices, [])
+    XCTAssertEqual(LoungeCard.receipt(id: "r", state: "blocked", reason: "duplicate")?.title, "같은 작업이 이미 실행되어 다시 하지 않았어요")
+    XCTAssertEqual(LoungeCard.receipt(id: "r", state: "unknown")?.phoneChoices, [])
+    for done in ["done", "cancelled", "failed", nil] {
+      XCTAssertNil(LoungeCard.receipt(id: "r", state: done))
+    }
+  }
+
   func testMacAgentWorkKeepsTheCat() {
     typealias Phase = AgentUpdate.Phase
     for agent in [Phase.busy, .thinking, .review, .running] {

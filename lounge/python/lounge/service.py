@@ -9,7 +9,7 @@ import time
 from cottage.core import stamp
 
 from .daemon import drain
-from .executor import local_files, mock, tick
+from .executor import local_files, lookup, mock, tick
 from .graph.improve import improve
 from .runner import drive, process, resolve, resume
 from .sources import focus, report
@@ -94,7 +94,7 @@ def run(c, mode, canvas=True):
         live_model()  # Validate provider and credentials before claiming work.
     with (c.home / "runner.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        c.recover()
+        c.recover(lambda key: lookup(c, key))
         native = shutil.which("cottaged") if c.backend == "rust" else None
         daemon = subprocess.Popen(
             [native, str(c.home)]

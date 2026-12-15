@@ -1,13 +1,78 @@
+import hashlib
+import os
+
 from cottage.core import canonical, stamp
 
 
+class Unknown(Exception):
+    """The effect may exist. Nothing may run it again until someone checks."""
+
+
+def sync(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def publish(c, receipt, folder, name, data):
+    """Write data once under name. The plan is stored before any byte reaches the disk.
+
+    The final name appears only through a hard link from a private temporary file, so an existing file
+    is never replaced and a crash leaves either nothing or the whole file.
+    """
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    expected = hashlib.sha256(data).hexdigest()
+    plan = dict(path=str(folder.relative_to(c.home) / name), sha256=expected)
+    c.q(
+        "UPDATE receipts SET data=json_set(data,'$.plan',json(?)) WHERE id=? AND json_extract(data,'$.state')='executing'",
+        canonical(plan),
+        receipt["id"],
+    )
+    tmp = folder / f".{name}.{receipt['id']}.tmp"
+    with os.fdopen(
+        os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+    ) as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    final = folder / name
+    try:
+        os.link(tmp, final)
+    except FileExistsError:
+        raise Unknown("another file holds this name") from None
+    finally:
+        tmp.unlink(missing_ok=True)
+    sync(folder)
+    if hashlib.sha256(final.read_bytes()).hexdigest() != expected:
+        raise Unknown("published bytes differ")
+    return plan
+
+
+def lookup(c, key):
+    """Check a run that stopped while executing. dict: done, None: surely not published, Unknown: unsure."""
+    (r,) = c.data(
+        "SELECT data FROM receipts WHERE json_extract(data,'$.idempotency_key')=? AND json_extract(data,'$.state')='executing'",
+        key,
+    )
+    plan = r.get("plan")
+    if not plan:
+        return None  # The plan is stored before any write, so nothing was written.
+    final = c.home / plan["path"]
+    for tmp in final.parent.glob(f".{final.name}.{r['id']}.tmp"):
+        tmp.unlink()  # Never published. Safe to drop.
+    if not final.exists():
+        return None
+    if hashlib.sha256(final.read_bytes()).hexdigest() != plan["sha256"]:
+        raise Unknown("published bytes differ")
+    return dict(plan, recovered=True)
+
+
 def mock(c, req, receipt):
-    folder = c.home / "mock"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    path = folder / (receipt["idempotency_key"] + ".json")
-    with path.open("x") as f:
-        f.write(canonical(req))
-    return dict(mock=True, file=path.name)
+    name = receipt["idempotency_key"] + ".json"
+    plan = publish(c, receipt, c.home / "mock", name, canonical(req).encode())
+    return dict(mock=True, file=name, **plan)
 
 
 def tick(c, now=None, execute=mock):
@@ -15,6 +80,10 @@ def tick(c, now=None, execute=mock):
     for req, r in c.claim_executable(now or stamp()):
         try:
             result = execute(c, req, r)
+        except Unknown as exc:
+            closed.append(
+                c.transition(r["id"], "executing", "unknown", dict(error=str(exc)))
+            )
         except Exception as exc:
             closed.append(c.finish(r["id"], False, dict(error=type(exc).__name__)))
         else:
@@ -79,7 +148,5 @@ def local_files(c, req, receipt):
         suffix = ".ics"
     else:
         raise PermissionError("disabled connector")
-    path = folder / (key + suffix)
-    with path.open("xb") as f:
-        f.write(data)
-    return dict(file=path.name, local_only=True)
+    plan = publish(c, receipt, folder, key + suffix, data)
+    return dict(file=key + suffix, local_only=True, **plan)

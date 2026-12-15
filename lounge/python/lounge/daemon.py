@@ -20,7 +20,7 @@ def incoming(c, f):
     elif kind == "approval_decision":
         c.decide(b)
     elif kind == "cancel":
-        c.cancel(c.get("receipts", b["receipt_id"])["request_id"])
+        c.cancel(c.get("receipts", b["receipt_id"])["request_id"], at=f.get("received_at"))
     elif kind == "correct":
         correct(c, b["verdict_id"], b["decision"], b.get("note", ""))
     elif kind == "ignored":
@@ -83,8 +83,11 @@ async def client(c, reader, writer):
                 if f["type"] == "hello":
                     cursor = f["body"].get("after_seq", 0)
                 else:
+                    # The host's own clock decides whether a cancel came in time.
                     c.q(
-                        "INSERT OR IGNORE INTO inbox VALUES(?,?)", f["id"], canonical(f)
+                        "INSERT OR IGNORE INTO inbox VALUES(?,?)",
+                        f["id"],
+                        canonical(dict(f, received_at=stamp())),
                     )
                 send("ack", dict(ref=f["id"], ok=True))
                 if f["type"] == "hello":

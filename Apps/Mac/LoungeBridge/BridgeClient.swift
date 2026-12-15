@@ -184,16 +184,17 @@ final class BridgeClient: ObservableObject {
     guard let id else { return }
     if kind == "decided" {
       cards.removeAll { $0.id == id }
-      pendingPhone = nil
+      // Another card's decision must not release the reply the phone is still waiting on.
+      if pendingPhone == id { pendingPhone = nil }
       return
     }
     if kind == "receipt", let rid = b["id"] as? String {
       cards.removeAll { $0.id == rid || $0.id == id }
-      if b["state"] as? String == "pending_undo" {
-        cards.append(
-          LoungeCard(
-            id: rid, kind: kind, title: "승인됨",
-            fields: ["undo_until": b["undo_until"] as? String ?? ""]))
+      let reason = (b["result"] as? [String: Any])?["reason"] as? String
+      if let card = LoungeCard.receipt(
+        id: rid, state: b["state"] as? String, reason: reason, undoUntil: b["undo_until"] as? String)
+      {
+        cards.append(card)
       }
       return
     }

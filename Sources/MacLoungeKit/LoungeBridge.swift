@@ -84,6 +84,23 @@ public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
   }
 }
 extension LoungeCard {
+  /// What a receipt update leaves on screen. Only a receipt inside its undo window can be cancelled;
+  /// a stopped or unverified run stays visible so it never disappears without a reason.
+  public static func receipt(id: String, state: String?, reason: String? = nil, undoUntil: String? = nil)
+    -> LoungeCard?
+  {
+    switch state {
+    case "pending_undo":
+      return LoungeCard(id: id, kind: "receipt", title: "승인됨", fields: ["undo_until": undoUntil ?? ""])
+    case "blocked":
+      let title = reason == "duplicate" ? "같은 작업이 이미 실행되어 다시 하지 않았어요" : "내용이 바뀌어 실행을 멈췄어요"
+      return LoungeCard(id: id, kind: "notice", title: title)
+    case "unknown":
+      return LoungeCard(id: id, kind: "notice", title: "실행 결과를 확인해 주세요")
+    default:
+      return nil
+    }
+  }
   /// Choices a registered iPhone may send. Flow proposals need the comparison view on the Mac.
   public var phoneChoices: [String] {
     switch kind {
