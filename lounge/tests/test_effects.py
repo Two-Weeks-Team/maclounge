@@ -23,7 +23,10 @@ def c(request, tmp_path):
 def request(c, body="12월 17일 전달", subject="시안"):
     _, e = c.ingest(
         dict(
-            source="paste", kind="user_share", subject=subject, payload=dict(text=body)
+            source="paste",
+            kind="user_share",
+            subject=subject,
+            payload=dict(text=body, attendees=["min@example.invalid"]),
         )
     )
     ev = c.add_evidence(dict(event_id=e["id"], source_ref="mail", excerpt=body))

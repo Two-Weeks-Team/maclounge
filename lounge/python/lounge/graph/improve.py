@@ -9,6 +9,7 @@ from deepagents import FilesystemPermission, create_deep_agent
 from lounge.replay import ReplayChatModel
 from lounge.runner import handle
 
+from .compile import commitment
 from .patch import apply_patch
 
 
@@ -28,7 +29,8 @@ def proposal_patch(base):
                 dict(
                     cases=[
                         {
-                            "if": "internal_attendees <= 2 and external_attendees == 0",
+                            # A promise to a customer keeps the follow-up, even in a small internal meeting.
+                            "if": "internal_attendees <= 2 and external_attendees == 0 and commitment == ''",
                             "to": "memo",
                         },
                         {"else": "notes"},
@@ -104,6 +106,13 @@ def simulate(c, base, patch, signals):
             )
         )
     changed = [r for r in rows if r["before"] != r["after"]]
+    promised = {e["id"] for e in events if commitment(e["payload"])}
+    small = {
+        e["id"]
+        for e in events
+        if e["payload"].get("internal_attendees", 99) <= 2
+        and e["payload"].get("external_attendees") == 0
+    }
     reduced = {
         r["event_id"]
         for r in changed
@@ -119,6 +128,9 @@ def simulate(c, base, patch, signals):
         metrics_after=dict(
             rejection=sum(x["event_id"] not in reduced for x in signals)
         ),
+        # Small internal meetings the rule leaves alone because they hold a customer promise.
+        commitments_kept=sorted(promised & small - {r["event_id"] for r in changed}),
+        commitments_lost=sorted(promised & {r["event_id"] for r in changed}),
         quality_dev_count=count,
         quality_dev_before=old_score,
         quality_dev_after=new_score,
@@ -191,7 +203,8 @@ def improve(c, flow="meeting", *, defer=False):
             dict(
                 flow_id=flow,
                 title="사내 두 명 이하 회의는 메모만 남길까요?",
-                rationale=f"후속 메일을 {len(signals)}번 거절했습니다. 지난 2주 초안 {sim['drafts']}개 중 {len(sim['changed'])}개가 메모로 바뀝니다.",
+                rationale=f"후속 메일을 {len(signals)}번 거절했습니다. 지난 2주 초안 {sim['drafts']}개 중 {len(sim['changed'])}개가 메모로 바뀝니다. "
+                f"고객 약속이 있는 회의 {len(sim['commitments_kept'])}건은 그대로 준비하고, 사라지는 약속은 {len(sim['commitments_lost'])}건입니다.",
                 signal_ids=[s["id"] for s in signals],
                 evidence_ids=evidence,
                 patch=patch,

@@ -1,3 +1,4 @@
+import re
 import time
 from typing import Annotated
 
@@ -13,8 +14,20 @@ from .nodes import local_step
 from .spec import expr, routes, validate
 
 
+CUSTOMER = re.compile(r"고객|거래처|클라이언트|customer|client", re.I)
+DELIVER = re.compile(r"전달|보내|송부|공유|제출|드리|deliver|send|share", re.I)
+
+
+def commitment(payload):
+    """'customer' for an explicit promise to a customer, 'unclear' when one is only mentioned."""
+    text = " ".join(v for v in payload.values() if isinstance(v, str))
+    if not CUSTOMER.search(text):
+        return ""
+    return "customer" if DELIVER.search(text) else "unclear"
+
+
 def environment(e):
-    return {**e["payload"], "event": e}
+    return {**e["payload"], "commitment": commitment(e["payload"]), "event": e}
 
 
 def flows_for(c, e):

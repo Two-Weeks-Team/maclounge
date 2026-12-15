@@ -104,6 +104,35 @@ ACTIONS = {
 }
 
 
+def days(text):
+    """Calendar days a text names, as (month, day). Relative words such as 내일 name none."""
+    found = {
+        (int(m), int(d))
+        for m, d in re.findall(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", text)
+    }
+    found |= {(int(m), int(d)) for m, d in re.findall(r"\d{4}-(\d{2})-(\d{2})", text)}
+    return found
+
+
+def grounded(event, excerpts, tool, args):
+    """An action may only use the recipient and the dates its own sources name."""
+    p = event["payload"]
+    source = " ".join(excerpts)
+    if tool == "send_email":
+        people = set(p.get("attendees", [])) | {p.get("from"), p.get("reply_to")}
+        require(args["to"] in people, "recipient")
+        require(days(args["subject"] + " " + args["body"]) <= days(source), "date")
+    if tool == "create_event":
+        local = timezone(
+            timedelta(hours=9)
+        )  # Asia/Seoul, the rhythm zone. No daylight saving.
+        start = datetime.fromisoformat(args["start"]).astimezone(local)
+        named = days(args["title"] + " " + args["description"]) | {
+            (start.month, start.day)
+        }
+        require(named <= days(source), "date")
+
+
 def check_args(tool, args):
     require(
         tool in ACTIONS
@@ -339,6 +368,7 @@ class Core(History, Persistence, Proposals):
         require(v["decision"] == "act")
         require(r["tool"] != "run_mac_action", "disabled connector")
         check_args(r["tool"], r["args"])
+        self.ground(event, r["tool"], r["args"], r["evidence_ids"])
         if self.backend == "rust":
             return self.native("request_approval", r)
         self.verify(event, r["evidence_ids"])
@@ -358,6 +388,14 @@ class Core(History, Persistence, Proposals):
             )
             return obj
 
+    def ground(self, event, tool, args, evidence_ids):
+        cited = [
+            x["excerpt"]
+            for x in self.trace(event)["evidence"]
+            if x["id"] in evidence_ids
+        ]
+        grounded(self.get("events", event), cited, tool, args)
+
     def wait_decision(self, id):
         return next(
             iter(self.data("SELECT data FROM approval_decisions WHERE id=?", id)), None
@@ -374,6 +412,7 @@ class Core(History, Persistence, Proposals):
             kind = d["type"]
             if kind == "edit":
                 check_args(r["tool"], d["edited_args"])
+                self.ground(event, r["tool"], d["edited_args"], r["evidence_ids"])
             if self.backend == "rust":
                 return self.native("decide", d)
             now = stamp()

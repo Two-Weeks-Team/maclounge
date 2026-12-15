@@ -33,6 +33,7 @@ def mail(message, text, **extra):
     payload = dict(
         source_account="gmail:work", thread_id="t1", message_id=message, text=text
     )
+    payload["from"] = "min@example.invalid"
     payload.update(extra)
     return dict(
         source="mail", kind="mail_received", subject="시안 일정", payload=payload

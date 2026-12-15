@@ -70,11 +70,26 @@ def drive(c, e, flow, mode, state):
             not any(r["verdict_id"] == v["id"] for r in trace["approval_requests"]),
             "repeat action",
         )
-        if a["name"] == "send_email":
-            require(args["to"] in e["payload"].get("attendees", []), "attendee")
-        c.request_approval(
-            dict(tool=a["name"], args=args, evidence_ids=ids, verdict_id=v["id"])
-        )
+        try:
+            c.request_approval(
+                dict(tool=a["name"], args=args, evidence_ids=ids, verdict_id=v["id"])
+            )
+        except ValueError as exc:
+            if str(exc) not in ("recipient", "date"):
+                raise
+            # The draft stays for the user. Nothing reaches approval until the source agrees.
+            c.enqueue_bridge(
+                "card",
+                dict(
+                    id=v["id"],
+                    verdict_id=v["id"],
+                    decision="ask",
+                    title=e["subject"],
+                    question="원문 근거에 없는 날짜나 받는 사람이 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
+                    reason=str(exc),
+                ),
+                e["id"],
+            )
     return result
 
 

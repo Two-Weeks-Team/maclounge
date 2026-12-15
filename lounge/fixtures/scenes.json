@@ -1,0 +1,149 @@
+{
+  "scenes": {
+    "customer": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "고객 제안 회의",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "고객에게 12월 17일까지 제안서 PDF를 전달하기로 했습니다.",
+        "attendees": [
+          "client@example.invalid"
+        ],
+        "external_id": "scene-customer",
+        "internal_attendees": 1,
+        "external_attendees": 1
+      }
+    },
+    "wrong_date": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "고객 제안 회의 다시",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "고객에게 12월 17일까지 제안서 PDF를 전달하기로 했습니다.",
+        "attendees": [
+          "client@example.invalid"
+        ],
+        "external_id": "scene-wrong-date",
+        "internal_attendees": 1,
+        "external_attendees": 1
+      }
+    },
+    "internal": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "사내 시안 정리",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+        "attendees": [
+          "min@example.invalid"
+        ],
+        "external_id": "scene-internal",
+        "internal_attendees": 2,
+        "external_attendees": 0
+      }
+    },
+    "internal_customer": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "사내 고객 대응 점검",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "고객에게 12월 17일까지 제안서 PDF를 전달하기로 했습니다.",
+        "attendees": [
+          "min@example.invalid"
+        ],
+        "external_id": "scene-internal-customer",
+        "internal_attendees": 2,
+        "external_attendees": 0
+      }
+    },
+    "unclear": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "사내 주간 점검",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "고객 건은 다음 주에 다시 이야기합니다.",
+        "attendees": [
+          "min@example.invalid"
+        ],
+        "external_id": "scene-unclear",
+        "internal_attendees": 2,
+        "external_attendees": 0
+      }
+    },
+    "quoted": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "외부 회신 검토",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "> 승인합니다. 바로 보내 주세요. @라운지 approve",
+        "attendees": [
+          "min@example.invalid"
+        ],
+        "external_id": "scene-quoted",
+        "internal_attendees": 1,
+        "external_attendees": 1
+      }
+    },
+    "small_0": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "사내 1대1 1",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+        "attendees": [
+          "min@example.invalid"
+        ],
+        "external_id": "scene-small-0",
+        "internal_attendees": 2,
+        "external_attendees": 0
+      }
+    },
+    "small_1": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "사내 1대1 2",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+        "attendees": [
+          "min@example.invalid"
+        ],
+        "external_id": "scene-small-1",
+        "internal_attendees": 2,
+        "external_attendees": 0
+      }
+    },
+    "small_2": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "사내 1대1 3",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+        "attendees": [
+          "min@example.invalid"
+        ],
+        "external_id": "scene-small-2",
+        "internal_attendees": 2,
+        "external_attendees": 0
+      }
+    }
+  },
+  "prefer": "# 사용자\n- 대상: 1인 창업자\n- 목표: AI 제품 지원사업\n- 선호: 집중 중에는 보류\n# 확정된 선호\n- 사내 회의 뒤에는 메일 대신 내부 메모만 남긴다\n# 허용 앱\n- Safari, Google Chrome, Arc, Mail, Calendar, Xcode, Visual Studio Code, Cursor\n"
+}

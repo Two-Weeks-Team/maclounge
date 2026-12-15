@@ -12,7 +12,12 @@ def core(request, tmp_path):
 
 
 def approval(c):
-    new = dict(source="paste", kind="user_share", subject="hello")
+    new = dict(
+        source="paste",
+        kind="user_share",
+        subject="hello",
+        payload=dict(attendees=["test@example.org"]),
+    )
     kind, e = c.ingest(new)
     assert kind == "New" and c.ingest(new)[0] == "Duplicate"
     ev = c.add_evidence(
