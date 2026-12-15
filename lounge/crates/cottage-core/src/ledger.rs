@@ -47,6 +47,21 @@ impl Core {
         let mut body = body.clone();
         if kind == "cat_state" && !event.is_empty() && body.get("event").is_none() {
             body["event"] = json!(event);
+            // The meeting or mail subject the lounge cards already show, so a person can tell tasks apart.
+            if matches!(body["state"].as_str(), Some("work" | "wait")) {
+                let subject: Option<String> = self
+                    .0
+                    .query_row(
+                        "SELECT json_extract(data,'$.subject') FROM events WHERE id=?",
+                        [event],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten();
+                if let Some(subject) = subject.filter(|s| !s.is_empty()) {
+                    body["title"] = json!(subject.chars().take(40).collect::<String>());
+                }
+            }
         }
         self.0.execute(
             "INSERT INTO bridge_queue(kind,body_json,created_at,event) VALUES(?,?,?,?)",

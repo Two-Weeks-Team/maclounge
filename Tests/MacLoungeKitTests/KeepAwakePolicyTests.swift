@@ -139,4 +139,18 @@ final class KeepAwakePolicyTests: XCTestCase {
         state = KeepAwakePolicy.reduce(state, .tasks(lounge.tasks))
         XCTAssertEqual(state.mode, .off, "The settled receipt ends A, and the choice with it.")
     }
+
+    func testLoungeTasksReadAsTheirSubjectAndStartTime() {
+        var lounge = LoungeTasks()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Seoul")!
+        let nine = Date(timeIntervalSince1970: 1_797_206_400) // 09:00 KST
+        lounge.catState("work", event: "A", title: "고객 제안 회의", at: nine)
+        lounge.catState("work", event: "B", title: "고객 제안 회의", at: nine + 300)
+        lounge.catState("wait", event: "A", title: nil, at: nine + 600)
+        XCTAssertEqual(lounge.title("lounge:A", calendar: calendar), "고객 제안 회의 · since 09:00")
+        XCTAssertEqual(lounge.title("lounge:B", calendar: calendar), "고객 제안 회의 · since 09:05")
+        lounge.catState("sleep", event: "A")
+        XCTAssertNil(lounge.title("lounge:A", calendar: calendar))
+    }
 }

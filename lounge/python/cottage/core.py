@@ -430,6 +430,14 @@ class Core(History, Persistence, Proposals):
         # The cat's state names its event, so the Mac can tell one task from the next.
         if kind == "cat_state" and event and "event" not in body:
             body = dict(body, event=event)
+            # The meeting or mail subject the lounge cards already show, so a person can tell tasks apart.
+            if body.get("state") in ("work", "wait"):
+                rows = self.q(
+                    "SELECT json_extract(data,'$.subject') FROM events WHERE id=?",
+                    event,
+                )
+                if rows and rows[0][0]:
+                    body["title"] = rows[0][0][:40]
         seq = self.q(
             "INSERT INTO bridge_queue(kind,body_json,created_at,event) VALUES(?,?,?,?) RETURNING seq",
             kind,

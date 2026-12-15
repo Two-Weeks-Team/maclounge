@@ -153,17 +153,35 @@ public enum KeepAwakePolicy {
 /// whatever the cat then shows, so focus mode or a missed link update never changes which task is which.
 public struct LoungeTasks: Equatable, Sendable {
     public private(set) var tasks: [String: KeepAwakeTask] = [:]
+    private var titles: [String: String] = [:]
+    private var started: [String: Date] = [:]
 
     public init() {}
 
     public static func key(_ event: String) -> String { "lounge:\(event)" }
 
-    public mutating func catState(_ state: String, event: String?) {
+    public mutating func catState(_ state: String, event: String?, title: String? = nil, at now: Date = Date()) {
         guard let event else { return }
+        let key = Self.key(event)
         switch state {
-        case "work": tasks[Self.key(event)] = .running
-        case "wait": tasks[Self.key(event)] = .paused
-        default: tasks[Self.key(event)] = nil
+        case "work", "wait":
+            tasks[key] = state == "work" ? .running : .paused
+            if let title, !title.isEmpty { titles[key] = String(title.prefix(40)) }
+            if started[key] == nil { started[key] = now }
+        default:
+            tasks[key] = nil
+            titles[key] = nil
+            started[key] = nil
         }
+    }
+
+    /// The subject the lounge cards show and when the task began, never its body. Two tasks with the same subject
+    /// still read differently by their start time.
+    public func title(_ key: String, calendar: Calendar = .current) -> String? {
+        guard tasks[key] != nil else { return nil }
+        let name = titles[key] ?? "Lounge task"
+        guard let since = started[key] else { return name }
+        let time = calendar.dateComponents([.hour, .minute], from: since)
+        return String(format: "%@ · since %02d:%02d", name, time.hour ?? 0, time.minute ?? 0)
     }
 }

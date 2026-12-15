@@ -144,7 +144,7 @@ final class MacLink: ObservableObject {
     /// A name for each task the user can pick in Keep Awake.
     func keepAwakeTitle(_ key: String) -> String {
         if key.hasPrefix("agent:") { return agent.question.isEmpty ? "Mac Agent request" : "Mac Agent: \(agent.question)" }
-        return "Lounge task"
+        return BridgeClient.started?.tasks.title(key) ?? "Lounge task"
     }
     var canPair: Bool { storageAvailable && !pairing && registration == nil }
 

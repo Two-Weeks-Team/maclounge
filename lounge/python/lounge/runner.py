@@ -94,23 +94,52 @@ def drive(c, e, flow, mode, state):
 
 
 def process(c, e, mode):
-    for flow in flows_for(c, e):
-        c.enqueue_bridge("cat_state", dict(state="work"), e["id"])
-        drive(
-            c,
-            e,
-            flow,
-            mode,
-            dict(
-                event=e,
-                run_id=uid(),
-                flow=flow,
-                version=e["graph_versions"][flow],
-                mode=mode,
-            ),
-        )
+    try:
+        for flow in flows_for(c, e):
+            c.enqueue_bridge("cat_state", dict(state="work"), e["id"])
+            drive(
+                c,
+                e,
+                flow,
+                mode,
+                dict(
+                    event=e,
+                    run_id=uid(),
+                    flow=flow,
+                    version=e["graph_versions"][flow],
+                    mode=mode,
+                ),
+            )
+    finally:
+        settle(c, e["id"])
     c.q("UPDATE events SET processed=1 WHERE id=?", e["id"])
     return e
+
+
+def settle(c, event):
+    """A task the flows left without a running action is not still working: it waits for the user when the last
+    card asked something, and otherwise it is over. This covers a question card, a stopped draft, a timer and a
+    failure alike, so Keep Awake never holds the Mac for a task that is not doing anything."""
+    rows = c.q(
+        "SELECT seq,json_extract(body_json,'$.state') FROM bridge_queue"
+        " WHERE event=? AND kind='cat_state' ORDER BY seq DESC LIMIT 1",
+        event,
+    )
+    if not rows or rows[0][1] != "work":
+        return
+    if c.q(
+        "SELECT 1 FROM receipts WHERE event=?"
+        " AND json_extract(data,'$.state') IN ('pending_undo','executing')",
+        event,
+    ):
+        return
+    asked = c.q(
+        "SELECT 1 FROM bridge_queue WHERE event=? AND kind='card' AND seq>?"
+        " AND json_extract(body_json,'$.decision')='ask'",
+        event,
+        rows[0][0],
+    )
+    c.enqueue_bridge("cat_state", dict(state="wait" if asked else "sleep"), event)
 
 
 def handle(c, event, mode):
