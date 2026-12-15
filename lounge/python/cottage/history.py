@@ -92,3 +92,27 @@ class History:
                     if key:
                         row[key] += 1
         return result
+
+    def rhythm_due(self, now):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from croniter import croniter
+
+        fired = []
+        with self.tx():
+            for name, cron, tz, policy, last in self.q("SELECT * FROM rhythms"):
+                zone = ZoneInfo(tz)
+                it = croniter(cron, datetime.fromisoformat(last).astimezone(zone))
+                due = []
+                while (at := c.stamp(it.get_next(datetime))) <= now:
+                    due.append(at)
+                if not due:
+                    continue
+                self.q("UPDATE rhythms SET last=? WHERE name=?", due[-1], name)
+                if policy == "coalesce_latest":
+                    due = due[-1:]
+                if policy == "skip":
+                    due = [x for x in due if x[:16] == now[:16]]
+                fired.extend(dict(name=name, ts=x) for x in due)
+        return fired

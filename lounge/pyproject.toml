@@ -14,6 +14,7 @@ manifest-path="crates/cottage-py/Cargo.toml"
 module-name="cottage._core"
 python-source="python"
 python-packages=["cottage","lounge"]
+exclude=["**/__pycache__/**","**/*.pyc","**/.DS_Store"]
 include=["fixtures/**/*","flows/*.json","schemas/*.json","quality/*.jsonl","quality/SEALED","canvas/dist/**/*","python/skills/**/*.md","python/AGENTS.md"]
 [tool.pytest.ini_options]
 pythonpath=["python"]

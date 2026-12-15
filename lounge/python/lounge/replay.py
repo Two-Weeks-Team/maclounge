@@ -1,11 +1,14 @@
 """Synthetic model transcripts use symbolic references for per-run UUIDs."""
 
-import json, os
+import json
+import os
+
+from cottage.core import canonical, sha, uid
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.outputs import ChatResult, ChatGeneration
+from langchain_core.outputs import ChatGeneration, ChatResult
+
 from .paths import ROOT
-from cottage.core import sha, canonical, uid
 
 
 def lookup(event, preset, mode):

@@ -1,0 +1,18 @@
+{
+  "decision": "act",
+  "event_id": "01a27919-6260-7445-96fa-9b03923cc5e2",
+  "evidence_ids": [
+    "01a27919-6457-71db-9f64-c608e0f22b81",
+    "01a27919-645e-745e-af31-7f50e6f55e35"
+  ],
+  "flow_id": "reading",
+  "id": "01a27919-6466-7f7a-9a70-09f579029318",
+  "mode": "replay",
+  "node_id": "judge",
+  "question": null,
+  "rationale": "AI 제품 지원 대상입니다. 12월 20일 정오까지 설명서를 제출하세요.",
+  "reason_code": "eligible_due_soon",
+  "recheck_at": null,
+  "run_id": "01a27919-6261-730d-93fd-7ff2b57fb38c",
+  "version": 1
+}

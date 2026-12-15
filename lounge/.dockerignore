@@ -1,0 +1,17 @@
+*
+!Cargo.toml
+!Cargo.lock
+!pyproject.toml
+!crates/
+!python/
+!canvas/
+!flows/
+!quality/
+!schemas/
+!fixtures/
+canvas/test-results
+canvas/node_modules
+canvas/dist
+**/*.so
+**/__pycache__
+**/.env

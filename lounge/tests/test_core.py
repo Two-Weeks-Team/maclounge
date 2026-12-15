@@ -1,9 +1,9 @@
 import pytest
-from cottage.core import Core, stamp, scrub
+from cottage.core import Core, stamp
 from cottage.persistence import CottageCheckpointSaver, CottageStore
-from langgraph.graph import StateGraph
-from langgraph.types import interrupt, Command
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import StateGraph
+from langgraph.types import Command, interrupt
 
 
 @pytest.fixture(params=["ref", "rust"])

@@ -1,0 +1,69 @@
+{
+  "base_hash": "a4ec922c6057476219b44005e328d58a3cd79239e6509494ec1fdef758efabae",
+  "base_version": 1,
+  "flow_id": "meeting",
+  "ops": [
+    {
+      "node": {
+        "id": "small",
+        "params": {
+          "cases": [
+            {
+              "if": "internal_attendees <= 2 and external_attendees == 0",
+              "to": "memo"
+            },
+            {
+              "else": "notes"
+            }
+          ]
+        },
+        "pos": [
+          260,
+          155
+        ],
+        "type": "branch"
+      },
+      "op": "add_node"
+    },
+    {
+      "node": {
+        "id": "memo",
+        "params": {
+          "template": "meeting_note"
+        },
+        "pos": [
+          470,
+          300
+        ],
+        "type": "draft"
+      },
+      "op": "add_node"
+    },
+    {
+      "node": {
+        "id": "note_only",
+        "params": {
+          "template": "meeting_note"
+        },
+        "pos": [
+          680,
+          300
+        ],
+        "type": "card"
+      },
+      "op": "add_node"
+    },
+    {
+      "from": "memo",
+      "op": "add_edge",
+      "to": "note_only"
+    },
+    {
+      "from": "when",
+      "new_to": "small",
+      "op": "replace_edge",
+      "to": "notes"
+    }
+  ],
+  "spec": "lounge.graph.patch/v1"
+}

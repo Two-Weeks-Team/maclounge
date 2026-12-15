@@ -1,0 +1,49 @@
+name: Lounge synthetic replay
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    env:
+      LANGSMITH_TRACING: 'false'
+      LOUNGE_HOME: /tmp/lounge-ci
+      LOUNGE_KILLS: '100'
+    defaults:
+      run:
+        working-directory: lounge
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m venv ../.venv
+          source ../.venv/bin/activate
+          pip install maturin pytest
+          cargo fmt --check
+          cargo test --workspace --locked
+          cargo build --locked -p cottaged
+          cd canvas
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+          cd ..
+          maturin develop --locked
+          python -m pytest -qs
+          LOUNGE_REF=1 python -m pytest tests/test_expression.py
+          (cd canvas && bash check.sh)
+          lounge eval --out /tmp/synthetic
+      - run: |
+          docker build -t lounge:ci .
+          mkdir out
+          docker run --rm --network none -v "$PWD/out:/out" lounge:ci lounge run --replay --fixtures demo
+          python tests/check_export.py out/runs.jsonl

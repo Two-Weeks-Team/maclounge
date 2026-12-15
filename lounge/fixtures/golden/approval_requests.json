@@ -1,0 +1,18 @@
+{
+  "args": {
+    "description": "설명서 제출",
+    "end": "2026-12-20T03:00:00Z",
+    "start": "2026-12-20T02:30:00Z",
+    "title": "시제품 설명서 마감"
+  },
+  "digest": "eddb4ce160e1187438cdfc0f3be5c19844aa95e8870d0ea949055d700dd529dd",
+  "evidence_ids": [
+    "01a27919-6457-71db-9f64-c608e0f22b81",
+    "01a27919-645e-745e-af31-7f50e6f55e35"
+  ],
+  "expires_at": "2026-12-16T09:47:16.986Z",
+  "id": "01a27919-647a-771c-9a6d-f13f164241c9",
+  "summary": "create_event",
+  "tool": "create_event",
+  "verdict_id": "01a27919-6466-7f7a-9a70-09f579029318"
+}

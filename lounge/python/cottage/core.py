@@ -1,10 +1,19 @@
-import os, sys, re, hashlib, json, sqlite3, threading
-from pathlib import Path
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
 from uuid6 import uuid7
+
 from .history import History
 from .persistence import Persistence
+from .proposals import Proposals
 
 try:
     from . import _core
@@ -123,7 +132,7 @@ def check_args(tool, args):
             )
 
 
-class Core(History, Persistence):
+class Core(History, Persistence, Proposals):
     def __init__(self, path, backend=BACKEND):
         self.path = Path(path)
         self.backend = backend
@@ -151,14 +160,22 @@ class Core(History, Persistence):
             outer = self.depth == 0
             if outer:
                 self.q("BEGIN IMMEDIATE")
+            marker = f"nested_{self.depth}"
+            if not outer:
+                self.q("SAVEPOINT " + marker)
             self.depth += 1
             try:
                 yield
                 if outer:
                     self.q("COMMIT")
+                else:
+                    self.q("RELEASE " + marker)
             except BaseException:
                 if outer:
                     self.q("ROLLBACK")
+                else:
+                    self.q("ROLLBACK TO " + marker)
+                    self.q("RELEASE " + marker)
                 raise
             finally:
                 self.depth -= 1
@@ -186,6 +203,13 @@ class Core(History, Persistence):
     def trace(self, event):
         return {
             "event": self.get("events", event),
+            "bridge": [
+                dict(type=k, body=json.loads(b))
+                for k, b in self.q(
+                    "SELECT kind,body_json FROM bridge_queue WHERE event=? AND kind IN ('card','cat_state','receipt') ORDER BY seq",
+                    event,
+                )
+            ],
             **{
                 t: self.data(
                     f"SELECT data FROM {t} WHERE event=? ORDER BY rowid", event
@@ -194,10 +218,14 @@ class Core(History, Persistence):
             },
         }
 
+    def native(self, op, row):
+        with self.lock:
+            return json.loads(self.db.ledger(op, canonical(row)))
+
     def ingest(self, new):
         e = dict(
             id=uid(),
-            ts=stamp(),
+            ts=stamp(datetime.fromisoformat(new["ts"])) if new.get("ts") else stamp(),
             source=new["source"],
             kind=new["kind"],
             subject=new["subject"],
@@ -206,6 +234,9 @@ class Core(History, Persistence):
         )
         if e["source"] in ("mac", "mac_ax"):
             e.update(clean({k: e[k] for k in ("subject", "url", "payload")}))
+        if self.backend == "rust":
+            result = self.native("ingest", e)
+            return result["kind"], result["event"]
         key = sha("|".join(e[k] or "" for k in ("source", "kind", "url", "subject")))
         with self.tx():
             rows = self.data("SELECT data FROM events WHERE dedupe_key=?", key)
@@ -251,6 +282,8 @@ class Core(History, Persistence):
         )
 
     def add_evidence(self, e):
+        if self.backend == "rust":
+            return self.native("add_evidence", e)
         text = e["excerpt"]
         excerpt, kinds = scrub(text)
         ref, extra = scrub(e["source_ref"])
@@ -279,6 +312,8 @@ class Core(History, Persistence):
         )
 
     def record_verdict(self, v):
+        if self.backend == "rust":
+            return self.native("record_verdict", v)
         with self.tx():
             self.verify(v["event_id"], v["evidence_ids"])
             require(v["decision"] in ("act", "ask", "hold", "silent"))
@@ -335,7 +370,10 @@ class Core(History, Persistence):
         v = self.get("verdicts", r["verdict_id"])
         event = v["event_id"]
         require(v["decision"] == "act")
+        require(r["tool"] != "run_mac_action", "disabled connector")
         check_args(r["tool"], r["args"])
+        if self.backend == "rust":
+            return self.native("request_approval", r)
         self.verify(event, r["evidence_ids"])
         with self.tx():
             obj = self.add(
@@ -365,6 +403,10 @@ class Core(History, Persistence):
             v = self.get("verdicts", r["verdict_id"])
             event = v["event_id"]
             kind = d["type"]
+            if kind == "edit":
+                check_args(r["tool"], d["edited_args"])
+            if self.backend == "rust":
+                return self.native("decide", d)
             now = stamp()
             require(
                 kind in ["approve", "reject", "edit"]
@@ -382,7 +424,9 @@ class Core(History, Persistence):
                 device=d["device"],
                 message=scrub(d.get("message", ""))[0],
             )
-            if kind != "approve":
+            if kind != "approve" and not (
+                kind == "reject" and decision["message"] == "expired"
+            ):
                 self.record_signal(
                     dict(
                         kind="edit" if kind == "edit" else "rejection",
@@ -449,6 +493,8 @@ class Core(History, Persistence):
             return rec
 
     def cancel(self, request_id):
+        if self.backend == "rust":
+            return self.native("cancel", request_id)
         with self.tx():
             rec = self.data("SELECT data FROM receipts WHERE request_id=?", request_id)[
                 0

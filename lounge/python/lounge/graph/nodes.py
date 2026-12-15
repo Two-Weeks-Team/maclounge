@@ -1,0 +1,87 @@
+import re
+
+from cottage.core import canonical, scrub, sha, stamp
+
+from .spec import expr
+
+
+def local_step(c, n, s):
+    e = s["event"]
+    eid = e["id"]
+    ty = n["type"]
+    p = n["params"]
+    env = {**e["payload"], **s}
+    reason = None
+    if (
+        ty == "attention"
+        and e["kind"] == "page_dwell"
+        and e["payload"].get("seconds", 0) < p["min_dwell_s"]
+    ):
+        reason = "user_pref"
+    if ty == "filter" and not expr(p["if"], env):
+        reason = "ineligible"
+    if ty == "dedupe" and (key := expr(p["key"], env)):
+        count, unit = re.fullmatch(r"(\d+)([smhd])", p["window"]).groups()
+        since = stamp(seconds=-int(count) * dict(s=1, m=60, h=3600, d=86400)[unit])
+        with c.tx():
+            args = (s["flow"], sha(canonical(key)))
+            if c.q(
+                "SELECT 1 FROM seen WHERE flow=? AND key=? AND at>=? AND event!=?",
+                *args,
+                since,
+                eid,
+            ):
+                reason = "duplicate"
+            else:
+                c.q("INSERT OR REPLACE INTO seen VALUES(?,?,?,?)", *args, stamp(), eid)
+    if reason or ty in ("draft", "read"):
+        tool = p.get("tool", "read_calendar" if ty == "draft" else "read_prior_state")
+        text = e["payload"].get(tool, e["payload"].get("text", e["subject"]))
+        ev = c.add_evidence(dict(event_id=eid, source_ref=tool, excerpt=text))
+        if not reason:
+            c.add(
+                "tools", eid, dict(name=tool, at=stamp(), args_hash=sha(canonical(p)))
+            )
+        if ty == "read":
+            return dict(s, evidence=ev)
+        if reason or not s.get("verdict"):
+            v = c.record_verdict(
+                dict(
+                    event_id=eid,
+                    flow_id=s["flow"],
+                    version=s["version"],
+                    node_id=n["id"],
+                    run_id=s["run_id"],
+                    decision="silent" if reason else "act",
+                    evidence_ids=[ev["id"]],
+                    reason_code=reason or "user_pref",
+                    rationale="흐름 조건으로 건너뜀"
+                    if reason
+                    else "회의 메모만 남겼습니다.",
+                )
+            )
+            s = dict(s, verdict=v, decision=v["decision"])
+        if reason:
+            c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
+            return dict(s, stop=True)
+        vid = s["verdict"]["id"]
+        path = c.path.parent / "drafts" / vid / "note.md"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        content = scrub(
+            e["subject"] + "\n" + text + "\n" + e["payload"].get("read_mail", "")
+        )[0]
+        path.write_text(content)
+        c.add(
+            "drafts",
+            eid,
+            dict(
+                verdict_id=vid,
+                type="note",
+                path="/drafts/" + vid + "/note.md",
+                sha256=sha(content),
+            ),
+        )
+        c.add(
+            "tools", eid, dict(name="write_draft", at=stamp(), args_hash=sha(content))
+        )
+    return s

@@ -1,0 +1,201 @@
+import AppKit
+import MacLoungeKit
+import Network
+
+@MainActor
+final class BridgeClient: ObservableObject {
+  static let shared = BridgeClient()
+  static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
+  @Published var cards: [LoungeCard] = []
+  @Published var state = "sleep"
+  @Published var connected = false
+  @Published var error = ""
+  lazy var collector = AXCollector()
+  private var socket: NWConnection?
+  private var spool = [Data]()
+  private var buffer = Data()
+  private var pendingPhone: String?
+  private var cursor = 0
+  private var file: URL { Self.home.appending(path: "spool.ndjson") }
+  var phase: AgentUpdate.Phase? {
+    switch state {
+    case "wait": return .review
+    case "work": return .thinking
+    case "bring": return .done
+    default: return nil
+    }
+  }
+  var phoneCard: LoungeCard? {
+    guard let card = cards.last, let data = try? JSONEncoder().encode(card), data.count <= 1700
+    else { return nil }
+    return card
+  }
+  private init() {
+    try? FileManager.default.createDirectory(
+      at: Self.home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    if let data = try? Data(contentsOf: file) {
+      spool = data.split(separator: 10).map { Data($0) + Data([10]) }
+    }
+    connect()
+  }
+  private func connect() {
+    let connection = NWConnection(
+      to: .unix(path: Self.home.appending(path: "cottaged.sock").path), using: .tcp)
+    socket = connection
+    connection.stateUpdateHandler = { [weak self, weak connection] status in
+      Task { @MainActor in
+        guard let self, let connection, connection === self.socket else { return }
+        switch status {
+        case .ready:
+          self.connected = true
+          self.send(
+            "hello",
+            ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": self.cursor],
+            queue: false)
+          self.spool.forEach { self.write($0) }
+          self.read(connection)
+        case .failed, .waiting, .cancelled: self.retry()
+        default: break
+        }
+      }
+    }
+    connection.start(queue: .main)
+  }
+  private func retry() {
+    connected = false
+    socket?.cancel()
+    socket = nil
+    buffer.removeAll()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.connect() }
+  }
+  private func read(_ conn: NWConnection) {
+    conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) {
+      [weak self, weak conn] data, _, end, err in
+      Task { @MainActor in
+        guard let self, let conn, self.socket === conn else { return }
+        if let data {
+          self.buffer.append(data)
+          while let nl = self.buffer.firstIndex(of: 10) {
+            let line = self.buffer.prefix(upTo: nl)
+            if let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
+              self.consume(json)
+            }
+            self.buffer.removeSubrange(...nl)
+          }
+        }
+        if err != nil || end || self.buffer.count > 262144 { self.retry() } else { self.read(conn) }
+      }
+    }
+  }
+  private func write(_ data: Data) {
+    socket?.send(content: data, completion: .contentProcessed { _ in })
+  }
+  private func save() {
+    do {
+      try Data(spool.joined()).write(to: file, options: .atomic)
+      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    } catch { self.error = "전송 대기열 저장 실패" }
+  }
+  func send(_ type: String, _ body: [String: Any], queue: Bool = true) {
+    let random = UUID().uuidString.lowercased()
+    let stamp = String(format: "%012llx", UInt64(Date().timeIntervalSince1970 * 1000))
+    let id = stamp.prefix(8) + "-" + stamp.suffix(4) + "-7" + random.dropFirst(15)
+    let frame: [String: Any] = [
+      "v": 1, "id": String(id), "ts": ISO8601DateFormatter().string(from: Date()), "type": type,
+      "body": body,
+    ]
+    guard var data = try? JSONSerialization.data(withJSONObject: frame), data.count < 120000 else {
+      error = "입력이 너무 깁니다"
+      return
+    }
+    data.append(10)
+    if queue {
+      guard spool.count < 1000 else {
+        error = "대기열이 가득 찼습니다"
+        return
+      }
+      spool.append(data)
+      save()
+    }
+    if connected { write(data) }
+  }
+  func phone(_ reply: LoungeReply) {
+    guard let card = phoneCard, reply.id == card.id, reply.digest == card.digest,
+      pendingPhone != card.id
+    else { return }
+    guard
+      card.kind == "receipt"
+        ? reply.choice == "cancel" : ["approve", "reject"].contains(reply.choice)
+    else { return }
+    pendingPhone = card.id
+    decide(card, reply.choice, device: "iphone")
+  }
+  func decide(
+    _ card: LoungeCard, _ choice: String, device: String = "mac", edited: [String: String]? = nil,
+    reason: String = ""
+  ) {
+    switch card.kind {
+    case "proposal":
+      send("proposal_decision", ["proposal_id": card.id, "type": choice, "reason": reason])
+    case "receipt": send("cancel", ["receipt_id": card.id])
+    case "approval_request":
+      var body: [String: Any] = [
+        "request_id": card.id, "digest": card.digest, "device": device, "type": choice,
+        "message": reason,
+      ]
+      if let edited { body["edited_args"] = edited }
+      send("approval_decision", body)
+    default: break
+    }
+  }
+  private func consume(_ f: [String: Any]) {
+    guard let kind = f["type"] as? String, let b = f["body"] as? [String: Any] else { return }
+    cursor = max(cursor, f["seq"] as? Int ?? 0)
+    if kind == "ack", let ref = b["ref"] as? String {
+      spool.removeAll {
+        (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["id"] as? String == ref
+      }
+      save()
+      return
+    }
+    if kind == "error" {
+      error = "처리할 수 없는 요청입니다. 만료와 처리 상태를 확인하세요."
+      pendingPhone = nil
+      return
+    }
+    if kind == "cat_state" {
+      state = b["state"] as? String ?? "sleep"
+      return
+    }
+    let id = (b["request_id"] ?? b["proposal_id"] ?? b["id"] ?? b["verdict_id"]) as? String
+    guard let id else { return }
+    if kind == "decided" {
+      cards.removeAll { $0.id == id }
+      pendingPhone = nil
+      return
+    }
+    if kind == "receipt", let rid = b["id"] as? String {
+      cards.removeAll { $0.id == rid || $0.id == id }
+      if b["state"] as? String == "pending_undo" {
+        cards.append(
+          LoungeCard(
+            id: rid, kind: kind, title: "승인됨",
+            fields: ["undo_until": b["undo_until"] as? String ?? ""]))
+      }
+      return
+    }
+    guard ["approval_request", "proposal", "card"].contains(kind) else { return }
+    var fields = b["preview"] as? [String: String] ?? [:]
+    for key in ["one_line", "question", "canvas_path", "expires_at"] {
+      fields[key] = b[key] as? String
+    }
+    fields["근거"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
+      .joined(separator: ", ")
+    fields["초안"] = (b["drafts"] as? [String])?.first
+    cards.removeAll { $0.id == id }
+    cards.append(
+      LoungeCard(
+        id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,
+        digest: b["digest"] as? String ?? "", fields: fields))
+  }
+}

@@ -1,4 +1,5 @@
 import json
+
 import pytest
 from cottage.core import Core, stamp
 from lounge.paths import ROOT
@@ -7,8 +8,8 @@ from lounge.paths import ROOT
 @pytest.mark.parametrize("backend", ["ref", "rust"])
 @pytest.mark.parametrize("choice", ["approve", "edit", "reject", "cancel", "expired"])
 def test_meeting(tmp_path, backend, choice):
-    from lounge.runner import seed, handle, resolve
     from lounge.executor import tick
+    from lounge.runner import handle, resolve, seed
 
     c = Core(tmp_path / "db", backend)
     seed(c)

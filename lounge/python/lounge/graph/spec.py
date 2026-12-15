@@ -1,7 +1,10 @@
-import ast, json, re
+import ast
+import json
+import re
 from pathlib import Path
-from jsonschema import Draft202012Validator
+
 from cottage.core import ACTIONS
+from jsonschema import Draft202012Validator
 
 SCHEMAS = {
     p.stem: json.loads(p.read_text())
@@ -17,7 +20,55 @@ class GraphError(ValueError):
         super().__init__(self.message)
 
 
+def parse_condition(source):
+    def visit(t):
+        if isinstance(t, ast.Constant) and type(t.value) in (str, int, float, bool):
+            return ["value", t.value]
+        if isinstance(t, ast.List):
+            return ["list", [visit(v) for v in t.elts]]
+        if isinstance(t, ast.Name) and not t.id.startswith("_"):
+            return ["name", t.id]
+        if isinstance(t, ast.Attribute) and not t.attr.startswith("_"):
+            return ["get", visit(t.value), t.attr]
+        if isinstance(t, ast.UnaryOp) and isinstance(t.op, ast.Not):
+            return ["not", visit(t.operand)]
+        if isinstance(t, ast.BoolOp):
+            return [
+                "and" if isinstance(t.op, ast.And) else "or",
+                [visit(v) for v in t.values],
+            ]
+        if (
+            isinstance(t, ast.Compare)
+            and len(t.ops) == 1
+            and isinstance(
+                t.ops[0], (ast.Eq, ast.NotEq, ast.In, ast.Gt, ast.GtE, ast.Lt, ast.LtE)
+            )
+        ):
+            return [
+                type(t.ops[0]).__name__.lower(),
+                visit(t.left),
+                visit(t.comparators[0]),
+            ]
+        raise ValueError
+
+    try:
+        if not isinstance(source, str) or len(source) > 1000:
+            raise ValueError
+        return visit(ast.parse(source, mode="eval").body)
+    except (SyntaxError, ValueError, RecursionError):
+        raise GraphError("schema", message="잘못된 조건식") from None
+
+
 def expr(source, env):
+    from cottage.core import BACKEND, _core, canonical
+
+    tree = parse_condition(source)
+    if BACKEND == "rust":
+        return json.loads(_core.evaluate(canonical(tree), canonical(env)))
+    return ref_expr(source, env)
+
+
+def ref_expr(source, env):
     try:
         if not isinstance(source, str) or len(source) > 1000:
             raise ValueError
@@ -86,6 +137,9 @@ def _validate(s):
         raise GraphError("schema")
     expr(s["trigger"].get("filter", "True"), {})
     nodes = {n["id"]: n for n in s["nodes"]}
+    for name, node in nodes.items():
+        if node["type"] not in SCHEMAS:
+            raise GraphError("schema", name)
     roots = [k for k, n in nodes.items() if n["type"] in ("trigger", "rhythm")]
     if len(roots) != 1 or len(nodes) != len(s["nodes"]) or len(nodes) > 100:
         raise GraphError("schema")
@@ -96,6 +150,9 @@ def _validate(s):
             or nodes[edge["from"]]["type"] == "branch"
         ):
             raise GraphError("dangling", edge["from"])
+    for n in nodes.values():
+        if n["type"] == "action" and n["params"].get("tool") not in ACTIONS:
+            raise GraphError("unknown_tool", n["id"])
     adjacency = {}
     for id, n in nodes.items():
         ty = n["type"]
@@ -106,6 +163,10 @@ def _validate(s):
             or not Draft202012Validator(SCHEMAS[ty]).is_valid(p)
         ):
             raise GraphError("schema", id)
+        if ty == "dedupe":
+            expr(p["key"], {})
+            if not re.fullmatch(r"[1-9]\d{0,3}[smhd]", p["window"]):
+                raise GraphError("schema", id)
         if ty == "filter":
             expr(p["if"], {})
         if ty == "branch" and "else" not in p["cases"][-1]:

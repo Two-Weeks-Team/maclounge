@@ -1,0 +1,83 @@
+import fcntl
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+from cottage.core import require, stamp
+
+from .daemon import drain
+from .executor import local_files, mock, tick
+from .graph.improve import improve
+from .runner import process, resolve, resume
+from .sources import focus, report
+
+
+def cycle(c, mode):
+    drain(c)
+    for r in c.data(
+        "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL AND json_extract(a.data,'$.expires_at')<=?",
+        stamp(),
+    ):
+        resolve(c, r, "reject", message="expired")
+    for r in c.data(
+        "SELECT a.data FROM approval_requests a JOIN approval_decisions d ON a.id=d.id JOIN verdicts v ON v.id=json_extract(a.data,'$.verdict_id') WHERE json_extract(d.data,'$.type')!='edit' AND NOT EXISTS (SELECT 1 FROM node_runs n WHERE n.event=a.event AND json_extract(n.data,'$.run_id')=json_extract(v.data,'$.run_id') AND json_extract(n.data,'$.node_id')=json_extract(v.data,'$.node_id') AND json_extract(n.data,'$.outcome')='ok')"
+    ):
+        resume(c, r)
+    tick(c, execute=mock if mode == "replay" else local_files)
+    for fire in c.rhythm_due(stamp()):
+        if fire["name"] == "nightly_improve":
+            improve(c)
+        elif fire["name"] == "day_report" and mode == "live":
+            c.ingest(report(c))
+    for e in c.next_pending_events(1):
+        try:
+            if (
+                mode == "live"
+                and focus(c, e) >= 1500
+                and not e["payload"].get("urgent")
+                and e["kind"] not in ("day_report", "focus_summary")
+            ):
+                e["payload"]["focused"] = True
+            process(c, e, mode)
+        except Exception as error:
+            c.q("UPDATE events SET processed=-1 WHERE id=?", e["id"])
+            c.enqueue_bridge(
+                "error", dict(event_id=e["id"], error=type(error).__name__), e["id"]
+            )
+            print("event failed", e["id"], type(error).__name__, file=sys.stderr)
+
+
+def run(c, mode, canvas=True):
+    require(mode == "replay" or os.getenv("LOUNGE_MODEL"), "LOUNGE_MODEL required")
+    with (c.path.parent / "runner.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        c.recover()
+        native = shutil.which("cottaged") if c.backend == "rust" else None
+        daemon = subprocess.Popen(
+            [native, str(c.path.parent)]
+            if native
+            else [sys.executable, "-m", "lounge.cli", "daemon"]
+        )
+        try:
+            if canvas:
+                import uvicorn
+
+                from .server import app_for
+
+                threading.Thread(
+                    target=uvicorn.run,
+                    args=(app_for(c),),
+                    kwargs=dict(host="127.0.0.1", port=7788),
+                    daemon=True,
+                ).start()
+            while daemon.poll() is None:
+                cycle(c, mode)
+                time.sleep(0.5)
+            raise RuntimeError("socket daemon stopped")
+        finally:
+            if daemon.poll() is None:
+                daemon.terminate()
+            daemon.wait()

@@ -99,23 +99,26 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let storage: MacStorage?
     /// The room the Mac saved, sent whole with every poll. Earlier apps omit it.
     public let lounge: LoungeRoom?
+    public let loungeCard: LoungeCard?
     public let agent: AgentUpdate?
     /// Absent on Macs predating the living room.
     public let darkAppearance: Bool?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
-                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, darkAppearance: Bool? = nil) {
+                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
         self.storage = storage
         self.lounge = lounge
         self.agent = agent
+        self.loungeCard = loungeCard
         self.darkAppearance = darkAppearance
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        loungeCard = try? container.decodeIfPresent(LoungeCard.self, forKey: .loungeCard)
         darkAppearance = try? container.decodeIfPresent(Bool.self, forKey: .darkAppearance)
         agent = try? container.decodeIfPresent(AgentUpdate.self, forKey: .agent)
         metrics = try container.decode(Metrics.self, forKey: .metrics)
@@ -135,23 +138,26 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let storage: PhoneStorage?
     /// The room revision the phone saved and shows. Earlier apps omit it.
     public let loungeAcknowledgement: LoungeAcknowledgement?
+    public let loungeReply: LoungeReply?
     public let agent: AgentRequest?
     public let catStage: PhoneVisit.Stage?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
-                loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil,
+                loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
                 catStage: PhoneVisit.Stage? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
         self.loungeAcknowledgement = loungeAcknowledgement
         self.agent = agent
+        self.loungeReply = loungeReply
         self.catStage = catStage
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         agent = try? container.decodeIfPresent(AgentRequest.self, forKey: .agent)
+        loungeReply = try? container.decodeIfPresent(LoungeReply.self, forKey: .loungeReply)
         catStage = try? container.decodeIfPresent(PhoneVisit.Stage.self, forKey: .catStage)
         action = try container.decodeIfPresent(ActionRequest.self, forKey: .action)
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)

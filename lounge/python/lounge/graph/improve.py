@@ -1,0 +1,192 @@
+"""An isolated dry run never resumes approvals or calls an executor."""
+
+import tempfile
+from pathlib import Path
+
+from cottage.core import Core, stamp, uid
+from deepagents import FilesystemPermission, create_deep_agent
+
+from lounge.replay import ReplayChatModel
+from lounge.runner import handle
+
+from .patch import apply_patch
+
+
+def proposal_patch(base):
+    def add(id, ty, params, x, y):
+        return dict(op="add_node", node=dict(id=id, type=ty, params=params, pos=[x, y]))
+
+    return dict(
+        spec="lounge.graph.patch/v1",
+        flow_id=base["flow_id"],
+        base_version=base["version"],
+        base_hash=base["spec_hash"],
+        ops=[
+            add(
+                "small",
+                "branch",
+                dict(
+                    cases=[
+                        {
+                            "if": "internal_attendees <= 2 and external_attendees == 0",
+                            "to": "memo",
+                        },
+                        {"else": "notes"},
+                    ]
+                ),
+                260,
+                155,
+            ),
+            add("memo", "draft", dict(template="meeting_note"), 470, 300),
+            add("note_only", "card", dict(template="meeting_note"), 680, 300),
+            dict(op="add_edge", **{"from": "memo", "to": "note_only"}),
+            dict(
+                op="replace_edge", **{"from": "when", "to": "notes", "new_to": "small"}
+            ),
+        ],
+    )
+
+
+def replay(spec, event):
+    with tempfile.TemporaryDirectory() as tmp:
+        c = Core(Path(tmp) / "db", "ref")
+        c.put_graph_version(spec["id"], spec)
+        e = handle(c, event, "replay")
+        trace = c.trace(e["id"])
+        return dict(
+            trace_id=e["id"],
+            verdict=next(iter(trace["verdicts"]), None),
+            output=next((x["type"] for x in trace["drafts"]), "none"),
+            nodes=[x["node_id"] for x in trace["node_runs"]],
+        )
+
+
+def simulate(c, base, patch, signals):
+    after = apply_patch(base, patch)
+    events = c.data(
+        "SELECT data FROM events WHERE json_extract(data,'$.ts')>=? ORDER BY rowid",
+        stamp(days=-14),
+    )
+    rows = []
+    for event in events:
+        if event["kind"] not in base["spec"]["trigger"]["event_kinds"]:
+            continue
+        old, new = [replay(s, event) for s in (base["spec"], after)]
+        rows.append(
+            dict(
+                event_id=event["id"],
+                before=old["output"],
+                after=new["output"],
+                old_path=old["nodes"],
+                new_path=new["nodes"],
+            )
+        )
+    changed = [r for r in rows if r["before"] != r["after"]]
+    reduced = {
+        r["event_id"]
+        for r in changed
+        if r["before"] == "email" and r["after"] == "note"
+    }
+    return dict(
+        window_days=14,
+        events=len(rows),
+        drafts=sum(r["before"] == "email" for r in rows),
+        changed=changed,
+        metrics_before=dict(rejection=len(signals)),
+        metrics_after=dict(
+            rejection=sum(x["event_id"] not in reduced for x in signals)
+        ),
+        quality_dev_before=None,
+        quality_dev_after=None,
+    )
+
+
+def candidates(c, base):
+    out = {}
+    for s in c.signals_since(stamp(days=-7)):
+        if (
+            s.get("flow_id") != base["flow_id"]
+            or s.get("version") != base["version"]
+            or s["kind"] != "rejection"
+            or s.get("detail", {}).get("tool") != "send_email"
+        ):
+            continue
+        e = c.get("events", s["event_id"])
+        p = e["payload"]
+        if (
+            e["kind"] == "calendar.ended"
+            and p.get("internal_attendees", 99) <= 2
+            and p.get("external_attendees") == 0
+        ):
+            out[e["id"]] = s
+    return list(out.values())
+
+
+def improve(c, flow="meeting"):
+    base = c.active_graph(flow)
+    if flow != "meeting" or any(n["id"] == "small" for n in base["spec"]["nodes"]):
+        return
+    signals = candidates(c, base)
+    if len(signals) < 3 or any(x["flow_id"] == flow for x in c.pending_proposals()):
+        return
+    patch = proposal_patch(base)
+    audit = []
+    result = {}
+
+    def read_signals():
+        """Count recent same-cause rejections."""
+        audit.append("read_signals")
+        return len(signals)
+
+    def read_graph():
+        """Read active topology."""
+        audit.append("read_graph")
+        return [n["id"] for n in base["spec"]["nodes"]]
+
+    def read_node_runs():
+        """Read recent node heat."""
+        audit.append("read_node_runs")
+        return c.node_heat(flow, base["version"], stamp(days=-7))
+
+    def preview():
+        """Replay a branch that converts small internal follow-ups to notes."""
+        audit.append("simulate")
+        result["simulation"] = simulate(c, base, patch, signals)
+        return result["simulation"]["metrics_after"]
+
+    def submit_proposal():
+        """Save only the simulated proposal, never activate it."""
+        sim = result["simulation"]
+        audit.append("submit_proposal")
+        evidence = [
+            id
+            for s in signals
+            for (id,) in c.q("SELECT id FROM evidence WHERE event=?", s["event_id"])
+        ]
+        result["item"] = c.create_proposal(
+            dict(
+                flow_id=flow,
+                title="사내 두 명 이하 회의는 메모만 남길까요?",
+                rationale=f"후속 메일을 {len(signals)}번 거절했습니다. 지난 2주 초안 {sim['drafts']}개 중 {len(sim['changed'])}개가 메모로 바뀝니다.",
+                signal_ids=[s["id"] for s in signals],
+                evidence_ids=evidence,
+                patch=patch,
+                simulation=sim,
+                tools=audit,
+                run_id=uid(),
+            )
+        )
+        return result["item"]["id"]
+
+    tools = [read_signals, read_graph, read_node_runs, preview, submit_proposal]
+    agent = create_deep_agent(
+        model=ReplayChatModel(calls=[[f.__name__, {}] for f in tools]),
+        tools=tools,
+        permissions=[
+            FilesystemPermission(operations=["write"], paths=["/**"], mode="deny")
+        ],
+        system_prompt="반복된 거절을 줄이는 안전한 제안만 시뮬레이션 후 저장한다. 변경을 직접 적용하지 않는다.",
+        name="lounge-improve",
+    )
+    agent.invoke({"messages": [("user", base["spec_hash"])]})
+    return result.get("item")

@@ -1,0 +1,12 @@
+{
+  "entered_at": "2026-12-15T09:47:16.460Z",
+  "event_id": "01a27919-6260-7445-96fa-9b03923cc5e2",
+  "flow_id": "reading",
+  "id": "01a27919-626d-7bcb-ac1e-566ad65539fa",
+  "left_at": "2026-12-15T09:47:16.460Z",
+  "ms": 0,
+  "node_id": "t",
+  "outcome": "ok",
+  "run_id": "01a27919-6261-730d-93fd-7ff2b57fb38c",
+  "version": 1
+}

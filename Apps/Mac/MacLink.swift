@@ -84,7 +84,7 @@ final class MacLink: ObservableObject {
     }
 
     init() {
-        overlay.agentPhase = { [weak agent] in agent?.phase ?? .ready }
+        overlay.agentPhase = { [weak agent] in BridgeClient.shared.phase ?? agent?.phase ?? .ready }
         let actions = MacActions()
         self.actions = actions
         actionSession = ActionSession(execute: actions.execute)
@@ -284,7 +284,7 @@ final class MacLink: ObservableObject {
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
-                              lounge: lounge.room, agent: agent.outbound,
+                              lounge: lounge.room, agent: agent.outbound, loungeCard: agent.allowPhone ? BridgeClient.shared.phoneCard : nil,
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -356,6 +356,7 @@ final class MacLink: ObservableObject {
         }
         apply(commands, interactive: phoneStatus.visit?.interactive == true)
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
+        if agent.allowPhone, let reply = phoneStatus.loungeReply { BridgeClient.shared.phone(reply) }
         agent.receive(phoneStatus.agent)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {

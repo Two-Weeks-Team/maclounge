@@ -24,6 +24,22 @@ impl Database {
             serde_json::to_string(&rows).map_err(fail)
         })
     }
+    fn ledger(&self, py: Python<'_>, op: &str, input: &str) -> PyResult<String> {
+        let v: serde_json::Value = serde_json::from_str(input).map_err(fail)?;
+        py.detach(|| {
+            let db = self.0.lock().map_err(fail)?;
+            let result = match op {
+                "ingest" => db.ingest(v),
+                "add_evidence" => db.add_evidence(v),
+                "record_verdict" => db.record_verdict(v),
+                "request_approval" => db.request_approval(v),
+                "decide" => db.decide(v),
+                "cancel" => db.cancel(v.as_str().ok_or_else(|| fail("id"))?),
+                _ => return Err(fail("operation")),
+            };
+            Ok(result.map_err(fail)?.to_string())
+        })
+    }
     fn claim(&self, py: Python<'_>, at: &str) -> PyResult<String> {
         py.detach(|| {
             Ok(self
@@ -40,8 +56,18 @@ impl Database {
 fn scrub(s: &str) -> (String, Vec<String>) {
     cottage_core::scrub(s)
 }
+#[pyfunction]
+fn evaluate(tree: &str, env: &str) -> PyResult<String> {
+    Ok(cottage_core::expression::evaluate(
+        &serde_json::from_str(tree).map_err(fail)?,
+        &serde_json::from_str(env).map_err(fail)?,
+    )
+    .map_err(fail)?
+    .to_string())
+}
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(evaluate, m)?)?;
     m.add_class::<Database>()?;
     m.add_function(wrap_pyfunction!(scrub, m)?)?;
     Ok(())

@@ -1,0 +1,127 @@
+import MacLoungeHost
+import MacLoungeKit
+import SwiftUI
+import WebKit
+
+struct LoungePanel: View {
+  @ObservedObject var agent: MacAgent
+  @ObservedObject var client = BridgeClient.shared
+  @State var share = ""
+  @State var monitor = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Label("라운지", systemImage: "cat").font(.title.bold())
+        Text(client.connected ? client.state : "연결 대기 중").foregroundStyle(.secondary)
+        Spacer()
+        Button("흐름") { FlowWindow.show() }
+      }
+      Toggle("등록한 iPhone에 카드와 승인 요청 보내기", isOn: $agent.allowPhone)
+      if AXIsProcessTrusted() {
+        Toggle("허용 앱의 문서 체류 시간 수집", isOn: $monitor).onChange(of: monitor) { _, on in
+          client.collector.enable(on)
+        }
+      } else {
+        Text("문서 체류 시간을 사용하려면 손쉬운 사용 권한이 필요합니다.").foregroundStyle(.secondary)
+      }
+      HStack {
+        TextField("주소 또는 텍스트", text: $share)
+        Button("라운지에 보내기") {
+          client.send(
+            "event",
+            [
+              "source": "mac", "kind": "user_share", "subject": String(share.prefix(100)),
+              "payload": ["text": share],
+            ])
+          share = ""
+        }.disabled(share.isEmpty)
+      }
+      if !client.error.isEmpty { Text(client.error).foregroundStyle(.red) }
+      ScrollView {
+        LazyVStack(alignment: .leading) {
+          ForEach(client.cards.reversed()) { card in ApprovalView(card: card) }
+        }
+      }
+    }.padding(22).frame(minWidth: 510, minHeight: 435)
+  }
+}
+
+struct ApprovalView: View {
+  let card: LoungeCard
+  @ObservedObject var client = BridgeClient.shared
+  @State var fields = [String: String]()
+  @State var reason = ""
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(verbatim: card.title).font(.headline)
+      ForEach(card.fields.keys.sorted(), id: \.self) { key in
+        if card.kind == "approval_request" && key != "expires_at" && card.title != "run_mac_action"
+        {
+          TextField(
+            key,
+            text: Binding(
+              get: { fields[key] ?? card.fields[key] ?? "" }, set: { fields[key] = $0 }),
+            axis: .vertical
+          ).textFieldStyle(.roundedBorder)
+        } else {
+          Text(verbatim: key + " · " + (card.fields[key] ?? ""))
+        }
+      }
+      if card.kind == "approval_request" || card.kind == "proposal" {
+        TextField("거절 사유 (선택)", text: $reason)
+        HStack {
+          Button("거절") { client.decide(card, "reject", reason: reason) }
+          if card.kind == "proposal" {
+            Button("비교 보기") { FlowWindow.show(card.fields["canvas_path"] ?? "/canvas/") }
+          }
+          Spacer()
+          if fields.isEmpty {
+            Button("승인") { client.decide(card, "approve") }.buttonStyle(.borderedProminent)
+          } else {
+            Button("수정 후 다시 검토") {
+              var edited = card.fields.merging(fields) { _, b in b }
+              edited["expires_at"] = nil
+              client.decide(card, "edit", edited: edited)
+            }
+          }
+        }
+      } else if card.kind == "receipt" {
+        TimelineView(.periodic(from: .now, by: 1)) { time in
+          let formatter = ISO8601DateFormatter()
+          let _ = formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+          if let end = formatter.date(from: card.fields["undo_until"] ?? ""), end > time.date {
+            Button("되돌리기 · \(Int(ceil(end.timeIntervalSince(time.date))))초") {
+              client.decide(card, "cancel")
+            }
+          }
+        }
+      } else {
+        Button("이건 아니에요") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
+      }
+    }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(
+      .quaternary, in: RoundedRectangle(cornerRadius: 12))
+  }
+}
+
+@MainActor enum FlowWindow {
+  private static var panel: NSWindow?
+  static func show(_ path: String = "/canvas/") {
+    guard path.hasPrefix("/canvas/"), let url = URL(string: "http://127.0.0.1:7788" + path),
+      let token = try? String(
+        contentsOf: BridgeClient.home.appending(path: "token"), encoding: .utf8)
+    else { return }
+    let web = WKWebView()
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1080, height: 750),
+      styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.title = "라운지 흐름"
+    window.contentView = web
+    window.center()
+    window.makeKeyAndOrderFront(nil)
+    panel = window
+    var request = URLRequest(url: url)
+    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+    web.load(request)
+  }
+}

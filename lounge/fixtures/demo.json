@@ -1,0 +1,257 @@
+[
+  {
+    "source": "feed",
+    "kind": "page_dwell",
+    "subject": "AI 제품 지원 공고",
+    "payload": {
+      "seconds": 120,
+      "text": "12월 20일 정오 마감. 시제품 설명서 1부 제출."
+    },
+    "url": "https://example.invalid/notice"
+  },
+  {
+    "source": "feed",
+    "kind": "page_dwell",
+    "subject": "AI 제품 지원 공고",
+    "payload": {
+      "seconds": 120,
+      "text": "12월 20일 정오 마감. 시제품 설명서 1부 제출."
+    },
+    "url": "https://example.invalid/notice"
+  },
+  {
+    "source": "mail",
+    "kind": "mail_received",
+    "subject": "이미 답장한 초대",
+    "payload": {
+      "text": "답장 완료"
+    }
+  },
+  {
+    "source": "feed",
+    "kind": "posting",
+    "subject": "지원 자격 확인",
+    "payload": {
+      "text": "설립 3년 이내"
+    }
+  },
+  {
+    "source": "mac_ax",
+    "kind": "focus_summary",
+    "subject": "편집기 집중",
+    "payload": {
+      "seconds": 1500,
+      "app": "Xcode",
+      "text": "Xcode 25분"
+    }
+  },
+  {
+    "source": "mail",
+    "kind": "mail_received",
+    "subject": "참고 자료",
+    "payload": {
+      "text": "급하지 않은 참고 자료",
+      "focused": true
+    }
+  },
+  {
+    "source": "rhythm",
+    "kind": "day_report",
+    "subject": "18시 하루 보고",
+    "payload": {
+      "text": "집중 중 보류 · 참고 자료"
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.upcoming",
+    "subject": "시안 검토",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 1",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-0",
+      "internal_attendees": 1,
+      "external_attendees": 1
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 2",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-1",
+      "internal_attendees": 1,
+      "external_attendees": 1
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 3",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-2",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 4",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-3",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 5",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-4",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 6",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-5",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 7",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-6",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 8",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-7",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 9",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-8",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 10",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-9",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  },
+  {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "시안 검토 11",
+    "url": null,
+    "payload": {
+      "read_calendar": "시안 검토 · 참여자 민, 진",
+      "read_mail": "내일 시안을 공유하기로 결정했습니다.",
+      "attendees": [
+        "min@example.invalid"
+      ],
+      "external_id": "review-10",
+      "internal_attendees": 2,
+      "external_attendees": 0
+    }
+  }
+]

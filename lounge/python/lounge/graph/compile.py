@@ -1,11 +1,16 @@
 import time
-from langgraph.graph import StateGraph, END
-from langgraph.errors import GraphInterrupt
-from langgraph.types import interrupt
-from cottage.core import stamp, canonical, clean, require
+from typing import Annotated
+
+from cottage.core import canonical, clean, require, stamp
 from cottage.persistence import CottageCheckpointSaver, CottageStore
+from langgraph.errors import GraphInterrupt
+from langgraph.graph import END, StateGraph
+from langgraph.types import interrupt
+
 from lounge.agent import build_agent
-from .spec import validate, expr, routes
+
+from .nodes import local_step
+from .spec import expr, routes, validate
 
 
 def environment(e):
@@ -55,6 +60,33 @@ def step(c, n, s, mode, config):
     ty = n["type"]
     p = n["params"]
     if ty == "agent":
+        if (
+            mode == "live"
+            and e["payload"].get("focused")
+            and not e["payload"].get("urgent")
+        ):
+            ev = c.add_evidence(
+                dict(
+                    event_id=eid, source_ref="activity", excerpt="편집기 집중 25분 이상"
+                )
+            )
+            c.add("tools", eid, dict(name="read_mac_activity", at=stamp()))
+            v = c.record_verdict(
+                dict(
+                    event_id=eid,
+                    evidence_ids=[ev["id"]],
+                    decision="hold",
+                    reason_code="focus",
+                    rationale="집중 시간에 들어온 항목입니다.",
+                    recheck_at=stamp(hours=1),
+                    run_id=s["run_id"],
+                    flow_id=s["flow"],
+                    version=s["version"],
+                    node_id=n["id"],
+                )
+            )
+            c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
+            return dict(s, decision="hold", verdict=v, stop=True)
         agent = build_agent(c, s, dict(p, node_id=n["id"]), mode)
         agent.invoke(
             {
@@ -95,6 +127,8 @@ def step(c, n, s, mode, config):
             require(c.q("SELECT 1 FROM receipts WHERE request_id=?", d["request_id"]))
     elif ty == "card":
         card(c, s)
+    elif ty in ("filter", "attention", "dedupe", "read", "draft"):
+        return local_step(c, n, s)
     elif ty == "wait":
         interrupt(dict(wait=p))
     return s
@@ -102,7 +136,7 @@ def step(c, n, s, mode, config):
 
 def compile(spec, c, mode):
     validate(spec)
-    g = StateGraph(dict)
+    g = StateGraph(Annotated[dict, lambda previous, current: current])
 
     def wrap(n):
         def execute(s, config):

@@ -1,0 +1,12 @@
+{
+  "digest": "eddb4ce160e1187438cdfc0f3be5c19844aa95e8870d0ea949055d700dd529dd",
+  "id": "01a27919-647b-7768-a4dc-1993e769547b",
+  "idempotency_key": "eddb4ce160e1187438cdfc0f3be5c19844aa95e8870d0ea949055d700dd529dd",
+  "request_id": "01a27919-647a-771c-9a6d-f13f164241c9",
+  "result": {
+    "file": "eddb4ce160e1187438cdfc0f3be5c19844aa95e8870d0ea949055d700dd529dd.json",
+    "mock": true
+  },
+  "state": "done",
+  "undo_until": "2026-12-15T09:47:26.987Z"
+}

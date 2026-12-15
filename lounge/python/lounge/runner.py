@@ -1,12 +1,25 @@
 import json
+
+from cottage.core import require, stamp, uid
 from langgraph.types import Command
-from cottage.core import uid, require, stamp
-from .paths import ROOT
+
 from .graph.compile import compiled, flows_for
+from .paths import ROOT
 
 
 def seed(c):
     with c.tx():
+        for name, hour in dict(
+            morning_brief=8, nightly_improve=2, nightly_prefs=2, day_report=18
+        ).items():
+            c.q(
+                "INSERT OR IGNORE INTO rhythms VALUES(?,?,?,?,?)",
+                name,
+                f"0 {hour} * * *",
+                "Asia/Seoul",
+                "coalesce_latest",
+                stamp(),
+            )
         for p in sorted((ROOT / "flows").glob("*.json")):
             if not c.list_graph_versions(p.stem):
                 c.put_graph_version(p.stem, json.loads(p.read_text()), author="seed")
