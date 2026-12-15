@@ -91,10 +91,11 @@ fn mask_keeping_dates(s: &str, rule: &Regex, name: &str, count: &mut usize) -> S
     out
 }
 /// Ledger schema version. The Python host upgrades older stores on a checked copy before use.
-pub const VERSION: i64 = 2;
-const MIGRATIONS: [&str; 2] = [
+pub const VERSION: i64 = 3;
+const MIGRATIONS: [&str; 3] = [
     include_str!("../../../python/cottage/migrations/001.sql"),
     include_str!("../../../python/cottage/migrations/002.sql"),
+    include_str!("../../../python/cottage/migrations/003.sql"),
 ];
 fn settle(db: &Connection) -> Result<()> {
     db.pragma_update(None, "journal_mode", "WAL")?;

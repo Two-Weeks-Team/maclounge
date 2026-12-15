@@ -135,7 +135,7 @@ def enum(name, field):
 
 
 def assert_upgraded(c, rows):
-    assert c.q("PRAGMA user_version") in ([(2,)], [[2]])
+    assert c.q("PRAGMA user_version") in ([(store.CURRENT,)], [[store.CURRENT]])
     # Upgraded rows stay inside the published contracts.
     assert {r["state"] for r in receipts(c).values()} <= set(enum("receipts", "state"))
     for d in c.data("SELECT data FROM approval_decisions"):
@@ -180,7 +180,7 @@ def test_new_store(tmp_path, backend):
     c = Core(tmp_path / "lounge.db", backend)
     assert c.file == tmp_path / "v2" / "lounge.db"
     assert not (tmp_path / "lounge.db").exists()
-    assert c.q("PRAGMA user_version") in ([(2,)], [[2]])
+    assert c.q("PRAGMA user_version") in ([(store.CURRENT,)], [[store.CURRENT]])
     assert os.stat(c.file).st_mode & 0o077 == 0
 
 
@@ -453,3 +453,41 @@ def test_commitment_links_v2(tmp_path, backend):
         again = Core(legacy, b)
         assert again.q("SELECT count(*) FROM commitment_links") in ([(2,)], [[2]])
         assert again.q("PRAGMA foreign_key_check") == []
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_v2_store_gains_rooms_and_keeps_every_open_request(tmp_path, backend):
+    from test_revisions import mail, propose
+
+    c = Core(tmp_path / "lounge.db", backend)
+    _, m = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    r = propose(c, m, "17일에 드립니다")
+    path = c.file
+    # The v2 host stopped without closing: its WAL still holds the latest pages.
+    assert path.with_name(path.name + "-wal").exists()
+    # The same store as the v2 build left it: no room tables, version 2.
+    db = sqlite3.connect(path)
+    for t in (
+        "room_goals",
+        "results",
+        "assignments",
+        "read_cursors",
+        "messages",
+        "grants",
+        "members",
+        "rooms",
+        "identities",
+    ):
+        db.execute(f"DROP TABLE {t}")
+    db.execute("PRAGMA user_version=2")
+    db.commit()
+    db.close()
+    before = table_counts(path)
+    for b in BACKENDS:
+        again = Core(tmp_path / "lounge.db", b)
+        assert again.q("PRAGMA user_version") in ([(store.CURRENT,)], [[store.CURRENT]])
+        assert again.q("SELECT count(*) FROM rooms") in ([(0,)], [[0]])
+        # Nothing about approvals changes in this step: the open request stays open.
+        assert not again.data("SELECT data FROM approval_decisions WHERE id=?", r["id"])
+    after = {k: n for k, n in table_counts(again.file).items() if k in before}
+    assert after == before

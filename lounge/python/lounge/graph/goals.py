@@ -43,6 +43,9 @@ class Goal(TypedDict, total=False):
     outcome: str
 
 
+PERSONAL = "personal"
+
+
 def thread(owner, room, goal):
     return f"{owner}/{room}/{goal}"
 
@@ -198,7 +201,20 @@ def build_goal_graph(c):
             expired="결정 기한이 지나 보내지 않았어요. 필요하면 다시 준비할게요",
             resolved="직접 답장해서 이 약속은 마무리됐어요",
         )
-        if s.get("outcome") in titles:
+        if s.get("outcome") in titles and s["room"] != PERSONAL:
+            # The owner hears it once, from the personal goal. A room gets its own line in its own history.
+            from lounge import rooms
+
+            rooms.post(
+                c,
+                s["room"],
+                "lounge",
+                f"goal-finish:{s['goal']}:{s.get('revision')}:{s['outcome']}",
+                titles[s["outcome"]],
+                goal_id=s["goal"],
+                revision=s.get("revision"),
+            )
+        elif s.get("outcome") in titles:
             card_once(
                 c,
                 f"goal-finish:{g}:{s.get('revision')}:{s['outcome']}",
@@ -207,7 +223,7 @@ def build_goal_graph(c):
                 goal=g,
             )
         CottageStore(c).put(
-            ("goals", s["owner"]),
+            ("goals", s["owner"], s["room"]),
             s["goal"],
             dict(
                 room=s["room"],
@@ -298,7 +314,15 @@ def signal(c, s, wanted, now):
     return None
 
 
-def start(c, object_key, room="personal", owner=OWNER, budget=BUDGET):
+def start(c, object_key, room=PERSONAL, owner=OWNER, budget=BUDGET):
+    if room != PERSONAL:
+        c.q(
+            "INSERT OR IGNORE INTO room_goals VALUES(?,?,?,?)",
+            room,
+            owner,
+            object_key,
+            stamp(),
+        )
     g = dict(
         owner=owner, room=room, goal=object_key, object_key=object_key, budget=budget
     )
@@ -306,6 +330,23 @@ def start(c, object_key, room="personal", owner=OWNER, budget=BUDGET):
         return False
     graph(c).invoke(g, config(g))
     return True
+
+
+def followed(c):
+    """Every goal the ledger keeps: the owner's personal one for each commitment, and each room's own."""
+    out = [
+        (owner, PERSONAL, key)
+        for owner, key in c.q(
+            "SELECT owner,object_key FROM object_heads ORDER BY owner,object_key"
+        )
+    ]
+    out += [
+        (owner, room, key)
+        for room, owner, key in c.q(
+            "SELECT room_id,owner,object_key FROM room_goals ORDER BY created_at,room_id"
+        )
+    ]
+    return out
 
 
 def advance(c, now=None):
@@ -316,54 +357,53 @@ def advance(c, now=None):
     ):
         start(c, key, owner=owner)
     moved = []
-    for (owner,) in c.q("SELECT DISTINCT owner FROM object_heads"):
-        for (key,) in c.q("SELECT object_key FROM object_heads WHERE owner=?", owner):
-            cfg = config(dict(owner=owner, room="personal", goal=key))
-            st = graph(c).get_state(cfg)
-            if not st.values:
-                continue
-            if not st.next:
-                # A finished goal opens again only when a newer revision arrives.
-                h = head(c, key)
-                if (
-                    h
-                    and h["revision"] != st.values.get("revision")
-                    and st.values.get("outcome") != "budget"
-                ):
-                    graph(c).invoke(dict(replan=True), cfg)
-                    moved.append(key)
-                continue
-            waits = [i.value for t in st.tasks for i in t.interrupts]
-            if not waits:
-                # The host stopped inside a step before it reached a wait. Every step reads before it waits, so
-                # running it again from the last checkpoint repeats nothing.
-                graph(c).invoke(None, cfg)
+    for owner, room, key in followed(c):
+        cfg = config(dict(owner=owner, room=room, goal=key))
+        st = graph(c).get_state(cfg)
+        if not st.values:
+            continue
+        if not st.next:
+            # A finished goal opens again only when a newer revision arrives.
+            h = head(c, key)
+            if (
+                h
+                and h["revision"] != st.values.get("revision")
+                and st.values.get("outcome") != "budget"
+            ):
+                graph(c).invoke(dict(replan=True), cfg)
                 moved.append(key)
-            elif value := signal(c, st.values, waits[0], now):
-                graph(c).invoke(Command(resume=value), cfg)
-                moved.append(key)
+            continue
+        waits = [i.value for t in st.tasks for i in t.interrupts]
+        if not waits:
+            # The host stopped inside a step before it reached a wait. Every step reads before it waits, so
+            # running it again from the last checkpoint repeats nothing.
+            graph(c).invoke(None, cfg)
+            moved.append(key)
+        elif value := signal(c, st.values, waits[0], now):
+            graph(c).invoke(Command(resume=value), cfg)
+            moved.append(key)
     return moved
 
 
-def status(c):
-    """One line per goal for the command line: commitment, revision, outcome and remaining steps."""
+def status(c, room=None):
+    """One line per goal for the command line: commitment, room, revision, outcome and remaining steps."""
     out = []
-    for (owner,) in c.q("SELECT DISTINCT owner FROM object_heads"):
-        for (key,) in c.q("SELECT object_key FROM object_heads WHERE owner=?", owner):
-            st = graph(c).get_state(
-                config(dict(owner=owner, room="personal", goal=key))
-            )
-            if st.values:
-                v = st.values
-                out.append(
-                    dict(
-                        goal=thread(owner, "personal", key),
-                        revision=v.get("revision"),
-                        outcome=v.get("outcome"),
-                        waiting=[
-                            i.value.get("wait") for t in st.tasks for i in t.interrupts
-                        ],
-                        plans=len(v.get("plans", [])),
-                    )
+    for owner, r, key in followed(c):
+        if room is not None and r != room:
+            continue
+        st = graph(c).get_state(config(dict(owner=owner, room=r, goal=key)))
+        if st.values:
+            v = st.values
+            out.append(
+                dict(
+                    goal=thread(owner, r, key),
+                    room=r,
+                    revision=v.get("revision"),
+                    outcome=v.get("outcome"),
+                    waiting=[
+                        i.value.get("wait") for t in st.tasks for i in t.interrupts
+                    ],
+                    plans=len(v.get("plans", [])),
                 )
+            )
     return out

@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-CURRENT = 2
+CURRENT = 3
 FOLDER = Path(__file__).with_name("migrations")
 STEPS = ("backup", "copy", "migrate", "verify", "activate", "retire")
 
@@ -323,10 +323,15 @@ def migrate(source, start, target, backups, stamp, origin=None):
             upgrade(db, start)
             health(db)
             after = counts(db)
+            # Only the step from v1 closes approvals. Later steps add tables and change no row.
+            closes = start < 2
             expected = dict(
-                before, approval_decisions=before["approval_decisions"] + undecided
+                before,
+                approval_decisions=before["approval_decisions"] + undecided * closes,
             )
-            expected["bridge_queue"] = before["bridge_queue"] + undecided + held
+            expected["bridge_queue"] = (
+                before["bridge_queue"] + (undecided + held) * closes
+            )
             kept = {t: after[t] for t in before}
             if kept != expected:
                 raise StoreError(f"rows changed during upgrade {kept} != {expected}")
@@ -338,7 +343,7 @@ def migrate(source, start, target, backups, stamp, origin=None):
                     "SELECT count(*) FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL"
                 ).fetchone()[0]
             )
-            if live:
+            if live and closes:
                 raise StoreError(f"{live} v1 approvals could still run")
             db.execute("PRAGMA journal_mode=DELETE")
         finally:
@@ -352,6 +357,10 @@ def migrate(source, start, target, backups, stamp, origin=None):
             mark.write_text(json.dumps(identity(origin)))
             os.chmod(mark, 0o600)
         crash("activate")
+        if source == target:
+            # The old file's WAL belongs to the old pages. Left beside the new file, SQLite would read it back over
+            # the upgrade. The backup above already holds everything in it.
+            move_all(sidecars(target)[1:], backups / f"replaced-v{start}-{stamp}")
         os.replace(tmp, target)
         sync_dir(target.parent)
     except BaseException:
