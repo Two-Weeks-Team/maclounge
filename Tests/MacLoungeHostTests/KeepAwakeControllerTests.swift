@@ -89,9 +89,15 @@ final class KeepAwakeControllerTests: XCTestCase {
     }
 
     /// Runs the real caffeinate for a few seconds and reads `pmset -g assertions`: only the lounge's own request
-    /// appears and goes, and every other process's request is left as it was.
+    /// appears and goes, and another process's request is left as it was. System processes start and end their own
+    /// requests at any moment, so the other request is one this test holds itself.
     func testRealRequestIsOnlyTheLoungesOwn() async throws {
-        let before = try Self.assertions()
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+        other.arguments = ["-i", "-t", "30"]
+        try other.run()
+        defer { other.terminate() }
+        try await Task.sleep(for: .milliseconds(300))
         let keep = KeepAwakeController()
         keep.send(.choose(.timed, until: Date() + 30))
         keep.send(.agree)
@@ -103,8 +109,7 @@ final class KeepAwakeControllerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
         let after = try Self.assertions()
         XCTAssertFalse(after.contains { $0.pid == pid })
-        let others = { (list: [Assertion]) in Set(list.filter { $0.pid != pid && $0.name != "caffeinate" }) }
-        XCTAssertEqual(others(before).subtracting(others(after)), [], "Other requests stay.")
+        XCTAssertTrue(after.contains { $0.pid == other.processIdentifier }, "Other requests stay. \(after)")
     }
 
     private struct Assertion: Hashable { let pid: Int32; let name: String; let type: String }

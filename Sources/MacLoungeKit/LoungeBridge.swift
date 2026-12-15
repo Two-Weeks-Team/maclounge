@@ -214,3 +214,68 @@ public enum LoungeSpool {
     return size > 0
   }
 }
+
+/// Which card each decision frame was sent for. Kept on disk, so a refusal that arrives after a restart, even for a
+/// frame the host already confirmed and the spool let go, still reaches the card it was about and no other.
+public struct LoungeDecisions {
+  public static let limit = 200
+  private var pairs: [[String]]
+  private let file: URL?
+
+  public init(file: URL?) {
+    self.file = file
+    if let file, let data = try? Data(contentsOf: file),
+      let saved = try? JSONDecoder().decode([[String]].self, from: data)
+    {
+      pairs = saved.filter { $0.count == 2 }
+    } else {
+      pairs = []
+    }
+  }
+
+  /// The decision a spooled frame carries: its frame ID and the card it decides.
+  public static func decision(in frame: Data) -> (frame: String, card: String)? {
+    guard let json = try? JSONSerialization.jsonObject(with: frame) as? [String: Any],
+      let id = json["id"] as? String, let body = json["body"] as? [String: Any]
+    else { return nil }
+    let card: Any?
+    switch json["type"] as? String {
+    case "approval_decision": card = body["request_id"]
+    case "cancel": card = body["receipt_id"]
+    case "proposal_decision": card = body["proposal_id"]
+    default: card = nil
+    }
+    guard let card = card as? String else { return nil }
+    return (id, card)
+  }
+
+  public func card(for frame: String) -> String? { pairs.first { $0[0] == frame }?[1] }
+
+  public mutating func record(frame: String, card: String) {
+    guard self.card(for: frame) == nil else { return }
+    pairs.append([frame, card])
+    if pairs.count > Self.limit { pairs.removeFirst(pairs.count - Self.limit) }
+    save()
+  }
+
+  /// The card a refused frame was for, once. A second refusal of the same frame finds nothing.
+  public mutating func take(_ frame: String) -> String? {
+    guard let i = pairs.firstIndex(where: { $0[0] == frame }) else { return nil }
+    let card = pairs.remove(at: i)[1]
+    save()
+    return card
+  }
+
+  /// The ledger settled this card, so no later refusal can be about a decision on it.
+  public mutating func forget(card: String) {
+    let before = pairs.count
+    pairs.removeAll { $0[1] == card }
+    if pairs.count != before { save() }
+  }
+
+  private func save() {
+    guard let file, let data = try? JSONEncoder().encode(pairs) else { return }
+    try? data.write(to: file, options: .atomic)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+  }
+}

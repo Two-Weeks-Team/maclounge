@@ -168,4 +168,34 @@ extension LoungeBridgeTests {
     XCTAssertTrue(LoungeSpool.hasPending(at: file))
     try FileManager.default.removeItem(at: folder)
   }
+
+  func testARefusalAfterARestartStillFindsItsCardAndNoOther() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "decided.json")
+    var first = LoungeDecisions(file: file)
+    first.record(frame: "f1", card: "r1")
+    first.record(frame: "f2", card: "r2")
+    // r2 was decided and settled; r1's frame was confirmed and left the spool. Then the app quits.
+    first.forget(card: "r2")
+    var again = LoungeDecisions(file: file)
+    XCTAssertNil(again.card(for: "f2"), "a settled decision never turns into a notice")
+    XCTAssertEqual(again.take("f1"), "r1")
+    var third = LoungeDecisions(file: file)
+    XCTAssertNil(third.take("f1"), "the same refusal is applied once")
+    let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+    XCTAssertEqual((attrs[.posixPermissions] as? Int).map { $0 & 0o777 }, 0o600)
+  }
+
+  func testASpooledFrameNamesTheCardItDecides() throws {
+    let frame = try JSONSerialization.data(withJSONObject: [
+      "id": "f9", "type": "approval_decision", "body": ["request_id": "r9", "type": "approve"],
+    ])
+    let found = LoungeDecisions.decision(in: frame)
+    XCTAssertEqual(found?.frame, "f9")
+    XCTAssertEqual(found?.card, "r9")
+    let event = try JSONSerialization.data(withJSONObject: ["id": "e1", "type": "event", "body": [:]])
+    XCTAssertNil(LoungeDecisions.decision(in: event))
+  }
 }

@@ -25,8 +25,8 @@ final class BridgeClient: ObservableObject {
   private var spool = [Data]()
   private var buffer = Data()
   private var pendingPhone: String?
-  /// The card each decision frame was sent for, so a refusal from the ledger reaches that card.
-  private var decided = [String: String]()
+  /// The card each decision frame was sent for, kept across restarts, so a refusal from the ledger reaches that card.
+  private var decided: LoungeDecisions
   private var attention = Attention()
   private var cursor = 0
   private let directory: URL
@@ -48,8 +48,13 @@ final class BridgeClient: ObservableObject {
     directory = home
     try? FileManager.default.createDirectory(
       at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    decided = LoungeDecisions(file: home.appending(path: "decided.json"))
     if let data = try? Data(contentsOf: file) {
       spool = data.split(separator: 10).map { Data($0) + Data([10]) }
+    }
+    // A spool written before decisions were kept on disk still says which card each frame decides.
+    for frame in spool {
+      if let found = LoungeDecisions.decision(in: frame) { decided.record(frame: found.frame, card: found.card) }
     }
     connect()
   }
@@ -169,7 +174,7 @@ final class BridgeClient: ObservableObject {
     reason: String = ""
   ) {
     var frame: String?
-    defer { if let frame { decided[frame] = card.id } }
+    defer { if let frame { decided.record(frame: frame, card: card.id) } }
     switch card.kind {
     case "proposal":
       frame = send("proposal_decision", ["proposal_id": card.id, "type": choice, "reason": reason])
@@ -198,7 +203,7 @@ final class BridgeClient: ObservableObject {
       error = "처리할 수 없는 요청입니다. 만료와 처리 상태를 확인하세요."
       // A refused decision replaces its card with a notice on the Mac and the phone. The phone then drops the reply
       // it kept repeating, and nobody waits on a decision the ledger will never take.
-      if let ref = b["ref"] as? String, let id = decided.removeValue(forKey: ref) {
+      if let ref = b["ref"] as? String, let id = decided.take(ref) {
         cards.removeAll { $0.id == id }
         cards.append(.refused(id: id))
         if pendingPhone == id { pendingPhone = nil }
@@ -220,6 +225,7 @@ final class BridgeClient: ObservableObject {
     guard let id else { return }
     if kind == "decided" {
       cards.removeAll { $0.id == id }
+      decided.forget(card: id)
       // Another card's decision must not release the reply the phone is still waiting on.
       if pendingPhone == id { pendingPhone = nil }
       return
