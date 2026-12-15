@@ -4,13 +4,12 @@ import MacLoungeKit
 @MainActor
 final class AXCollector {
   private var timer: Timer?
-  private var dwell = DwellCollector()
-  private var totals = [String: Int]()
-  private var ticks = 0
+  private var collector = LoungeAXCollector()
   private var apps = Set<String>()
   func enable(_ enabled: Bool) {
     timer?.invalidate()
     timer = nil
+    collector = LoungeAXCollector()
     guard enabled, AXIsProcessTrusted() else { return }
     let map = [
       "Safari": "com.apple.Safari", "Google Chrome": "com.google.Chrome",
@@ -57,47 +56,40 @@ final class AXCollector {
       let bundle = app.bundleIdentifier
     else { return }
     let name = app.localizedName ?? bundle
-    ticks += 2
-    totals[name, default: 0] += 2
     func send(_ kind: String, _ title: String, _ url: String?, _ payload: [String: Any]) {
       var event: [String: Any] = [
         "source": "mac_ax", "kind": kind, "subject": title,
         "payload": payload.merging([
-          "dropped": ["apps": dwell.droppedApps, "fields": dwell.droppedFields]
+          "dropped": ["apps": collector.dwell.droppedApps, "fields": collector.dwell.droppedFields]
         ]) { a, _ in a },
       ]
       event["url"] = url
       BridgeClient.shared.send("event", event)
     }
-    if ticks >= 600 {
+    var window: AXUIElement?
+    let page = collector.sample(app: name, allowed: apps.contains(bundle), seconds: 2) {
+      let item = AXUIElementCreateApplication(app.processIdentifier)
+      AXUIElementSetMessagingTimeout(item, 0.1)
+      if ["com.google.Chrome", "company.thebrowser.Browser"].contains(bundle) {
+        AXUIElementSetAttributeValue(item, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+      }
+      guard let value = get(item, "AXFocusedWindow"),
+        CFGetTypeID(value) == AXUIElementGetTypeID(),
+        let focus = get(item, "AXFocusedUIElement"),
+        CFGetTypeID(focus) == AXUIElementGetTypeID()
+      else { return true }
+      window = (value as! AXUIElement)
+      return get(focus as! AXUIElement, "AXSubrole") as? String == "AXSecureTextField"
+    } readPage: {
+      guard let window else { return ("", nil) }
+      return (get(window, "AXTitle") as? String ?? name, address(window))
+    }
+    if let totals = collector.takeSummary() {
       send(
         "focus_summary", ISO8601DateFormatter().string(from: Date()), nil,
         ["items": totals.map { ["app": $0.key, "seconds": $0.value] as [String: Any] }])
-      ticks = 0
-      totals.removeAll()
     }
-    guard apps.contains(bundle) else {
-      _ = dwell.observe(app: name, allowed: false, secure: false, title: "", url: nil, seconds: 2)
-      return
-    }
-    let item = AXUIElementCreateApplication(app.processIdentifier)
-    AXUIElementSetMessagingTimeout(item, 0.1)
-    if ["com.google.Chrome", "company.thebrowser.Browser"].contains(bundle) {
-      AXUIElementSetAttributeValue(item, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    }
-    guard let value = get(item, "AXFocusedWindow"), CFGetTypeID(value) == AXUIElementGetTypeID()
-    else { return }
-    let window = value as! AXUIElement
-    if let focus = get(item, "AXFocusedUIElement"), CFGetTypeID(focus) == AXUIElementGetTypeID(),
-      get(focus as! AXUIElement, "AXSubrole") as? String == "AXSecureTextField"
-    {
-      _ = dwell.observe(app: name, allowed: true, secure: true, title: "", url: nil, seconds: 2)
-      return
-    }
-    let title = get(window, "AXTitle") as? String ?? name
-    if let page = dwell.observe(
-      app: name, allowed: true, secure: false, title: title, url: address(window), seconds: 2)
-    {
+    if let page {
       send("page_dwell", page.title, page.url, ["seconds": page.seconds, "app": name])
     }
   }

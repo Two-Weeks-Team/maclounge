@@ -58,3 +58,38 @@ extension LoungeBridgeTests {
     XCTAssertNil(try JSONDecoder().decode(PhoneStatus.self, from: Data("{}".utf8)).loungeReply)
   }
 }
+
+extension LoungeBridgeTests {
+  func testAXSummaryOnlyCountsPermittedWindows() {
+    struct Window {
+      let secure: Bool
+      let title: String
+      let url: String
+    }
+    var collector = LoungeAXCollector()
+    let hidden = Window(secure: true, title: "Private", url: "https://example.invalid/hidden")
+    let publicPage = Window(secure: false, title: "Example", url: "https://example.invalid/news")
+    var reads: [String] = []
+    func sample(_ allowed: Bool, _ window: Window, _ seconds: Int) -> DwellCollector.Page? {
+      collector.sample(app: allowed ? "Safari" : "Disallowed", allowed: allowed, seconds: seconds) {
+        if !allowed { XCTFail("Access to disallowed tree") }
+        return window.secure
+      } readPage: {
+        reads.append(window.title)
+        return (window.title, window.url)
+      }
+    }
+    XCTAssertNil(sample(false, publicPage, 300))
+    XCTAssertNil(sample(true, hidden, 180))
+    XCTAssertNil(sample(true, publicPage, 119))
+    XCTAssertNil(collector.takeSummary())
+    XCTAssertEqual(sample(true, publicPage, 1)?.seconds, 120)
+    XCTAssertEqual(collector.takeSummary(), ["Safari": 120])
+    XCTAssertNil(collector.takeSummary())
+    XCTAssertEqual(reads, ["Example", "Example"])
+    XCTAssertEqual(collector.dwell.droppedApps, 1)
+    XCTAssertEqual(collector.dwell.droppedFields, 1)
+    XCTAssertNil(sample(false, publicPage, 600))
+    XCTAssertNil(collector.takeSummary())
+  }
+}

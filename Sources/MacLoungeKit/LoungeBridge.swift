@@ -109,3 +109,37 @@ public enum LoungePrivacy {
     }
   }
 }
+
+/// Gate both dwell events and focus totals before reading any page metadata.
+public struct LoungeAXCollector {
+  public private(set) var dwell = DwellCollector()
+  private var elapsed = 0
+  private var totals = [String: Int]()
+  public init() {}
+
+  public mutating func sample(
+    app: String, allowed: Bool, seconds: Int,
+    isSecure: () -> Bool, readPage: () -> (String, String?)
+  ) -> DwellCollector.Page? {
+    guard seconds > 0 else { return nil }
+    elapsed += seconds
+    let secure = allowed && isSecure()
+    guard allowed && !secure else {
+      return dwell.observe(
+        app: app, allowed: allowed, secure: secure, title: "", url: nil, seconds: seconds)
+    }
+    totals[app, default: 0] += seconds
+    let (title, url) = readPage()
+    return dwell.observe(
+      app: app, allowed: true, secure: false, title: title, url: url, seconds: seconds)
+  }
+
+  public mutating func takeSummary() -> [String: Int]? {
+    guard elapsed >= 600 else { return nil }
+    defer {
+      elapsed = 0
+      totals.removeAll()
+    }
+    return totals.isEmpty ? nil : totals
+  }
+}
