@@ -838,7 +838,7 @@ final class DashboardTests: XCTestCase {
         }
         // No background poll can relayout the menu or consume the one-shot request during the tap.
         reveal(app.buttons["managementMenu"], in: app)
-        tapMacAction("Capture Screen", in: app)
+        tapMacAction("Capture Screen", in: app, screenshot: "Largest text - Capture Screen before tap")
         let request = try XCTUnwrap(poll(sample, key: key).action)
         XCTAssertEqual(request.action, .captureScreen)
 
@@ -1946,10 +1946,10 @@ final class DashboardTests: XCTestCase {
     /// The poller of the running `withDashboardUpdates` or `withVisitHost`, if any.
     private var dashboardUpdates: DashboardUpdates?
 
-    private func tapMacAction(_ title: String, in app: XCUIApplication) {
+    private func tapMacAction(_ title: String, in app: XCUIApplication, screenshot: String? = nil) {
         openManagementMenu(in: app)
         tapMenuItem("Mac Actions", in: app)
-        tapMenuItem(title, in: app)
+        tapMenuItem(title, in: app, screenshot: screenshot)
     }
 
     /// Each poll that updates the dashboard lays an open menu out again. On a slow simulator that can keep
@@ -2011,27 +2011,30 @@ final class DashboardTests: XCTestCase {
     /// coordinate looks the row up again while it synthesizes the touch and can meet an infinite frame. So the row's
     /// frame is read without asking for a hit point, and the tap goes to that screen point. Callers check what the tap
     /// did, such as the request the mock Mac receives or the page that opens.
-    private func tapMenuItem(_ title: String, in app: XCUIApplication) {
+    /// Taps the row only once the row itself can take the tap. `screenshot` keeps the screen as it was just before.
+    private func tapMenuItem(_ title: String, in app: XCUIApplication, screenshot: String? = nil) {
         let item = app.buttons[title]
         quietly {
             XCTAssertTrue(item.waitForExistence(timeout: 10), "\(title) should be listed.")
             guard let center = settledCenter(of: item, in: app) else {
-                XCTFail("\(title) has no settled, finite frame on screen.")
+                XCTFail("\(title) is not reachable: no settled, hittable frame on screen.")
                 return
             }
+            if let screenshot { saveScreenshot(app, named: screenshot) }
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: center.x, dy: center.y)).tap()
         }
     }
 
     /// The center of the element's frame once the frame is finite, not empty, inside the app and the same on two reads
-    /// a quarter second apart, which waits out the menu's opening animation. A single accessibility query can
-    /// take longer than the polling window on CI. Always allow the second read needed for comparison.
+    /// a quarter second apart, which waits out the menu's opening animation, and once the element itself can take the
+    /// tap. A single accessibility query can take longer than the polling window on CI. Always allow the second read
+    /// needed for comparison. Returns nil rather than a point the user could not reach.
     private func settledCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
         let screen = app.frame
         var deadline = Date.now.addingTimeInterval(10)
         var previous: CGRect?
         var reads = 0
-        var scrolled = false
+        var scrolls = 0
         repeat {
             let frame = element.exists ? element.frame : .null
             reads += 1
@@ -2039,17 +2042,19 @@ final class DashboardTests: XCTestCase {
             let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
             if usable, frame == previous {
                 let center = CGPoint(x: frame.midX, y: frame.midY)
-                // At large text sizes a row's center can be on screen but below the menu's visible edge.
-                if !scrolled, frame.maxY > screen.maxY - 16 {
+                // At large text sizes a row can lie below the menu's visible edge while its frame is still on screen,
+                // so a tap at its center lands on whatever covers it. Scroll the menu until the row itself is hittable.
+                let hidden = frame.maxY > screen.maxY - 16 || !element.isHittable
+                if hidden, scrolls < 3 {
                     app.swipeUp(velocity: .slow)
-                    scrolled = true
+                    scrolls += 1
                     // The swipe can outlast the first window. Require two new reads after it.
                     previous = nil
                     reads = 0
                     deadline = Date.now.addingTimeInterval(10)
                     continue
                 }
-                if screen.contains(center) { return center }
+                if !hidden, screen.contains(center) { return center }
             }
             previous = usable ? frame : nil
             Thread.sleep(forTimeInterval: 0.25)
