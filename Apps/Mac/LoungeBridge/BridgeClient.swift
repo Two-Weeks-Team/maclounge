@@ -35,6 +35,8 @@ final class BridgeClient: ObservableObject {
   lazy var collector = AXCollector()
   private var socket: NWConnection?
   private var spool = [Data]()
+  /// Requests an older host refused, kept until the user sends them again.
+  @Published private(set) var refusals = HostRefusals()
   private var buffer = Data()
   private var pendingPhone: String?
   /// The card each decision frame was sent for, kept across restarts, so a refusal from the ledger reaches that card.
@@ -43,6 +45,7 @@ final class BridgeClient: ObservableObject {
   private var cursor = 0
   private let directory: URL
   private var file: URL { directory.appending(path: "spool.ndjson") }
+  private var refusedFile: URL { directory.appending(path: "refused.ndjson") }
   var phase: AgentUpdate.Phase? {
     switch state {
     case "wait": return .review
@@ -63,6 +66,9 @@ final class BridgeClient: ObservableObject {
     decided = LoungeDecisions(file: home.appending(path: "decided.json"))
     if let data = try? Data(contentsOf: file) {
       spool = data.split(separator: 10).map { Data($0) + Data([10]) }
+    }
+    if let data = try? Data(contentsOf: refusedFile) {
+      refusals = HostRefusals(frames: data.split(separator: 10).map { Data($0) + Data([10]) })
     }
     // A spool written before decisions were kept on disk still says which card each frame decides.
     for frame in spool {
@@ -167,9 +173,19 @@ final class BridgeClient: ObservableObject {
   }
   private func save() {
     do {
-      try Data(spool.joined()).write(to: file, options: .atomic)
-      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+      for (data, url) in [(spool, file), (refusals.frames, refusedFile)] {
+        try Data(data.joined()).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+      }
     } catch { self.error = "전송 대기열 저장 실패" }
+  }
+
+  /// Sends the refused requests again, once the user has updated the host.
+  func sendRefusedAgain() {
+    let again = refusals.retry()
+    spool.append(contentsOf: again)
+    save()
+    if connected { again.forEach(write) }
   }
   @discardableResult
   func send(_ type: String, _ body: [String: Any], queue: Bool = true) -> String? {
@@ -234,9 +250,7 @@ final class BridgeClient: ObservableObject {
     guard let kind = f["type"] as? String, let b = f["body"] as? [String: Any] else { return }
     cursor = max(cursor, f["seq"] as? Int ?? 0)
     if kind == "ack", let ref = b["ref"] as? String {
-      spool.removeAll {
-        (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["id"] as? String == ref
-      }
+      refusals.ack(ref, ok: b["ok"] as? Bool, queue: &spool)
       save()
       return
     }

@@ -44,6 +44,15 @@ struct LoungePanel: View {
         }.disabled(share.isEmpty)
       }
       if !client.error.isEmpty { Text(client.error).foregroundStyle(.red) }
+      if let notice = client.refusals.notice {
+        HStack(alignment: .firstTextBaseline) {
+          Label(notice, systemImage: "exclamationmark.triangle")
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("loungeRefusedNotice")
+          Button("다시 보내기") { client.sendRefusedAgain() }
+            .accessibilityIdentifier("loungeRefusedRetry")
+        }
+      }
       ScrollView {
         LazyVStack(alignment: .leading) {
           ForEach(client.cards.reversed()) { card in ApprovalView(card: card) }
