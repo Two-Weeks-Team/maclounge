@@ -26,7 +26,7 @@ def team(c):
     b = rooms.room(c, "개인 비서", [ids["chatgpt"], ids["muse"]])
     rooms.grant(c, a, ids["chatgpt"], ["draft_context"], "draft")
     rooms.grant(c, a, ids["claude"], ["review_excerpt"], "review")
-    rooms.grant(c, a, ids["muse"], ["due_at", "status"], "follow up")
+    rooms.grant(c, a, ids["muse"], ["due_at", "status"], "follow_up")
     rooms.grant(c, b, ids["chatgpt"], ["draft_context"], "draft")
     return dict(ids=ids, a=a, b=b)
 
@@ -120,7 +120,7 @@ def test_each_app_sees_only_what_its_room_granted(c, team):
     assert rooms.visible_fields(c, ids["muse"], team["a"]) == {"due_at", "status"}
     # A grant can never reach past the role.
     with pytest.raises(ValueError):
-        rooms.grant(c, team["a"], ids["muse"], ["draft_context"], "peek")
+        rooms.grant(c, team["a"], ids["muse"], ["draft_context"], "follow_up")
 
 
 def test_an_answer_counts_only_in_its_own_room_from_its_own_app(c, team):
@@ -129,16 +129,14 @@ def test_an_answer_counts_only_in_its_own_room_from_its_own_app(c, team):
     (x,) = rooms.ask(c, team["a"], "m1", "초안 부탁", KEY)["assignments"]
     (y,) = rooms.ask(c, team["b"], "m1", "초안 부탁", KEY)["assignments"]
     with pytest.raises(ValueError, match="author"):
-        rooms.post_result(c, x, "r1", ids["claude"], 1, "가짜 답", 1)
-    assert rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "A방 초안", 1) == "current"
-    assert (
-        rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "A방 초안", 1) == "duplicate"
-    )
+        rooms.post_result(c, x, "r1", ids["claude"], 1, "가짜 답")
+    assert rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "A방 초안") == "current"
+    assert rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "A방 초안") == "duplicate"
     with pytest.raises(ValueError, match="conflict"):
-        rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "바꾼 답", 1)
+        rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "바꾼 답")
     assert [r["answer"] for r in rooms.results(c, team["a"], KEY, 1)] == ["A방 초안"]
     assert rooms.results(c, team["b"], KEY, 1) == []
-    assert rooms.post_result(c, y, "r1", ids["chatgpt"], 1, "B방 초안", 1) == "current"
+    assert rooms.post_result(c, y, "r1", ids["chatgpt"], 1, "B방 초안") == "current"
     assert [r["answer"] for r in rooms.results(c, team["b"], KEY, 1)] == ["B방 초안"]
 
 
@@ -147,7 +145,7 @@ def test_a_correction_leaves_old_answers_out_of_the_new_revision(c, team):
     ids = team["ids"]
     (x,) = rooms.ask(c, team["a"], "m1", "초안 부탁", KEY)["assignments"]
     handle(c, SCENES["promise_18"], "replay")
-    assert rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "17일 초안", 2) == "stale"
+    assert rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "17일 초안") == "stale"
     assert rooms.results(c, team["a"], KEY, 2) == []
     assert rooms.results(c, team["a"], KEY, 1) == []
 
@@ -160,7 +158,7 @@ def test_revoking_or_a_new_account_ends_what_an_app_may_see_or_send(c, team):
     rooms.revoke(c, gid)
     assert rooms.project_for(c, ids["chatgpt"], x) is None
     with pytest.raises(ValueError, match="grant"):
-        rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "답", 1)
+        rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "답")
     assert c.q("SELECT count(*) FROM results") in ([(0,)], [[0]])
     # Room B's grant is untouched by room A's revocation, until ChatGPT signs in with another account.
     (y,) = rooms.ask(c, team["b"], "m1", "초안 부탁", KEY)["assignments"]
@@ -168,7 +166,7 @@ def test_revoking_or_a_new_account_ends_what_an_app_may_see_or_send(c, team):
     assert rooms.identity(c, "chatgpt", "someone-else") == ids["chatgpt"]
     assert rooms.project_for(c, ids["chatgpt"], y) is None
     with pytest.raises(ValueError, match="grant"):
-        rooms.post_result(c, y, "r1", ids["chatgpt"], 1, "답", 1)
+        rooms.post_result(c, y, "r1", ids["chatgpt"], 1, "답")
 
 
 def test_a_message_is_kept_once_and_a_changed_resend_is_refused(c, team):
@@ -193,3 +191,64 @@ def test_chatgpt_away_leaves_one_waiting_line_and_no_answer(c, team):
     ]
     assert lines == ["ChatGPT 연결을 기다리고 있어요"]
     assert c.q("SELECT count(*) FROM assignments") in ([(0,)], [[0]])
+
+
+def test_asking_again_keeps_one_task_per_app_and_a_changed_resend_is_refused(c, team):
+    handle(c, SCENES["promise_17"], "replay")
+    first = rooms.ask(c, team["a"], "m1", "팀에 맡길게", KEY, team=True)
+    again = rooms.ask(c, team["a"], "m1", "팀에 맡길게", KEY, team=True)
+    assert again == first and len(first["assignments"]) == 2
+    assert c.q("SELECT count(*) FROM assignments") in ([(2,)], [[2]])
+    # The same message ID cannot be turned into a request to other apps or about another promise.
+    with pytest.raises(ValueError, match="conflict"):
+        rooms.ask(c, team["a"], "m1", "팀에 맡길게", KEY, mentions=["muse"])
+    with pytest.raises(ValueError, match="conflict"):
+        rooms.ask(c, team["a"], "m1", "팀에 맡길게", "mail:gmail:work:other", team=True)
+    assert c.q("SELECT count(*) FROM assignments") in ([(2,)], [[2]])
+
+
+def test_a_task_is_made_only_for_the_purpose_the_grant_names(c, team):
+    handle(c, SCENES["promise_17"], "replay")
+    ids = team["ids"]
+    with pytest.raises(ValueError, match="no grant"):
+        rooms.assign(
+            c, team["a"], ids["chatgpt"], KEY, 1, "publish", {"draft_context": "x"}
+        )
+    with pytest.raises(ValueError, match="purpose"):
+        rooms.grant(c, team["a"], ids["chatgpt"], ["draft_context"], "publish")
+    assert rooms.assign(
+        c, team["a"], ids["chatgpt"], KEY, 1, "draft", {"draft_context": "x"}
+    )
+
+
+def test_an_expired_task_shows_nothing_and_takes_no_answer(c, team):
+    handle(c, SCENES["promise_17"], "replay")
+    ids = team["ids"]
+    x = rooms.assign(
+        c, team["a"], ids["chatgpt"], KEY, 1, "draft", {"draft_context": "x"}, hours=-1
+    )
+    assert rooms.project_for(c, ids["chatgpt"], x) is None
+    with pytest.raises(ValueError, match="grant"):
+        rooms.post_result(c, x, "late", ids["chatgpt"], 1, "늦은 답")
+    # A task never outlives the grant it was made under.
+    y = rooms.assign(
+        c, team["a"], ids["chatgpt"], KEY, 1, "draft", {"draft_context": "x"}, hours=999
+    )
+    (until,) = rooms.one(
+        c,
+        "SELECT until FROM grants WHERE id=(SELECT grant_id FROM assignments WHERE id=?)",
+        y,
+    )
+    assert rooms.one(c, "SELECT expires_at FROM assignments WHERE id=?", y) == (until,)
+
+
+def test_which_revision_is_current_comes_from_the_ledger(c, team):
+    handle(c, SCENES["promise_17"], "replay")
+    ids = team["ids"]
+    (x,) = rooms.ask(c, team["a"], "m1", "초안 부탁", KEY)["assignments"]
+    handle(c, SCENES["promise_18"], "replay")
+    # The app still believes revision 1 is current. The ledger holds 2, so the answer stays out.
+    assert rooms.post_result(c, x, "r1", ids["chatgpt"], 1, "17일 초안") == "stale"
+    (y,) = rooms.ask(c, team["a"], "m2", "다시 부탁", KEY)["assignments"]
+    assert rooms.post_result(c, y, "r1", ids["chatgpt"], 2, "18일 초안") == "current"
+    assert [r["answer"] for r in rooms.results(c, team["a"], KEY, 2)] == ["18일 초안"]

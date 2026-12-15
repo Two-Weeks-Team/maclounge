@@ -14,7 +14,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-CURRENT = 3
+CURRENT = 4
 FOLDER = Path(__file__).with_name("migrations")
 STEPS = ("backup", "copy", "migrate", "verify", "activate", "retire")
 
@@ -295,6 +295,14 @@ def migrate(source, start, target, backups, stamp, origin=None):
     crash("backup")
     src = connect(source)
     try:
+        if source == target:
+            # Upgrading in place: move every page out of the WAL into the file first. If the run stops anywhere
+            # after this, the file at the active path still holds the latest rows on its own.
+            busy, log, done = src.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if busy or log not in (0, -1):
+                raise StoreError(
+                    "the store is still being written; stop every Lounge process before the upgrade"
+                )
         backup.touch(mode=0o600)
         dst = sqlite3.connect(str(backup))
         src.backup(dst)
@@ -358,10 +366,16 @@ def migrate(source, start, target, backups, stamp, origin=None):
             os.chmod(mark, 0o600)
         crash("activate")
         if source == target:
-            # The old file's WAL belongs to the old pages. Left beside the new file, SQLite would read it back over
-            # the upgrade. The backup above already holds everything in it.
-            move_all(sidecars(target)[1:], backups / f"replaced-v{start}-{stamp}")
+            wal = target.with_name(target.name + "-wal")
+            if wal.exists() and wal.stat().st_size:
+                # Something wrote after the checkpoint. Keep the old file as it is and stop.
+                raise StoreError(
+                    "the store changed during the upgrade; stop every Lounge process and start again"
+                )
         os.replace(tmp, target)
+        if source == target:
+            # The old file's empty WAL and index belong to the old pages. Never let SQLite read them beside the new file.
+            move_all(sidecars(target)[1:], backups / f"replaced-v{start}-{stamp}")
         sync_dir(target.parent)
     except BaseException:
         move_all([s for s in sidecars(tmp)], backups / f"failed-{stamp}")

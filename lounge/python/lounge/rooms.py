@@ -18,6 +18,8 @@ ROLE_FIELDS = {
     "leader": {"review_excerpt"},
     "primary": {"draft_context"},
 }
+# What each role may be asked to do. A task is made only under a live grant for that same purpose.
+ROLE_PURPOSES = {"primary": {"draft"}, "leader": {"review"}, "care": {"follow_up"}}
 ROLE_OF = {"chatgpt": "primary", "claude": "leader", "muse": "care"}
 NAMES = {"chatgpt": "ChatGPT", "claude": "Claude", "muse": "Muse"}
 
@@ -72,19 +74,23 @@ def room(c, name, members, owner=OWNER):
     return id
 
 
-def grant(c, room_id, identity_id, fields, purpose, hours=24):
-    require(
+def member(c, room_id, identity_id):
+    return bool(
         one(
             c,
             "SELECT 1 FROM members WHERE room_id=? AND identity_id=?",
             room_id,
             identity_id,
-        ),
-        "member",
+        )
     )
+
+
+def grant(c, room_id, identity_id, fields, purpose, hours=24):
+    require(member(c, room_id, identity_id), "member")
     (role, epoch) = one(c, "SELECT role,epoch FROM identities WHERE id=?", identity_id)
     fields = sorted(set(fields))
     require(set(fields) <= ROLE_FIELDS[role], "fields")
+    require(purpose in ROLE_PURPOSES[role], "purpose")
     id = uid()
     c.q(
         "INSERT INTO grants(id,room_id,identity_id,fields,purpose,until,epoch,created_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -112,17 +118,22 @@ def live_grant(c, grant_id, now=None):
     """The grant if it still holds now: not revoked, not expired, and for the account the app uses now."""
     row = one(
         c,
-        "SELECT g.room_id,g.identity_id,g.fields,g.until,g.epoch,g.revoked_at,i.epoch FROM grants g"
+        "SELECT g.room_id,g.identity_id,g.fields,g.purpose,g.until,g.epoch,g.revoked_at,i.epoch FROM grants g"
         " JOIN identities i ON i.id=g.identity_id WHERE g.id=?",
         grant_id,
     )
     if row is None:
         return None
-    room_id, who, fields, until, epoch, revoked, current = row
+    room_id, who, fields, purpose, until, epoch, revoked, current = row
     if revoked or until <= (now or stamp()) or epoch != current:
         return None
     return dict(
-        room_id=room_id, identity_id=who, fields=set(json.loads(fields)), epoch=epoch
+        room_id=room_id,
+        identity_id=who,
+        fields=set(json.loads(fields)),
+        purpose=purpose,
+        until=until,
+        epoch=epoch,
     )
 
 
@@ -146,23 +157,25 @@ def post(
     reply_to=None,
     goal_id=None,
     revision=None,
+    route="",
 ):
-    """Adds a message once. The same client ID with the same body returns the first sequence number."""
+    """Adds a message once. A resend must match what was first sent, or it is a conflict."""
     row = one(
         c,
-        "SELECT seq,body FROM messages WHERE room_id=? AND author_id=? AND client_message_id=?",
+        "SELECT seq,body,goal_id,route FROM messages WHERE room_id=? AND author_id=? AND client_message_id=?",
         room_id,
         author_id,
         client_message_id,
     )
     if row:
-        require(row[1] == body, "conflict")
+        require(row[1:] == (body, goal_id, route), "conflict")
         return row[0]
     with c.tx():
         (seq,) = one(c, "SELECT next_seq FROM rooms WHERE id=?", room_id)
         c.q("UPDATE rooms SET next_seq=? WHERE id=?", seq + 1, room_id)
         c.q(
-            "INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO messages(room_id,seq,author_id,client_message_id,reply_to,goal_id,revision,body,at,route)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
             room_id,
             seq,
             author_id,
@@ -172,6 +185,7 @@ def post(
             revision,
             body,
             stamp(),
+            route,
         )
     return seq
 
@@ -187,14 +201,50 @@ def messages(c, room_id, after=0):
     ]
 
 
-def assign(c, room_id, identity_id, goal_id, revision, purpose, fields, hours=24):
-    """A task for one app with only the fields a live grant allows. Nothing outside the grant is stored with it."""
+def ledger_revision(c, room_id, goal_id):
+    """The commitment's revision as the ledger holds it now. Nobody outside the ledger may say which one is current."""
+    row = one(
+        c,
+        "SELECT h.revision FROM object_heads h JOIN rooms r ON r.owner=h.owner WHERE r.id=? AND h.object_key=?",
+        room_id,
+        goal_id,
+    )
+    return row[0] if row else None
+
+
+def assign(
+    c,
+    room_id,
+    identity_id,
+    goal_id,
+    revision,
+    purpose,
+    fields,
+    hours=24,
+    message_seq=None,
+):
+    """A task for one app under a live grant for this very purpose, with only the fields that grant allows.
+
+    It ends no later than the grant does. One message gives one app at most one task: asking again returns it.
+    """
+    if message_seq is not None:
+        row = one(
+            c,
+            "SELECT id,goal_id,purpose FROM assignments WHERE room_id=? AND message_seq=? AND recipient_id=?",
+            room_id,
+            message_seq,
+            identity_id,
+        )
+        if row:
+            require(row[1:] == (goal_id, purpose), "conflict")
+            return row[0]
     granted = [
         (gid, live_grant(c, gid))
         for (gid,) in c.q(
-            "SELECT id FROM grants WHERE room_id=? AND identity_id=? ORDER BY created_at DESC",
+            "SELECT id FROM grants WHERE room_id=? AND identity_id=? AND purpose=? ORDER BY created_at DESC",
             room_id,
             identity_id,
+            purpose,
         )
     ]
     gid, g = next(((gid, g) for gid, g in granted if g), (None, None))
@@ -202,7 +252,8 @@ def assign(c, room_id, identity_id, goal_id, revision, purpose, fields, hours=24
     shown = {k: v for k, v in fields.items() if k in g["fields"]}
     id = uid()
     c.q(
-        "INSERT INTO assignments VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO assignments(id,room_id,goal_id,revision,recipient_id,grant_id,grant_epoch,purpose,fields,"
+        "fields_hash,status,expires_at,created_at,message_seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         id,
         room_id,
         goal_id,
@@ -214,25 +265,46 @@ def assign(c, room_id, identity_id, goal_id, revision, purpose, fields, hours=24
         canonical(shown),
         hashlib.sha256(canonical(shown).encode()).hexdigest(),
         "open",
-        stamp(hours=hours),
+        min(stamp(hours=hours), g["until"]),
         stamp(),
+        message_seq,
     )
     return id
 
 
-def project_for(c, identity_id, assignment_id):
-    """What this identity may read of an assignment now. A revoked or changed grant shows nothing."""
+def usable(c, assignment_id, identity_id, now=None):
+    """The assignment row if this identity may still act on it now, else None."""
     row = one(
         c,
-        "SELECT recipient_id,grant_id,fields,status FROM assignments WHERE id=?",
+        "SELECT recipient_id,grant_id,grant_epoch,fields,status,revision,room_id,goal_id,purpose,expires_at"
+        " FROM assignments WHERE id=?",
         assignment_id,
     )
-    if row is None or row[0] != identity_id or row[3] == "withdrawn":
+    if row is None or row[0] != identity_id:
         return None
-    g = live_grant(c, row[1])
-    if g is None:
+    recipient, gid, epoch, fields, state, asked, room_id, goal_id, purpose, expires = (
+        row
+    )
+    if state == "withdrawn" or expires <= (now or stamp()):
         return None
-    return {k: v for k, v in json.loads(row[2]).items() if k in g["fields"]}
+    g = live_grant(c, gid, now)
+    if g is None or g["epoch"] != epoch or g["purpose"] != purpose:
+        return None
+    return dict(
+        fields=json.loads(fields),
+        grant=g,
+        revision=asked,
+        room_id=room_id,
+        goal_id=goal_id,
+    )
+
+
+def project_for(c, identity_id, assignment_id, now=None):
+    """What this identity may read of an assignment now. An expired task or an ended grant shows nothing."""
+    a = usable(c, assignment_id, identity_id, now)
+    if a is None:
+        return None
+    return {k: v for k, v in a["fields"].items() if k in a["grant"]["fields"]}
 
 
 def withdraw(c, assignment_id):
@@ -240,24 +312,32 @@ def withdraw(c, assignment_id):
 
 
 def post_result(
-    c, assignment_id, result_id, author_id, revision, answer, current_revision
+    c,
+    assignment_id,
+    result_id,
+    author_id,
+    revision,
+    answer,
+    *,
+    room_id=None,
+    via="app",
+    now=None,
 ):
-    """Accepts an answer only from the app it was asked of, under the grant it was asked under.
+    """Accepts an answer only from the app it was asked of, under the grant it was asked under, before it expires.
 
-    A wrong author is refused before anything is read. A withdrawn task or an ended grant stores nothing. An answer for
-    an older revision is kept apart as stale and never counts for the current one. The same result ID with other
-    content is a conflict.
+    A wrong author is refused before anything is read. A withdrawn or expired task, or an ended grant, stores nothing.
+    Which revision is current comes from the ledger: an answer for an older one is kept apart as stale and never counts
+    for the current one. The same result ID with other content is a conflict.
     """
     row = one(
-        c,
-        "SELECT recipient_id,grant_id,grant_epoch,status,revision FROM assignments WHERE id=?",
-        assignment_id,
+        c, "SELECT recipient_id,room_id FROM assignments WHERE id=?", assignment_id
     )
     require(row is not None and row[0] == author_id, "author")
-    recipient, gid, epoch, state, asked = row
-    require(state != "withdrawn", "withdrawn")
-    g = live_grant(c, gid)
-    require(g is not None and g["epoch"] == epoch, "grant")
+    # A reply that names another room is not an answer to this task.
+    require(room_id is None or room_id == row[1], "room")
+    require(via in ("app", "user_relay"), "via")
+    a = usable(c, assignment_id, author_id, now)
+    require(a is not None, "grant")
     old = one(
         c,
         "SELECT answer FROM results WHERE assignment_id=? AND result_id=?",
@@ -267,9 +347,10 @@ def post_result(
     if old:
         require(old[0] == answer, "conflict")
         return "duplicate"
-    status = "current" if revision == current_revision == asked else "stale"
+    current = ledger_revision(c, a["room_id"], a["goal_id"])
+    status = "current" if revision == current == a["revision"] else "stale"
     c.q(
-        "INSERT INTO results VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO results(assignment_id,result_id,author_id,revision,answer,status,at,via) VALUES(?,?,?,?,?,?,?,?)",
         assignment_id,
         result_id,
         author_id,
@@ -277,6 +358,7 @@ def post_result(
         answer,
         status,
         stamp(),
+        via,
     )
     if status == "current":
         c.q("UPDATE assignments SET status='answered' WHERE id=?", assignment_id)
@@ -286,9 +368,9 @@ def post_result(
 def results(c, room_id, goal_id, revision):
     """Current answers for one goal revision in one room. Another room's answers never appear here."""
     return [
-        dict(assignment_id=a, author_id=w, answer=x)
-        for a, w, x in c.q(
-            "SELECT r.assignment_id,r.author_id,r.answer FROM results r JOIN assignments a ON a.id=r.assignment_id"
+        dict(assignment_id=a, author_id=w, answer=x, via=v)
+        for a, w, x, v in c.q(
+            "SELECT r.assignment_id,r.author_id,r.answer,r.via FROM results r JOIN assignments a ON a.id=r.assignment_id"
             " WHERE a.room_id=? AND a.goal_id=? AND r.revision=? AND r.status='current' ORDER BY r.at",
             room_id,
             goal_id,
@@ -341,34 +423,33 @@ def ask(
     team=False,
     connected=None,
 ):
-    """The user writes in a room. The message is kept once, and each app the rule picks gets only its granted fields.
+    """The user writes in a room. The message is kept once, and each app the rule picks gets one task with only its
+    granted fields. Sending the same message again changes nothing. Sending it again to other apps is a conflict.
 
-    An app that is not connected leaves one waiting line in the room instead of an answer from someone else.
+    An app that is not connected, not in the room or without a grant for its job leaves one waiting line instead of an
+    answer from someone else.
     """
     from lounge.graph.goals import start
     from lounge.role_router import APPS, route
 
     connected = APPS if connected is None else connected
-    seq = post(c, room_id, "user", client_message_id, text, goal_id=object_key)
+    wanted = canonical(dict(mentions=sorted(set(mentions)), team=bool(team)))
+    seq = post(
+        c, room_id, "user", client_message_id, text, goal_id=object_key, route=wanted
+    )
     start(c, object_key, room=room_id)
-    (revision,) = c.q(
-        "SELECT revision FROM object_heads WHERE owner=? AND object_key=?",
-        OWNER,
-        object_key,
-    )[0]
+    revision = ledger_revision(c, room_id, object_key)
     known = facts(c, object_key)
     asked, missing = route(mentions, team, connected)
     sent = []
     for app in asked:
-        row = one(c, "SELECT id FROM identities WHERE owner=? AND app=?", OWNER, app)
-        if row is None or not one(
-            c,
-            "SELECT 1 FROM members WHERE room_id=? AND identity_id=?",
-            room_id,
-            row[0],
-        ):
+        row = one(
+            c, "SELECT id,role FROM identities WHERE owner=? AND app=?", OWNER, app
+        )
+        if row is None or not member(c, room_id, row[0]):
             missing.append(app)
             continue
+        (purpose,) = ROLE_PURPOSES[row[1]]
         try:
             sent.append(
                 assign(
@@ -377,11 +458,14 @@ def ask(
                     row[0],
                     object_key,
                     revision,
-                    "answer:" + str(seq),
+                    purpose,
                     known,
+                    message_seq=seq,
                 )
             )
-        except ValueError:
+        except ValueError as e:
+            if str(e) == "conflict":
+                raise
             missing.append(app)
     for app in missing:
         post(

@@ -455,39 +455,70 @@ def test_commitment_links_v2(tmp_path, backend):
         assert again.q("PRAGMA foreign_key_check") == []
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_a_v2_store_gains_rooms_and_keeps_every_open_request(tmp_path, backend):
+def v2_host(tmp_path, monkeypatch):
+    """A v2 host as 22e6bba ran it: one open request, its newest pages still in the WAL, the connection open."""
     from test_revisions import mail, propose
 
-    c = Core(tmp_path / "lounge.db", backend)
-    _, m = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
-    r = propose(c, m, "17일에 드립니다")
-    path = c.file
-    # The v2 host stopped without closing: its WAL still holds the latest pages.
-    assert path.with_name(path.name + "-wal").exists()
-    # The same store as the v2 build left it: no room tables, version 2.
-    db = sqlite3.connect(path)
-    for t in (
-        "room_goals",
-        "results",
-        "assignments",
-        "read_cursors",
-        "messages",
-        "grants",
-        "members",
-        "rooms",
-        "identities",
-    ):
-        db.execute(f"DROP TABLE {t}")
-    db.execute("PRAGMA user_version=2")
-    db.commit()
-    db.close()
-    before = table_counts(path)
+    with monkeypatch.context() as m:
+        m.setattr(store, "CURRENT", 2)
+        c = Core(tmp_path / "lounge.db", "ref")
+        _, e = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+        r = propose(c, e, "17일에 드립니다")
+    assert c.q("PRAGMA user_version") == [(2,)]
+    assert c.file.with_name(c.file.name + "-wal").stat().st_size
+    return c, r
+
+
+def open_request(c, r):
+    assert c.q("PRAGMA user_version") in ([(store.CURRENT,)], [[store.CURRENT]])
+    assert c.q("SELECT count(*) FROM approval_requests") in ([(1,)], [[1]])
+    # Nothing about approvals changes after v2: the open request stays open.
+    assert not c.data("SELECT data FROM approval_decisions WHERE id=?", r["id"])
+
+
+def test_a_v2_store_gains_rooms_and_keeps_every_open_request(tmp_path, monkeypatch):
+    c, r = v2_host(tmp_path, monkeypatch)
+    before = table_counts(c.file)
     for b in BACKENDS:
         again = Core(tmp_path / "lounge.db", b)
-        assert again.q("PRAGMA user_version") in ([(store.CURRENT,)], [[store.CURRENT]])
+        open_request(again, r)
         assert again.q("SELECT count(*) FROM rooms") in ([(0,)], [[0]])
-        # Nothing about approvals changes in this step: the open request stays open.
-        assert not again.data("SELECT data FROM approval_decisions WHERE id=?", r["id"])
     after = {k: n for k, n in table_counts(again.file).items() if k in before}
     assert after == before
+
+
+@pytest.mark.parametrize("step", ["backup", "copy", "migrate", "verify", "activate"])
+def test_a_v2_upgrade_stopped_at_any_step_keeps_the_open_request(
+    tmp_path, monkeypatch, step
+):
+    c, r = v2_host(tmp_path, monkeypatch)
+    code = "import sys;from cottage.core import Core;Core(sys.argv[1],'ref')"
+    env = dict(os.environ, LOUNGE_MIGRATE_CRASH=step)
+    run = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path / "lounge.db")], env=env
+    )
+    assert run.returncode == 70
+    for b in BACKENDS:
+        for _ in range(2):
+            open_request(Core(tmp_path / "lounge.db", b), r)
+
+
+def test_a_v2_store_written_during_the_upgrade_is_left_as_it_was(tmp_path, monkeypatch):
+    c, r = v2_host(tmp_path, monkeypatch)
+    real = store.reopen_checks
+
+    def write_meanwhile(path, expected):
+        real(path, expected)
+        # The old host writes again after the checkpoint, before the new file takes its place.
+        from test_revisions import mail
+
+        c.ingest(mail("m2", "하나 더 왔어요."))
+
+    monkeypatch.setattr(store, "reopen_checks", write_meanwhile)
+    with pytest.raises(store.StoreError, match="changed during the upgrade"):
+        Core(tmp_path / "lounge.db", "ref")
+    monkeypatch.undo()
+    db = sqlite3.connect(c.file)
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert db.execute("SELECT count(*) FROM events").fetchone()[0] == 2
+    db.close()
