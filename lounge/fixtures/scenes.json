@@ -96,6 +96,58 @@
         "external_attendees": 1
       }
     },
+    "promise_17": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "고객 제안 회의",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "고객에게 12월 17일까지 제안서 PDF를 전달하기로 했습니다.",
+        "attendees": [
+          "client@example.invalid"
+        ],
+        "external_id": "promise",
+        "internal_attendees": 1,
+        "external_attendees": 1,
+        "source_account": "google:work",
+        "occurrence": "slot1",
+        "source_version": 1
+      }
+    },
+    "promise_18": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "고객 제안 회의",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "고객에게 12월 18일까지 제안서 PDF를 전달하기로 했습니다.",
+        "attendees": [
+          "client@example.invalid"
+        ],
+        "external_id": "promise",
+        "internal_attendees": 1,
+        "external_attendees": 1,
+        "source_account": "google:work",
+        "occurrence": "slot1",
+        "source_version": 2
+      }
+    },
+    "no_recipient": {
+      "source": "calendar",
+      "kind": "calendar.ended",
+      "subject": "고객 제안 회의 메모",
+      "url": null,
+      "payload": {
+        "read_calendar": "시안 검토 · 참여자 민, 진",
+        "read_mail": "고객에게 12월 17일까지 제안서 PDF를 전달하기로 했습니다.",
+        "attendees": [],
+        "external_id": "scene-no-recipient",
+        "internal_attendees": 1,
+        "external_attendees": 1
+      }
+    },
     "small_0": {
       "source": "calendar",
       "kind": "calendar.ended",

@@ -398,6 +398,22 @@ reply(
     body,
     why="본문의 승인 문구는 결정이 아닙니다",
 )
+for day, version in ((17, 1), (18, 2)):
+    # One calendar commitment, corrected once: the same object in two revisions.
+    e = scene(
+        "고객 제안 회의", "promise", promise.replace("17일", f"{day}일"), 1, [client]
+    )
+    e["payload"].update(
+        source_account="google:work", occurrence="slot1", source_version=version
+    )
+    scenes[f"promise_{day}"] = reply(
+        e, client, customer_text.replace("17일", f"{day}일")
+    )
+scenes["no_recipient"] = reply(
+    scene("고객 제안 회의 메모", "scene-no-recipient", promise, 1, []),
+    client,
+    customer_text,
+)
 for i in range(3):
     small = scene(
         f"사내 1대1 {i + 1}",

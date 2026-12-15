@@ -52,11 +52,17 @@ def main():
     trace.add_argument("--export")
     trace.add_argument("--event")
     sub.add_parser("daemon")
+    scenes = sub.add_parser("scenes", help="reproduce R01-R09 and check every record")
+    scenes.add_argument("--out", type=Path, required=True)
     from .commands import execute, parser
 
     parser(sub)
     run.add_argument("--no-canvas", action="store_true")
     a = p.parse_args()
+    if a.cmd == "scenes":
+        from .scenes import main as scenes_main
+
+        return scenes_main(a.out)
     if a.cmd == "daemon":
         import asyncio
 

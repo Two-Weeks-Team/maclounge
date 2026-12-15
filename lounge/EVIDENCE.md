@@ -1,5 +1,22 @@
 # #32 검증 기록
 
+## 2026-12-16 KST · #32 핵심 구현 (ComBba/lounge32-implementation)
+
+시작 커밋 4fbe2818f4a52d57c6373bedadda55a7164007b9. 로그는 저장소 루트의 Git 제외 경로 `.local32/logs/`에 있다. 모든 수치는 합성 입력과 작성된 대본의 재생 결과이며 실제 모델 성능이 아니다.
+
+| 단계 | 커밋 | 확인한 결과 |
+| --- | --- | --- |
+| 1a v2 이관 | 87c7109 | 합성 v1 DB만 사용. 단계별 강제 종료 6곳 복구, 미래·출처 불명 파일 보존, 이관된 v1 승인 재실행 0 |
+| 1b 정정·기처리 | a12311f | 두 원장에서 정정·역순·직접 회신·애매한 스레드 15종×2 통과, 승인 9초 후 정정 실행 0 |
+| 2 승인·취소·중복 | ed0546c | 호스트 수신 시각 기준 취소, 미처리 입력이 있으면 실행 보류, 같은 작업 두 번째 승인 차단, 링크 공개와 공개 전후 강제 종료 복구 |
+| 3a 근거·개인화 | d43f996 | 근거에 없는 수신자·날짜 차단(편집 포함), 사내 회의 규칙의 고객 약속 예외, R06 선호 한 줄 차이 |
+| 5a 집중 보호 | 5f6fbaf | 집중 중 카드 0, 종료 후 요약 1회, Mac 고양이 상태 전환 정책 |
+| 4 재현 기록 | 이 커밋 | `lounge scenes` R01–R09 두 원장 모두 통과, 기록 대조 반례 5종 거부 |
+
+- 4 단계 최종 검증은 4-suite-rust.log·4-suite-ref.log 각 164건 통과와 4건 skip(실제 모델 미지정), 4-ci-pytest.log LOUNGE_KILLS=100 164건 통과다. 4-eval.log 시험 80건 정확도 1.0·무승인 0, 4-demo.log check_export 25줄, 4-scenes-{rust,ref}.log 9/9, 4-canvas.log 통과.
+- 4-docker-build.log에서 이 호스트 Docker Desktop의 containerd meta.db 쓰기 I/O 오류가 다시 발생해 빌드 전에 멈췄다. 컨테이너 재현은 NOT_RUN이며 GitHub Actions의 replay job에 맡긴다.
+- 실제 모델·계정·실기기 확인과 10쪽 설명서·영상의 재제작은 하지 않았다. 기존 자료는 이 변경 이전 판이다.
+
 - 2026-12-15, 새 ComBba/lounge-submission-32. 변경 전 HEAD, git fetch origin main 뒤 origin/main, git ls-remote origin refs/heads/main 모두 b707ab859bdac597faded15445bd07117690ec41. 별도 기준 변경 없음. 로컬 원본 .local32/base.log.
 - gh issue view 32 -R Two-Weeks-Team/maclounge --json title,body,state,updatedAt,url (0), OPEN 2026-12-15T09:05:03Z. .local32/issue.json 및 본문 .local32/issue.md SHA256 ce6447c555e16ae489e75819bd94aecdb490219053dd2a98066d115401cf2a49.
 - 이 기준까지 Swift 앱, 데스크톱 고양이, 상태·거실 화면, 빌드 설정과 기존 통신은 기존 자산이다. 이후 lounge/와 명시적인 Swift 연동 변경만 이번 구현이다. 기존 Git 이력은 유지한다.
