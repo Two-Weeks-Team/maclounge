@@ -21,24 +21,29 @@ public final class KeepAwakeController: ObservableObject {
     @Published public private(set) var state = KeepAwakeState()
     @Published public private(set) var hold: KeepAwakeHold?
     private let start: Start
+    private let onBattery: @MainActor () -> Bool
     private var expiry: Timer?
 
-    public init(start: @escaping Start = Caffeinate.start) {
+    public init(start: @escaping Start = Caffeinate.start, onBattery: @escaping @MainActor () -> Bool = KeepAwakeController.readBattery) {
         self.start = start
+        self.onBattery = onBattery
     }
 
     public var status: String? { KeepAwakePolicy.status(state, at: Date()) }
     public var phoneStatus: KeepAwakeStatus? { KeepAwakePolicy.phoneStatus(state, at: Date()) }
 
     public func send(_ event: KeepAwakeEvent, now: Date = Date()) {
-        state = KeepAwakePolicy.reduce(state, event)
+        var next = state
+        // Reads the power source before the first hold, so agreeing on battery never starts one by accident.
+        if case .agree = event { next = KeepAwakePolicy.reduce(next, .power(onBattery: onBattery())) }
+        state = KeepAwakePolicy.reduce(next, event)
         apply(at: now)
     }
 
     /// Called from the link's loop with the tasks running now.
     public func update(tasks: [String: KeepAwakeTask], onBattery: Bool? = nil, now: Date = Date()) {
         var next = KeepAwakePolicy.reduce(state, .tasks(tasks))
-        if next.mode != .off { next = KeepAwakePolicy.reduce(next, .power(onBattery: onBattery ?? Self.onBattery())) }
+        next = KeepAwakePolicy.reduce(next, .power(onBattery: onBattery ?? self.onBattery()))
         next = KeepAwakePolicy.reduce(next, .tick(now))
         if next != state { state = next }
         apply(at: now)
@@ -82,7 +87,7 @@ public final class KeepAwakeController: ObservableObject {
         }
     }
 
-    private static func onBattery() -> Bool {
+    public static func readBattery() -> Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return false }
         return (source as String) == "Battery Power"

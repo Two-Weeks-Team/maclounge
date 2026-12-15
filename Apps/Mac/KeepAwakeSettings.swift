@@ -21,11 +21,11 @@ struct KeepAwakeSettings: View {
             .accessibilityIdentifier("keepAwakeChoice")
             switch choice {
             case .task:
-                if link.keepAwakeChoices.isEmpty {
+                if choices.isEmpty {
                     Text("No lounge or Mac Agent task is running now.").foregroundStyle(.secondary)
                 } else {
                     Picker("Task", selection: $task) {
-                        ForEach(link.keepAwakeChoices, id: \.key) { Text($0.title).tag(Optional($0.key)) }
+                        ForEach(choices, id: \.self) { Text(link.keepAwakeTitle($0)).tag(Optional($0)) }
                     }
                     Text("Stops when the task finishes, fails or is cancelled, and pauses while it waits for an approval or a reply. Later tasks are not included.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -66,12 +66,17 @@ struct KeepAwakeSettings: View {
         }
         .padding(20)
         .frame(width: 460)
-        .onAppear { task = link.keepAwakeChoices.first?.key }
+        .onAppear { task = choices.first }
+        // A task that ended leaves the list, and the picker moves to one that is still running.
+        .onChange(of: choices) { _, now in if task.map({ !now.contains($0) }) ?? true { task = now.first } }
     }
+
+    /// The tasks running or waiting now, from the controller, so the list follows every link update.
+    private var choices: [String] { keepAwake.state.tasks.keys.sorted() }
 
     private var mode: KeepAwakeMode {
         switch choice {
-        case .task: (task ?? link.keepAwakeChoices.first?.key).map(KeepAwakeMode.task) ?? .off
+        case .task: (task.flatMap { choices.contains($0) ? $0 : nil } ?? choices.first).map(KeepAwakeMode.task) ?? .off
         case .timed: .timed
         case .untilStopped: .untilStopped
         }

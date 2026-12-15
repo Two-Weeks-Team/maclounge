@@ -43,10 +43,24 @@ impl Core {
         Ok(row)
     }
     pub(crate) fn queue(&self, kind: &str, body: &Value, event: &str) -> Result<()> {
+        // The cat's state names its event, so the Mac can tell one task from the next.
+        let mut body = body.clone();
+        if kind == "cat_state" && !event.is_empty() && body.get("event").is_none() {
+            body["event"] = json!(event);
+        }
         self.0.execute(
             "INSERT INTO bridge_queue(kind,body_json,created_at,event) VALUES(?,?,?,?)",
             params![kind, body.to_string(), now(), event],
         )?;
+        if kind == "receipt" && !event.is_empty() {
+            // An approved action keeps its task running until the receipt settles.
+            let running = matches!(body["state"].as_str(), Some("pending_undo" | "executing"));
+            self.queue(
+                "cat_state",
+                &json!({"state": if running { "work" } else { "sleep" }}),
+                event,
+            )?;
+        }
         Ok(())
     }
     pub fn ingest(&self, mut e: Value) -> Result<Value> {
@@ -204,6 +218,7 @@ impl Core {
    }
    self.0.execute("INSERT INTO approval_decisions VALUES(?,?,?)",params![key,event,record.to_string()])?;
    self.queue("decided",&json!({"request_id":key}),event)?;
+   if choice=="reject"{self.queue("cat_state",&json!({"state":"sleep"}),event)?;}
    if choice!="approve"{return Ok(replacement.unwrap_or(record));}
    let rec=json!({"id":id(),"request_id":key,"state":"pending_undo","digest":r["digest"],"undo_until":later(10),"result":{},"idempotency_key":r["digest"]});
    self.0.execute("INSERT INTO receipts VALUES(?,?,?,?)",params![field(&rec,"id")?,event,rec.to_string(),key])?;

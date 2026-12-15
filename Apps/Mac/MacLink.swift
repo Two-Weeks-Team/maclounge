@@ -85,7 +85,11 @@ final class MacLink: ObservableObject {
     }
 
     init() {
-        overlay.agentPhase = { [weak agent] in .overlay(agent: agent?.phase ?? .ready, lounge: BridgeClient.started?.phase) }
+        // What the desktop cat shows when Mac Agent and the lounge both have news.
+        var catPhase = CatPhaseMixer()
+        overlay.agentPhase = { [weak agent] in
+            catPhase.phase(agent: agent?.phase ?? .ready, lounge: BridgeClient.started?.phase)
+        }
         let actions = MacActions()
         self.actions = actions
         actionSession = ActionSession(execute: actions.execute)
@@ -133,16 +137,14 @@ final class MacLink: ObservableObject {
     var keepAwakeTasks: [String: KeepAwakeTask] {
         var tasks: [String: KeepAwakeTask] = [:]
         if let task = agent.keepAwakeTask { tasks[task.key] = task.state }
-        if let task = BridgeClient.started?.keepAwakeTask { tasks[task.key] = task.state }
+        tasks.merge(BridgeClient.started?.tasks.tasks ?? [:]) { _, lounge in lounge }
         return tasks
     }
 
-    /// The running tasks the user can pick, with a name for each.
-    var keepAwakeChoices: [(key: String, title: String)] {
-        var choices: [(key: String, title: String)] = []
-        if let task = agent.keepAwakeTask { choices.append((task.key, "Mac Agent: \(agent.question)")) }
-        if let task = BridgeClient.started?.keepAwakeTask { choices.append((task.key, "Lounge task")) }
-        return choices
+    /// A name for each task the user can pick in Keep Awake.
+    func keepAwakeTitle(_ key: String) -> String {
+        if key.hasPrefix("agent:") { return agent.question.isEmpty ? "Mac Agent request" : "Mac Agent: \(agent.question)" }
+        return "Lounge task"
     }
     var canPair: Bool { storageAvailable && !pairing && registration == nil }
 

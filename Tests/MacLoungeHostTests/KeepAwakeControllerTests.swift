@@ -15,13 +15,27 @@ final class KeepAwakeControllerTests: XCTestCase {
     private var starts: [Int?] = []
     private var holds: [FakeHold] = []
 
+    private var battery = false
+
     private func controller() -> KeepAwakeController {
-        KeepAwakeController { seconds in
+        KeepAwakeController(start: { seconds in
             self.starts.append(seconds)
             let hold = FakeHold()
             self.holds.append(hold)
             return hold
-        }
+        }, onBattery: { self.battery })
+    }
+
+    func testAgreeingOnBatteryStartsNothingUnlessChosen() {
+        battery = true
+        let keep = controller()
+        keep.send(.choose(.untilStopped))
+        keep.send(.agree)
+        XCTAssertTrue(starts.isEmpty, "The power source is read before the first hold.")
+        XCTAssertEqual(keep.status, "Keep Awake paused: on battery power")
+        keep.send(.choose(.untilStopped, onBatteryToo: true))
+        keep.send(.agree)
+        XCTAssertEqual(starts.count, 1)
     }
 
     func testTaskHoldFollowsOnlyThePickedTask() {
@@ -63,10 +77,12 @@ final class KeepAwakeControllerTests: XCTestCase {
         keep.send(.choose(.untilStopped))
         keep.send(.agree)
         XCTAssertEqual(starts.count, 1)
-        keep.update(tasks: [:], onBattery: true)
+        battery = true
+        keep.update(tasks: [:])
         XCTAssertTrue(holds[0].ended)
         XCTAssertEqual(keep.status, "Keep Awake paused: on battery power")
-        keep.update(tasks: [:], onBattery: false)
+        battery = false
+        keep.update(tasks: [:])
         XCTAssertEqual(starts.count, 2)
         keep.send(.stop)
         XCTAssertTrue(holds[1].ended)

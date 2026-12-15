@@ -427,13 +427,23 @@ class Core(History, Persistence, Proposals):
         )
 
     def enqueue_bridge(self, kind, body, event=None):
-        return self.q(
+        # The cat's state names its event, so the Mac can tell one task from the next.
+        if kind == "cat_state" and event and "event" not in body:
+            body = dict(body, event=event)
+        seq = self.q(
             "INSERT INTO bridge_queue(kind,body_json,created_at,event) VALUES(?,?,?,?) RETURNING seq",
             kind,
             canonical(body),
             stamp(),
             event,
         )[0][0]
+        if kind == "receipt" and event:
+            # An approved action keeps its task running until the receipt settles.
+            running = body.get("state") in ("pending_undo", "executing")
+            self.enqueue_bridge(
+                "cat_state", dict(state="work" if running else "sleep"), event
+            )
+        return seq
 
     def next_bridge(self, after_seq=0, limit=100):
         return [
@@ -550,6 +560,8 @@ class Core(History, Persistence, Proposals):
                 canonical(decision),
             )
             self.enqueue_bridge("decided", dict(request_id=id), event)
+            if kind == "reject":
+                self.enqueue_bridge("cat_state", dict(state="sleep"), event)
             if kind != "approve":
                 return replacement if kind == "edit" else decision
             rec = dict(

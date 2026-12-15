@@ -110,4 +110,33 @@ final class KeepAwakePolicyTests: XCTestCase {
         XCTAssertNil(older.keepAwake)
         XCTAssertNil(try JSONDecoder().decode(PhoneStatus.self, from: Data("{}".utf8)).keepAwakeStop)
     }
+
+    /// The bridge frames from replaying the customer and internal scenes, then approving A and rejecting B.
+    func testLoungeTasksFollowTheLedgerEvenWhenALinkUpdateIsMissed() {
+        var lounge = LoungeTasks()
+        var state = KeepAwakeState()
+        lounge.catState("work", event: "A")
+        state = KeepAwakePolicy.reduce(state, .tasks(lounge.tasks))
+        state = run([.choose(.task("lounge:A")), .agree], from: state)
+        XCTAssertTrue(KeepAwakePolicy.holds(state, at: now))
+        // A starts waiting and B starts before the Mac's next update reads them.
+        lounge.catState("wait", event: "A")
+        lounge.catState("work", event: "B")
+        state = KeepAwakePolicy.reduce(state, .tasks(lounge.tasks))
+        XCTAssertEqual(state.mode, .task("lounge:A"), "Waiting keeps A's choice.")
+        XCTAssertFalse(KeepAwakePolicy.holds(state, at: now), "B does not take A's agreement.")
+        lounge.catState("wait", event: "B")
+        // Approving A runs its action: the hold comes back for A alone.
+        lounge.catState("work", event: "A")
+        lounge.catState("sleep", event: "B")
+        state = KeepAwakePolicy.reduce(state, .tasks(lounge.tasks))
+        XCTAssertTrue(KeepAwakePolicy.holds(state, at: now))
+        XCTAssertEqual(lounge.tasks, ["lounge:A": .running])
+        // A cat state with no event (a focus summary or a flow proposal) names no task.
+        lounge.catState("bring", event: nil)
+        XCTAssertEqual(lounge.tasks, ["lounge:A": .running])
+        lounge.catState("sleep", event: "A")
+        state = KeepAwakePolicy.reduce(state, .tasks(lounge.tasks))
+        XCTAssertEqual(state.mode, .off, "The settled receipt ends A, and the choice with it.")
+    }
 }

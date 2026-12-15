@@ -86,17 +86,34 @@ extension LoungeBridgeTests {
   func testMacAgentWorkKeepsTheCat() {
     typealias Phase = AgentUpdate.Phase
     for agent in [Phase.busy, .thinking, .review, .running] {
-      XCTAssertEqual(Phase.overlay(agent: agent, lounge: .done), agent)
-      XCTAssertEqual(Phase.overlay(agent: agent, lounge: nil), agent)
+      var cat = CatPhaseMixer()
+      XCTAssertEqual(cat.phase(agent: agent, lounge: .done), agent)
+      XCTAssertEqual(cat.phase(agent: agent, lounge: nil), agent)
     }
     for agent in [Phase.ready, .done, .failed] {
-      XCTAssertEqual(Phase.overlay(agent: agent, lounge: .review), .review)
-      XCTAssertEqual(Phase.overlay(agent: agent, lounge: nil), agent)
+      var cat = CatPhaseMixer()
+      XCTAssertEqual(cat.phase(agent: agent, lounge: .review), .review)
+      XCTAssertEqual(cat.phase(agent: agent, lounge: nil), agent)
     }
   }
 }
 
 extension LoungeBridgeTests {
+  func testAFinishedMacAgentRequestIsNotHiddenByAnOlderLoungeState() {
+    var cat = CatPhaseMixer()
+    XCTAssertEqual(cat.phase(agent: .ready, lounge: .done), .done)
+    XCTAssertEqual(cat.phase(agent: .thinking, lounge: .done), .thinking, "Mac Agent work keeps the cat.")
+    XCTAssertEqual(cat.phase(agent: .done, lounge: .done), .done)
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: .thinking), .failed, "Both changed: the agent's own result shows.")
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: .thinking), .failed, "It stays until something else changes.")
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: .done), .done, "A newer lounge state takes its turn.")
+    XCTAssertEqual(cat.phase(agent: .done, lounge: .done), .done)
+    XCTAssertEqual(cat.phase(agent: .done, lounge: .review), .review, "A decision waiting for the user wins.")
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: .review), .review)
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: nil), .failed)
+    XCTAssertEqual(cat.phase(agent: .ready, lounge: .thinking), .thinking)
+  }
+
   func testAXSummaryOnlyCountsPermittedWindows() {
     struct Window {
       let secure: Bool

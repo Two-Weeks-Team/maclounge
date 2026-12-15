@@ -147,3 +147,23 @@ public enum KeepAwakePolicy {
         }
     }
 }
+
+/// Lounge tasks as the ledger reports them on the bridge, one per event: running while the ledger works on it or
+/// runs its approved action, paused while it waits for the user, gone once it ends. Every cat state is read here,
+/// whatever the cat then shows, so focus mode or a missed link update never changes which task is which.
+public struct LoungeTasks: Equatable, Sendable {
+    public private(set) var tasks: [String: KeepAwakeTask] = [:]
+
+    public init() {}
+
+    public static func key(_ event: String) -> String { "lounge:\(event)" }
+
+    public mutating func catState(_ state: String, event: String?) {
+        guard let event else { return }
+        switch state {
+        case "work": tasks[Self.key(event)] = .running
+        case "wait": tasks[Self.key(event)] = .paused
+        default: tasks[Self.key(event)] = nil
+        }
+    }
+}

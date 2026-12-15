@@ -111,10 +111,29 @@ extension LoungeCard {
   }
 }
 
-extension AgentUpdate.Phase {
-  /// Mac Agent work keeps the cat. Lounge states show only while the agent is idle.
-  public static func overlay(agent: Self, lounge: Self?) -> Self {
-    agent.available ? lounge ?? agent : agent
+/// Picks what the desktop cat shows when Mac Agent and the lounge both have something to say.
+/// Mac Agent work in progress always wins, and a lounge decision waiting for the user beats a finished agent
+/// request. Otherwise a Mac Agent result and a lounge state take turns: the one that changed last shows, so a
+/// result the user just asked for is not hidden behind an older lounge state, and the reverse.
+public struct CatPhaseMixer: Sendable {
+  public typealias Phase = AgentUpdate.Phase
+  private var agent: Phase = .ready
+  private var lounge: Phase?
+  private var agentIsNewer = false
+
+  public init() {}
+
+  public mutating func phase(agent: Phase, lounge: Phase?) -> Phase {
+    if agent != self.agent { agentIsNewer = true }
+    if lounge != self.lounge { agentIsNewer = false }
+    // Both changed in one look: the agent's own change is the one the user caused here.
+    if agent != self.agent && lounge != self.lounge { agentIsNewer = agent != .ready }
+    self.agent = agent
+    self.lounge = lounge
+    guard agent.available else { return agent }
+    guard let lounge else { return agent }
+    if agent == .ready || lounge == .review { return lounge }
+    return agentIsNewer ? agent : lounge
   }
 }
 
