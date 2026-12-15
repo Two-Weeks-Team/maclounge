@@ -6,7 +6,64 @@ final class AXCollector {
   private var timer: Timer?
   private var collector = LoungeAXCollector()
   private var apps = Set<String>()
+  private var activation: NSObjectProtocol?
+  private var observer: AXObserver?
+  private var observedWindow: AXUIElement?
+  private var observedPID: pid_t?
+  private var lastTick = Date()
+
+  private func detach() {
+    if let observer {
+      CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+    observedWindow = nil
+    observer = nil
+    observedPID = nil
+  }
+
+  private func observeFrontmost() {
+    detach()
+    lastTick = Date()
+    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
+      let bundle = app.bundleIdentifier, apps.contains(bundle) else { return }
+    let pid = app.processIdentifier
+    let item = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(item, 0.1)
+    if ["com.google.Chrome", "company.thebrowser.Browser"].contains(bundle) {
+      AXUIElementSetAttributeValue(item, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+    observedPID = pid
+    var newObserver: AXObserver?
+    let status = AXObserverCreate(pid, { _, _, _, _ in
+      // Run loop notifications never carry window content into the bridge.
+      Task { @MainActor in BridgeClient.shared.collector.windowChanged() }
+    }, &newObserver)
+    guard status == .success, let newObserver else { return }
+    observer = newObserver
+    AXObserverAddNotification(newObserver, item, kAXFocusedWindowChangedNotification as CFString, nil)
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(newObserver), .commonModes)
+    windowChanged()
+  }
+
+  private func windowChanged() {
+    guard AXIsProcessTrusted(), let observer, let pid = observedPID,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+    lastTick = Date()
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.1)
+    guard let value = get(app, "AXFocusedWindow"), CFGetTypeID(value) == AXUIElementGetTypeID() else { return }
+    let window = value as! AXUIElement
+    if let old = observedWindow {
+      if CFEqual(old, window) { return }
+      AXObserverRemoveNotification(observer, old, kAXTitleChangedNotification as CFString)
+    }
+    observedWindow = window
+    AXObserverAddNotification(observer, window, kAXTitleChangedNotification as CFString, nil)
+  }
   func enable(_ enabled: Bool) {
+    if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
+    activation = nil
+    detach()
     timer?.invalidate()
     timer = nil
     collector = LoungeAXCollector()
@@ -26,6 +83,10 @@ final class AXCollector {
       list.split(separator: ",").compactMap {
         map[$0.trimmingCharacters(in: CharacterSet(charactersIn: "- \n"))]
       })
+    activation = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { [weak self] _ in Task { @MainActor in self?.observeFrontmost() } }
+    observeFrontmost()
     timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.sample() }
     }
@@ -55,6 +116,13 @@ final class AXCollector {
     guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
       let bundle = app.bundleIdentifier
     else { return }
+    if apps.contains(bundle), observedPID != app.processIdentifier { observeFrontmost() }
+    let now = Date()
+    let delta = now.timeIntervalSince(lastTick)
+    guard delta >= 1 else { return }
+    let elapsed = min(2, Int(delta))
+    // Keep fractional timer drift without counting a sleep interval as activity.
+    lastTick = delta > 3 ? now : lastTick.addingTimeInterval(Double(elapsed))
     let name = app.localizedName ?? bundle
     func send(_ kind: String, _ title: String, _ url: String?, _ payload: [String: Any]) {
       var event: [String: Any] = [
@@ -67,12 +135,9 @@ final class AXCollector {
       BridgeClient.shared.send("event", event)
     }
     var window: AXUIElement?
-    let page = collector.sample(app: name, allowed: apps.contains(bundle), seconds: 2) {
+    let page = collector.sample(app: name, allowed: apps.contains(bundle), seconds: elapsed) {
       let item = AXUIElementCreateApplication(app.processIdentifier)
       AXUIElementSetMessagingTimeout(item, 0.1)
-      if ["com.google.Chrome", "company.thebrowser.Browser"].contains(bundle) {
-        AXUIElementSetAttributeValue(item, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-      }
       guard let value = get(item, "AXFocusedWindow"),
         CFGetTypeID(value) == AXUIElementGetTypeID(),
         let focus = get(item, "AXFocusedUIElement"),

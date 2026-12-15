@@ -47,3 +47,23 @@ jobs:
           mkdir out
           docker run --rm --network none -v "$PWD/out:/out" lounge:ci lounge run --replay --fixtures demo
           python tests/check_export.py out/runs.jsonl
+  swift-socket:
+    runs-on: macos-15
+    env:
+      LANGSMITH_TRACING: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          swift build --target MacLoungeKit
+          python -m venv .venv
+          source .venv/bin/activate
+          cd lounge
+          pip install maturin
+          maturin develop --locked
+          cargo build --locked -p cottaged
+          python tests/swift_socket.py

@@ -8,6 +8,7 @@
     "actions"
   ],
   "properties": {
+    "model": {"type": "string", "pattern": "^[a-z][a-z0-9_]*:[A-Za-z0-9_./:-]+$"},
     "mode": {
       "type": "string",
       "minLength": 1

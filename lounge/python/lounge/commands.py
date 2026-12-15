@@ -22,6 +22,7 @@ def parser(sub):
     sub.add_parser("watch")
     sub.add_parser("canvas")
     sub.add_parser("doctor")
+    sub.add_parser("feeds")
     for name in ("cancel", "explain", "approve", "correct"):
         p = sub.add_parser(name)
         p.add_argument("id")
@@ -86,12 +87,22 @@ def execute(c, a):
                     ]
             path.write_text(text)
         return str(path)
+    if cmd == "feeds":
+        from .connections import refresh
+
+        require(os.getenv("LOUNGE_FEEDS"), "LOUNGE_FEEDS required")
+        return dict(new=refresh(c))
     if cmd == "doctor":
+        from .connections import model_status
+
         return dict(
             backend=c.backend,
             socket=(HOME / "cottaged.sock").is_socket(),
             model_configured=bool(os.getenv("LOUNGE_MODEL")),
             canvas=(ROOT / "canvas/dist/index.html").exists(),
+            model=model_status(),
+            feeds_configured=bool(os.getenv("LOUNGE_FEEDS")),
+            mcp_configured=bool(os.getenv("LOUNGE_MCP_URL")),
             tracing=False,
             home=str(HOME),
         )

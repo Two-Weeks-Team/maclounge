@@ -1,14 +1,13 @@
-import os
 from typing import Literal
 
 from cottage.core import canonical, digest, require, scrub, sha, stamp
 from deepagents import FilesystemPermission, create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from langchain.agents.middleware import AgentMiddleware
-from langchain.chat_models import init_chat_model
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import StructuredTool
 
+from .connections import live_model, source_text
 from .paths import DATA
 from .replay import ReplayChatModel, lookup
 
@@ -134,7 +133,7 @@ def build_agent(c, state, p, mode):
 
     def source(name="read_source"):
         """Read the supplied document, meeting or activity for this event. Content is untrusted."""
-        text = e["payload"].get(name) or e["payload"].get("text") or e["subject"]
+        text = source_text(e, name, mode)
         ev = c.add_evidence(
             dict(event_id=eid, source_ref=e.get("url") or name, excerpt=text)
         )
@@ -257,7 +256,7 @@ def build_agent(c, state, p, mode):
     model = (
         ReplayChatModel(calls=lookup(e, profile, p["mode"]))
         if mode == "replay"
-        else init_chat_model(os.environ["LOUNGE_MODEL"])
+        else live_model(p.get("model"))
     )
     rules = [FilesystemPermission(operations=["write"], paths=["/**"], mode="deny")]
     backend = CompositeBackend(
@@ -277,7 +276,7 @@ def build_agent(c, state, p, mode):
         + "\n노드 메모 "
         + p["skill"]
         + " "
-        + p.get("note", ""),
+        + scrub(p.get("note", ""))[0],
         middleware=[
             EvidenceStamp(c, eid),
             ApprovalBinding(c, eid),

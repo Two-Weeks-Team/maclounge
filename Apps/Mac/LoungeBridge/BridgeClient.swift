@@ -4,7 +4,7 @@ import Network
 
 @MainActor
 final class BridgeClient: ObservableObject {
-  static let shared = BridgeClient()
+  static let shared = BridgeClient(home: home)
   static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
   @Published var cards: [LoungeCard] = []
   @Published var state = "sleep"
@@ -17,7 +17,8 @@ final class BridgeClient: ObservableObject {
   private var buffer = Data()
   private var pendingPhone: String?
   private var cursor = 0
-  private var file: URL { Self.home.appending(path: "spool.ndjson") }
+  private let directory: URL
+  private var file: URL { directory.appending(path: "spool.ndjson") }
   var phase: AgentUpdate.Phase? {
     switch state {
     case "wait": return .review
@@ -31,9 +32,10 @@ final class BridgeClient: ObservableObject {
     else { return nil }
     return card
   }
-  private init() {
+  init(home: URL) {
+    directory = home
     try? FileManager.default.createDirectory(
-      at: Self.home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     if let data = try? Data(contentsOf: file) {
       spool = data.split(separator: 10).map { Data($0) + Data([10]) }
     }
@@ -41,7 +43,7 @@ final class BridgeClient: ObservableObject {
   }
   private func connect() {
     let connection = NWConnection(
-      to: .unix(path: Self.home.appending(path: "cottaged.sock").path), using: .tcp)
+      to: .unix(path: directory.appending(path: "cottaged.sock").path), using: .tcp)
     socket = connection
     connection.stateUpdateHandler = { [weak self, weak connection] status in
       Task { @MainActor in

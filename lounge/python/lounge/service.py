@@ -6,12 +6,12 @@ import sys
 import threading
 import time
 
-from cottage.core import require, stamp
+from cottage.core import stamp
 
 from .daemon import drain
 from .executor import local_files, mock, tick
 from .graph.improve import improve
-from .runner import process, resolve, resume, drive
+from .runner import drive, process, resolve, resume
 from .sources import focus, report
 
 
@@ -74,8 +74,24 @@ def cycle(c, mode):
             print("event failed", e["id"], type(error).__name__, file=sys.stderr)
 
 
+def feed_loop(c, stop):
+    from .connections import refresh
+
+    while not stop.is_set():
+        try:
+            refresh(c)
+        except Exception as error:
+            c.enqueue_bridge(
+                "error", dict(operation="feeds", error=type(error).__name__)
+            )
+        stop.wait(1800)
+
+
 def run(c, mode, canvas=True):
-    require(mode == "replay" or os.getenv("LOUNGE_MODEL"), "LOUNGE_MODEL required")
+    if mode == "live":
+        from .connections import live_model
+
+        live_model()  # Validate provider and credentials before claiming work.
     with (c.path.parent / "runner.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         c.recover()
@@ -85,7 +101,10 @@ def run(c, mode, canvas=True):
             if native
             else [sys.executable, "-m", "lounge.cli", "daemon"]
         )
+        stop = threading.Event()
         try:
+            if mode == "live" and os.getenv("LOUNGE_FEEDS"):
+                threading.Thread(target=feed_loop, args=(c, stop), daemon=True).start()
             if canvas:
                 import uvicorn
 
@@ -102,6 +121,7 @@ def run(c, mode, canvas=True):
                 time.sleep(0.5)
             raise RuntimeError("socket daemon stopped")
         finally:
+            stop.set()
             if daemon.poll() is None:
                 daemon.terminate()
             daemon.wait()

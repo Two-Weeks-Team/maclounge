@@ -7,6 +7,7 @@ struct LoungePanel: View {
   @ObservedObject var client = BridgeClient.shared
   @State var share = ""
   @State var monitor = false
+  @State private var trusted = AXIsProcessTrusted()
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
@@ -16,12 +17,16 @@ struct LoungePanel: View {
         Button("흐름") { FlowWindow.show() }
       }
       Toggle("등록한 iPhone에 카드와 승인 요청 보내기", isOn: $client.shareWithPhone)
-      if AXIsProcessTrusted() {
+      if trusted {
         Toggle("허용 앱의 문서 체류 시간 수집", isOn: $monitor).onChange(of: monitor) { _, on in
           client.collector.enable(on)
         }
       } else {
-        Text("문서 체류 시간을 사용하려면 손쉬운 사용 권한이 필요합니다.").foregroundStyle(.secondary)
+        Button("손쉬운 사용 권한 요청…") {
+          let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+          trusted = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        }
+        Text("권한을 허용한 뒤 수집을 별도로 켜세요.").foregroundStyle(.secondary)
       }
       HStack {
         TextField("주소 또는 텍스트", text: $share)
@@ -42,6 +47,13 @@ struct LoungePanel: View {
         }
       }
     }.padding(22).frame(minWidth: 510, minHeight: 435)
+      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+        trusted = AXIsProcessTrusted()
+        if !trusted {
+          monitor = false
+          client.collector.enable(false)
+        }
+      }
   }
 }
 
