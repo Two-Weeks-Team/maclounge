@@ -127,6 +127,23 @@ final class ProtocolTests: XCTestCase {
         XCTAssertNil(action.takeForDelivery())
     }
 
+    func testFeedbackNamesOnlyTheAcceptedAction() throws {
+        var queue = ActionQueue()
+        XCTAssertNil(queue.lastAction)
+        for action in MacAction.allCases {
+            let request = try XCTUnwrap(queue.submit(action, now: 10))
+            XCTAssertEqual(queue.takeForDelivery(), request)
+            XCTAssertNil(queue.submit(action == .openFolder ? .captureScreen : .openFolder, now: 11))
+            XCTAssertEqual(queue.lastAction, action)
+            queue.receive(ActionReceipt(id: UUID(), outcome: .completed))
+            XCTAssertEqual(queue.feedback, .sending)
+            queue.receive(ActionReceipt(id: request.id, outcome: .completed))
+            queue.disconnected()
+            XCTAssertEqual(queue.feedback, .result(.completed))
+            XCTAssertEqual(queue.lastAction, action)
+        }
+    }
+
     func testOnlyMatchingActionReceiptClearsPending() {
         var queue = ActionQueue()
         let request = queue.submit(.captureScreen, now: 10)!
@@ -155,5 +172,44 @@ final class ProtocolTests: XCTestCase {
         challenge = PairingChallenge(code: "123456", now: 10)
         XCTAssertTrue(challenge.accept("123456", now: 11))
         XCTAssertFalse(challenge.accept("123456", now: 11))
+    }
+
+    func testLoungeFieldsAreOptionalBothWays() throws {
+        let metrics = Metrics(cpuPercent: 12, memoryUsed: 1, memoryTotal: 2, diskFree: 3)
+        let room = LoungeRoom(revision: 4, layout: LoungeLayout(theme: .sage, items: [.toy, .box, .cushion])!)
+        // A new Mac's poll read by a new phone keeps the room.
+        let poll = MacPoll(metrics: metrics, receipt: nil, lounge: room)
+        XCTAssertEqual(try JSONDecoder().decode(MacPoll.self, from: JSONEncoder().encode(poll)).lounge, room)
+        // A poll from an earlier Mac has no room, and the rest still arrives.
+        let earlier = #"{"metrics":{"memoryTotal":2,"cpuPercent":12}}"#
+        let decoded = try JSONDecoder().decode(MacPoll.self, from: Data(earlier.utf8))
+        XCTAssertNil(decoded.lounge)
+        XCTAssertEqual(decoded.metrics.cpuPercent, 12)
+        // A room from a newer Mac with a theme this app does not know is ignored, not the whole poll.
+        let newer = #"{"metrics":{"memoryTotal":2},"lounge":{"revision":9,"layout":{"theme":"velvet","items":["toy","box","cushion"]}}}"#
+        let fromNewer = try JSONDecoder().decode(MacPoll.self, from: Data(newer.utf8))
+        XCTAssertNil(fromNewer.lounge)
+        XCTAssertEqual(fromNewer.metrics.memoryTotal, 2)
+
+        let status = PhoneStatus(action: nil, loungeAcknowledgement: LoungeAcknowledgement(applied: 4))
+        XCTAssertEqual(try JSONDecoder().decode(PhoneStatus.self, from: JSONEncoder().encode(status)), status)
+        let earlierPhone = try JSONDecoder().decode(PhoneStatus.self, from: Data("{}".utf8))
+        XCTAssertNil(earlierPhone.loungeAcknowledgement)
+    }
+
+    func testTheSameRoomArrivesOverUSBAndWiFi() throws {
+        let key = SessionCipher.makeKey()
+        let room = LoungeRoom(revision: 2, layout: LoungeLayout(theme: .terracotta, items: [.box, .cushion, .toy])!)
+        let poll = MacPoll(metrics: Metrics(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+                           receipt: nil, lounge: room)
+        let usb = SessionCipher.Context.usb(SessionCipher.makeChallenge())
+        let wifi = SessionCipher.Context.wifi(mac: SessionCipher.makeChallenge(), phone: SessionCipher.makeChallenge())
+        for context in [usb, wifi] {
+            let sealed = try SessionCipher.seal(poll, key: key, context: context, direction: .toPhone)
+            let frame = try Wire.encode(MacRequest.poll(sealed))
+            XCTAssertLessThan(frame.count, Wire.maximumBodyLength)
+            XCTAssertEqual(try SessionCipher.open(MacPoll.self, sealed: sealed, key: key, context: context,
+                                                  direction: .toPhone).lounge, room)
+        }
     }
 }

@@ -136,6 +136,29 @@ final class VisitStateTests: XCTestCase {
         XCTAssertEqual(link.commands, [.show(id)])
     }
 
+    func testChangingMotionWhileAwayNeverStartsAnAnimationThatWillBeCutShort() throws {
+        for initiallyReduced in [true, false] {
+            var link = Link()
+            let walk = 3.233
+            let duration = initiallyReduced ? 0.6 : walk
+            let id = try XCTUnwrap(link.phone.invite(now: link.now, departure: 0.6, homecoming: duration))
+            link.advance(0.6)
+            link.exchange()
+            link.advance(1)
+            link.exchange()
+            XCTAssertTrue(link.phone.acknowledged)
+            link.phone.interrupted(now: link.now)
+            XCTAssertEqual(link.phone.stage, .recalling)
+            link.mac.overlayEnded(id)
+            link.exchange()
+            XCTAssertEqual(link.phone.stage, .coming)
+            XCTAssertFalse(link.phone.canAnimateHomecoming(duration: walk, reduceMotion: true))
+            XCTAssertEqual(link.phone.canAnimateHomecoming(duration: walk, reduceMotion: false), !initiallyReduced)
+            link.advance(duration)
+            XCTAssertEqual(link.phone.stage, .home)
+        }
+    }
+
     func testDuplicateAndReplayedOffersShowTheVisitOnce() {
         var link = Link()
         let id = invite(&link)
@@ -449,6 +472,50 @@ final class VisitStateTests: XCTestCase {
         XCTAssertEqual(link.phone.stage, .coming)
         XCTAssertEqual(link.phone.outcome, .unconfirmed)
         XCTAssertGreaterThanOrEqual(link.now, lastOffer + VisitTiming.longestShow + VisitTiming.transit)
+    }
+
+    func testInteractiveVisitRenewsOnlyWhileConnectedAndCanBeRecalled() throws {
+        for recall in [false, true] {
+            var link = Link()
+            let id = try XCTUnwrap(link.phone.invite(now: link.now, departure: 0, homecoming: 1, interactive: true))
+            link.advance(1)
+            for _ in 0..<45 {
+                link.exchange()
+                link.advance(1)
+                XCTAssertEqual(link.mac.showing, id)
+                XCTAssertEqual(link.catsDrawn, 1)
+            }
+            if recall {
+                link.phone.recall(now: link.now)
+                link.exchange()
+                link.advance(1)
+                link.exchange()
+            } else {
+                link.advance(VisitTiming.silence)
+                XCTAssertNil(link.mac.showing)
+                link.advance(VisitTiming.longestShow + VisitTiming.transit)
+            }
+            XCTAssertEqual(link.commands, [.show(id), .dismiss(id)])
+            XCTAssertEqual(link.phone.stage, .coming)
+        }
+    }
+
+    func testQuietChangeEndsAnInteractiveVisitAndConfirmsReturn() throws {
+        var link = Link()
+        let id = try XCTUnwrap(link.phone.invite(now: link.now, departure: 0, homecoming: 1, interactive: true))
+        link.advance(1)
+        link.exchange()
+        link.advance(1)
+        link.exchange()
+        link.canShow = false
+        link.advance(1)
+        link.exchange()
+        XCTAssertEqual(link.commands, [.show(id), .dismiss(id)])
+        XCTAssertEqual(link.mac.outbound?.phase, .returned)
+        link.advance(1)
+        link.exchange()
+        XCTAssertEqual(link.phone.stage, .coming)
+        XCTAssertEqual(link.catsDrawn, 1)
     }
 
     func testMacEndsAVisitAtItsLongestShowEvenWhileThePhoneKeepsAnswering() {

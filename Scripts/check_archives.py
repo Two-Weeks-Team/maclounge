@@ -17,13 +17,17 @@ ENGINE_FILES = {
     "archive_review.py", "developer_audit.py", "disk_audit.py", "duplicates.py",
     "example.json", "policy.py", "preview.py", "report.py",
 }
-REACH = {f"reach-{i}.webp" for i in range(4)}
-LOUNGE = {f"{pose}-{i}.webp" for pose, count in (("repose", 6), ("rise", 4), ("walk", 6))
-          for i in range(count)} | {"repose-breath.webp", "repose-ear.webp"}
+CAT = {f"{pose}-{i}.webp" for pose, count in (("reach", 4), ("repose", 6), ("rise", 4), ("walk", 16))
+       for i in range(count)} | {"repose-breath.webp", "repose-ear.webp"}
 ROOM = {
     "lounge-art.json", "prop-box-front.webp", "prop-box.webp", "prop-cushion.webp",
     "prop-yarn.webp", "room-sunlit-sage.jpg", "room-sunlit-terracotta.jpg",
-}
+} | {f"cat-{action}.webp" for action in (
+    "alert blink bow carry eat groom happy knead land leap listen lower pivot purr roll scratch "
+    "settle sit sleep sniff spring stand stretch stride swat tail think tuck type wash watch wave"
+).split()}
+LIVING = {f"living-{theme}-{sky}.webp" for theme in ("light", "dark") for sky in ("day", "dusk", "night")}
+LIVING.update(f"living-{name}.webp" for name in "cpu dream eat gaze left lower mem right sip".split())
 
 
 def require_file(path, archive=None):
@@ -53,7 +57,7 @@ def check_manifest(resources, archive, platform):
     required = {"SystemBootTime": {"35F9.1"}, "UserDefaults": {"CA92.1"}}
     if platform == "Mac":
         required.update(DiskSpace={"85F4.1", "E174.1"}, FileTimestamp={"3B52.1", "DDA9.1"})
-    elif (ROOT / "Sources/MacLoungeKit/LoungeLayout.swift").is_file():
+    else:
         # Cleanup retries check the identity of files inside the iPhone app container.
         required["FileTimestamp"] = {"C617.1"}
     entries = actual.get("NSPrivacyAccessedAPITypes")
@@ -69,10 +73,6 @@ def check_manifest(resources, archive, platform):
         raise ValueError(f"Unexpected {platform} PrivacyInfo.xcprivacy category")
 
 
-def shared_art():
-    return (ROOT / "Apps/Shared/Cat").is_dir()
-
-
 def compare_resources(source, destination, names, archive):
     for name in sorted(names):
         path = require_file(destination / name, archive)
@@ -81,13 +81,11 @@ def compare_resources(source, destination, names, archive):
 
 
 def check_art(resources, archive, platform):
-    if shared_art():
-        shared = ROOT / "Apps/Shared"
-        compare_resources(shared / "Cat", resources, REACH | LOUNGE, archive)
-        compare_resources(shared / "LoungeArt", resources / "LoungeArt", ROOM, archive)
-    else:
-        frames = REACH if platform == "Mac" else LOUNGE
-        compare_resources(ROOT / "Apps" / platform / "Cat", resources, frames, archive)
+    shared = ROOT / "Apps/Shared"
+    compare_resources(shared / "Cat", resources, CAT, archive)
+    compare_resources(shared / "LoungeArt", resources / "LoungeArt", ROOM, archive)
+    if platform == "iPhone":
+        compare_resources(ROOT / "Apps/iPhone/LivingArt", resources, LIVING, archive)
 
 
 def check_disk_bundle(resources, archive):
@@ -120,14 +118,6 @@ def catalog_info(path):
     return assets
 
 
-def room_digest(assets, name):
-    matches = [asset.get("SHA1Digest") for asset in assets if asset.get("Name") == name
-               and asset.get("AssetType") == "Image" and asset.get("Idiom") in ("phone", "universal")]
-    if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0].strip():
-        raise ValueError(f"Expected one identifiable {name} background")
-    return matches[0]
-
-
 def icon_digest(assets):
     matches = [asset.get("SHA1Digest") for asset in assets
                if asset.get("Name") == "AppIcon" and asset.get("AssetType") == "Icon Image"
@@ -155,15 +145,6 @@ def check_icons(app):
         raise ValueError("Expected an iOS asset catalog")
     actual_icon = icon_digest(assets)
     source = ROOT / "Apps/iPhone/Assets.xcassets"
-    rooms = () if shared_art() else ("LoungeSage", "LoungeTerracotta")
-    if rooms:
-        # Xcode currently stores these two JPEG renditions without transcoding.
-        catalog = (app / "Assets.car").read_bytes()
-        for name in rooms:
-            room_digest(assets, name)
-            room = source / (name + ".imageset") / "room.jpg"
-            if not room.is_file() or not room.stat().st_size or room.read_bytes() not in catalog:
-                raise ValueError(f"Cannot verify {name} against its source JPEG")
     # Compare named renditions and the standalone optimized PNG with the same toolchain.
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["xcrun", "actool", str(source), "--compile", tmp, "--platform", "iphoneos",
@@ -174,9 +155,6 @@ def check_icons(app):
         reference = catalog_info(Path(tmp) / "Assets.car")
         if actual_icon != icon_digest(reference) or icon.read_bytes() != (Path(tmp) / icon.name).read_bytes():
             raise ValueError("The iPhone AppIcon differs from the release checkout")
-    for name in rooms:
-        if room_digest(assets, name) != room_digest(reference, name):
-            raise ValueError(f"Wrong background for {name}")
 
 
 def slice_uuids(path, architectures):

@@ -84,6 +84,7 @@ public final class StorageAssistant {
     /// The current registration. Move records belong to the registration that asked for them.
     public var registration: String?
     private var listed: [String: Listed] = [:]
+    private var reviewID = UUID()
     private var destinations: [String: StorageVolume] = [:]
     private var confirmed: Set<String> = []
     private var lastRevealed: Revealed?
@@ -111,6 +112,20 @@ public final class StorageAssistant {
         self.registration = registration
     }
 
+    /// Forget only file choices. A copy already under way still owns its journal and receipt.
+    public func invalidateReview() {
+        reviewID = UUID()
+        listed.removeAll()
+        confirmed.removeAll()
+        destinations.removeAll()
+        lastRevealed = nil
+        pointed = nil
+    }
+
+    private func inFavoriteFolder(_ file: URL) -> Bool {
+        Self.sameFile(file.deletingLastPathComponent(), folder())
+    }
+
     public func perform(_ request: StorageRequest) async -> StorageReply {
         switch request.kind {
         case .scan: await scan(request.id)
@@ -127,7 +142,7 @@ public final class StorageAssistant {
         guard let revealed = lastRevealed, revealed.request == reveal else { return nil }
         lastRevealed = nil
         pointed = nil
-        guard now.timeIntervalSince(revealed.at) < StorageLimits.pointWindow,
+        guard inFavoriteFolder(revealed.url), now.timeIntervalSince(revealed.at) < StorageLimits.pointWindow,
               FileIdentity(revealed.url) == revealed.identity else { return nil }
         pointed = revealed
         return revealed.url
@@ -136,18 +151,40 @@ public final class StorageAssistant {
     /// Whether Finder still shows exactly the file `fileToPointAt` returned selected: the same path and the
     /// same file, not another file that took its name. Asked once, with Finder's short limit.
     public func finderStillSelects(_ url: URL) async -> Bool {
-        guard let pointed, Self.sameFile(pointed.url, url) else { return false }
+        await confirmSelection(url) != nil
+    }
+
+    /// Like `finderStillSelects`, and gives the identity of the file Finder confirmed, so a visit beside it can
+    /// keep checking for exactly that file.
+    public func confirmSelection(_ url: URL) async -> FileIdentity? {
+        guard let pointed, Self.sameFile(pointed.url, url) else { return nil }
         self.pointed = nil
+        return await finderStillShows(url, identity: pointed.identity) ? pointed.identity : nil
+    }
+
+    /// Whether Finder still shows exactly `url` selected and it is still the file with `identity`: the same path
+    /// and the same file, not one with the same name in another tab or one that took its name. Unlike
+    /// `finderStillSelects`, it can be asked again, while a visit stays beside the file. Finder is asked off the
+    /// main thread, within its short limit.
+    public func finderStillShows(_ url: URL, identity: FileIdentity) async -> Bool {
         guard let selected = try? await finder.selectedFile() else { return false }
-        return Self.sameFile(selected, url) && FileIdentity(selected) == pointed.identity
-            && FileIdentity(url) == pointed.identity
+        return isCurrentPointingFile(url, identity: identity) && Self.sameFile(selected, url) && FileIdentity(selected) == identity
+    }
+
+    /// Recheck the local file after Finder has independently confirmed its selection.
+    public func isCurrentPointingFile(_ url: URL, identity: FileIdentity) -> Bool {
+        inFavoriteFolder(url) && FileIdentity(url) == identity
     }
 
     // MARK: Listing
 
     private func scan(_ request: UUID) async -> StorageReply {
+        let started = reviewID
         let folder = folder()
         let found = await Task.detached(priority: .userInitiated) { Self.largestFiles(in: folder) }.value
+        guard started == reviewID, Self.sameFile(folder, self.folder()) else {
+            return StorageReply(request: request, outcome: .notShared)
+        }
         guard let found else { return StorageReply(request: request, outcome: .failed, folder: folder.lastPathComponent) }
         let source = Self.volumeID(of: folder)
         let disks = volumes().filter { $0.id != source }.prefix(Self.listedDestinations)
@@ -188,7 +225,9 @@ public final class StorageAssistant {
     // MARK: Finder
 
     private func reveal(_ id: String, request: UUID) async -> StorageReply {
-        guard let item = listed[id] else { return StorageReply(request: request, outcome: .sourceChanged) }
+        guard let item = listed[id], inFavoriteFolder(item.url) else {
+            return StorageReply(request: request, outcome: .sourceChanged)
+        }
         guard FileIdentity(item.url) == item.identity else {
             return StorageReply(request: request, outcome: .sourceChanged, file: item.file)
         }
@@ -221,6 +260,9 @@ public final class StorageAssistant {
                 outcome = .failed
                 detail = "MacLounge could not read Finder's selection."
             }
+        }
+        guard listed[id] == item, inFavoriteFolder(item.url) else {
+            return StorageReply(request: request, outcome: .sourceChanged)
         }
         if outcome == .revealed {
             confirmed.insert(id)
@@ -285,7 +327,8 @@ public final class StorageAssistant {
         case .none:
             break
         }
-        guard let item = listed[id], confirmed.contains(id), let volume = destinations[destinationID] else {
+        guard let item = listed[id], inFavoriteFolder(item.url), confirmed.contains(id),
+              let volume = destinations[destinationID] else {
             return StorageReply(request: request, outcome: .failed,
                                 detail: "Select the file in Finder again before moving it. Nothing was moved.")
         }
@@ -440,7 +483,13 @@ public struct SystemFinder: FinderSelection {
 
     public func selectedFile() async throws -> URL? {
         let limit = limit
-        return try await Task.detached(priority: .userInitiated) { try Self.ask(limit: limit) }.value
+        try Task.checkCancellation()
+        let selection = Task.detached(priority: .userInitiated) { try Self.ask(limit: limit) }
+        return try await withTaskCancellationHandler {
+            try await selection.value
+        } onCancel: {
+            selection.cancel()
+        }
     }
 
     /// Asks Finder for its selection. Only one path, or nothing, comes back, so the answer stays small
@@ -473,11 +522,16 @@ public struct SystemFinder: FinderSelection {
         process.standardError = errors
         let ended = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in ended.signal() }
+        try Task.checkCancellation()
         try process.run()
-        if ended.wait(timeout: .now() + limit) == .timedOut {
-            process.terminate()
-            _ = ended.wait(timeout: .now() + 1)
-            throw StorageAssistant.FinderError.noAnswer
+        let deadline = DispatchTime.now() + limit
+        while ended.wait(timeout: min(deadline, .now() + .milliseconds(50))) == .timedOut {
+            if Task.isCancelled || DispatchTime.now() >= deadline {
+                process.terminate()
+                _ = ended.wait(timeout: .now() + 1)
+                try Task.checkCancellation()
+                throw StorageAssistant.FinderError.noAnswer
+            }
         }
         let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let problem = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
@@ -491,7 +545,9 @@ public struct SystemFinder: FinderSelection {
 public final class StorageSession {
     private let perform: @MainActor (StorageRequest) async -> StorageReply
     private let lookup: @MainActor (UUID) -> StorageLookup
-    private var replies: [StorageReply] = []
+    private var replies: [(reply: StorageReply, isReview: Bool)] = []
+    private var reviewID = UUID()
+    private let resetChoices: @MainActor () -> Void
     private var recent: [UUID] = []
     public private(set) var active: StorageRequest?
     /// The visit the phone wants to point at a file, while disk space is shared.
@@ -501,17 +557,32 @@ public final class StorageSession {
     private var pointingVisits: [UUID] = []
     /// Whether disk space is shared. Without it no new step starts, files stay on the Mac,
     /// and only what happened to moves already accepted reaches the phone.
-    public var sharing = true
+    public var sharing = true {
+        didSet { if oldValue && !sharing { invalidateReview() } }
+    }
     /// Called when a request finishes, with its reply.
     public var onReply: ((StorageRequest, StorageReply) -> Void)?
 
-    public init(perform: @escaping @MainActor (StorageRequest) async -> StorageReply,
-                lookup: @escaping @MainActor (UUID) -> StorageLookup = { _ in .unavailable }) {
-        self.perform = perform
-        self.lookup = lookup
+    public convenience init(assistant: StorageAssistant) {
+        self.init(perform: assistant.perform, lookup: assistant.lookup, resetChoices: assistant.invalidateReview)
     }
 
-    public var pendingReply: StorageReply? { replies.first }
+    public init(perform: @escaping @MainActor (StorageRequest) async -> StorageReply,
+                lookup: @escaping @MainActor (UUID) -> StorageLookup = { _ in .unavailable },
+                resetChoices: @escaping @MainActor () -> Void = {}) {
+        self.perform = perform
+        self.lookup = lookup
+        self.resetChoices = resetChoices
+    }
+
+    public func invalidateReview() {
+        reviewID = UUID()
+        pointer = nil
+        replies.removeAll { $0.isReview }
+        resetChoices()
+    }
+
+    public var pendingReply: StorageReply? { replies.first?.reply }
 
     /// True for a visit the phone started to point at a file.
     public func pointsAtFile(visit: UUID) -> Bool { pointingVisits.contains(visit) }
@@ -521,18 +592,20 @@ public final class StorageSession {
         guard sharing else {
             return MacStorage(notice: nil, reply: pendingReply?.withheld, working: active?.id, withheld: true)
         }
-        return MacStorage(notice: notice, reply: pendingReply, working: active?.id, noticeAge: noticeAge)
+        return MacStorage(notice: notice, reply: pendingReply, working: active?.id, noticeAge: noticeAge,
+                          reviewID: reviewID)
     }
 
-    public func receive(_ storage: PhoneStorage?) {
-        guard let storage else { return }
-        if let acknowledged = storage.acknowledged { replies.removeAll { $0.request == acknowledged } }
+    public func receive(_ storage: PhoneStorage?, respondingTo pollID: UUID? = nil) {
+        guard let storage else { pointer = nil; return }
+        if let acknowledged = storage.acknowledged { replies.removeAll { $0.reply.request == acknowledged } }
         if let visit = storage.pointAt?.visit, !pointingVisits.contains(visit) {
             pointingVisits.append(visit)
             if pointingVisits.count > 8 { pointingVisits.removeFirst() }
         }
-        pointer = sharing ? storage.pointAt : nil
-        if let id = storage.lookup, active?.id != id, !replies.contains(where: { $0.request == id }) {
+        let current = pollID == nil || pollID == reviewID
+        pointer = sharing && current ? storage.pointAt : nil
+        if let id = storage.lookup, active?.id != id, !replies.contains(where: { $0.reply.request == id }) {
             switch lookup(id) {
             case let .reply(reply): keep(reply)
             case .unknown:
@@ -543,37 +616,46 @@ public final class StorageSession {
         }
         guard let request = storage.request, !recent.contains(request.id) else { return }
         remember(request.id)
-        guard sharing else {
-            keep(StorageReply(request: request.id, outcome: .notShared))
-            return
-        }
         if case .move = request.kind, case let .reply(earlier) = lookup(request.id) {
             keep(earlier)
             return
         }
+        guard sharing, current else {
+            rejectStaleRequest(request)
+            return
+        }
         guard active == nil else {
-            if replies.count < 4 { replies.append(StorageReply(request: request.id, outcome: .busy)) }
+            if replies.count < 4 { keep(StorageReply(request: request.id, outcome: .busy), isReview: !request.isMove) }
             return
         }
         active = request
-        Task { [weak self, perform] in
+        Task { [weak self, perform, reviewID] in
             guard let self else { return }
-            // Sharing can stop between receiving the request and starting it.
-            guard sharing else {
+            // Sharing or the folder may change before this task gets its turn.
+            guard sharing, self.reviewID == reviewID else {
                 active = nil
-                keep(StorageReply(request: request.id, outcome: .notShared))
+                rejectStaleRequest(request)
                 return
             }
             let reply = await perform(request)
             active = nil
-            keep(reply)
+            guard request.isMove || self.reviewID == reviewID else { return }
+            keep(reply, isReview: !request.isMove)
             onReply?(request, reply)
         }
     }
 
-    private func keep(_ reply: StorageReply) {
-        replies.removeAll { $0.request == reply.request }
-        replies.append(reply)
+    private func rejectStaleRequest(_ request: StorageRequest) {
+        let reply = sharing
+            ? StorageReply(request: request.id, outcome: .failed,
+                           detail: "The file list changed. Nothing was moved. Review files again.")
+            : StorageReply(request: request.id, outcome: .notShared)
+        keep(reply, isReview: !request.isMove)
+    }
+
+    private func keep(_ reply: StorageReply, isReview: Bool = false) {
+        replies.removeAll { $0.reply.request == reply.request }
+        replies.append((reply, isReview))
         if replies.count > 4 { replies.removeFirst() }
     }
 

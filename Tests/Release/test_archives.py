@@ -79,11 +79,11 @@ class ArchiveTests(unittest.TestCase):
         }))
         for folder, dest in [("Mac", resources), ("iPhone", self.phone)]:
             shutil.copyfile(root / "Apps" / folder / "PrivacyInfo.xcprivacy", dest / "PrivacyInfo.xcprivacy")
-            art = SHARED if (SHARED / "Cat").is_dir() else root / "Apps" / folder
-            for frame in (art / "Cat").glob("*.webp"):
+            for frame in (SHARED / "Cat").glob("*.webp"):
                 shutil.copyfile(frame, dest / frame.name)
-            if (art / "LoungeArt").exists():
-                shutil.copytree(art / "LoungeArt", dest / "LoungeArt")
+            shutil.copytree(SHARED / "LoungeArt", dest / "LoungeArt")
+        for image in (root / "Apps/iPhone/LivingArt").glob("*.webp"):
+            shutil.copyfile(image, self.phone / image.name)
 
     def check(self, header=PHONE, target=IOS_TARGET, icon_error=None, mac_symbols=INTEL + ARM,
               phone_symbols=ARM, copied_executable=False, intel_info=DEBUG_INFO,
@@ -241,10 +241,10 @@ class ArchiveTests(unittest.TestCase):
                     changed.rename(temporary).rename(item)
 
     def test_rejects_missing_and_stale_art(self):
-        paths = [self.phone / "repose-0.webp", self.mac / "Resources/reach-1.webp"]
-        if (SHARED / "Cat").is_dir():
-            paths.extend([self.phone / "LoungeArt/room-sunlit-sage.jpg",
-                          self.mac / "Resources/LoungeArt/prop-yarn.webp"])
+        paths = [self.phone / "repose-0.webp", self.mac / "Resources/reach-1.webp",
+                 self.phone / "walk-15.webp", self.mac / "Resources/LoungeArt/cat-roll.webp",
+                 self.phone / "LoungeArt/room-sunlit-sage.jpg", self.mac / "Resources/LoungeArt/prop-yarn.webp",
+                 self.phone / "living-dark-night.webp", self.phone / "living-sip.webp"]
         for path in paths:
             with self.subTest(path=path):
                 original = path.read_bytes()
@@ -265,6 +265,7 @@ class ArchiveTests(unittest.TestCase):
             (checkout / name).symlink_to(ROOT / name, target_is_directory=True)
         with patch("check_archives.ROOT", checkout):
             for folder, dest, key in [("iPhone", self.phone, "UserDefaults"),
+                                      ("iPhone", self.phone, "FileTimestamp"),
                                       ("Mac", self.mac / "Resources", "DiskSpace"),
                                       ("Mac", self.mac / "Resources", "FileTimestamp")]:
                 with self.subTest(folder=folder, key=key):
@@ -433,9 +434,7 @@ class ArchiveTests(unittest.TestCase):
     def test_compiled_icon_validation(self, run, command, require_file):
         png = b"format: png\npixelWidth: 120\npixelHeight: 120"
         catalog = (b'[{"Platform":"ios"},{"Name":"AppIcon","Idiom":"phone","AssetType":"Icon Image",'
-                   b'"PixelWidth":1024,"PixelHeight":1024,"SHA1Digest":"ICON"},'
-                   b'{"AssetType":"Image","Name":"LoungeSage","Idiom":"universal","SHA1Digest":"AAA"},'
-                   b'{"AssetType":"Image","Name":"LoungeTerracotta","Idiom":"universal","SHA1Digest":"BBB"}]')
+                   b'"PixelWidth":1024,"PixelHeight":1024,"SHA1Digest":"ICON"}]')
         def compile_icon(args, **kwargs):
             if args[:2] == ["xcrun", "actool"]:
                 self.assertIn("--compress-pngs", args)
@@ -445,23 +444,6 @@ class ArchiveTests(unittest.TestCase):
         icon = self.phone / "AppIcon60x60@2x.png"
         icon.write_bytes(b"expected")
         run.side_effect = compile_icon
-        if not (SHARED / "Cat").is_dir():
-            backgrounds = [ROOT / "Apps/iPhone/Assets.xcassets" / (name + ".imageset") / "room.jpg"
-                           for name in ("LoungeSage", "LoungeTerracotta")]
-            car = self.phone / "Assets.car"
-            car.write_bytes(backgrounds[0].read_bytes() + b"old background")
-            command.side_effect = [png, catalog]
-            with self.assertRaisesRegex(ValueError, "LoungeTerracotta"):
-                check_icons(self.phone)
-            car.write_bytes(b"".join(path.read_bytes() for path in backgrounds))
-            swapped = catalog.replace(b"AAA", b"CCC").replace(b"BBB", b"AAA").replace(b"CCC", b"BBB")
-            command.side_effect = [png, swapped, catalog]
-            with self.assertRaisesRegex(ValueError, "LoungeSage"):
-                check_icons(self.phone)
-            for name in (b"LoungeSage", b"LoungeTerracotta"):
-                command.side_effect = [png, catalog.replace(name, b"Other")]
-                with self.subTest(name=name), self.assertRaisesRegex(ValueError, name.decode()):
-                    check_icons(self.phone)
         for info, assets in [(b"", catalog), (png.replace(b"120", b"60"), catalog), (png, b"[]"), (png, b"broken"),
                              (png, catalog.replace(b"phone", b"pad")), (png, catalog.replace(b"ios", b"macos"))]:
             with self.subTest(info=info, assets=assets):

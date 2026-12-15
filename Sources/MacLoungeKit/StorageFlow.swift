@@ -52,10 +52,15 @@ public struct StorageFlow: Equatable, Sendable {
     public private(set) var step: Step = .idle
     /// The latest folder listing.
     public private(set) var listing: StorageReply?
+    private var reviewID: UUID?
+    /// An old list or pending review was withdrawn without turning off disk sharing.
+    public private(set) var reviewChanged = false
     /// The file Finder confirmed as selected, which is the only file a move can name.
     public private(set) var revealed: StorageFile?
     /// The latest reply other than a listing, shown as the result of the last step.
     public private(set) var result: StorageReply?
+    /// A move rejected locally has a result to show but no durable move to look up.
+    private var unsentMoveID: UUID?
     /// The latest move, with its result once the Mac confirms it.
     public private(set) var move: StorageMoveRecord?
     /// True while the Mac does not share disk space. Files, the selection and the suggestion are withdrawn.
@@ -91,6 +96,7 @@ public struct StorageFlow: Equatable, Sendable {
         awaitingSharing = true
         if let reply = record.reply {
             result = reply
+            if reply.outcome == .notShared { refreshWhenShared = false }
         } else {
             step = .unconfirmed(record.request)
         }
@@ -99,6 +105,13 @@ public struct StorageFlow: Equatable, Sendable {
     public var isWaiting: Bool {
         if case .waiting = step { return true }
         return false
+    }
+
+    /// A list or Finder request can time out independently of a move that has since succeeded.
+    public var unconfirmedReview: StorageRequest? {
+        guard case let .unconfirmed(request) = step else { return nil }
+        if case .move = request.kind { return nil }
+        return request
     }
 
     public var openSuggestion: StorageNotice? { notice.flatMap { $0.resolved ? nil : $0 } }
@@ -170,6 +183,8 @@ public struct StorageFlow: Equatable, Sendable {
                                        folder: listing?.folder)
         }
         let request = record?.request ?? StorageRequest(kind: kind)
+        reviewChanged = false
+        unsentMoveID = nil
         if let record { move = record }
         step = .waiting(request)
         delivered = false
@@ -190,18 +205,31 @@ public struct StorageFlow: Equatable, Sendable {
         guard case let .waiting(waiting) = step, waiting.id == request.id, !delivered else { return }
         step = .idle
         expiresAt = nil
-        if move?.request.id == request.id { move = nil }
+        if move?.request.id == request.id {
+            unsentMoveID = request.id
+            move = nil
+        }
         result = reply
     }
 
     /// The storage field of the next status to the Mac. A request is sent once; an unresolved move is
     /// asked about by its id until the Mac answers.
-    public mutating func outbound(now: TimeInterval, pointAt: StoragePointer? = nil) -> PhoneStorage? {
+    public mutating func outbound(now: TimeInterval, pointAt: StoragePointer? = nil,
+                                  saveMove: (StorageMoveRecord) -> Bool = { _ in true }) -> PhoneStorage? {
         var request: StorageRequest?
         if case let .waiting(waiting) = step, !delivered {
-            delivered = true
-            deliveredAt = now
-            request = waiting
+            // Save only after processing this poll's withdrawals. A cancelled request
+            // never leaves an unresolved record, even if saving the cancellation fails.
+            let canDeliver = !waiting.isMove || move.map { $0.request.id == waiting.id && saveMove($0) } == true
+            if canDeliver {
+                delivered = true
+                deliveredAt = now
+                request = waiting
+            } else {
+                withdraw(waiting, because: StorageReply(
+                    request: waiting.id, outcome: .failed,
+                    detail: "MacLounge could not record the move on this iPhone. Nothing was moved."))
+            }
         }
         var lookup: UUID?
         if lookupAfter.map({ now >= $0 }) ?? true {
@@ -223,7 +251,10 @@ public struct StorageFlow: Equatable, Sendable {
             if let storage, let reply = storage.reply {
                 let settled = move?.reply
                 settle(reply, now: now)
-                if move?.reply != settled, move?.request.id == reply.request { refreshWhenShared = true }
+                if move?.reply != settled, move?.request.id == reply.request {
+                    // Withheld failures omit the file, even for journalled moves.
+                    refreshWhenShared = reply.outcome != .notShared
+                }
             }
             if case let .waiting(request) = step, storage?.working == request.id { workingAt = now }
             return
@@ -234,12 +265,20 @@ public struct StorageFlow: Equatable, Sendable {
         }
         withheld = false
         awaitingSharing = false
+        if reviewID != storage.reviewID {
+            reviewID = storage.reviewID
+            if listing != nil || unconfirmedReview != nil {
+                reviewChanged = true
+            } else if case let .waiting(request) = step, !request.isMove {
+                reviewChanged = true
+            }
+            clearReview(keepScan: false)
+        }
         if let notice = storage.notice {
-            // A new stretch of low space starts over. A request in flight still gets its reply.
-            if let earlier = self.notice, earlier.id != notice.id {
-                listing = nil
-                revealed = nil
-                result = nil
+            // Even the first alert may follow a manual review. A fresh list can still
+            // arrive, but a selection from the old list can no longer authorize a move.
+            if self.notice?.id != notice.id {
+                clearReview(keepScan: true)
             }
             self.notice = notice
             noticeAge = storage.noticeAge
@@ -248,13 +287,39 @@ public struct StorageFlow: Equatable, Sendable {
         settle(storage.reply, now: now)
     }
 
-    private mutating func withdrawFiles() {
-        withheld = true
-        notice = nil
-        noticeAge = nil
+    /// End an unsent request with a name-free answer. No lookup will be needed.
+    private mutating func cancelUnsentMove() {
+        guard case let .waiting(request) = step, request.isMove, !delivered else { return }
+        let reply = StorageReply(request: request.id, outcome: withheld ? .notShared : .failed)
+        move?.reply = reply
+        result = reply
+        step = .idle
+    }
+
+    private mutating func clearReview(keepScan: Bool) {
+        cancelUnsentMove()
+        // A later reply is acknowledged but cannot restore a discarded review.
+        switch step {
+        case let .waiting(request), let .unconfirmed(request):
+            if case .move = request.kind { break }
+            if keepScan && request.kind == .scan { break }
+            step = .idle
+            expiresAt = nil
+        case .idle: break
+        }
         listing = nil
         revealed = nil
-        if let result, move?.request.id != result.request { self.result = nil }
+        if let result, move?.request.id != result.request, unsentMoveID != result.request { self.result = nil }
+    }
+
+    private mutating func withdrawFiles() {
+        withheld = true
+        reviewID = nil
+        reviewChanged = false
+        unsentMoveID = nil
+        clearReview(keepScan: false)
+        notice = nil
+        noticeAge = nil
         // The latest move keeps only what happened: its file, disks and free space measurements leave the phone,
         // also from the saved record. Once sharing resumes the full result is asked for again by the same id.
         // A move the person stopped checking is never asked about again, so its last answer stays as it is
@@ -263,7 +328,8 @@ public struct StorageFlow: Equatable, Sendable {
         let general = reply.withheld
         if reply != general {
             move?.reply = general
-            refreshWhenShared = true
+            // A full failure without a file is a refusal before journalling.
+            refreshWhenShared = reply.outcome != .failed || reply.file != nil || !reply.isFinal
         }
         if result?.request == reply.request { result = general }
     }
@@ -273,7 +339,12 @@ public struct StorageFlow: Equatable, Sendable {
         acknowledge = reply.request
         // The full result of a move settled while disk space was not shared.
         if refreshWhenShared, !withheld, let move, move.request.id == reply.request, move.reply != nil {
-            if !reply.isFinal {
+            if move.reply?.outcome == .failed && reply.outcome == .unknown && reply.settled != false {
+                // A refusal first seen while sharing was off can only be identified
+                // by this lookup. Keep the confirmed failure and stop asking.
+                refreshWhenShared = false
+                lookupAfter = nil
+            } else if !reply.isFinal {
                 lookupAfter = now + Self.recheckDelay
             } else {
                 self.move?.reply = reply
@@ -368,6 +439,7 @@ public struct StorageFlow: Equatable, Sendable {
 
     /// The link went stale or the app left the foreground. A late reply can still settle the request.
     public mutating func disconnected() {
+        cancelUnsentMove()
         // A new connection asks about an unresolved move right away.
         lookupAfter = nil
         guard case let .waiting(request) = step else { return }

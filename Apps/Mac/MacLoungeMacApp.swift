@@ -48,19 +48,28 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
     private var polling: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        link.agent.onPhoneRequest = { [weak self] in
+            if let self { AgentWindow.show(self.link.agent) }
+        }
         polling = Task { [link] in await link.run() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        link.agent.cancel()
         DiskSpaceWindow.cancelInspection()
         polling?.cancel()
     }
 
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        DiskSpaceWindow.canQuit ? .terminateNow : .terminateCancel
-    }
-
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard DiskSpaceWindow.canQuit else { return .terminateCancel }
+        let ready = LoungeEditor.confirmQuit { closed in
+            // A cleanup may have started while the save sheet was open.
+            sender.reply(toApplicationShouldTerminate: closed && DiskSpaceWindow.canQuit)
+        }
+        return ready ? .terminateNow : .terminateLater
+    }
 }
 
 private struct MacMenu: View {
@@ -74,12 +83,14 @@ private struct MacMenu: View {
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
         if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
+        Button("Mac Agent…") { AgentWindow.show(link.agent) }
         Button("Inspect Disk Space…") { DiskSpaceWindow.show() }
         Divider()
         Button("Open MacLounge") {
             openWindow(id: "dashboard")
             NSApp.activate()
         }
+        Button("Decorate Lounge…") { LoungeEditor.show(link: link) }
         Button("Settings…") {
             NSApp.activate()
             openSettings()
@@ -107,7 +118,11 @@ private struct MacMenuLabel: View {
 private extension MacLink {
     var menuTitle: String {
         switch status {
-        case .waiting: "Waiting for an iPhone"
+        case .waiting:
+            if pairing { "Registering iPhone…" }
+            else if !canPair { "Registration unavailable" }
+            else if devices.isEmpty { "Waiting for an iPhone over USB" }
+            else { "Ready for registration code" }
         case .paired: "Registered · Waiting for Readings"
         case .live: activeRoute.map { "Connected via \($0.displayName)" } ?? "Connected"
         case .disconnected: "Waiting for USB or Wi-Fi"
@@ -124,6 +139,14 @@ private extension MacLink {
     var memoryPressureTitle: String {
         "Memory Pressure: \(metrics?.memoryPressure?.displayName ?? "Unavailable")"
     }
+
+    var loungeStatusTitle: String {
+        switch loungeSync {
+        case .none: "Decorate the room the cat lives in on the iPhone."
+        case .waitingForPhone: "Saved on This Mac · Waiting for iPhone"
+        case .appliedOnPhone: "Applied on iPhone"
+        }
+    }
 }
 
 private struct MacView: View {
@@ -136,7 +159,11 @@ private struct MacView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 8) {
-                Text("MacLounge").font(.largeTitle.weight(.semibold))
+                HStack {
+                    Text("MacLounge").font(.largeTitle.weight(.semibold))
+                    Spacer()
+                    Button("Mac Agent…", systemImage: "sparkles") { AgentWindow.show(link.agent) }
+                }
                 Label(statusTitle, systemImage: statusIcon)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 16) {
@@ -150,9 +177,11 @@ private struct MacView: View {
                 }
             }
             if link.needsPairing {
-                pairing
+                if link.canPair || link.pairing {
+                    pairing.disabled(link.pairing)
+                }
             } else {
-                Text("USB readings received: \(link.pollCount)").monospacedDigit()
+                Text("Readings received: \(link.pollCount)").monospacedDigit()
                 Button("Remove Registered iPhone", role: .destructive) { confirmReset = true }
             }
             HStack {
@@ -168,6 +197,12 @@ private struct MacView: View {
                 Text("Mac disk free: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: free), countStyle: .decimal))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 9) {
+                Text("Lounge").font(.headline)
+                Text(link.loungeStatusTitle).foregroundStyle(.secondary)
+                Button("Decorate Lounge…") { LoungeEditor.show(link: link) }
             }
             Divider()
             VStack(alignment: .leading, spacing: 10) {
@@ -198,6 +233,7 @@ private struct MacView: View {
                 selectedDevice = devices.first?.id ?? ""
             }
         }
+        .onChange(of: selectedDevice) { _, _ in code = "" }
     }
 
     private var pairing: some View {
@@ -206,7 +242,7 @@ private struct MacView: View {
                 Label("Connect your unlocked iPhone with a USB data cable. Tap Trust if prompted, then open MacLounge on the iPhone.", systemImage: "cable.connector")
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("On your iPhone, tap Show Registration Code. Enter the code here to share Mac readings and allow Mac actions.")
+                Text("On your iPhone, tap Show Registration Code. Enter it here within two minutes to share Mac readings and allow Mac actions.")
                     .fixedSize(horizontal: false, vertical: true)
                 Picker("USB Device", selection: $selectedDevice) {
                     ForEach(link.devices) { device in Text(device.label).tag(device.id) }
@@ -230,8 +266,8 @@ private struct MacView: View {
 
     private func register() {
         guard canRegister else { return }
-        Task {
-            await link.pair(deviceID: selectedDevice, code: code)
+        Task { [selectedDevice, codeToSend = code] in
+            await link.pair(deviceID: selectedDevice, code: codeToSend)
             if !link.needsPairing { code = "" }
         }
     }
