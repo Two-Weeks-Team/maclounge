@@ -32,6 +32,10 @@ python -m pytest -q tests/test_claims.py tests/test_goal_graph.py tests/test_eff
 - 근거 본문을 바꾸고 해시만 옮긴 기록
 - 기록 후 바뀐 초안이나 출력 파일
 - 멈춘 실행(blocked·cancelled 등)을 뺀 기록
+- 비었거나 사례·원장·근거·결과 파일 목록이 빠진 기록, `replay`를 다른 모델 종류로 바꾼 기록
+- 출력 폴더 밖을 가리키는 원장·초안·결과 파일 경로(상대 경로 `..`, 절대 경로, 바깥을 가리키는 링크)
+
+`--out`에는 새 폴더나 빈 폴더를 지정한다. 파일이 이미 있는 폴더를 지정하면 아무것도 지우거나 쓰지 않고 멈춘다.
 
 실제 모델 비교는 `LOUNGE_MODEL`과 `LOUNGE_LIVE_DECISION=1`을 모두 지정했을 때만 `tests/test_live_decision.py`가 실행한다. 이때 합성 장면만 공급자로 보낸다.
 

@@ -84,3 +84,88 @@ def test_published_file_change_is_rejected(copy):
     path.chmod(0o600)
     path.write_text("changed")
     assert ("R01", "file " + f["name"]) in check_claims(copy)
+
+
+def test_existing_folder_is_left_untouched(tmp_path):
+    out = tmp_path / "kept"
+    out.mkdir()
+    (out / "notes.txt").write_text("mine")
+    with pytest.raises(FileExistsError):
+        reproduce(out)
+    assert [p.name for p in out.iterdir()] == ["notes.txt"]
+    assert (out / "notes.txt").read_text() == "mine"
+
+
+def test_empty_record_is_rejected(copy):
+    (copy / "scenes.jsonl").write_text("")
+    assert check_claims(copy) == [("record", "empty")]
+
+
+def test_dropped_scene_is_rejected(copy):
+    save(copy, [r for r in rows(copy) if r["scene"] != "R03"])
+    assert ("record", "scenes") in check_claims(copy)
+
+
+def test_dropped_ledger_is_rejected(copy):
+    data = rows(copy)
+    r05 = next(r for r in data if r["scene"] == "R05")
+    assert len(r05["ledgers"]) > 1
+    r05["ledgers"] = r05["ledgers"][:1]
+    save(copy, data)
+    assert ("R05", "ledgers") in check_claims(copy)
+
+
+def test_dropped_evidence_is_rejected(copy):
+    data = rows(copy)
+    e = data[0]["ledgers"][0]["events"][0]
+    e["evidence"] = []
+    save(copy, data)
+    assert ("R01", "evidence list " + e["id"]) in check_claims(copy)
+
+
+def test_dropped_file_entry_is_rejected(copy):
+    data = rows(copy)
+    L = data[0]["ledgers"][0]
+    assert L["files"]
+    L["files"] = []
+    save(copy, data)
+    assert ("R01", "ledger " + L["ledger"]) in check_claims(copy)
+
+
+def test_replay_relabelled_as_live_is_rejected(copy):
+    data = rows(copy)
+    for r in data:
+        r["model"]["kind"] = "live"
+    save(copy, data)
+    assert {p for p in check_claims(copy) if p[1] == "model"} == {
+        (r["scene"], "model") for r in data
+    }
+
+
+@pytest.mark.parametrize("ledger", ["R01/../../outside", "/tmp/elsewhere", "R02/main"])
+def test_ledger_outside_its_scene_is_rejected(copy, tmp_path, ledger):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    data = rows(copy)
+    data[0]["ledgers"][0]["ledger"] = ledger
+    save(copy, data)
+    assert ("R01", "ledger path") in check_claims(copy)
+
+
+def test_draft_path_leaving_the_ledger_is_rejected(copy):
+    data = rows(copy)
+    d = data[0]["ledgers"][0]["events"][0]["drafts"][0]
+    d["path"] = "../../../scenes.jsonl"
+    save(copy, data)
+    assert ("R01", "draft ../../../scenes.jsonl") in check_claims(copy)
+
+
+def test_file_linked_outside_is_rejected(copy, tmp_path):
+    f = rows(copy)[0]["ledgers"][0]["files"][0]
+    path = copy / "R01" / "outbox" / f["name"]
+    target = tmp_path / "elsewhere.eml"
+    shutil.copy(path, target)
+    path.chmod(0o600)
+    path.unlink()
+    path.symlink_to(target)
+    assert ("R01", "file " + f["name"]) in check_claims(copy)

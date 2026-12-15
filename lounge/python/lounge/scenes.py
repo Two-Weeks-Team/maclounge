@@ -5,7 +5,6 @@ records say so: the model field names the replay and the transcript file it came
 """
 
 import json
-import shutil
 from pathlib import Path
 
 from cottage.core import Core, canonical, require, sha, stamp, uid
@@ -374,12 +373,13 @@ def record(c, out):
 
 def reproduce(out):
     out = Path(out)
-    if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    model = dict(
-        kind="replay", name="lounge-fixture", transcript=sha(CASSETTE.read_text())
-    )
+    # Never remove what is already there: a folder in use stops the run before anything is written.
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise FileExistsError(
+            f"{out} already holds files; choose an empty or new folder"
+        )
+    out.mkdir(parents=True, exist_ok=True)
+    model = expected_model()
     rows = []
     for name, scene in SCENARIOS.items():
         ledgers, checks = scene(out / name)
@@ -407,45 +407,101 @@ def reproduce(out):
     return rows
 
 
+def inside(base, rel):
+    """The path rel names under base, or None when it is absolute or leaves base (also through a link)."""
+    if not isinstance(rel, str) or not rel or Path(rel).is_absolute():
+        return None
+    root = Path(base).resolve()
+    path = (root / rel).resolve()
+    return path if path != root and path.is_relative_to(root) else None
+
+
+def expected_model():
+    return dict(
+        kind="replay", name="lounge-fixture", transcript=sha(CASSETTE.read_text())
+    )
+
+
 def check_claims(out):
-    """Reject a record that cannot be traced back to its ledger. Returns the problems found."""
+    """Reject a record that cannot be traced back to its ledger. Returns the problems found.
+
+    The record must hold every scene, each scene every ledger left on disk, and each ledger
+    exactly what reading it again gives. Paths may not leave the output folder.
+    """
     out = Path(out)
     problems = []
-    for row in (json.loads(x) for x in (out / "scenes.jsonl").read_text().splitlines()):
-        model = row.get("model") or {}
-        if not model.get("kind") or not model.get("name"):
-            problems.append((row["scene"], "model"))
-        for L in row["ledgers"]:
-            c = Core(out / L["ledger"] / "lounge.db")
-            ids = [e["id"] for e in L["events"]]
-            if ids != [i for (i,) in c.q("SELECT id FROM events ORDER BY rowid")]:
-                problems.append((row["scene"], "events"))
-            for e in L["events"]:
-                t = c.trace(e["id"])
-                stored = {x["id"]: x["excerpt"] for x in t["evidence"]}
-                for x in e["evidence"]:
-                    if (
-                        stored.get(x["id"]) != x["excerpt"]
-                        or sha(x["excerpt"]) != x["sha"]
-                    ):
-                        problems.append((row["scene"], "evidence " + x["id"]))
-                for d in e["drafts"]:
-                    path = out / L["ledger"] / d["path"].lstrip("/")
-                    if not path.exists() or sha(path.read_text()) != d["sha"]:
-                        problems.append((row["scene"], "draft " + d["path"]))
-                runs = [
-                    dict(node=n["node_id"], outcome=n["outcome"])
-                    for n in t["node_runs"]
-                ]
-                receipts = [(r["id"], r["state"]) for r in t["receipts"]]
-                if runs != e["runs"] or receipts != [
-                    (r["id"], r["state"]) for r in e["receipts"]
-                ]:
-                    problems.append((row["scene"], "runs " + e["id"]))
-            for f in L["files"]:
-                path = out / L["ledger"] / "outbox" / f["name"]
-                if not path.exists() or sha(path.read_text()) != f["sha"]:
-                    problems.append((row["scene"], "file " + f["name"]))
+    source = out / "scenes.jsonl"
+    try:
+        rows = [json.loads(x) for x in source.read_text().splitlines() if x.strip()]
+    except (OSError, ValueError):
+        return [("record", "unreadable")]
+    if not rows:
+        return [("record", "empty")]
+    names = [r.get("scene") for r in rows if isinstance(r, dict)]
+    if names != list(SCENARIOS):
+        problems.append(("record", "scenes"))
+    for row in rows:
+        if not isinstance(row, dict) or row.get("scene") not in SCENARIOS:
+            continue
+        name = row["scene"]
+        if row.get("model") != expected_model():
+            problems.append((name, "model"))
+        checks = row.get("checks")
+        if not checks or not all(checks.values()) or row.get("passed") is not True:
+            problems.append((name, "checks"))
+        scene_dir = out / name
+        listed = set()
+        for L in row.get("ledgers") or []:
+            home = inside(out, str(L.get("ledger", "")))
+            scene_root = scene_dir.resolve()
+            if (
+                home is not None
+                and home != scene_root
+                and not home.is_relative_to(scene_root)
+            ):
+                home = None
+            if home is None or not (home / "v2" / "lounge.db").is_file():
+                problems.append((name, "ledger path"))
+                continue
+            listed.add(home)
+            problems += check_ledger(name, out, home, L)
+        on_disk = {p.parent.parent.resolve() for p in scene_dir.glob("**/v2/lounge.db")}
+        if not listed or on_disk != listed:
+            problems.append((name, "ledgers"))
+    return problems
+
+
+def check_ledger(name, out, home, L):
+    problems = []
+    c = Core(home / "lounge.db")
+    ids = [e["id"] for e in L.get("events", [])]
+    if not ids or ids != [i for (i,) in c.q("SELECT id FROM events ORDER BY rowid")]:
+        problems.append((name, "events"))
+    for e in L.get("events", []):
+        t = c.trace(e["id"])
+        stored = {x["id"]: x["excerpt"] for x in t["evidence"]}
+        for x in e.get("evidence", []):
+            if stored.get(x["id"]) != x["excerpt"] or sha(x["excerpt"]) != x["sha"]:
+                problems.append((name, "evidence " + x["id"]))
+        if sorted(stored) != sorted(x["id"] for x in e.get("evidence", [])):
+            problems.append((name, "evidence list " + e["id"]))
+        for d in e.get("drafts", []):
+            path = inside(home, d["path"].lstrip("/"))
+            if path is None or not path.is_file() or sha(path.read_text()) != d["sha"]:
+                problems.append((name, "draft " + d["path"]))
+        runs = [dict(node=n["node_id"], outcome=n["outcome"]) for n in t["node_runs"]]
+        receipts = [(r["id"], r["state"]) for r in t["receipts"]]
+        if runs != e.get("runs") or receipts != [
+            (r["id"], r["state"]) for r in e.get("receipts", [])
+        ]:
+            problems.append((name, "runs " + e["id"]))
+    for f in L.get("files", []):
+        path = inside(home / "outbox", f.get("name", ""))
+        if path is None or not path.is_file() or sha(path.read_text()) != f["sha"]:
+            problems.append((name, "file " + str(f.get("name"))))
+    # Anything else the record says (verdicts, requests, decisions, file list) must match a fresh read.
+    if record(c, out) != L and not problems:
+        problems.append((name, "ledger " + L["ledger"]))
     return problems
 
 
