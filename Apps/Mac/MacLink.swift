@@ -6,6 +6,8 @@ import OSLog
 
 @MainActor
 final class MacLink: ObservableObject {
+    /// Whether the phone said it reads rooms in its last status.
+    private var phoneReadsRooms = false
     enum Status: Equatable { case waiting, paired, live, disconnected, rejected }
 
     @Published private(set) var devices: [USBDevice] = []
@@ -305,10 +307,13 @@ final class MacLink: ObservableObject {
         let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
+        // Rooms go only to a phone that said it reads them, and never push the poll past what the wire carries.
+        let roomFrame = phoneReadsRooms ? BridgeClient.started?.roomFrame() : nil
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
                               lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
-                              keepAwake: keepAwake.phoneStatus)
+                              keepAwake: keepAwake.phoneStatus, roomCapabilities: [RoomSync.capability],
+                              room: roomFrame).fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -380,6 +385,8 @@ final class MacLink: ObservableObject {
         apply(commands, interactive: phoneStatus.visit?.interactive == true)
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
+        phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)
+        if let lounge = BridgeClient.started, let room = phoneStatus.room { lounge.phone(room) }
         agent.receive(phoneStatus.agent)
         // A stop names the choice the phone saw, so one sent for an earlier choice cannot end a newer one.
         if let stop = phoneStatus.keepAwakeStop { keepAwake.send(.stopChoice(stop)) }

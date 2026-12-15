@@ -1,0 +1,207 @@
+import XCTest
+
+@testable import MacLoungeKit
+
+final class RoomSyncTests: XCTestCase {
+  private let info = RoomInfo(
+    goals: [RoomInfo.Goal(key: "k1", title: "제안서 PDF", revision: 1, followed: true)], tasks: [])
+  private let to = RoomAddress(goal: "k1")
+
+  private func line(_ seq: Int, _ text: String = "", author: String = "ChatGPT") -> RoomLine {
+    RoomLine(seq: seq, author: author, text: text.isEmpty ? "줄 \(seq)" : text)
+  }
+
+  /// Polls until the phone holds everything, the way the devices exchange one frame per poll.
+  /// Returns the posts the Mac forwarded on the way.
+  @discardableResult
+  private func sync(_ mac: inout RoomOutbox, _ phone: inout RoomInbox, limit: Int = 100) -> [String] {
+    var polls = 0
+    var posts: [String] = []
+    while polls < limit, let frame = mac.next() {
+      phone.apply(frame)
+      if let reply = phone.reply(), let post = mac.receive(reply) { posts.append(post.messageID ?? "") }
+      polls += 1
+    }
+    return posts
+  }
+
+  func testAPhoneGetsTheRecentLinesAndThenEveryNewOne() {
+    var mac = RoomOutbox(sessionID: "s1")
+    for seq in 1...50 { mac.add(roomID: "r", name: "제안서", line: line(seq)) }
+    var phone = RoomInbox()
+    sync(&mac, &phone)
+    let room = try! XCTUnwrap(phone.rooms.first)
+    XCTAssertEqual(room.name, "제안서")
+    XCTAssertEqual(room.lines.map(\.seq), Array(21...50), "a new phone starts from the recent lines")
+    mac.add(roomID: "r", name: "제안서", line: line(51, "새 답", author: "Claude"))
+    sync(&mac, &phone)
+    XCTAssertEqual(phone.rooms.first?.lines.last?.text, "새 답")
+    XCTAssertNil(mac.next(), "nothing left once the phone confirmed")
+  }
+
+  func testLinesOutOfOrderAndRepeatsLandInOrderOnce() {
+    var phone = RoomInbox()
+    phone.apply(RoomFrame(sessionID: "s", kind: .snapshot, roomID: "r", name: "방", base: 3, lines: []))
+    for seq in [4, 6, 5, 6, 4] {
+      phone.apply(RoomFrame(sessionID: "s", kind: .delta, roomID: "r", lines: [line(seq)]))
+    }
+    XCTAssertEqual(phone.rooms.first?.lines.map(\.seq), [4, 5, 6])
+    XCTAssertEqual(phone.reply()?.acks?["r"], 6)
+  }
+
+  func testAGapIsNotConfirmedSoTheMacSendsItAgain() {
+    var mac = RoomOutbox(sessionID: "s")
+    for seq in 1...3 { mac.add(roomID: "r", name: "방", line: line(seq)) }
+    var phone = RoomInbox()
+    phone.apply(mac.next()!)
+    _ = mac.receive(phone.reply()!)
+    mac.add(roomID: "r", name: "방", line: line(4))
+    mac.add(roomID: "r", name: "방", line: line(5))
+    // Line 4 is lost on the way; only 5 arrives.
+    phone.apply(RoomFrame(sessionID: "s", kind: .delta, roomID: "r", lines: [line(5)]))
+    XCTAssertEqual(phone.reply()?.acks?["r"], 3)
+    _ = mac.receive(phone.reply()!)
+    XCTAssertEqual(mac.next()?.lines?.first?.seq, 4)
+    sync(&mac, &phone)
+    XCTAssertEqual(phone.rooms.first?.lines.map(\.seq), [1, 2, 3, 4, 5])
+  }
+
+  func testALongAnswerIsShownOnlyWholeAndChecked() throws {
+    let long = String(repeating: "가나다라마바사아자차카타파하 ", count: 300)  // About 12,600 bytes.
+    var mac = RoomOutbox(sessionID: "s")
+    mac.add(roomID: "r", name: "방", line: line(1))
+    mac.add(roomID: "r", name: "방", line: RoomLine(seq: 2, author: "Claude", text: long, label: "중계"))
+    var phone = RoomInbox()
+    var sizes: [Int] = []
+    while let frame = mac.next() {
+      sizes.append(try JSONEncoder().encode(frame).count)
+      // Every frame shows nothing half-arrived.
+      phone.apply(frame)
+      XCTAssertTrue(phone.rooms.first!.lines.allSatisfy { $0.seq != 2 || $0.text == long })
+      _ = mac.receive(phone.reply()!)
+    }
+    XCTAssertEqual(phone.rooms.first?.lines.last?.text, long)
+    XCTAssertEqual(phone.rooms.first?.lines.last?.label, "중계")
+    XCTAssertLessThan(sizes.max()!, 4_096, "each frame leaves room in the 16 KiB poll")
+
+    // A piece that does not add up is dropped, and the line is not shown.
+    var other = RoomInbox()
+    other.apply(RoomFrame(sessionID: "s", kind: .snapshot, roomID: "r", name: "방", base: 0, lines: []))
+    let pieces = RoomLine(seq: 1, author: "Claude", text: long).pieces()
+    for (i, piece) in pieces.enumerated() {
+      let sent = i == 1
+        ? RoomLine(seq: 1, author: "Claude", text: "바뀐 조각", part: 1, parts: piece.parts, sha256: piece.sha256) : piece
+      other.apply(RoomFrame(sessionID: "s", kind: .delta, roomID: "r", lines: [sent]))
+    }
+    XCTAssertEqual(other.rooms.first?.lines, [])
+    XCTAssertEqual(other.reply()?.acks?["r"], 0)
+  }
+
+  func testAWritePostsOnceAndClearsWhenConfirmed() {
+    var mac = RoomOutbox(sessionID: "s")
+    mac.add(roomID: "r", name: "방", line: line(1))
+    mac.update(roomID: "r", name: "방", info: info)
+    var phone = RoomInbox()
+    sync(&mac, &phone)
+    XCTAssertEqual(phone.rooms.first?.info?.preselected, "k1")
+    XCTAssertTrue(phone.write("  영문으로 3줄만  ", in: "r", to: to, id: "p1"))
+    XCTAssertFalse(phone.write("없는 방", in: "x", to: to, id: "p2"))
+    XCTAssertFalse(phone.write("고르지 않음", in: "r", to: nil, id: "p3"))
+    XCTAssertFalse(phone.write("없는 약속", in: "r", to: RoomAddress(goal: "k9"), id: "p4"))
+    XCTAssertEqual(phone.pending, 1)
+    let post = phone.reply()!
+    XCTAssertEqual(post.kind, .post)
+    XCTAssertEqual(mac.receive(post)?.text, "영문으로 3줄만")
+    XCTAssertEqual(post.address, to)
+    XCTAssertNil(mac.receive(post), "the same post is forwarded once")
+    phone.apply(mac.next()!)
+    XCTAssertEqual(phone.pending, 0)
+  }
+
+  func testAnotherMacRunStartsTheCopyOverAndKeepsUnsentWrites() {
+    var first = RoomOutbox(sessionID: "s1")
+    first.add(roomID: "r", name: "방", line: line(1))
+    first.update(roomID: "r", name: "방", info: info)
+    var phone = RoomInbox()
+    sync(&first, &phone)
+    phone.write("보내기 전", in: "r", to: to, id: "p1")
+    var second = RoomOutbox(sessionID: "s2")
+    second.add(roomID: "r", name: "방", line: line(1))
+    second.update(roomID: "r", name: "방", info: info)
+    // A frame from the first run is not taken by the second.
+    XCTAssertNil(second.receive(phone.reply()!))
+    XCTAssertEqual(sync(&second, &phone), ["p1"], "the unsent write goes once under the new run")
+    XCTAssertEqual(phone.sessionID, "s2")
+    XCTAssertEqual(phone.rooms.first?.lines.map(\.seq), [1])
+    XCTAssertEqual(phone.pending, 0)
+  }
+
+  func testOnlyDevicesThatBothSayRooms2UseIt() {
+    XCTAssertFalse(RoomSync.supported(nil))
+    XCTAssertFalse(RoomSync.supported(["rooms/1"]))
+    XCTAssertTrue(RoomSync.supported(["rooms/2"]))
+  }
+
+  func testTaskStatesReachThePhoneEvenWithoutNewLines() {
+    var mac = RoomOutbox(sessionID: "s")
+    mac.add(roomID: "r", name: "방", line: line(1))
+    var phone = RoomInbox()
+    sync(&mac, &phone)
+    let waiting = RoomInfo(
+      goals: info.goals,
+      tasks: [RoomInfo.Task(id: "a1", app: "ChatGPT", goal: "제안서 PDF", revision: 1, state: "직접 전달 대기", next: "전달문 복사")])
+    mac.update(roomID: "r", name: "방", info: waiting)
+    sync(&mac, &phone)
+    XCTAssertEqual(phone.rooms.first?.info?.tasks.first?.state, "직접 전달 대기")
+    XCTAssertNil(mac.next(), "the same info is not sent again once confirmed")
+    let answered = RoomInfo(
+      goals: info.goals,
+      tasks: [RoomInfo.Task(id: "a1", app: "ChatGPT", goal: "제안서 PDF", revision: 1, state: "답변 도착", next: "")])
+    mac.update(roomID: "r", name: "방", info: answered)
+    sync(&mac, &phone)
+    XCTAssertEqual(phone.rooms.first?.info?.tasks.first?.state, "답변 도착")
+  }
+
+  func testSeveralFollowedPromisesPreselectNothing() {
+    let two = RoomInfo(
+      goals: [
+        RoomInfo.Goal(key: "k1", title: "A", revision: 1, followed: true),
+        RoomInfo.Goal(key: "k2", title: "B", revision: 2, followed: true),
+      ], tasks: [])
+    XCTAssertNil(two.preselected)
+  }
+
+  func testARoomFrameNeverPushesAPollPastTheWire() throws {
+    let metrics = Metrics(cpuPercent: 10, memoryUsed: 1, memoryTotal: 2, diskFree: nil)
+    let small = RoomFrame(sessionID: "s", kind: .delta, roomID: "r", lines: [line(1)])
+    XCTAssertEqual(MacPoll(metrics: metrics, receipt: nil, room: small).fittingRoom().room, small)
+    let huge = RoomFrame(
+      sessionID: "s", kind: .delta, roomID: "r", lines: [line(1, String(repeating: "가", count: 5_000))])
+    let fitted = MacPoll(metrics: metrics, receipt: nil, roomCapabilities: [RoomSync.capability], room: huge).fittingRoom()
+    XCTAssertNil(fitted.room)
+    XCTAssertEqual(fitted.roomCapabilities, [RoomSync.capability])
+    XCTAssertEqual(fitted.metrics, metrics)
+    // A poll from an app that predates rooms still reads, and a frame from a newer app never drops the readings.
+    let old = try JSONDecoder().decode(MacPoll.self, from: JSONEncoder().encode(MacPoll(metrics: metrics, receipt: nil)))
+    XCTAssertNil(old.room)
+    var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(MacPoll(metrics: metrics, receipt: nil)))
+      as! [String: Any]
+    json["room"] = ["v": 3, "kind": "future"]
+    let newer = try JSONDecoder().decode(MacPoll.self, from: JSONSerialization.data(withJSONObject: json))
+    XCTAssertEqual(newer.metrics, metrics)
+    XCTAssertNil(newer.room)
+  }
+
+  func testAPhoneThatRelaunchedGetsTheRoomAgain() {
+    var mac = RoomOutbox(sessionID: "s")
+    for seq in 1...3 { mac.add(roomID: "r", name: "방", line: line(seq)) }
+    var phone = RoomInbox()
+    sync(&mac, &phone)
+    XCTAssertNil(mac.next())
+    var relaunched = RoomInbox()
+    // Each poll carries the phone's reply; a phone with nothing says so.
+    XCTAssertNil(mac.receive(relaunched.reply()!))
+    sync(&mac, &relaunched)
+    XCTAssertEqual(relaunched.rooms.first?.lines.map(\.seq), [1, 2, 3])
+  }
+}

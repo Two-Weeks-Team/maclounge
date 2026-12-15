@@ -1,4 +1,3 @@
-
 """lounge room: a room the user runs by hand, with apps the user carries tasks to.
 
 No app account is linked here. Each app joins as the user's own relay ("relay" account), so every answer shows as
@@ -49,6 +48,17 @@ def parser(sub):
 
 
 def execute(c, a):
+    out = run(c, a)
+    if a.op not in ("list", "show"):
+        # The Mac and the phone show each room's promises and tasks; a change made here shows there too.
+        from .room_feed import publish
+
+        for (room,) in c.q("SELECT id FROM rooms WHERE owner=?", OWNER):
+            publish(c, room)
+    return out
+
+
+def run(c, a):
     if a.op == "new":
         (name,) = a.args
         apps = [x for x in a.apps.split(",") if x]

@@ -13,11 +13,19 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var keepAwakeStop: UUID?
 
     func stopKeepAwake() { keepAwakeStop = keepAwake?.id }
+    /// Queues something the user wrote in a room. It goes with the next status until the Mac confirms it.
+    func writeRoom(_ text: String, in roomID: String, to address: RoomAddress) -> Bool {
+        rooms.write(text, in: roomID, to: address)
+    }
     @Published private(set) var metricsHistory = MetricsHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
     @Published private(set) var actionQueue = ActionQueue()
     @Published private(set) var loungeCard: LoungeCard?
+    /// Rooms the Mac shares, filled in order one frame per poll.
+    @Published private(set) var rooms = RoomInbox()
+    /// Whether the Mac said it sends rooms in its last poll.
+    private var macSendsRooms = false
     @Published var loungeReply: LoungeReply?
     @Published private(set) var agent: AgentUpdate?
     @Published private(set) var pendingAgent: AgentRequest?
@@ -359,6 +367,8 @@ final class PhoneLink: ObservableObject {
         actionQueue = ActionQueue()
         loungeCard = nil
         loungeReply = nil
+        rooms = RoomInbox()
+        macSendsRooms = false
         agent = nil
         pendingAgent = nil
         storage = StorageFlow()
@@ -613,6 +623,8 @@ final class PhoneLink: ObservableObject {
             }
             receiveStorage(poll.storage, now: time, key: key)
             if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
+            macSendsRooms = RoomSync.supported(poll.roomCapabilities)
+            if let frame = poll.room { rooms.apply(frame) }
             if agent != poll.agent { agent = poll.agent }
             if let pendingAgent, time >= agentDeadline || pendingAgent.session != agent?.session ||
                 agent?.id == pendingAgent.id || agent?.phase == .busy {
@@ -663,7 +675,8 @@ final class PhoneLink: ObservableObject {
             let status = PhoneStatus(action: action, visit: visitSignal,
                                      storage: outboundStorage,
                                      loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage,
-                                     keepAwakeStop: keepAwakeStop)
+                                     keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
+                                     room: macSendsRooms ? rooms.reply() : nil)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

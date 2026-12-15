@@ -1,0 +1,167 @@
+"""Room frames from the Mac or the phone, through the daemon's inbox, and what goes back to both devices."""
+
+import json
+
+import pytest
+from cottage.core import Core, stamp, uid
+from lounge import rooms
+from lounge.daemon import drain
+from lounge.runner import handle, seed
+from lounge.scenes import SCENES
+
+KEY = "calendar:google:work:promise/slot1#calendar.ended"
+
+
+@pytest.fixture(params=["ref", "rust"])
+def c(request, tmp_path):
+    c = Core(tmp_path / "lounge.db", request.param)
+    seed(c)
+    handle(c, SCENES["promise_17"], "replay")
+    return c
+
+
+@pytest.fixture
+def room(c):
+    ids = {a: rooms.identity(c, a, "relay") for a in ("chatgpt", "claude", "muse")}
+    r = rooms.room(c, "제안서", ids.values())
+    rooms.grant(c, r, ids["chatgpt"], ["draft_context"], "draft")
+    rooms.grant(c, r, ids["claude"], ["review_excerpt"], "review")
+    return r
+
+
+def frame(c, kind, **body):
+    f = dict(v=1, id=uid(), type=kind, body=body, ts=stamp(), received_at=stamp())
+    c.q("INSERT INTO inbox VALUES(?,?)", f["id"], json.dumps(f))
+    drain(c)
+    return f["id"]
+
+
+def out(c, kind):
+    return [
+        json.loads(b)
+        for (b,) in c.q(
+            "SELECT body_json FROM bridge_queue WHERE kind=? ORDER BY seq", kind
+        )
+    ]
+
+
+def errors(c):
+    return out(c, "error")
+
+
+def test_a_first_message_shows_the_task_and_what_to_do_next(c, room):
+    frame(
+        c,
+        "room_post",
+        room_id=room,
+        client_message_id="m1",
+        text="초안 써 줘",
+        goal=KEY,
+    )
+    assert errors(c) == []
+    lines = [(x["author"], x["text"]) for x in out(c, "room_line")]
+    assert lines[0] == ("나", "초안 써 줘")
+    assert any(a == "라운지" and "전달문 복사" in t for a, t in lines)
+    (task,) = out(c, "room_info")[-1]["tasks"]
+    assert (task["app"], task["state"], task["next"]) == (
+        "ChatGPT",
+        "직접 전달 대기",
+        "전달문 복사",
+    )
+    frame(c, "room_handoff", assignment_id=task["id"])
+    (h,) = out(c, "room_handoff")
+    assert "[ChatGPT에게]" in h["text"] and "초안 써 줘" in h["text"]
+    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "사용자 전달 중"
+    frame(c, "room_paste", assignment_id=task["id"], text="초안입니다")
+    answer = out(c, "room_line")[-1]
+    assert (answer["author"], answer["text"], answer["label"]) == (
+        "ChatGPT",
+        "초안입니다",
+        "사용자 전달",
+    )
+    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "답변 도착"
+
+
+def test_named_apps_and_team_requests_go_where_the_user_said(c, room):
+    frame(
+        c,
+        "room_post",
+        room_id=room,
+        client_message_id="m1",
+        text="검토",
+        goal=KEY,
+        mentions=["claude"],
+    )
+    assert [t["app"] for t in out(c, "room_info")[-1]["tasks"]] == ["Claude"]
+    frame(
+        c,
+        "room_post",
+        room_id=room,
+        client_message_id="m2",
+        text="같이",
+        goal=KEY,
+        team=True,
+    )
+    apps = sorted(t["app"] for t in out(c, "room_info")[-1]["tasks"])
+    assert apps == ["ChatGPT", "Claude", "Claude"]
+    frame(
+        c,
+        "room_post",
+        room_id=room,
+        client_message_id="m3",
+        text="오타",
+        goal=KEY,
+        mentions=["claud"],
+    )
+    assert errors(c) and len(out(c, "room_info")[-1]["tasks"]) == 3
+
+
+def test_a_room_with_several_promises_never_picks_one_on_its_own(c, room):
+    frame(
+        c, "room_post", room_id=room, client_message_id="m1", text="첫 약속", goal=KEY
+    )
+    other = "mail:gmail:work:t9#promise"
+    c.q(
+        "INSERT INTO object_heads VALUES('local',?,1,(SELECT event_id FROM object_heads LIMIT 1),'open',?)",
+        other,
+        stamp(),
+    )
+    c.q("INSERT INTO room_goals VALUES(?,'local',?,?)", room, other, stamp())
+    before = len(out(c, "room_info")[-1]["tasks"])
+    frame(c, "room_post", room_id=room, client_message_id="m2", text="이건 어느 약속?")
+    assert len(out(c, "room_info")[-1]["tasks"]) == before
+    assert "골라 주세요" in out(c, "room_line")[-1]["text"]
+    frame(
+        c,
+        "room_post",
+        room_id=room,
+        client_message_id="m3",
+        text="둘째 약속",
+        goal="not-a-promise",
+    )
+    assert errors(c)
+    frame(
+        c,
+        "room_post",
+        room_id=room,
+        client_message_id="m4",
+        text="첫 약속 다시",
+        goal=KEY,
+    )
+    newest = out(c, "room_info")[-1]["tasks"][0]
+    assert newest["goal"] == out(c, "room_info")[-1]["goals"][0]["title"]
+
+
+def test_a_stopped_handoff_shows_stopped_and_a_corrected_promise_shows_the_old_task(
+    c, room
+):
+    frame(c, "room_post", room_id=room, client_message_id="m1", text="초안", goal=KEY)
+    (task,) = out(c, "room_info")[-1]["tasks"]
+    frame(c, "room_handoff", assignment_id=task["id"])
+    handle(c, SCENES["promise_18"], "replay")
+    from lounge.room_feed import publish
+
+    publish(c, room)
+    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "이전 판본 과제"
+    frame(c, "room_stop", assignment_id=task["id"])
+    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "중단됨"

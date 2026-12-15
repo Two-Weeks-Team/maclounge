@@ -1,0 +1,175 @@
+"""What a room shows on the Mac and the phone besides its lines: the promises it can follow, and each task's real
+state with the next thing the user can do. Sent as a room_info bridge frame whenever it may have changed.
+
+Nothing here decides for the user. A room that follows several promises does not guess which one a message is about.
+"""
+
+from cottage.core import require
+from cottage.revisions import OWNER
+
+from . import rooms
+from .adapters import handoff
+
+
+def title(c, object_key):
+    row = rooms.one(
+        c,
+        "SELECT h.revision,json_extract(e.data,'$.subject') FROM object_heads h JOIN events e ON e.id=h.event_id"
+        " WHERE h.owner=? AND h.object_key=?",
+        OWNER,
+        object_key,
+    )
+    return (row[1] or object_key, row[0]) if row else (object_key, None)
+
+
+def goals(c, room_id):
+    """The promises this room follows first, then every other open one it could start following."""
+    followed = [
+        k
+        for (k,) in c.q(
+            "SELECT object_key FROM room_goals WHERE room_id=? ORDER BY created_at",
+            room_id,
+        )
+    ]
+    others = [
+        k
+        for (k,) in c.q(
+            "SELECT object_key FROM object_heads WHERE owner=? AND status='open' ORDER BY updated_at DESC",
+            OWNER,
+        )
+        if k not in followed
+    ]
+    out = []
+    for k in followed + others:
+        name, revision = title(c, k)
+        out.append(dict(key=k, title=name, revision=revision, followed=k in followed))
+    return out
+
+
+def state(c, assignment_id, room_id, goal_id, revision, status):
+    """The task's state in words, and what the user can do next."""
+    call = rooms.one(
+        c, "SELECT adapter,status FROM calls WHERE assignment_id=?", assignment_id
+    )
+    if status == "withdrawn" or (call and call[1] == "cancelled"):
+        return "중단됨", ""
+    if revision != rooms.ledger_revision(c, room_id, goal_id):
+        return "이전 판본 과제", "새 판본으로 다시 요청"
+    if status == "answered":
+        return "답변 도착", ""
+    if call is None:
+        return "직접 전달 대기", "전달문 복사"
+    adapter, s = call
+    if adapter == "handoff":
+        return "사용자 전달 중", "답 붙여넣기 또는 중단"
+    if adapter == "guest":
+        return (
+            ("중계 공유됨", "앱 응답 기다림")
+            if s == "sent"
+            else ("중계 확인 필요", "다시 공유")
+        )
+    return ("앱에 보냄", "앱 응답 기다림") if s == "sent" else ("앱 호출 확인 필요", "")
+
+
+def info(c, room_id):
+    (name,) = rooms.one(c, "SELECT name FROM rooms WHERE id=?", room_id)
+    tasks = []
+    for aid, app, goal_id, revision, status in c.q(
+        "SELECT a.id,i.app,a.goal_id,a.revision,a.status FROM assignments a JOIN identities i ON i.id=a.recipient_id"
+        " WHERE a.room_id=? ORDER BY a.created_at DESC LIMIT 12",
+        room_id,
+    ):
+        words, next_step = state(c, aid, room_id, goal_id, revision, status)
+        tasks.append(
+            dict(
+                id=aid,
+                app=rooms.NAMES[app],
+                goal=title(c, goal_id)[0],
+                revision=revision,
+                state=words,
+                next=next_step,
+            )
+        )
+    return dict(room_id=room_id, room=name, goals=goals(c, room_id), tasks=tasks)
+
+
+def publish(c, room_id):
+    c.enqueue_bridge("room_info", info(c, room_id))
+
+
+def room_of(c, assignment_id):
+    row = rooms.one(c, "SELECT room_id FROM assignments WHERE id=?", assignment_id)
+    require(row is not None, "assignment")
+    return row[0]
+
+
+def write(c, b):
+    """The user writes in a room from the Mac or the phone, about the promise they chose, to the apps they named."""
+    room_id = b["room_id"]
+    require(rooms.one(c, "SELECT 1 FROM rooms WHERE id=?", room_id) is not None, "room")
+    text = b["text"]
+    require(isinstance(text, str) and 0 < len(text) <= 2000, "text")
+    mentions = b.get("mentions") or []
+    require(isinstance(mentions, list), "mention")
+    choices = [g["key"] for g in goals(c, room_id)]
+    key = b.get("goal")
+    if key is None:
+        followed = [g["key"] for g in goals(c, room_id) if g["followed"]]
+        key = followed[0] if len(followed) == 1 else None
+    if key is None:
+        # Several promises, or none yet: the user chooses. Nothing is sent on a guess.
+        rooms.post(c, room_id, "user", b["client_message_id"], text)
+        rooms.post(
+            c,
+            room_id,
+            "lounge",
+            f"choose:{b['client_message_id']}",
+            "어느 약속에 대한 요청인지 골라 주세요. 고르기 전에는 앱에 보내지 않아요.",
+        )
+        return dict(assignments=[], waiting=[])
+    require(key in choices, "goal")
+    out = rooms.ask(
+        c,
+        room_id,
+        b["client_message_id"],
+        text,
+        key,
+        mentions=mentions,
+        team=bool(b.get("team")),
+    )
+    for aid in out["assignments"]:
+        (app,) = rooms.one(
+            c,
+            "SELECT i.app FROM assignments a JOIN identities i ON i.id=a.recipient_id WHERE a.id=?",
+            aid,
+        )
+        rooms.post(
+            c,
+            room_id,
+            "lounge",
+            f"task:{aid}",
+            f"{rooms.NAMES[app]}에게 과제를 만들었어요. 연결된 앱이 없어 '전달문 복사'로 직접 전달해 주세요.",
+        )
+    return out
+
+
+def incoming(c, kind, b):
+    """Room frames from the Mac. Every change is published back, so both devices show the same state."""
+    if kind == "room_post":
+        write(c, b)
+        publish(c, b["room_id"])
+        return
+    aid = b["assignment_id"]
+    room_id = room_of(c, aid)
+    if kind == "room_handoff":
+        got = handoff.export(c, aid)
+        c.enqueue_bridge(
+            "room_handoff", dict(room_id=room_id, assignment_id=aid, text=got["text"])
+        )
+    elif kind == "room_paste":
+        handoff.paste(c, aid, b["text"])
+    elif kind == "room_stop":
+        handoff.stop(c, aid)
+    else:
+        raise ValueError("unknown frame")
+    publish(c, room_id)

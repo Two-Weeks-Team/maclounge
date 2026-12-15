@@ -18,6 +18,13 @@ final class BridgeClient: ObservableObject {
   /// Lounge tasks for Keep Awake, by event.
   private(set) var tasks = LoungeTasks()
   @Published var shareWithPhone = false
+  /// The rooms the host sent, for the Mac window. The phone gets them through `outbox`, one frame per poll.
+  @Published private(set) var rooms: [RoomOutbox.Room] = []
+  /// The newest handoff text the user asked for in this run, already on the clipboard.
+  @Published private(set) var copiedHandoff: String?
+  private var outbox = RoomOutbox()
+  /// Handoffs asked for in this run. The host replays old ones at every connection; only these touch the clipboard.
+  private var askedHandoffs: Set<String> = []
   @Published var connected = false
   @Published var error = ""
   lazy var collector = AXCollector()
@@ -221,6 +228,10 @@ final class BridgeClient: ObservableObject {
       attend(.focus(b["focused"] as? Bool ?? false))
       return
     }
+    if kind.hasPrefix("room_") {
+      room(kind, b)
+      return
+    }
     let id = (b["request_id"] ?? b["proposal_id"] ?? b["id"] ?? b["verdict_id"]) as? String
     guard let id else { return }
     if kind == "decided" {
@@ -259,5 +270,74 @@ final class BridgeClient: ObservableObject {
       LoungeCard(
         id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,
         digest: b["digest"] as? String ?? "", fields: fields))
+  }
+
+  // MARK: Rooms
+
+  private func room(_ kind: String, _ b: [String: Any]) {
+    guard let roomID = b["room_id"] as? String else { return }
+    let name = b["room"] as? String ?? rooms.first { $0.id == roomID }?.name ?? ""
+    switch kind {
+    case "room_line":
+      guard let seq = b["seq"] as? Int else { return }
+      let line = RoomLine(
+        seq: seq, author: b["author"] as? String ?? "", text: b["text"] as? String ?? "",
+        label: b["label"] as? String ?? "")
+      outbox.add(roomID: roomID, name: name, line: line)
+    case "room_info":
+      let parts: [String: Any] = ["goals": b["goals"] ?? [], "tasks": b["tasks"] ?? []]
+      guard let data = try? JSONSerialization.data(withJSONObject: parts),
+        let info = try? JSONDecoder().decode(RoomInfo.self, from: data)
+      else { return }
+      outbox.update(roomID: roomID, name: name, info: info)
+    case "room_handoff":
+      guard let task = b["assignment_id"] as? String, askedHandoffs.remove(task) != nil,
+        let text = b["text"] as? String
+      else { return }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(text, forType: .string)
+      copiedHandoff = text
+    default:
+      return
+    }
+    rooms = outbox.rooms
+  }
+
+  /// The user writes in a room, about the promise they chose and to the apps they named. A resend under the same ID
+  /// posts once.
+  func write(_ text: String, in roomID: String, to address: RoomAddress, id: String = UUID().uuidString) {
+    send(
+      "room_post",
+      [
+        "room_id": roomID, "client_message_id": id, "text": text, "goal": address.goal,
+        "mentions": address.mentions, "team": address.team,
+      ])
+  }
+
+  /// Copies a task's handoff text once the host sends it.
+  func copyHandoff(_ task: String) {
+    askedHandoffs.insert(task)
+    send("room_handoff", ["assignment_id": task])
+  }
+
+  func paste(_ answer: String, for task: String) {
+    send("room_paste", ["assignment_id": task, "text": answer])
+  }
+
+  func stop(_ task: String) {
+    send("room_stop", ["assignment_id": task])
+  }
+
+  /// The next room frame for a phone that reads rooms, while the user shares the lounge with it.
+  func roomFrame() -> RoomFrame? {
+    shareWithPhone ? outbox.next() : nil
+  }
+
+  /// What the phone sent about rooms. A post it wrote goes to the host once.
+  func phone(_ frame: RoomFrame) {
+    guard shareWithPhone, let post = outbox.receive(frame), let text = post.text, let roomID = post.roomID,
+      let address = post.address, let id = post.messageID
+    else { return }
+    write(text, in: roomID, to: address, id: id)
   }
 }

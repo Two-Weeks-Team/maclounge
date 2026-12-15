@@ -30,6 +30,7 @@ struct PhoneAgentView: View {
                     }
                 }.disabled(link.loungeReply != nil)
             }
+            RoomsSection(link: link)
             if link.status != .live {
                 Label("Reconnect to your Mac to ask a question.", systemImage: "cable.connector")
             } else if let update = link.agent {

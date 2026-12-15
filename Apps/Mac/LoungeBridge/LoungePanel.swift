@@ -14,6 +14,7 @@ struct LoungePanel: View {
         Label("라운지", systemImage: "cat").font(.title.bold())
         Text(client.connected ? client.state : "연결 대기 중").foregroundStyle(.secondary)
         Spacer()
+        Button("단톡방") { RoomWindow.show() }
         Button("흐름") { FlowWindow.show() }
       }
       Toggle("등록한 iPhone에 카드와 승인 요청 보내기", isOn: $client.shareWithPhone)

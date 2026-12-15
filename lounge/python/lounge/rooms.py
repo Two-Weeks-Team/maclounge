@@ -154,6 +154,14 @@ def visible_fields(c, identity_id, room_id):
     return out
 
 
+def speaker(c, author_id):
+    """The name a person sees for an author. An app is named by its app, never by a label it sends."""
+    if author_id == "lounge":
+        return "라운지"
+    row = one(c, "SELECT app FROM identities WHERE id=?", author_id)
+    return NAMES[row[0]] if row else "나"
+
+
 def post(
     c,
     room_id,
@@ -164,8 +172,13 @@ def post(
     goal_id=None,
     revision=None,
     route="",
+    label="",
 ):
-    """Adds a message once. A resend must match what was first sent, or it is a conflict."""
+    """Adds a message once. A resend must match what was first sent, or it is a conflict.
+
+    Each new message also goes to the Mac as a room line, in the room's own order, so both devices show the same
+    conversation. label says how an answer arrived (passed on by the user, through the relay, for an old revision).
+    """
     row = one(
         c,
         "SELECT seq,body,goal_id,route FROM messages WHERE room_id=? AND author_id=? AND client_message_id=?",
@@ -192,6 +205,18 @@ def post(
             body,
             stamp(),
             route,
+        )
+        (name,) = one(c, "SELECT name FROM rooms WHERE id=?", room_id)
+        c.enqueue_bridge(
+            "room_line",
+            dict(
+                room_id=room_id,
+                room=name,
+                seq=seq,
+                author=speaker(c, author_id),
+                text=body,
+                label=label,
+            ),
         )
     return seq
 
@@ -376,6 +401,26 @@ def post_result(
     )
     if status == "current":
         c.q("UPDATE assignments SET status='answered' WHERE id=?", assignment_id)
+    # The answer joins the room's conversation, marked with how it came and whether it is for an old revision.
+    label = " · ".join(
+        x
+        for x in (
+            "사용자 전달" if via == "user_relay" else "",
+            "중계" if result_id.startswith("guest:") else "",
+            "이전 판본" if status == "stale" else "",
+        )
+        if x
+    )
+    post(
+        c,
+        a["room_id"],
+        author_id,
+        f"result:{assignment_id}:{result_id}",
+        answer,
+        goal_id=a["goal_id"],
+        revision=revision,
+        label=label,
+    )
     return status
 
 

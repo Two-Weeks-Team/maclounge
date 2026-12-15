@@ -2324,3 +2324,140 @@ final class DashboardTests: XCTestCase {
         return try output.withLock { try $0.get() }
     }
 }
+
+extension DashboardTests {
+    /// The phone shows a room the Mac shares, sends only about the promise the user chose, and shows each task's real
+    /// state and next step as the Mac reports it.
+    func testRoomSendsAboutTheChosenPromiseAndShowsTaskStates() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let mac = RoomMac()
+        let goals = [RoomInfo.Goal(key: "k1", title: "제안서 PDF", revision: 2, followed: true),
+                     RoomInfo.Goal(key: "k2", title: "견적 회신", revision: 1, followed: true)]
+        mac.change {
+            $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 1, author: "라운지", text: "방을 열었어요"))
+            $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: []))
+        }
+        try withRoomUpdates(mac, key: key) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            let room = app.buttons["room"]
+            guard room.waitForExistence(timeout: 8) else { return XCTFail("Missing room") }
+            room.tap()
+            XCTAssertTrue(element(containing: "방을 열었어요", in: app).waitForExistence(timeout: 5))
+            // Two promises and none chosen: nothing can be sent.
+            let field = app.descendants(matching: .any)["roomText"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 3))
+            field.tap()
+            field.typeText("초안 써 줘")
+            let send = app.buttons["roomSend"]
+            XCTAssertFalse(send.isEnabled)
+            app.buttons.matching(identifier: "roomGoal").element(boundBy: 0).tap()
+            turnOn(app.switches["roomMention-claude"])
+            XCTAssertTrue(send.isEnabled)
+            saveScreenshot(app, named: "Room - chosen promise")
+            send.tap()
+            XCTAssertTrue(wait { !mac.received.isEmpty }, "the Mac got the post")
+            // The host sends back the user's line, a task line and the task's state.
+            mac.change {
+                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 2, author: "나", text: "초안 써 줘"))
+                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(
+                    seq: 3, author: "라운지", text: "Claude에게 과제를 만들었어요. '전달문 복사'로 직접 전달해 주세요."))
+                $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
+                    RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "직접 전달 대기",
+                                  next: "전달문 복사"),
+                ]))
+            }
+            let task = app.descendants(matching: .any)["roomTask"].firstMatch
+            XCTAssertTrue(task.waitForExistence(timeout: 8))
+            XCTAssertTrue(task.label.contains("직접 전달 대기"), task.label)
+            XCTAssertTrue(task.label.contains("다음: 전달문 복사 (Mac)"), task.label)
+            XCTAssertTrue(wait { !app.descendants(matching: .any)["roomPending"].exists }, "the Mac confirmed the post")
+            saveScreenshot(app, named: "Room - waiting for handoff")
+            // The answer the user carried back arrives, labelled as such.
+            mac.change {
+                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 4, author: "Claude", text: "초안입니다",
+                                                                    label: "사용자 전달"))
+                $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
+                    RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "답변 도착", next: ""),
+                ]))
+            }
+            XCTAssertTrue(element(containing: "초안입니다", in: app).waitForExistence(timeout: 8))
+            XCTAssertTrue(wait { task.label.contains("답변 도착") }, task.label)
+        }
+        let post = try XCTUnwrap(mac.received.first)
+        XCTAssertEqual(mac.received.count, 1, "the post reached the Mac once")
+        XCTAssertEqual(post.text, "초안 써 줘")
+        XCTAssertEqual(post.address, RoomAddress(goal: "k1", mentions: ["claude"], team: false))
+    }
+
+    private func element(containing text: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    private func turnOn(_ toggle: XCUIElement) {
+        guard toggle.waitForExistence(timeout: 3) else { return XCTFail("Missing " + toggle.identifier) }
+        // The switch itself, not the middle of its row, which a Form row may not pass on.
+        let inner = toggle.switches.firstMatch
+        (inner.exists ? inner : toggle).tap()
+        XCTAssertTrue(wait { toggle.value as? String == "1" }, "turned on " + toggle.identifier)
+    }
+
+    private func wait(timeout: TimeInterval = 8, until done: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !done() {
+            if Date() > deadline { return false }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return true
+    }
+
+    /// Polls the phone every second as a Mac that shares rooms would, while the test works the screen.
+    private func withRoomUpdates(_ mac: RoomMac, key: Data, during gesture: () -> Void) throws {
+        let queue = DispatchQueue(label: "org.maclounge.uitest.rooms")
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let stopped = DispatchSemaphore(value: 0)
+        let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
+        let missed = OSAllocatedUnfairLock(initialState: 0)
+        timer.schedule(deadline: .now(), repeating: .seconds(1))
+        timer.setEventHandler { [self] in
+            guard failure.withLock({ $0 }) == nil else { return }
+            let update = MacPoll(metrics: loungeMetrics, receipt: nil, roomCapabilities: [RoomSync.capability],
+                                 room: mac.next())
+            do {
+                mac.receive(try poll(update, key: key).room)
+                missed.withLock { $0 = 0 }
+            } catch TransportError.readTimedOut(Self.challengeStage) where missed.withLock({
+                $0 += 1
+                return $0 <= 3
+            }) {
+                print("Mock Mac: the phone did not open the connection in time; polling again")
+            } catch {
+                failure.withLock { $0 = error }
+            }
+        }
+        timer.setCancelHandler { stopped.signal() }
+        timer.resume()
+        gesture()
+        timer.cancel()
+        stopped.wait()
+        if let error = failure.withLock({ $0 }) { throw error }
+    }
+}
+
+/// A Mac that sends rooms one frame per poll and takes what the phone writes, as the Mac app does.
+private final class RoomMac: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outbox = RoomOutbox(sessionID: "ui-rooms")
+    private var posts: [RoomFrame] = []
+
+    func change(_ apply: (inout RoomOutbox) -> Void) { lock.withLock { apply(&outbox) } }
+    func next() -> RoomFrame? { lock.withLock { outbox.next() } }
+    func receive(_ frame: RoomFrame?) {
+        guard let frame else { return }
+        lock.withLock { if let post = outbox.receive(frame) { posts.append(post) } }
+    }
+    var received: [RoomFrame] { lock.withLock { posts } }
+}

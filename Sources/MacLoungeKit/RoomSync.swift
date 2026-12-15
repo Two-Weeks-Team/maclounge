@@ -1,0 +1,427 @@
+import CryptoKit
+import Foundation
+
+/// Rooms shown on both devices. The Mac holds every line the lounge host sent; the phone keeps a copy it fills in
+/// order, one small frame per poll. Only devices that both say "rooms/2" use this; others keep the one-card path.
+public enum RoomSync {
+  public static let capability = "rooms/2"
+  /// Lines in one frame, before the session cipher. The whole poll must stay under `Wire.maximumBodyLength`.
+  public static let frameBudget = 3_000
+  /// A line longer than this travels in pieces and is shown only once every piece arrived and its hash matches.
+  public static let pieceBytes = 2_000
+  /// Lines a phone keeps per room.
+  public static let keep = 200
+  /// Lines a new phone gets of a room's history.
+  public static let snapshotLines = 30
+
+  public static func supported(_ capabilities: [String]?) -> Bool {
+    capabilities?.contains(capability) == true
+  }
+
+  static func sha256(_ text: String) -> String {
+    SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+/// One message in a room, as the host numbered it. `label` says how an answer arrived.
+public struct RoomLine: Codable, Equatable, Sendable, Identifiable {
+  public let seq: Int
+  public let author: String
+  public let text: String
+  public let label: String
+  /// Set on a piece of a long line: which piece, of how many, and the hash of the whole text.
+  public let part: Int?
+  public let parts: Int?
+  public let sha256: String?
+
+  public var id: Int { seq }
+
+  public init(
+    seq: Int, author: String, text: String, label: String = "", part: Int? = nil, parts: Int? = nil,
+    sha256: String? = nil
+  ) {
+    self.seq = seq
+    self.author = author
+    self.text = text
+    self.label = label
+    self.part = part
+    self.parts = parts
+    self.sha256 = sha256
+  }
+
+  /// The pieces this line travels in. A short line is one piece: itself.
+  func pieces() -> [RoomLine] {
+    guard text.utf8.count > RoomSync.pieceBytes else { return [self] }
+    var chunks: [String] = []
+    var current = ""
+    for ch in text {
+      if (current + String(ch)).utf8.count > RoomSync.pieceBytes {
+        chunks.append(current)
+        current = ""
+      }
+      current.append(ch)
+    }
+    chunks.append(current)
+    let hash = RoomSync.sha256(text)
+    return chunks.enumerated().map {
+      RoomLine(
+        seq: seq, author: author, text: $0.element, label: label, part: $0.offset, parts: chunks.count, sha256: hash)
+    }
+  }
+}
+
+/// What a room shows besides its lines: the promises it can follow and each task's state with the next step.
+public struct RoomInfo: Codable, Equatable, Sendable {
+  public struct Goal: Codable, Equatable, Sendable, Identifiable {
+    public let key: String
+    public let title: String
+    public let revision: Int?
+    public let followed: Bool
+    public var id: String { key }
+    public init(key: String, title: String, revision: Int?, followed: Bool) {
+      self.key = key
+      self.title = title
+      self.revision = revision
+      self.followed = followed
+    }
+  }
+  public struct Task: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let app: String
+    public let goal: String
+    public let revision: Int
+    public let state: String
+    public let next: String
+    public init(id: String, app: String, goal: String, revision: Int, state: String, next: String) {
+      self.id = id
+      self.app = app
+      self.goal = goal
+      self.revision = revision
+      self.state = state
+      self.next = next
+    }
+  }
+  public let goals: [Goal]
+  public let tasks: [Task]
+  public init(goals: [Goal], tasks: [Task]) {
+    self.goals = goals
+    self.tasks = tasks
+  }
+
+  var digest: String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys  // The same info gives the same digest on both devices.
+    return RoomSync.sha256(String(decoding: (try? encoder.encode(self)) ?? Data(), as: UTF8.self))
+  }
+
+  /// The promise a new message is about, before the user picks: the room's only followed one. Otherwise none, so the
+  /// user chooses and nothing goes out on a guess.
+  public var preselected: String? {
+    let followed = goals.filter(\.followed)
+    return followed.count == 1 ? followed[0].key : nil
+  }
+}
+
+/// Who a message is for. Nil apps means the room's rule (ChatGPT first).
+public struct RoomAddress: Codable, Equatable, Sendable {
+  public let goal: String
+  public let mentions: [String]
+  public let team: Bool
+  public init(goal: String, mentions: [String] = [], team: Bool = false) {
+    self.goal = goal
+    self.mentions = mentions
+    self.team = team
+  }
+}
+
+public struct RoomFrame: Codable, Equatable, Sendable {
+  public enum Kind: String, Codable, Sendable {
+    /// Mac to phone: the room starts over from `base`; earlier lines are gone.
+    case snapshot
+    /// Mac to phone: lines after the ones the phone confirmed.
+    case delta
+    /// Either way: confirmations only.
+    case ack
+    /// Phone to Mac: something the user wrote in a room.
+    case post
+  }
+
+  public let v: Int
+  /// The Mac's run. A phone holding another run's copy starts over.
+  public let sessionID: String
+  public let kind: Kind
+  public let roomID: String?
+  public let name: String?
+  public let base: Int?
+  public let lines: [RoomLine]?
+  /// Phone to Mac: the last line received in order, per room, and pieces received of the next one.
+  public let acks: [String: Int]?
+  public let pieces: [String: Int]?
+  /// Phone to Mac: what the user wrote, under its own ID so a resend posts once.
+  public let messageID: String?
+  public let text: String?
+  /// Mac to phone: posts the Mac took, by ID.
+  public let confirmed: [String]?
+  /// Mac to phone: the room's promises and tasks, sent until the phone confirms this exact version.
+  public let info: RoomInfo?
+  /// Phone to Mac: the version of each room's info the phone holds.
+  public let infos: [String: String]?
+  /// Phone to Mac: which promise a post is about and who it is for.
+  public let address: RoomAddress?
+
+  public init(
+    sessionID: String, kind: Kind, roomID: String? = nil, name: String? = nil, base: Int? = nil,
+    lines: [RoomLine]? = nil, acks: [String: Int]? = nil, pieces: [String: Int]? = nil, messageID: String? = nil,
+    text: String? = nil, confirmed: [String]? = nil, info: RoomInfo? = nil, infos: [String: String]? = nil,
+    address: RoomAddress? = nil
+  ) {
+    v = 2
+    self.sessionID = sessionID
+    self.kind = kind
+    self.roomID = roomID
+    self.name = name
+    self.base = base
+    self.lines = lines
+    self.acks = acks
+    self.pieces = pieces
+    self.messageID = messageID
+    self.text = text
+    self.confirmed = confirmed
+    self.info = info
+    self.infos = infos
+    self.address = address
+  }
+}
+
+/// The Mac side: every room line from the host, and what the phone confirmed in this session.
+public struct RoomOutbox: Equatable, Sendable {
+  public struct Room: Equatable, Sendable, Identifiable {
+    public let id: String
+    public var name: String
+    public var lines: [RoomLine]
+    public var info: RoomInfo?
+    public var latest: Int { lines.last?.seq ?? 0 }
+  }
+
+  public let sessionID: String
+  public private(set) var rooms: [Room] = []
+  private var acked: [String: Int] = [:]
+  private var piecesSeen: [String: Int] = [:]
+  private var infoSeen: [String: String] = [:]
+  private var confirmations: [String] = []
+  private var taken: [String] = []
+
+  public init(sessionID: String = UUID().uuidString) {
+    self.sessionID = sessionID
+  }
+
+  /// A line from the host. The host numbers lines per room, so a replay of the same line changes nothing.
+  public mutating func add(roomID: String, name: String, line: RoomLine) {
+    if let i = rooms.firstIndex(where: { $0.id == roomID }) {
+      rooms[i].name = name
+      guard !rooms[i].lines.contains(where: { $0.seq == line.seq }) else { return }
+      rooms[i].lines.append(line)
+      rooms[i].lines.sort { $0.seq < $1.seq }
+    } else {
+      rooms.append(Room(id: roomID, name: name, lines: [line]))
+    }
+  }
+
+  /// The room's promises and tasks from the host.
+  public mutating func update(roomID: String, name: String, info: RoomInfo) {
+    if let i = rooms.firstIndex(where: { $0.id == roomID }) {
+      rooms[i].name = name
+      rooms[i].info = info
+    } else {
+      rooms.append(Room(id: roomID, name: name, lines: [], info: info))
+    }
+  }
+
+  /// What the phone sent: confirmations of lines, and a post to forward. Returns the post the first time it is seen.
+  public mutating func receive(_ frame: RoomFrame) -> RoomFrame? {
+    guard frame.v == 2 else { return nil }
+    guard frame.sessionID == sessionID else {
+      // A phone that relaunched, or still holds another run's copy, holds nothing of this run: every room starts over.
+      // Its posts wait until it has this run's ID, so nothing it wrote is taken twice across runs.
+      acked = [:]
+      piecesSeen = [:]
+      infoSeen = [:]
+      return nil
+    }
+    // The phone says what it holds now, whole. A phone that relaunched with nothing gets each room again.
+    acked = frame.acks ?? [:]
+    piecesSeen = frame.pieces ?? [:]
+    infoSeen = frame.infos ?? [:]
+    guard frame.kind == .post, let id = frame.messageID, let room = frame.roomID,
+      rooms.contains(where: { $0.id == room }), let text = frame.text, !text.isEmpty, text.count <= 2000,
+      frame.address != nil
+    else { return nil }
+    if !confirmations.contains(id) { confirmations.append(id) }
+    guard !taken.contains(id) else { return nil }
+    taken.append(id)
+    if taken.count > 500 { taken.removeFirst(taken.count - 500) }
+    return frame
+  }
+
+  /// The next frame for the phone, or nil when it holds everything.
+  public mutating func next() -> RoomFrame? {
+    let confirmed = confirmations.isEmpty ? nil : confirmations
+    confirmations = []
+    for room in rooms.sorted(by: { $0.latest > $1.latest }) {
+      let have = acked[room.id]
+      if have == nil {
+        // A phone that has nothing of this room in this session starts from its recent lines, until it confirms.
+        let start = room.lines.suffix(RoomSync.snapshotLines).first?.seq ?? 1
+        let lines = fill(room.lines.filter { $0.seq >= start }, room: room.id, next: start)
+        if lines.isEmpty && room.info == nil { continue }
+        return RoomFrame(
+          sessionID: sessionID, kind: .snapshot, roomID: room.id, name: room.name, base: start - 1, lines: lines,
+          confirmed: confirmed, info: room.info)
+      }
+      if let info = room.info, have != nil, infoSeen[room.id] != info.digest, have! >= room.latest {
+        return RoomFrame(
+          sessionID: sessionID, kind: .delta, roomID: room.id, name: room.name, lines: [], confirmed: confirmed,
+          info: info)
+      }
+      guard let have, have < room.latest else { continue }
+      let lines = fill(room.lines.filter { $0.seq > have }, room: room.id, next: have + 1)
+      if lines.isEmpty { continue }
+      return RoomFrame(
+        sessionID: sessionID, kind: .delta, roomID: room.id, name: room.name, lines: lines, confirmed: confirmed,
+        info: infoSeen[room.id] == room.info?.digest ? nil : room.info)
+    }
+    return confirmed.map { RoomFrame(sessionID: sessionID, kind: .ack, confirmed: $0) }
+  }
+
+  /// Whole lines up to the frame budget, or the next missing piece of a long line.
+  private func fill(_ lines: [RoomLine], room: String, next: Int) -> [RoomLine] {
+    var out: [RoomLine] = []
+    var size = 0
+    for line in lines {
+      let pieces = line.pieces()
+      if pieces.count > 1 {
+        if !out.isEmpty { break }
+        let seen = line.seq == next ? (piecesSeen[room] ?? 0) : 0
+        return seen < pieces.count ? [pieces[seen]] : []
+      }
+      let bytes = (try? JSONEncoder().encode(line).count) ?? RoomSync.frameBudget
+      if size + bytes > RoomSync.frameBudget, !out.isEmpty { break }
+      out.append(line)
+      size += bytes
+    }
+    return out
+  }
+}
+
+/// The phone side: rooms filled strictly in order. A gap waits for the missing line; a repeat changes nothing.
+public struct RoomInbox: Equatable, Sendable {
+  public struct Room: Equatable, Sendable, Identifiable {
+    public let id: String
+    public var name: String
+    public var lines: [RoomLine]
+    /// The last line held in order.
+    public var through: Int
+    public var info: RoomInfo?
+    var early: [Int: RoomLine] = [:]
+    var parts: [RoomLine] = []
+  }
+
+  public private(set) var sessionID: String?
+  public private(set) var rooms: [Room] = []
+  /// What the user wrote that the Mac has not confirmed. Sent one at a time until it is.
+  public private(set) var outgoing: [RoomFrame] = []
+
+  public init() {}
+
+  public mutating func apply(_ frame: RoomFrame) {
+    guard frame.v == 2 else { return }
+    if frame.sessionID != sessionID {
+      // Another Mac run: what the phone holds may not match it any more. Unsent posts go again under the new run.
+      sessionID = frame.sessionID
+      rooms = []
+      outgoing = outgoing.map {
+        RoomFrame(
+          sessionID: frame.sessionID, kind: .post, roomID: $0.roomID, messageID: $0.messageID, text: $0.text,
+          address: $0.address)
+      }
+    }
+    if let confirmed = frame.confirmed {
+      outgoing.removeAll { confirmed.contains($0.messageID ?? "") }
+    }
+    guard let id = frame.roomID, let lines = frame.lines else { return }
+    var room =
+      rooms.first(where: { $0.id == id }) ?? Room(id: id, name: frame.name ?? "", lines: [], through: 0)
+    if let name = frame.name { room.name = name }
+    if frame.kind == .snapshot, let base = frame.base, base > room.through || room.lines.isEmpty {
+      room = Room(id: id, name: room.name, lines: [], through: base, info: room.info)
+    }
+    if let info = frame.info { room.info = info }
+    for line in lines { take(line, into: &room) }
+    if room.lines.count > RoomSync.keep { room.lines.removeFirst(room.lines.count - RoomSync.keep) }
+    if let i = rooms.firstIndex(where: { $0.id == id }) { rooms[i] = room } else { rooms.append(room) }
+  }
+
+  private func take(_ line: RoomLine, into room: inout Room) {
+    guard line.seq > room.through else { return }
+    if let parts = line.parts, let part = line.part {
+      guard line.seq == room.through + 1, part == room.parts.count, room.parts.allSatisfy({ $0.seq == line.seq })
+      else { return }
+      room.parts.append(line)
+      guard room.parts.count == parts else { return }
+      let text = room.parts.map(\.text).joined()
+      let complete = text.utf8.count > 0 && RoomSync.sha256(text) == line.sha256
+      room.parts = []
+      // A piece that does not add up drops the line's pieces; the Mac sends them again from the first.
+      guard complete else { return }
+      append(RoomLine(seq: line.seq, author: line.author, text: text, label: line.label), to: &room)
+      return
+    }
+    guard line.seq == room.through + 1 else {
+      room.early[line.seq] = line
+      return
+    }
+    append(line, to: &room)
+  }
+
+  private func append(_ line: RoomLine, to room: inout Room) {
+    room.lines.append(line)
+    room.through = line.seq
+    while let next = room.early.removeValue(forKey: room.through + 1) {
+      room.lines.append(next)
+      room.through = next.seq
+    }
+  }
+
+  /// What goes back to the Mac with the next status: the oldest unconfirmed post, or confirmations only.
+  public func reply() -> RoomFrame? {
+    // Before any frame, the phone still says it holds nothing, so a Mac that served an earlier launch starts over.
+    guard let sessionID else { return RoomFrame(sessionID: "", kind: .ack, acks: [:]) }
+    let acks = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.through) })
+    let pieces = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.parts.count) })
+    let infos = Dictionary(uniqueKeysWithValues: rooms.compactMap { r in r.info.map { (r.id, $0.digest) } })
+    if let post = outgoing.first {
+      return RoomFrame(
+        sessionID: sessionID, kind: .post, roomID: post.roomID, acks: acks, pieces: pieces, messageID: post.messageID,
+        text: post.text, infos: infos, address: post.address)
+    }
+    return RoomFrame(sessionID: sessionID, kind: .ack, acks: acks, pieces: pieces, infos: infos)
+  }
+
+  /// Something the user wrote. It shows in the room only once the host sends it back as a line.
+  /// Something the user wrote, about the promise they chose. Without a chosen promise nothing is queued.
+  @discardableResult
+  public mutating func write(
+    _ text: String, in roomID: String, to address: RoomAddress?, id: String = UUID().uuidString
+  ) -> Bool {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let sessionID, let address, !trimmed.isEmpty, trimmed.count <= 2000,
+      let room = rooms.first(where: { $0.id == roomID }),
+      room.info?.goals.contains(where: { $0.key == address.goal }) == true
+    else { return false }
+    outgoing.append(
+      RoomFrame(sessionID: sessionID, kind: .post, roomID: roomID, messageID: id, text: trimmed, address: address))
+    return true
+  }
+
+  public var pending: Int { outgoing.count }
+}

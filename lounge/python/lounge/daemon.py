@@ -20,7 +20,9 @@ def incoming(c, f):
     elif kind == "approval_decision":
         c.decide(b)
     elif kind == "cancel":
-        c.cancel(c.get("receipts", b["receipt_id"])["request_id"], at=f.get("received_at"))
+        c.cancel(
+            c.get("receipts", b["receipt_id"])["request_id"], at=f.get("received_at")
+        )
     elif kind == "correct":
         correct(c, b["verdict_id"], b["decision"], b.get("note", ""))
     elif kind == "ignored":
@@ -43,10 +45,34 @@ def incoming(c, f):
         raise ValueError("unknown frame")
 
 
+ROOM_FRAMES = ("room_post", "room_handoff", "room_paste", "room_stop")
+
+
+def room_frame(c, id, data):
+    """A room frame runs outside one ledger transaction: writing in a room starts the goal graph, whose checkpoints
+    take their own. Every room step is idempotent by its IDs, so a stop before the frame is marked read only repeats
+    a step that changes nothing the second time."""
+    from .room_feed import incoming as room
+
+    try:
+        f = json.loads(data)
+        room(c, f["type"], f["body"])
+    except (ValueError, TypeError, KeyError, IndexError):
+        c.enqueue_bridge("error", dict(ref=id, error="invalid or settled"))
+    c.q("UPDATE inbox SET data='' WHERE id=?", id)
+
+
 def drain(c):
     for id, data in c.q(
         "SELECT id,data FROM inbox WHERE data!='' ORDER BY rowid LIMIT 100"
     ):
+        try:
+            kind = json.loads(data).get("type")
+        except (ValueError, AttributeError):
+            kind = None  # Refused below, the same way as before.
+        if kind in ROOM_FRAMES:
+            room_frame(c, id, data)
+            continue
         with c.tx():
             if not c.q("SELECT id FROM inbox WHERE id=? AND data!=''", id):
                 continue
