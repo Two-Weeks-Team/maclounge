@@ -183,6 +183,13 @@ def build_goal_graph(c):
                 done=s["done"] + ["verify"],
             )
         r = receipt(c, s["request_id"])
+        follow = (r or {}).get("result") or {}
+        if r and r["state"] == "blocked" and follow.get("replacement"):
+            # The phone did not confirm the run, so the host asked again: wait on that request, as for an edited draft.
+            return dict(
+                request_id=follow["replacement"],
+                done=[x for x in s["done"] if x != "wait"],
+            )
         if r is None or r["state"] not in SETTLED:
             # Done only after the receipt is read again and says so.
             answer = interrupt(
@@ -249,6 +256,8 @@ def build_goal_graph(c):
                 return "wait"
             if name == "propose" and "propose" not in s["done"]:
                 return "propose"
+            if name == "verify" and "wait" not in s["done"]:
+                return "wait"
             if name == "verify" and "verify" not in s["done"]:
                 return "verify"
             return dict(plan="read", read="propose", propose="wait", verify="finish")[

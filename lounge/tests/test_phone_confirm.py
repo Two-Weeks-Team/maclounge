@@ -94,9 +94,9 @@ def test_no_answer_in_five_seconds_holds_the_run_and_asks_for_a_new_approval(c):
     (ask,) = out(c, "phone_confirm")
     tick(c, now=later(after, 6))
     held = state(c, rec)
-    assert held["state"] == "blocked" and held["result"] == dict(
-        reason="phone_unconfirmed", detail="no_reply"
-    )
+    assert held["state"] == "blocked" and {
+        k: held["result"][k] for k in ("reason", "detail")
+    } == dict(reason="phone_unconfirmed", detail="no_reply")
     assert ran(c) == 0
     fresh = request(c)
     assert (
@@ -149,9 +149,7 @@ def test_a_late_or_wrong_answer_and_a_lost_phone_hold_the_run(c):
         ok=False,
         reason="disconnected",
     )
-    assert state(c, other)["result"] == dict(
-        reason="phone_unconfirmed", detail="disconnected"
-    )
+    assert state(c, other)["result"]["detail"] == "disconnected"
     assert tick(c, now=later(after, 10)) == [] and ran(c) == 0
 
 
@@ -170,3 +168,91 @@ def test_a_confirmation_asked_before_a_restart_still_holds_after_it(c, tmp_path)
     assert again.claim_executable(later(after, 3)) == []
     tick(again, now=later(after, 7))
     assert state(again, rec)["state"] == "blocked" and ran(again) == 0
+
+
+def goals(c):
+    from lounge.graph.goals import advance, status
+
+    advance(c)
+    return [(x["outcome"], x["waiting"]) for x in status(c)]
+
+
+@pytest.fixture
+def followed(c):
+    from lounge import rooms
+    from lounge.graph.goals import advance
+
+    app = rooms.identity(c, "chatgpt", "relay")
+    room = rooms.room(c, "test", [app])
+    rooms.grant(c, room, app, ["draft_context"], "draft")
+    key = c.q("SELECT object_key FROM object_heads")[0][0]
+    rooms.ask(c, room, "m1", "draft", key)
+    advance(c)
+    return c
+
+
+def hold_on_phone(c):
+    rec = approve(c, "iphone")
+    goals(c)
+    after = later(rec["undo_until"], 1)
+    tick(c, now=after)
+    tick(c, now=later(after, 6))
+    return rec
+
+
+def test_goals_wait_on_the_new_request_after_a_hold_and_end_with_its_result(followed):
+    c = followed
+    rec = hold_on_phone(c)
+    fresh = state(c, rec)["result"]["replacement"]
+    assert fresh == request(c)["id"]
+    # The personal goal and the room goal both wait on the new request, not on the held run.
+    assert goals(c) == [(None, ["decision"]), (None, ["decision"])]
+    again = approve(c, "mac")
+    assert goals(c) == [(None, ["result"]), (None, ["result"])]
+    tick(c, now=later(again["undo_until"], 1))
+    assert goals(c) == [("done", []), ("done", [])] and ran(c) == 1
+    # Nothing runs twice afterwards.
+    tick(c, now=later(again["undo_until"], 60))
+    assert ran(c) == 1
+
+
+def test_a_refused_new_request_ends_both_goals_refused(followed):
+    c = followed
+    hold_on_phone(c)
+    r = request(c)
+    c.decide(dict(request_id=r["id"], digest=r["digest"], device="mac", type="reject"))
+    assert goals(c) == [("rejected", []), ("rejected", [])] and ran(c) == 0
+
+
+def test_a_correction_after_a_hold_is_followed_and_the_old_request_never_runs(followed):
+    c = followed
+    hold_on_phone(c)
+    held_new = request(c)
+    handle(c, SCENES["promise_18"], "replay")
+    # The request made again for the held run named the 17th; the correction closed it for review.
+    assert c.wait_decision(held_new["id"])["type"] == "needs_review"
+    assert goals(c) == [(None, ["decision"]), (None, ["decision"])]
+    fresh = request(c)
+    assert "18일" in fresh["args"]["body"]
+    again = approve(c, "mac")
+    tick(c, now=later(again["undo_until"], 1))
+    assert goals(c) == [("done", []), ("done", [])] and ran(c) == 1
+
+
+def test_a_hold_whose_new_request_was_never_made_gets_one_at_the_next_tick(c):
+    rec = approve(c, "iphone")
+    after = later(rec["undo_until"], 1)
+    tick(c, now=after)
+    # As if the host stopped right after holding the run.
+    with c.tx():
+        c.transition(
+            rec["id"],
+            "pending_undo",
+            "blocked",
+            dict(reason="phone_unconfirmed", detail="no_reply"),
+        )
+    tick(c, now=later(after, 2))
+    fresh = state(c, rec)["result"]["replacement"]
+    assert fresh == request(c)["id"]
+    tick(c, now=later(after, 3))
+    assert state(c, rec)["result"]["replacement"] == fresh

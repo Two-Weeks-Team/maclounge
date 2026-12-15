@@ -30,6 +30,9 @@ def gate(c, now):
             ask(c, r, now)
         elif phone["deadline"] <= now:
             hold(c, r, "no_reply")
+    # A run held just before the host stopped still gets its new request.
+    for r in c.data(ORPHANS):
+        again(c, r["id"])
 
 
 def ask(c, r, now):
@@ -54,8 +57,6 @@ def ask(c, r, now):
 
 def hold(c, r, why):
     """The run stops before any effect. A new request on the same material goes to both devices."""
-    from cottage import revisions
-
     with c.tx():
         c.transition(
             r["id"],
@@ -63,12 +64,22 @@ def hold(c, r, why):
             "blocked",
             dict(reason="phone_unconfirmed", detail=why),
         )
-        req = c.get("approval_requests", r["request_id"])
-        v = c.get("verdicts", req["verdict_id"])
-        if not revisions.current(c, v["event_id"]):
-            return None
-    # Approving again starts from the latest material, so the request is made outside the held run's transaction.
-    return c.request_approval(
+    return again(c, r["id"])
+
+
+def again(c, receipt_id):
+    """Asks once more for a held run, on the latest material, and notes the new request on the held receipt so a goal
+    waiting on the run follows it. Approving the same work twice still runs it once."""
+    from cottage import revisions
+
+    (r,) = c.data("SELECT data FROM receipts WHERE id=?", receipt_id)
+    req = c.get("approval_requests", r["request_id"])
+    v = c.get("verdicts", req["verdict_id"])
+    if not revisions.current(c, v["event_id"]):
+        # A correction already replaced this material: its own request is the one to approve.
+        note(c, receipt_id, "stale", True)
+        return None
+    new = c.request_approval(
         dict(
             verdict_id=req["verdict_id"],
             tool=req["tool"],
@@ -76,6 +87,23 @@ def hold(c, r, why):
             evidence_ids=req["evidence_ids"],
         )
     )
+    note(c, receipt_id, "replacement", new["id"])
+    return new
+
+
+def note(c, receipt_id, key, value):
+    c.q(
+        f"UPDATE receipts SET data=json_set(data,'$.result.{key}',json(?)) WHERE id=?",
+        canonical(value),
+        receipt_id,
+    )
+
+
+ORPHANS = (
+    "SELECT data FROM receipts WHERE json_extract(data,'$.state')='blocked'"
+    " AND json_extract(data,'$.result.reason')='phone_unconfirmed'"
+    " AND json_extract(data,'$.result.replacement') IS NULL AND json_extract(data,'$.result.stale') IS NULL"
+)
 
 
 def reply(c, b, now=None):
