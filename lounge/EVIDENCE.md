@@ -56,3 +56,35 @@
 2. 합성 재생 범위에서 실제 공개 원문과 2주 일정·메일·활동, 독립 평가자 두 명의 봉인 라벨·합의·κ 및 4주 실사용 절약 시간은 확보할 수 없다. 실제 모델 지연과 품질은 미측정이다. 합성 기대값으로 프롬프트를 조정하거나 공식 점수로 보고하지 않는다.
 3. 제품 범위에서는 새 Mac 설치와 실사용 접근성·USB 검증이 남는다. 접근성은 2초 폴링과 허용된 앱의 집계 방식이다. 연결된 계정·피드의 실시간 수집, 실제 송신·일정 쓰기, Mac 명령 실행, 외부 모델·LangSmith·Studio 통합은 이 데모의 검증 범위 밖이다. 현재 실행기는 모의 또는 승인된 로컬 파일 생성까지만 제공한다. 임의 입력의 자유로운 재생과 모든 유형의 자동 개선도 제공하지 않는다. 따라서 §11.2 전체와 §13 실제 품질 목표의 충족 판정은 보류한다.
 4. 등록 팀명은 확인되지 않아 표지에 검토본으로 표시했다. 대회 등록·제출, submission 태그, 푸시, PR, 병합, 공개 릴리스 모두 수행하지 않았다. 실제 메일 발송이나 캘린더 변경도 없었다.
+
+## 2026-12-15 KST 후속 검증 · Docker 재현 통과, 전체 인수 보류
+
+이 절은 위 첫 검토본 이후의 변경만 다룬다. 명령과 입력 요건은 [후속 검토 안내](REVIEW.md)에 있다. 아래 경로는 이 워크트리의 Git 제외 디렉터리 `.local32/next/`를 기준으로 한다. 성공한 명령은 종료 0이다.
+
+### 기준 및 보존
+
+- 시작 시 깨끗한 ComBba/lounge-submission-32, dc84f68331c4f4bd6d515fa9512c11e44d0c0dcd. `gh issue view 32 -R Two-Weeks-Team/maclounge --json title,body,state,updatedAt,url,comments`의 current.json과 이전 resume.json이 바이트 단위로 같았다. 댓글은 비공개로 둔다.
+- 기존 `.local32/output/lounge-32-review.zip`의 SHA-256은 e1462e34547690793452c1117bbb1ab893170bd014cdd6538e1ce4a4fdfb0895. 시작과 종료 시 구성 파일 15개 모두 일치했다. baseline.log 및 compare.log. 원래 PDF, 영상, 소스와 결과는 그대로 보존했다.
+- 구현 SHA 254692f4442ac845994dce450b1001cc9b9a5da5, lounge 트리 b5c29656df56d0fd9b74bd9d996d522d75aa04a3. 이후에는 문서와 출력 대조 스크립트만 추가했다. dc84f68과 비교해 Rust 원장, Python cottage 계층, 실행기, 복구 시험, SwiftPM 모듈, iPhone 앱·시험, 합성 봉인값이 동일하다. 그 조건에서 앞선 강제 종료 100회, Swift 335건, 시뮬레이터 1건을 재사용했다. 변경 경로에는 별도 시험을 실행했다.
+
+### 실제 실행 환경
+
+- docker-read.log, diagnose.log, disk-scope.log. 호스트 Docker Desktop 29.5.2에서 default와 desktop-linux는 같은 소켓이다. 서버 버전·정보 조회는 가능하고 이미지 목록 조회 자체가 containerd blob 읽기 I/O 오류로 실패했다. 초기 meta.db 쓰기 실패는 이전 docker-final.log에 있다. Desktop 설정과 열린 파일은 외장 CORSAIR의 Docker.raw를 가리킨다. 확인 당시 여유 공간은 외장 86GiB, 내부 112GiB이며 현재 VM init 로그에서 I/O 오류가 반복됐다. 장애 범위는 Desktop의 저장 경로까지 좁혔다. APFS, 물리 매체, 가상 디스크 내부 중 어느 단계인지 확정하지 않았다. 호스트 Docker 초기화·재시작·정리·복구·컨텍스트 전환은 없었다.
+- lima-get.log, qa.yaml, lima-start.log. 체크섬 확인한 Lima 2.3.1과 Ubuntu 24.04 ARM64, Apple VZ 기반 임시 VM에 Docker 29.1.3과 Buildx를 설치했다. 홈·호스트 디렉터리 마운트, 기존 SSH 공개 키 로드와 에이전트 전달을 껐다. `git archive HEAD:lounge`만 표준 입력으로 전달했다. dbuild1.log에서 하위 디렉터리 기준으로 Dockerfile이 빠졌고 dbuild2.log에서는 저장소 루트를 한 단계 벗어났다. `git -C ../.. archive --format=tar HEAD:lounge`로 고쳤다.
+- dc84f68 기준 dbuild3.log와 drun1.log에서 첫 이미지 빌드 및 데모 통과. 254692f에서 별도 깨끗한 디렉터리로 다시 전송해 dbuild4.log의 `docker build --progress plain -t lounge:latest .` 통과. 최종 linux/arm64 이미지 ID는 sha256:aa565b8a27231707f1544f10f6f30720ff6b0fe38206accd0e0a34233c399ee4.
+- drun-final.log에서 게스트의 가상 터미널로 §10.3 명령 `docker run --rm -it -v $PWD/out:/out lounge:latest lounge run --replay --fixtures demo` 실행. dnet.log에서 `--network none`과 별도 출력으로 실행했다. 두 경우 게스트와 호스트의 check_export.py 모두 통과했다. 모델 설정과 추적은 꺼짐. 설치된 휠의 검토 양식도 확인했다. vm-stop.log에서 격리 VM qa만 종료하고 기존 desktop-linux 컨텍스트를 확인했다.
+- swift-final.log에서 `swift build --target MacLoungeKit`, `python tests/swift_socket.py`, xcodebuild MacLoungeMac 무서명 빌드 통과. socket-red.log에서 테스트 홈을 지정할 생성자가 없던 문제를 고쳤다. 실제 BridgeClient.swift와 AXCollector.swift를 Swift로 컴파일해 NWConnection과 0600 대기열을 사용했다. 앱 클라이언트 프로세스 재시작, 오프라인 50건 중 25건 수신 응답 유실 모의, 데몬 강제 종료 후 추가 1건과 재접속을 확인했다. Rust와 Python 데몬 각각 첫 50건, 최종 51건, 중복 0건, 대기열 비움, 카드 2건 순서 일치. 실제 Mac GUI나 사용자 창을 읽지 않았다.
+- 손쉬운 사용 요청 버튼, 허용 앱 활성화와 AXObserver 창·제목 알림, 권한 해제 시 수집 중단을 추가했다. 표본 수집은 2초 주기다. observer1.log와 swift-final.log에서 빌드를 확인했다. Metal 재마운트 경고가 있었다. 호스트 권한을 변경하지 않아 실앱에서의 알림 전달과 실제 체류 시간은 미측정이다.
+- feeds-live.log에서 공개 Python 문서와 This Week in Rust RSS를 격리 저장소에서 한 번 읽었다. 새 이벤트 5건, 판정 0건, 영수증 0건. 모델 호출, 외부 계정과 사용자 활동 데이터는 사용하지 않았다.
+
+### 합성 검증
+
+- python-final.log에서 변경한 Python 파일의 Ruff I/F 검사, pytest 60건 및 LOUNGE_REF=1 추가 9건, 합성 봉인값 두 건 확인. connect-red.log의 미구현 진단과 피드 실패를 고친 뒤 connect1.log 13건, mcp1.log 5건을 확인했다. macOS 소켓 시험을 GitHub workflow에 추가했고 원격 CI는 실행하지 않았다.
+- 테스트 서버의 OpenAI 호환 HTTP 응답을 실제 LangChain 어댑터와 Deep Agents로 처리했다. 합성 요청 7번, 승인 전 파일 0개, 시험 시각 +9초 실행 0건, +11초 로컬 .eml 1개, 민감 문자열 제외를 검사했다. 별도의 로컬 FastMCP에서 읽기 2개와 호출해서는 안 되는 도구를 제공하고 메일·일정 조회만 호출했음을 확인했다. 실제 모델 인증·정확도·지연과 실계정 연결은 미확인이다.
+- 기존 검토본과 dc84.jsonl, final254.jsonl, isolated.jsonl을 tests/compare_export.py로 대조했다. 각 25줄·18이벤트·모의 영수증 2건. 비결정적인 ID·시간 등을 제외하고 판정, 근거 수, 초안 해시, 도구, 승인 인자, 결정, 결과, 실행 경로, 제안과 버전 해시가 일치했다. compare.log. final254.jsonl의 SHA-256은 00ac172365ceb7210203964336ae0e3b8e2f4af92c7f48b1da691135a9192418.
+
+### §13 공개 원문과 평가 준비
+
+- collect1.log, forms-final.log. 2026-12-15 19:29:49~19:30:38 KST에 [기업마당](https://www.bizinfo.go.kr/sii/siia/selectSIIA200View.do) 공고 12건, [This Week in Rust](https://this-week-in-rust.org/) 뉴스레터 12건, [ACL Anthology](https://aclanthology.org/2024.acl-long.1/) 논문 초록 13건, [Python 3.12](https://docs.python.org/3.12/library/pathlib.html) 제품 문서 13건을 수집했다. 원본 4,175,611바이트, 추출한 본문 50개가 서로 다르다. public/manifest.jsonl에 개별 URL·UTC 시각·제목·크기·원본 및 본문 해시를 기록했다. 목록 SHA-256은 83cbf22e544bf24a6a3d0f431a103d955aab609bcae945e6fe049f1f243707bb. 원문과 양식은 로컬에만 둔다.
+- collection-red.log와 review-red.log에서 누락된 기능을 확인한 후 수집 검증, 양식 버전·응답 완전성, 불일치와 합의·봉인 검사를 구현했다. forms1.log와 forms-final.log에서 A.html과 B.html 각 50건 × 4개 프로필의 미입력 상태를 확인했다. Playwright로 임시 답안 저장·재개·타인 양식 거부를 검증했다. 임시 답안은 폐기했고 실제 평가 답안은 0개다.
+- 자료의 대표성, 실제 판단 성능, 개선 효과와 대회 등록은 미확인이다. 남은 입력은 2주 비식별 회의 30건, 실제 활동 기반 집중 20건, 어려운 사례 20건, 개선 신호와 이벤트 20세트(함정 5개 포함), 독립 평가자 2명의 작성과 합의, 별도 28일 실측 자료, 등록 팀명이다. 세부 필드와 절차는 REVIEW.md에 있다. 실제 발송, 일정 쓰기, 평가자에게 전송, 대회 제출, 푸시, 병합, 공개를 하지 않았다.
