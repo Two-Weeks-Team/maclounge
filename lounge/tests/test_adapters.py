@@ -33,6 +33,7 @@ class Synthetic:
         return f"remote-{len(self.sent)}"
 
     def lookup(self, ref):
+        self.looked = getattr(self, "looked", 0) + 1
         got = self.replies.get(ref)
         if isinstance(got, Exception):
             raise got
@@ -59,6 +60,13 @@ def room(c):
     return dict(id=r, gpt=gpt)
 
 
+def answer_to(call, **reply):
+    """What the synthetic app sends back: this task, from the app and account it went to."""
+    return dict(
+        assignment_id=call["assignment_id"], app="chatgpt", account="gpt-acct", **reply
+    )
+
+
 def task(c, room, n=1):
     return rooms.ask(c, room["id"], f"m{n}", f"초안 부탁 {n}", KEY)["assignments"][0]
 
@@ -82,7 +90,7 @@ def test_a_task_is_sent_once_and_only_with_its_granted_fields(c, room):
     again = local.dispatch(c, x, t)
     assert first == again and first["status"] == "sent" and len(t.sent) == 1
     app, sent = t.sent[0]
-    assert app == "chatgpt" and set(sent["fields"]) == {"draft_context"}
+    assert app == "chatgpt" and set(sent["fields"]) == {"draft_context", "instruction"}
 
 
 def test_a_lost_reply_is_looked_up_never_sent_again(c, room):
@@ -99,8 +107,8 @@ def test_rate_limited_waits_then_only_asks(c, room):
     call = local.dispatch(c, x, t)
     t.replies[call["remote_ref"]] = RateLimited(stamp(seconds=90))
     assert local.status(c, call["id"], t)["status"] == "waiting"
-    t.replies[call["remote_ref"]] = dict(
-        result_id="r1", revision=1, answer="초안", room_id=room["id"]
+    t.replies[call["remote_ref"]] = answer_to(
+        call, result_id="r1", revision=1, answer="초안", room_id=room["id"]
     )
     # Before the time the app gave, it is not even asked.
     assert local.status(c, call["id"], t)["status"] == "waiting"
@@ -129,7 +137,9 @@ def test_a_reply_from_the_wrong_place_or_after_consent_ended_stores_nothing(
 ):
     t, x = Synthetic(), task(c, room)
     call = local.dispatch(c, x, t)
-    reply = dict(result_id="r1", revision=1, answer="초안", room_id=room["id"])
+    reply = answer_to(
+        call, result_id="r1", revision=1, answer="초안", room_id=room["id"]
+    )
     if case == "other_room":
         reply["room_id"] = rooms.room(c, "엉뚱한 방", [room["gpt"]])
     elif case == "new_account":
@@ -148,14 +158,14 @@ def test_the_budget_holds_six_calls_per_goal_and_two_at_a_time(c, room):
     with pytest.raises(ValueError, match="busy"):
         local.dispatch(c, task(c, room, 9), t)
     for n, call in enumerate(calls):
-        t.replies[call["remote_ref"]] = dict(
-            result_id=f"r{n}", revision=1, answer="a", room_id=room["id"]
+        t.replies[call["remote_ref"]] = answer_to(
+            call, result_id=f"r{n}", revision=1, answer="a", room_id=room["id"]
         )
         local.status(c, call["id"], t)
     for n in range(AT_ONCE, PER_GOAL):
         call = local.dispatch(c, task(c, room, 10 + n), t)
-        t.replies[call["remote_ref"]] = dict(
-            result_id=f"s{n}", revision=1, answer="a", room_id=room["id"]
+        t.replies[call["remote_ref"]] = answer_to(
+            call, result_id=f"s{n}", revision=1, answer="a", room_id=room["id"]
         )
         local.status(c, call["id"], t)
     with pytest.raises(ValueError, match="budget"):
@@ -164,13 +174,15 @@ def test_the_budget_holds_six_calls_per_goal_and_two_at_a_time(c, room):
 
 
 def test_cancel_reads_cancelled_only_when_the_app_confirms(c, room):
-    t = Synthetic(caps={"reply": "verified", "cancel": "unsupported"})
+    t = Synthetic(
+        caps={"reply": "verified", "query_result": "verified", "cancel": "unsupported"}
+    )
     x = task(c, room)
     call = local.cancel(c, local.dispatch(c, x, t)["id"], t)
     assert call["status"] == "sent" and call["reason"] == "withdrawn_here"
     # Stopped here: a late answer is not taken.
-    t.replies[call["remote_ref"]] = dict(
-        result_id="r1", revision=1, answer="늦은 답", room_id=room["id"]
+    t.replies[call["remote_ref"]] = answer_to(
+        call, result_id="r1", revision=1, answer="늦은 답", room_id=room["id"]
     )
     assert local.status(c, call["id"], t)["status"] == "failed" and results(c) == 0
     t2 = Synthetic()
@@ -226,3 +238,80 @@ def test_a_task_that_went_stale_while_the_app_was_away_is_never_delivered(
         y = rooms.ask(c, room["id"], "m2", "다시 부탁", KEY)["assignments"][0]
         local.dispatch(c, y, t)
         assert [task["revision"] for _, task in t.sent] == [2]
+
+
+def test_a_name_that_is_not_an_app_is_refused_before_anything_is_kept(c, room):
+    import pytest as _p
+
+    with _p.raises(ValueError, match="mention"):
+        rooms.ask(c, room["id"], "m1", "확인해 줘", KEY, mentions=["claude_typo"])
+    assert rooms.messages(c, room["id"]) == []
+    assert c.q("SELECT count(*) FROM assignments")[0][0] == 0
+
+
+@pytest.mark.parametrize("wrong", ["assignment_id", "app", "account"])
+def test_a_reply_for_another_task_or_from_another_principal_is_not_stored(
+    c, room, wrong
+):
+    t, x = Synthetic(), task(c, room)
+    call = local.dispatch(c, x, t)
+    reply = answer_to(
+        call, result_id="r1", revision=1, answer="다른 답", room_id=room["id"]
+    )
+    reply[wrong] = "someone-else"
+    t.replies[call["remote_ref"]] = reply
+    got = local.status(c, call["id"], t)
+    assert got["status"] == "failed" and got["reason"] == "refused:mismatch"
+    assert results(c) == 0
+
+
+@pytest.mark.parametrize("change", ["unsupported", "paid"])
+def test_a_lookup_is_never_made_once_the_app_stops_offering_it_free(c, room, change):
+    t, x = Synthetic(), task(c, room)
+    call = local.dispatch(c, x, t)
+    t.replies[call["remote_ref"]] = answer_to(
+        call, result_id="r1", revision=1, answer="a", room_id=room["id"]
+    )
+    if change == "unsupported":
+        t.caps = dict(t.caps, query_result="unsupported")
+    else:
+        t.price = 1
+    got = local.status(c, call["id"], t)
+    assert got["status"] == "sent" and got["reason"] == "lookup_unsupported"
+    assert getattr(t, "looked", 0) == 0 and results(c) == 0
+    if change == "paid":
+        # A paid cancel is not made either. The task is withdrawn here and the call stays as the app last said.
+        assert local.cancel(c, call["id"], t)["status"] == "sent"
+        assert t.cancelled == []
+
+
+def test_the_users_own_words_go_with_the_task_and_nothing_outside_the_grant(c, room):
+    rooms.ask(c, room["id"], "m1", "먼저 써 줘", KEY)
+    x = rooms.ask(c, room["id"], "m2", "영문으로 3줄만", KEY)["assignments"][0]
+    text = handoff.export(c, x)["text"]
+    assert "요청: 영문으로 3줄만" in text and "먼저 써 줘" not in text
+    t = Synthetic()
+    y = rooms.ask(c, room["id"], "m3", "존댓말로", KEY)["assignments"][0]
+    local.dispatch(c, y, t)
+    ((_, sent),) = t.sent
+    assert sent["fields"] == {
+        "draft_context": sent["fields"]["draft_context"],
+        "instruction": "존댓말로",
+    }
+
+
+def test_the_user_stops_old_handoffs_to_move_on_to_the_new_revision(c, room):
+    old = [task(c, room, n) for n in (1, 2)]
+    for x in old:
+        handoff.export(c, x)
+    handle(c, SCENES["promise_18"], "replay")
+    new = task(c, room, 3)
+    with pytest.raises(ValueError, match="busy"):
+        handoff.export(c, new)
+    for x in old:
+        assert handoff.stop(c, x)["status"] == "cancelled"
+    assert handoff.export(c, new)["app"] == "chatgpt"
+    # A stopped task takes no answer, so nothing from the old revision runs twice.
+    with pytest.raises(ValueError, match="grant"):
+        handoff.paste(c, old[0], "늦은 답")
+    assert results(c) == 0

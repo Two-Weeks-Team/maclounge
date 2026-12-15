@@ -3,7 +3,8 @@
 transport.capabilities() -> {cap: "verified"|"unsupported"|"unknown"}
 transport.cost() -> 0 for every allowed transport; anything else is refused
 transport.send(app, task) -> remote_ref, or raises RateLimited / Unavailable
-transport.lookup(remote_ref) -> None while working, or {"result_id", "revision", "answer", "room_id"}
+transport.lookup(remote_ref) -> None while working, or
+    {"assignment_id", "app", "account", "room_id", "result_id", "revision", "answer"}
 transport.cancel(remote_ref) -> True only when the app confirmed it stopped
 """
 
@@ -67,6 +68,10 @@ def status(c, call_id, transport, now=None):
         return call
     if call["retry_after"] and (now or stamp()) < call["retry_after"]:
         return call
+    # Ask again only while the app still says it can answer a lookup, for nothing.
+    if probe(transport)["query_result"] != "verified" or transport.cost() != 0:
+        set_call(c, call_id, reason="lookup_unsupported")
+        return call_of(c, call_id)
     try:
         got = transport.lookup(call["remote_ref"])
     except RateLimited as e:
@@ -74,9 +79,20 @@ def status(c, call_id, transport, now=None):
         return call_of(c, call_id)
     if got is None:
         return call
-    (who,) = rooms.one(
-        c, "SELECT recipient_id FROM assignments WHERE id=?", call["assignment_id"]
+    who, app, account = rooms.one(
+        c,
+        "SELECT a.recipient_id,i.app,i.account FROM assignments a JOIN identities i ON i.id=a.recipient_id"
+        " WHERE a.id=?",
+        call["assignment_id"],
     )
+    # The reply must name this very task, from the app and account it was sent to. Anything else is not stored.
+    if (got.get("assignment_id"), got.get("app"), got.get("account")) != (
+        call["assignment_id"],
+        app,
+        account,
+    ):
+        set_call(c, call_id, status="failed", reason="refused:mismatch")
+        return call_of(c, call_id)
     try:
         verdict = rooms.post_result(
             c,
@@ -104,6 +120,7 @@ def cancel(c, call_id, transport):
     confirmed = (
         bool(call["remote_ref"])
         and probe(transport)["cancel"] == "verified"
+        and transport.cost() == 0
         and transport.cancel(call["remote_ref"])
     )
     set_call(

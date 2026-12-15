@@ -21,7 +21,9 @@ DEFAULT_GRANTS = dict(
 
 def parser(sub):
     p = sub.add_parser("room", help="run a room with ChatGPT, Claude and Muse by hand")
-    p.add_argument("op", choices=["new", "list", "ask", "handoff", "paste", "show"])
+    p.add_argument(
+        "op", choices=["new", "list", "ask", "handoff", "paste", "stop", "show"]
+    )
     p.add_argument("args", nargs="*")
     p.add_argument("--apps", default="chatgpt,claude,muse")
     p.add_argument("--to", action="append", default=[])
@@ -56,6 +58,9 @@ def execute(c, a):
     if a.op == "handoff":
         (assignment,) = a.args
         return handoff.export(c, assignment)
+    if a.op == "stop":
+        (assignment,) = a.args
+        return dict(call=handoff.stop(c, assignment))
     if a.op == "paste":
         assignment, text = a.args
         return dict(result=handoff.paste(c, assignment, text))

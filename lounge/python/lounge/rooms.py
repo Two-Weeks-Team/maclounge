@@ -21,6 +21,8 @@ ROLE_FIELDS = {
 # What each role may be asked to do. A task is made only under a live grant for that same purpose.
 ROLE_PURPOSES = {"primary": {"draft"}, "leader": {"review"}, "care": {"follow_up"}}
 ROLE_OF = {"chatgpt": "primary", "claude": "leader", "muse": "care"}
+# The user's own message to an app. It always goes with the task the message made, and nothing else of theirs does.
+INSTRUCTION = "instruction"
 NAMES = {"chatgpt": "ChatGPT", "claude": "Claude", "muse": "Muse"}
 
 
@@ -250,6 +252,9 @@ def assign(
     gid, g = next(((gid, g) for gid, g in granted if g), (None, None))
     require(g is not None, "no grant")
     shown = {k: v for k, v in fields.items() if k in g["fields"]}
+    if fields.get(INSTRUCTION):
+        # What the user wrote to this app goes with it. Nothing else outside the grant does.
+        shown[INSTRUCTION] = fields[INSTRUCTION]
     id = uid()
     c.q(
         "INSERT INTO assignments(id,room_id,goal_id,revision,recipient_id,grant_id,grant_epoch,purpose,fields,"
@@ -305,7 +310,11 @@ def project_for(c, identity_id, assignment_id, now=None):
     # A task made for an older revision is never handed over, even when the app comes back later.
     if a is None or ledger_revision(c, a["room_id"], a["goal_id"]) != a["revision"]:
         return None
-    return {k: v for k, v in a["fields"].items() if k in a["grant"]["fields"]}
+    return {
+        k: v
+        for k, v in a["fields"].items()
+        if k in a["grant"]["fields"] or k == INSTRUCTION
+    }
 
 
 def withdraw(c, assignment_id):
@@ -434,6 +443,8 @@ def ask(
     from lounge.role_router import APPS, route
 
     connected = APPS if connected is None else connected
+    # A name that is not an app is refused before the message or any task is kept.
+    require(set(mentions) <= set(APPS), "mention")
     wanted = canonical(dict(mentions=sorted(set(mentions)), team=bool(team)))
     revision = ledger_revision(c, room_id, object_key)
     seq = post(
@@ -447,7 +458,7 @@ def ask(
         route=wanted,
     )
     start(c, object_key, room=room_id)
-    known = facts(c, object_key)
+    known = dict(facts(c, object_key), instruction=text)
     asked, missing = route(mentions, team, connected)
     sent = []
     for app in asked:

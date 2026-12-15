@@ -105,11 +105,14 @@ def test_each_app_sees_only_what_its_room_granted(c, team):
         for x in ask_a["assignments"]
     }
     assert set(by) == {ids["claude"], ids["chatgpt"]}
+    # Each app gets its granted field and the user's own words, nothing more.
     assert set(rooms.project_for(c, ids["chatgpt"], by[ids["chatgpt"]])) == {
-        "draft_context"
+        "draft_context",
+        "instruction",
     }
     assert set(rooms.project_for(c, ids["claude"], by[ids["claude"]])) == {
-        "review_excerpt"
+        "review_excerpt",
+        "instruction",
     }
     # Nobody reads another app's task.
     assert rooms.project_for(c, ids["claude"], by[ids["chatgpt"]]) is None

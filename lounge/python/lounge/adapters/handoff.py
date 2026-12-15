@@ -34,7 +34,9 @@ def export(c, assignment_id):
         assignment_id,
     )
     lines = [f"[{rooms.NAMES[app]}에게] {PURPOSE_TEXT[purpose]}"]
-    lines += [f"- {k}: {v}" for k, v in sorted(shown.items())]
+    if shown.get(rooms.INSTRUCTION):
+        lines.append(f"요청: {shown[rooms.INSTRUCTION]}")
+    lines += [f"- {k}: {v}" for k, v in sorted(shown.items()) if k != rooms.INSTRUCTION]
     lines.append(f"(과제 {assignment_id})")
     return dict(call=call_of(c, call_id), app=app, text="\n".join(lines))
 
@@ -54,3 +56,15 @@ def paste(c, assignment_id, answer):
     if call:
         set_call(c, call[0], status="answered", reason=verdict)
     return verdict
+
+
+def stop(c, assignment_id):
+    """The user stops carrying a task. They are the only way it travels, so it is over: a later paste is refused and
+    the room may give the next revision its own task."""
+    rooms.withdraw(c, assignment_id)
+    call = rooms.one(
+        c, "SELECT id,status FROM calls WHERE assignment_id=?", assignment_id
+    )
+    if call and call[1] in ("reserved", "sent", "waiting"):
+        set_call(c, call[0], status="cancelled", reason="stopped_by_user")
+    return call_of(c, call[0]) if call else None
