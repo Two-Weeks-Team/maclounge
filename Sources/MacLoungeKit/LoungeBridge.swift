@@ -83,6 +83,24 @@ public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
     self.fields = fields
   }
 }
+extension LoungeCard {
+  /// Choices a registered iPhone may send. Flow proposals need the comparison view on the Mac.
+  public var phoneChoices: [String] {
+    switch kind {
+    case "approval_request": return ["approve", "reject"]
+    case "receipt": return ["cancel"]
+    default: return []
+    }
+  }
+}
+
+extension AgentUpdate.Phase {
+  /// Mac Agent work keeps the cat. Lounge states show only while the agent is idle.
+  public static func overlay(agent: Self, lounge: Self?) -> Self {
+    agent.available ? lounge ?? agent : agent
+  }
+}
+
 public struct LoungeReply: Codable, Equatable, Sendable {
   public let id, digest, choice: String
   public init(card: LoungeCard, choice: String) {

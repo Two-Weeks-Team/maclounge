@@ -84,7 +84,7 @@ final class MacLink: ObservableObject {
     }
 
     init() {
-        overlay.agentPhase = { [weak agent] in BridgeClient.shared.phase ?? agent?.phase ?? .ready }
+        overlay.agentPhase = { [weak agent] in .overlay(agent: agent?.phase ?? .ready, lounge: BridgeClient.started?.phase) }
         let actions = MacActions()
         self.actions = actions
         actionSession = ActionSession(execute: actions.execute)
@@ -162,7 +162,7 @@ final class MacLink: ObservableObject {
                 return
             }
             try store.save(candidate)
-            BridgeClient.shared.shareWithPhone = false
+            BridgeClient.started?.shareWithPhone = false
             agent.allowPhone = false
             agent.location = .unknown
             registration = candidate
@@ -184,7 +184,7 @@ final class MacLink: ObservableObject {
         guard !pairing else { return }
         do {
             try store.remove()
-            BridgeClient.shared.shareWithPhone = false
+            BridgeClient.started?.shareWithPhone = false
             agent.allowPhone = false
             agent.location = .unknown
             registration = nil
@@ -286,7 +286,7 @@ final class MacLink: ObservableObject {
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
-                              lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.shared.shareWithPhone ? BridgeClient.shared.phoneCard : nil,
+                              lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -358,7 +358,7 @@ final class MacLink: ObservableObject {
         }
         apply(commands, interactive: phoneStatus.visit?.interactive == true)
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
-        if BridgeClient.shared.shareWithPhone, let reply = phoneStatus.loungeReply { BridgeClient.shared.phone(reply) }
+        if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
         agent.receive(phoneStatus.agent)
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {

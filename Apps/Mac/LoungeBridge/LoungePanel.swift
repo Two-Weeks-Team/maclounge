@@ -114,6 +114,24 @@ struct ApprovalView: View {
   }
 }
 
+@MainActor enum LoungeWindow {
+  private static var window: NSWindow?
+
+  static func show() {
+    if window == nil {
+      let panel = NSWindow(contentViewController: NSHostingController(rootView: LoungePanel()))
+      panel.title = "라운지"
+      panel.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+      panel.setContentSize(NSSize(width: 560, height: 530))
+      panel.isReleasedWhenClosed = false
+      panel.center()
+      window = panel
+    }
+    window?.makeKeyAndOrderFront(nil)
+    NSApp.activate()
+  }
+}
+
 @MainActor enum FlowWindow {
   private static var panel: NSWindow?
   static func show(_ path: String = "/canvas/") {

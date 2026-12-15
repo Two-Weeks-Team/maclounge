@@ -60,6 +60,29 @@ extension LoungeBridgeTests {
 }
 
 extension LoungeBridgeTests {
+  func testPhoneCannotApproveFlowProposals() {
+    func card(_ kind: String) -> LoungeCard { LoungeCard(id: kind, kind: kind, title: kind, digest: "d") }
+    XCTAssertEqual(card("approval_request").phoneChoices, ["approve", "reject"])
+    XCTAssertEqual(card("receipt").phoneChoices, ["cancel"])
+    // A flow change needs the Mac comparison view, so the phone only shows it.
+    XCTAssertEqual(card("proposal").phoneChoices, [])
+    XCTAssertEqual(card("card").phoneChoices, [])
+  }
+
+  func testMacAgentWorkKeepsTheCat() {
+    typealias Phase = AgentUpdate.Phase
+    for agent in [Phase.busy, .thinking, .review, .running] {
+      XCTAssertEqual(Phase.overlay(agent: agent, lounge: .done), agent)
+      XCTAssertEqual(Phase.overlay(agent: agent, lounge: nil), agent)
+    }
+    for agent in [Phase.ready, .done, .failed] {
+      XCTAssertEqual(Phase.overlay(agent: agent, lounge: .review), .review)
+      XCTAssertEqual(Phase.overlay(agent: agent, lounge: nil), agent)
+    }
+  }
+}
+
+extension LoungeBridgeTests {
   func testAXSummaryOnlyCountsPermittedWindows() {
     struct Window {
       let secure: Bool

@@ -35,6 +35,16 @@ final class DashboardTests: XCTestCase {
             XCTAssertNil(answer.action)
             XCTAssertNil(answer.agent)
         }
+        // A flow change shows on the phone without a decision, next to the Mac Agent setup hint.
+        let proposal = LoungeCard(id: "synthetic-proposal", kind: "proposal", title: "흐름 변경", digest: "proposal-digest")
+        let shown = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: proposal)
+        try withDashboardUpdates(shown, key: key) {
+            XCTAssertTrue(app.staticTexts["흐름 변경은 Mac에서 비교한 뒤 결정하세요."].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Open Mac Agent in MacLounge on your Mac and turn on Allow iPhone requests."].exists)
+            XCTAssertFalse(app.buttons["lounge-approve"].exists)
+            XCTAssertFalse(app.buttons["lounge-reject"].exists)
+        }
+        XCTAssertNil(try poll(shown, key: key).loungeReply)
         XCTAssertNil(try poll(MacPoll(metrics: loungeMetrics, receipt: nil), key: key).loungeReply)
     }
 

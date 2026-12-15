@@ -4,7 +4,14 @@ import Network
 
 @MainActor
 final class BridgeClient: ObservableObject {
-  static let shared = BridgeClient(home: home)
+  /// Created when the Lounge window first opens, so the Mac app never touches Lounge files or the socket before.
+  private(set) static var started: BridgeClient?
+  static var shared: BridgeClient {
+    if let started { return started }
+    let client = BridgeClient(home: home)
+    started = client
+    return client
+  }
   static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
   @Published var cards: [LoungeCard] = []
   @Published var state = "sleep"
@@ -132,10 +139,7 @@ final class BridgeClient: ObservableObject {
     guard let card = phoneCard, reply.id == card.id, reply.digest == card.digest,
       pendingPhone != card.id
     else { return }
-    guard
-      card.kind == "receipt"
-        ? reply.choice == "cancel" : ["approve", "reject"].contains(reply.choice)
-    else { return }
+    guard card.phoneChoices.contains(reply.choice) else { return }
     pendingPhone = card.id
     decide(card, reply.choice, device: "iphone")
   }
@@ -169,7 +173,7 @@ final class BridgeClient: ObservableObject {
     }
     if kind == "error" {
       error = "처리할 수 없는 요청입니다. 만료와 처리 상태를 확인하세요."
-      pendingPhone = nil
+      // Keep pendingPhone. The iPhone repeats its reply each poll, and the ledger would refuse it again.
       return
     }
     if kind == "cat_state" {
