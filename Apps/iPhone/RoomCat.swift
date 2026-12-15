@@ -26,7 +26,7 @@ struct RoomCat: View {
                         rolling = true
                     } completion: { rolling = false }
                 }
-                respond(toward: 144)
+                respond(toward: 166)
             } label: {
                 LoungeImages.swiftUI("prop-yarn")?.resizable()
                     .frame(width: 75, height: 38)
@@ -38,7 +38,7 @@ struct RoomCat: View {
             .disabled(visit.stage != .home)
             .accessibilityLabel("Yarn ball")
             .accessibilityIdentifier("loungeToy")
-            .position(x: 144, y: 614)
+            .position(x: 166, y: 614)
 
             TimelineView(.animation(minimumInterval: 1 / 26, paused: reduceMotion || phase != .active ||
                                     visit.stage == .away || visit.stage == .recalling)) { _ in
@@ -79,10 +79,9 @@ struct RoomCat: View {
             guard !reduceMotion else { return pose }
             let duration = max(0.01, visit.stageEndsAt - visit.stageStartedAt)
             let t = min(1, max(0, (now - visit.stageStartedAt) / duration))
-            let exit = pose.direction > 0 && leaving ? 460.0 : -70
-            let distance = abs(exit - pose.x)
-            let progress = leaving ? t : 1 - t
-            pose.x += (exit - pose.x) * progress
+            if leaving { return RoomMotion.departure(from: pose, progress: t) }
+            let distance = pose.x + 70
+            pose.x = -70 + distance * t
             pose.frame = Int(distance * t * 16 / 40.96) % 16
             pose.clip = "walk"
             pose.tilt = 0
@@ -121,13 +120,28 @@ struct RoomCat: View {
                 })
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Cat")
-                .accessibilityValue(pose.clip)
+                .accessibilityValue(activity(pose.clip))
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { respond(toward: nil) }
                 .accessibilityIdentifier("loungeCat")
                 .position(x: pose.x, y: y - 45.44)
         }
         .allowsHitTesting(visit.stage == .home)
+    }
+
+    private func activity(_ clip: String) -> String {
+        switch clip {
+        case "walk", "stride", "pivot": "Walking"
+        case "leap", "spring", "land": "Jumping"
+        case "eat": "Eating"
+        case "sip": "Drinking"
+        case "gaze": "Watching TV"
+        case "groom", "wash": "Grooming"
+        case "sleep", "tuck", "dream": "Sleeping"
+        case "purr": "Purring"
+        case "left", "right", "listen": "Listening"
+        default: "Resting"
+        }
     }
 
     // Finish a jump or turn before interrupting the route. Freeze the tour during the reaction.
@@ -137,7 +151,7 @@ struct RoomCat: View {
         var delay = 0.0
         var pose = homePose
         while !reduceMotion && delay < 5 {
-            let moving = ["leap", "spring", "land", "pivot", "stride", "lower", "eat", "sip",
+            let moving = ["leap", "spring", "land", "pivot", "stride", "lower",
                           "stretch", "roll", "happy"].contains(pose.clip)
             if !moving && (pose.clip != "walk" || pose.frame == 0) { break }
             delay += 1 / 30
@@ -164,6 +178,9 @@ private struct Reaction {
         case "walk":
             transition("stride", 5, to: 0)
             transition("stand", 5, to: 0)
+        case "eat", "sip":
+            transition("lower", 7, to: 0)
+            transition("stand", 5, to: 0)
         case "wash": transition("wash", base.frame, to: 7)
         case "gaze": transition("gaze", min(7, base.frame), to: 0)
         case "tuck": transition("tuck", base.frame, to: 4)
@@ -189,6 +206,9 @@ private struct Reaction {
         var pose = base
         let i = still ? frames.count / 2 : min(frames.count - 1, max(0, Int((time - start) * 18)))
         (pose.clip, pose.frame) = frames[i]
+        if base.clip == "eat" || base.clip == "sip" {
+            pose.y = pose.clip == "lower" ? 664 + 18 * Double(pose.frame) / 7 : 664
+        }
         return pose
     }
 }

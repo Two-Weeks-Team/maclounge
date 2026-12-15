@@ -107,6 +107,52 @@ public enum RoomMotion {
 
     public static let duration = tour.last!.end
 
+    /// A visit can interrupt any part of the tour, even a leap. Land before taking a step.
+    public static func departure(from start: Pose, progress: Double) -> Pose {
+        let t = min(1, max(0, progress))
+        let exit = start.direction > 0 ? 460.0 : -70.0
+        var pose = start
+        pose.tilt = 0
+        let drop = max(0, 664 - start.y)
+        let jump = drop > 0 || abs(exit - start.x) > 240
+        let landing = jump ? exit - start.direction * 137 : start.x
+        if start.y > 664 && t < 0.1 {
+            pose.clip = "lower"
+            pose.frame = Int(7 * (1 - t * 10))
+            pose.y = 664 + (start.y - 664) * (1 - t * 10)
+            return pose
+        }
+        let walkStart = jump ? 0.44 : (start.y > 664 ? 0.1 : 0)
+        if jump && t < walkStart {
+            let launch = start.clip == "leap" ? 0.0 : 0.10
+            if t < launch {
+                pose.clip = "spring"
+                pose.frame = min(7, Int(t / launch * 8))
+                pose.y = min(664, start.y)
+            } else if t < 0.34 {
+                let f = (t - launch) / (0.34 - launch)
+                let arc = pow(sqrt(18.0) + sqrt(18 + drop), 2)
+                pose.clip = "leap"
+                pose.frame = min(8, Int(f * 9))
+                pose.x = start.x + (landing - start.x) * f
+                pose.y = 664 - drop * (1 - f) - arc * f * (1 - f)
+                pose.tilt = sin(.pi * f) * atan2(drop - arc * (1 - 2 * f), abs(landing - start.x) + 35)
+                    * 0.49 * start.direction
+            } else {
+                pose.clip = "land"
+                pose.frame = min(7, Int((t - 0.34) * 80))
+                pose.x = landing
+                pose.y = 664
+            }
+            return pose
+        }
+        pose.clip = "walk"
+        pose.x = landing + (exit - landing) * (t - walkStart) / (1 - walkStart)
+        pose.y = 664
+        pose.frame = Int(abs(pose.x - landing) * 16 / 40.96) % 16
+        return pose
+    }
+
     public static func pose(at time: Double, graph: Double? = nil) -> Pose {
         let t = max(0, time).truncatingRemainder(dividingBy: duration)
         let step = tour.first { t < $0.end } ?? tour[0]

@@ -22,6 +22,22 @@ final class LivingRoomTests: XCTestCase {
         XCTAssertEqual(previous.y, 664)
     }
 
+    func testInvitationFromEveryPoseReachesTheFloorBeforeWalking() {
+        for tick in 0..<Int(RoomMotion.duration * 26) {
+            let start = RoomMotion.pose(at: Double(tick) / 26)
+            var landed = false
+            for step in 0...72 {
+                let pose = RoomMotion.departure(from: start, progress: Double(step) / 72)
+                if pose.clip == "land" { landed = true }
+                if pose.clip == "walk" {
+                    XCTAssertEqual(pose.y, 664)
+                    if start.y < 664 { XCTAssertTrue(landed) }
+                }
+                if step == 72 { XCTAssertTrue(pose.x < -64 || pose.x > 454) }
+            }
+        }
+    }
+
     func testAppearanceTravelsWithReadingsWithoutSharingDisk() throws {
         let m = Metrics(cpuPercent: 25, memoryUsed: 80, memoryTotal: 100, diskFree: 42)
         for dark in [nil, true, false] as [Bool?] {

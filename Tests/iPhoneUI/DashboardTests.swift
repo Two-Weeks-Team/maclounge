@@ -55,7 +55,7 @@ final class DashboardTests: XCTestCase {
             guard app.buttons["cpuBowl"].waitForExistence(timeout: 8) else { return XCTFail("Missing room") }
             let point = cat.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
             point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: 36, dy: 0)))
-            XCTAssertTrue(waitFor(cat, value: "purr", timeout: 2))
+            XCTAssertTrue(waitFor(cat, value: "Purring", timeout: 2))
             saveScreenshot(app, named: "Living room - petting")
             app.buttons["diskFree"].tap()
             XCTAssertTrue(app.buttons["reviewFiles"].waitForExistence(timeout: 5))

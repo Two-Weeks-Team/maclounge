@@ -39,7 +39,7 @@ struct DashboardView: View {
         GeometryReader { viewport in
             let fullHeight = viewport.size.height + viewport.safeAreaInsets.top + viewport.safeAreaInsets.bottom
             if let dark = link.darkAppearance, !classic, link.isPaired, lcdPage == .readings,
-               !dynamicTypeSize.isAccessibilitySize, fullHeight >= 2 * viewport.size.width {
+               dynamicTypeSize <= .large, fullHeight >= 2 * viewport.size.width {
                 LivingRoomView(link: link, dark: dark, reduceMotion: reduceMotion,
                                range: $historyRange, memoryText: memory,
                                diskText: capacity(link.metrics?.diskFree),
@@ -219,12 +219,12 @@ struct DashboardView: View {
             }
             .disabled(!link.canInviteCat)
 
-            if link.darkAppearance != nil {
+            if link.darkAppearance != nil, dynamicTypeSize <= .large {
                 Button(classic ? "Living Room" : "Classic Dashboard", systemImage: "rectangle.2.swap") {
                     classic.toggle()
                 }
             }
-            if classic || link.darkAppearance == nil {
+            if classic || link.darkAppearance == nil || dynamicTypeSize > .large {
                 Button("Decorate Lounge", systemImage: "paintbrush") { page = .decorate }
             }
             Button("Settings", systemImage: "gearshape") { page = .settings }
