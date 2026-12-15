@@ -1,0 +1,170 @@
+"""A long-term goal follows one promise across days and only calls it kept once the receipt says so."""
+
+import pytest
+from cottage.core import Core, stamp
+from lounge.executor import Unknown, tick
+from lounge.graph.goals import advance, graph, start, status
+from lounge.runner import handle, resolve, seed
+from lounge.scenes import SCENES
+
+
+@pytest.fixture(params=["ref", "rust"])
+def c(request, tmp_path):
+    c = Core(tmp_path / "lounge.db", request.param)
+    seed(c)
+    return c
+
+
+def goal(c):
+    (g,) = status(c)
+    return g
+
+
+def cards(c, prefix):
+    return [
+        f["body"]
+        for f in c.next_bridge(0, 10000)
+        if f["type"] == "card" and str(f["body"].get("id", "")).startswith(prefix)
+    ]
+
+
+def files(c):
+    return (
+        sorted((c.home / "mock").glob("*.json")) if (c.home / "mock").exists() else []
+    )
+
+
+def request_of(c, event):
+    return [
+        r
+        for r in c.trace(event)["approval_requests"]
+        if not c.data("SELECT data FROM approval_decisions WHERE id=?", r["id"])
+    ][-1]
+
+
+def test_a_correction_next_day_replans_and_only_the_new_promise_is_kept(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    assert goal(c)["waiting"] == ["decision"] and goal(c)["revision"] == 1
+    old = request_of(c, a["id"])
+    # The next day the notice is corrected before anyone decides.
+    b = handle(c, SCENES["promise_18"], "replay")
+    advance(c)
+    g = goal(c)
+    assert g["revision"] == 2 and g["waiting"] == ["decision"] and g["plans"] == 2
+    new = request_of(c, b["id"])
+    assert new["id"] != old["id"]
+    resolve(c, new, "approve")
+    advance(c)
+    # Approved is not kept: the goal waits for the receipt.
+    assert goal(c)["outcome"] is None and goal(c)["waiting"] == ["result"]
+    assert not cards(c, "goal-finish")
+    tick(c, stamp(seconds=11))
+    advance(c)
+    assert goal(c)["outcome"] == "done"
+    assert len(files(c)) == 1 and "18" in files(c)[0].read_text()
+    (done,) = cards(c, "goal-finish")
+    assert done["title"] == "약속한 답장을 보냈어요"
+    # Repeating changes nothing.
+    assert advance(c) == [] and len(cards(c, "goal-finish")) == 1
+
+
+def test_a_restarted_host_continues_the_same_goal_without_repeating_it(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    r = request_of(c, a["id"])
+    resolve(c, r, "approve")
+    tick(c, stamp(seconds=11))
+    # The process ends here. A new one opens the same ledger and moves the goal on.
+    again = Core(c.path, c.backend)
+    advance(again)
+    assert goal(again)["outcome"] == "done" and goal(again)["plans"] == 1
+    assert len(files(again)) == 1 and not tick(again, stamp(days=1))
+
+
+def test_no_answer_reminds_once_and_never_decides_for_the_user(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    advance(c, stamp(hours=13))
+    advance(c, stamp(hours=14))
+    assert len(cards(c, "goal-remind")) == 1
+    assert goal(c)["waiting"] == ["decision"] and goal(c)["outcome"] is None
+    r = request_of(c, a["id"])
+    assert not c.data("SELECT data FROM approval_decisions WHERE id=?", r["id"])
+    assert not files(c)
+
+
+def test_a_goal_that_keeps_changing_stops_at_its_budget(c):
+    handle(c, SCENES["promise_17"], "replay")
+    ((key,),) = c.q("SELECT object_key FROM object_heads")
+    # A goal allowed no replanning: the first correction already exceeds it.
+    assert start(c, key, budget=0)
+    advance(c)
+    handle(c, SCENES["promise_18"], "replay")
+    advance(c)
+    assert goal(c)["outcome"] == "budget"
+    (stop,) = cards(c, "goal-finish")
+    assert "멈췄어요" in stop["title"]
+    assert advance(c) == [] and len(cards(c, "goal-finish")) == 1
+    # Stopping the goal never decides for the user: the event flow's request is still theirs.
+    assert not files(c) and not tick(c, stamp(days=1))
+
+
+def test_the_graph_is_one_thread_per_owner_room_and_goal(c):
+    handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    (g,) = status(c)
+    assert g["goal"].startswith("local/personal/calendar:")
+    cfg = {"configurable": {"thread_id": g["goal"]}}
+    assert graph(c).get_state(cfg).values["object_key"] == g["goal"].split("/", 2)[2]
+
+
+def test_an_unconfirmed_result_is_reported_and_never_sent_again(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    resolve(c, request_of(c, a["id"]), "approve")
+
+    def lost(c, req, receipt):
+        raise Unknown("no answer from the sink")
+
+    tick(c, stamp(seconds=11), execute=lost)
+    advance(c)
+    assert goal(c)["outcome"] == "unknown"
+    (card,) = cards(c, "goal-finish")
+    assert "다시 보내지 않았어요" in card["title"]
+    assert not tick(c, stamp(days=1)) and advance(c) == []
+
+
+def test_the_service_loop_follows_goals(c):
+    from lounge.service import cycle
+
+    handle(c, SCENES["promise_17"], "replay")
+    cycle(c, "replay")
+    assert goal(c)["waiting"] == ["decision"]
+
+
+def test_a_host_stopped_inside_a_step_picks_the_goal_up_again(c, monkeypatch):
+    import lounge.graph.goals as goals
+
+    a = handle(c, SCENES["promise_17"], "replay")
+    real = goals.current_request
+
+    def dies(*args):
+        raise SystemExit("host stopped")
+
+    monkeypatch.setattr(goals, "current_request", dies)
+    with pytest.raises(SystemExit):
+        advance(c)
+    monkeypatch.setattr(goals, "current_request", real)
+    # A new process opens the ledger: the goal reached no wait, and nothing was proposed twice.
+    again = Core(c.path, c.backend)
+    st = graph(again).get_state({"configurable": {"thread_id": goal(again)["goal"]}})
+    assert st.next == ("propose",) and goal(again)["waiting"] == []
+    advance(again)
+    assert goal(again)["waiting"] == ["decision"]
+    assert len(c.trace(a["id"])["approval_requests"]) == 1
+    resolve(again, request_of(again, a["id"]), "approve")
+    tick(again, stamp(seconds=11))
+    advance(again)
+    assert goal(again)["outcome"] == "done" and len(files(again)) == 1
+    assert len(again.trace(a["id"])["receipts"]) == 1

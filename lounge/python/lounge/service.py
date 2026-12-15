@@ -10,6 +10,7 @@ from cottage.core import stamp
 
 from .daemon import drain
 from .executor import local_files, lookup, mock, tick
+from .graph.goals import advance
 from .graph.improve import improve
 from .runner import drive, process, resolve, resume
 from .sources import focus, report
@@ -44,6 +45,8 @@ def cycle(c, mode):
     ):
         resume(c, r)
     tick(c, execute=mock if mode == "replay" else local_files)
+    # Long-term goals read what the flows and the executor left and move on; they run no effect themselves.
+    advance(c)
     for fire in sorted(c.rhythm_due(stamp()), key=lambda f: f["ts"]):
         if fire["name"] == "nightly_improve":
             try:

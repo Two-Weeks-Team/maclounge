@@ -52,6 +52,9 @@ def main():
     trace.add_argument("--export")
     trace.add_argument("--event")
     sub.add_parser("daemon")
+    sub.add_parser(
+        "goals", help="list each followed promise, its revision and what it waits for"
+    )
     scenes = sub.add_parser("scenes", help="reproduce R01-R09 and check every record")
     scenes.add_argument("--out", type=Path, required=True)
     from .commands import execute, parser
@@ -87,6 +90,12 @@ def main():
         c = Core(HOME / "lounge.db")
         if a.cmd == "trace":
             return export(c, a.export, a.event)
+        if a.cmd == "goals":
+            from .graph.goals import status
+
+            for line in status(c):
+                print(canonical(line))
+            return
         seed(c)
         if a.cmd == "run":
             from .service import run as service
