@@ -1,8 +1,18 @@
 import AppKit
+import Carbon
 import MacLoungeKit
 
 @MainActor
-final class AXCollector {
+final class AXCollector: ObservableObject {
+  /// One line per app the user allowed: how the lounge reads it, or why it does not.
+  @Published private(set) var statuses: [AXSupport.AppStatus] = []
+  /// Why reading is stopped now, if it is.
+  @Published private(set) var stopReason: String?
+  /// The screen is locked. Set by the lounge from the system's lock notifications.
+  var locked = false
+  private var watch = AXSupport.Watch()
+  private var names: [String] = []
+  private var probes: [String: AXSupport.Probe] = [:]
   private var timer: Timer?
   private var collector = LoungeAXCollector()
   private var apps = Set<String>()
@@ -24,12 +34,12 @@ final class AXCollector {
   private func observeFrontmost() {
     detach()
     lastTick = Date()
-    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
+    guard allowedToRead(), let app = NSWorkspace.shared.frontmostApplication,
       let bundle = app.bundleIdentifier, apps.contains(bundle) else { return }
     let pid = app.processIdentifier
     let item = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(item, 0.1)
-    if ["com.google.Chrome", "company.thebrowser.Browser"].contains(bundle) {
+    if AXSupport.manual.contains(bundle) {
       AXUIElementSetAttributeValue(item, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
     observedPID = pid
@@ -38,15 +48,44 @@ final class AXCollector {
       // Run loop notifications never carry window content into the bridge.
       Task { @MainActor in BridgeClient.shared.collector.windowChanged() }
     }, &newObserver)
-    guard status == .success, let newObserver else { return }
+    let window = get(item, "AXFocusedWindow") != nil
+    guard status == .success, let newObserver else {
+      record(bundle, AXSupport.Probe(notifies: false, window: window))
+      return
+    }
     observer = newObserver
-    AXObserverAddNotification(newObserver, item, kAXFocusedWindowChangedNotification as CFString, nil)
+    let added = AXObserverAddNotification(newObserver, item, kAXFocusedWindowChangedNotification as CFString, nil)
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(newObserver), .commonModes)
+    record(bundle, AXSupport.Probe(notifies: added == .success, window: window))
     windowChanged()
   }
 
+  /// What one look at an app gave, for the settings.
+  private func record(_ bundle: String, _ probe: AXSupport.Probe) {
+    probes[bundle] = probe
+    refreshStatuses()
+  }
+
+  func refreshStatuses() {
+    let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+    statuses = names.map { name in
+      let bundle = AXSupport.known[name]
+      return AXSupport.status(
+        name: name, running: bundle.map(running.contains) ?? false, probe: bundle.flatMap { probes[$0] })
+    }
+  }
+
+  /// Checks made before every read: the permission, the lock and secure input. A revoked permission turns
+  /// collection off until the user turns it on again.
+  private func allowedToRead() -> Bool {
+    watch.check(trusted: AXIsProcessTrusted(), locked: locked, secureInput: IsSecureEventInputEnabled())
+    if stopReason != watch.reason { stopReason = watch.reason }
+    if watch.stops.contains(.revoked), timer != nil { stopReading() }
+    return watch.reads
+  }
+
   private func windowChanged() {
-    guard AXIsProcessTrusted(), let observer, let pid = observedPID,
+    guard allowedToRead(), let observer, let pid = observedPID,
       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
     lastTick = Date()
     let app = AXUIElementCreateApplication(pid)
@@ -60,29 +99,26 @@ final class AXCollector {
     observedWindow = window
     AXObserverAddNotification(observer, window, kAXTitleChangedNotification as CFString, nil)
   }
-  func enable(_ enabled: Bool) {
+  private func stopReading() {
     if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
     activation = nil
     detach()
     timer?.invalidate()
     timer = nil
     collector = LoungeAXCollector()
-    guard enabled, AXIsProcessTrusted() else { return }
-    let map = [
-      "Safari": "com.apple.Safari", "Google Chrome": "com.google.Chrome",
-      "Arc": "company.thebrowser.Browser", "Mail": "com.apple.mail", "Calendar": "com.apple.iCal",
-      "Xcode": "com.apple.dt.Xcode", "Visual Studio Code": "com.microsoft.VSCode",
-      "Cursor": "com.todesktop.230313mzl4w4u92",
-    ]
+  }
+
+  /// Turning collection on is the user's choice again: an earlier revoked permission no longer holds it off.
+  func enable(_ enabled: Bool) {
+    stopReading()
+    watch = AXSupport.Watch()
     let profile =
       (try? String(contentsOf: BridgeClient.home.appending(path: "AGENTS.md"), encoding: .utf8))
       ?? ""
-    let list =
-      profile.components(separatedBy: "# 허용 앱").dropFirst().first?.split(separator: "#").first ?? ""
-    apps = Set(
-      list.split(separator: ",").compactMap {
-        map[$0.trimmingCharacters(in: CharacterSet(charactersIn: "- \n"))]
-      })
+    names = AXSupport.allowed(profile: profile)
+    refreshStatuses()
+    guard enabled, allowedToRead() || !watch.stops.contains(.revoked) else { return }
+    apps = Set(names.compactMap { AXSupport.known[$0] })
     activation = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
     ) { [weak self] _ in Task { @MainActor in self?.observeFrontmost() } }
@@ -113,7 +149,7 @@ final class AXCollector {
     return nil
   }
   private func sample() {
-    guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
+    guard allowedToRead(), let app = NSWorkspace.shared.frontmostApplication,
       let bundle = app.bundleIdentifier
     else { return }
     if apps.contains(bundle), observedPID != app.processIdentifier { observeFrontmost() }

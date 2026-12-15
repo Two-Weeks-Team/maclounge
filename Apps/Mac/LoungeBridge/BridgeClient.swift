@@ -68,7 +68,36 @@ final class BridgeClient: ObservableObject {
     for frame in spool {
       if let found = LoungeDecisions.decision(in: frame) { decided.record(frame: found.frame, card: found.card) }
     }
+    watchUser()
     connect()
+  }
+
+  private var userTimer: Timer?
+  private var acting = false
+
+  /// A locked screen holds the cat and the reading; typing or clicking holds the cat until the user pauses.
+  private func watchUser() {
+    let center = DistributedNotificationCenter.default()
+    for (name, on) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+      center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+        Task { @MainActor in
+          self?.collector.locked = on
+          self?.attend(.locked(on))
+        }
+      }
+    }
+    userTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+      Task { @MainActor in
+        guard let self else { return }
+        let idle = [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel].map {
+          CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
+        }.min() ?? .infinity
+        let now = idle < 2
+        guard now != self.acting else { return }
+        self.acting = now
+        self.attend(.acting(now))
+      }
+    }
   }
   /// The cat moves only when the policy says so. Focus holds it still; one summary follows.
   private func attend(_ input: AttentionInput) {

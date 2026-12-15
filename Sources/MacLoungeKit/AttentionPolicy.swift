@@ -3,12 +3,16 @@ public struct Attention: Equatable, Sendable {
   /// The state on screen: wait, work or bring. nil while the cat sleeps.
   public private(set) var shown: String?
   public private(set) var focused = false
+  /// The user is typing or clicking right now.
+  public private(set) var acting = false
+  /// The screen is locked: nothing moves or speaks, urgent or not.
+  public private(set) var locked = false
   /// Items that asked for attention while the user was busy, by key, with the state they asked for.
   public private(set) var held: [String: String] = [:]
   private var announced: Set<String> = []
   public init() {}
 
-  var quiet: Bool { focused }
+  var quiet: Bool { focused || acting || locked }
   static let interrupting: Set<String> = ["wait", "bring"]
 }
 
@@ -16,6 +20,9 @@ public enum AttentionInput: Equatable, Sendable {
   /// A host state for one item. The key names the goal, its revision and the state.
   case state(String, key: String, urgent: Bool = false)
   case focus(Bool)
+  /// The user works with the keyboard or the pointer. The cat waits like it does for focus.
+  case acting(Bool)
+  case locked(Bool)
 }
 
 public struct AttentionDecision: Equatable, Sendable {
@@ -35,7 +42,7 @@ extension Attention {
       let item = key.split(separator: "/").dropLast().joined(separator: "/")
       // A newer state for the same item replaces what was waiting for it.
       next.held = next.held.filter { $0.key.split(separator: "/").dropLast().joined(separator: "/") != item }
-      if previous.quiet && !urgent {
+      if previous.quiet && (!urgent || previous.locked) {
         if interrupting.contains(state) { next.held[key] = state }
         break
       }
@@ -45,6 +52,10 @@ extension Attention {
       }
     case .focus(let on):
       next.focused = on
+    case .acting(let on):
+      next.acting = on
+    case .locked(let on):
+      next.locked = on
     }
     if previous.quiet, !next.quiet, !next.held.isEmpty {
       // One summary when focus ends, for whatever still needs the user.

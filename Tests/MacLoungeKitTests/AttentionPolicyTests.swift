@@ -59,4 +59,25 @@ final class AttentionPolicyTests: XCTestCase {
     XCTAssertEqual(announcements, [["due/1/wait"]])
   }
 
+  func testTypingHoldsTheCatLikeFocusAndEndsWithOneSummary() {
+    let during = run([
+      .acting(true), .state("wait", key: "reply/1/wait"), .state("wait", key: "reply/1/wait"),
+      .state("bring", key: "note/1/bring"),
+    ])
+    XCTAssertEqual(during.transitions, 0)
+    XCTAssertEqual(during.announcements, [])
+    let after = run([.acting(false), .acting(false)], from: during.0)
+    XCTAssertEqual(after.transitions, 1)
+    XCTAssertEqual(after.announcements, [["note/1/bring", "reply/1/wait"]])
+    XCTAssertEqual(after.0.shown, "wait")
+  }
+
+  func testALockedScreenHoldsEvenUrgentItemsUntilUnlock() {
+    let during = run([.locked(true), .state("wait", key: "due/1/wait", urgent: true)])
+    XCTAssertEqual(during.transitions, 0)
+    XCTAssertEqual(during.announcements, [])
+    let after = run([.locked(false)], from: during.0)
+    XCTAssertEqual(after.announcements, [["due/1/wait"]])
+    XCTAssertEqual(after.0.shown, "wait")
+  }
 }
