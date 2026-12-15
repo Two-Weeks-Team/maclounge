@@ -58,8 +58,10 @@ def main():
     scenes = sub.add_parser("scenes", help="reproduce R01-R09 and check every record")
     scenes.add_argument("--out", type=Path, required=True)
     from .commands import execute, parser
+    from .room_cli import parser as room_parser
 
     parser(sub)
+    room_parser(sub)
     run.add_argument("--no-canvas", action="store_true")
     a = p.parse_args()
     if a.cmd == "scenes":
@@ -95,6 +97,11 @@ def main():
 
             for line in status(c):
                 print(canonical(line))
+            return
+        if a.cmd == "room":
+            from .room_cli import execute as room
+
+            print(canonical(room(c, a)))
             return
         seed(c)
         if a.cmd == "run":

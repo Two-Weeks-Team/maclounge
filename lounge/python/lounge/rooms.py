@@ -300,9 +300,10 @@ def usable(c, assignment_id, identity_id, now=None):
 
 
 def project_for(c, identity_id, assignment_id, now=None):
-    """What this identity may read of an assignment now. An expired task or an ended grant shows nothing."""
+    """What this identity may read of an assignment now. An expired, corrected or withdrawn task, or an ended grant, shows nothing."""
     a = usable(c, assignment_id, identity_id, now)
-    if a is None:
+    # A task made for an older revision is never handed over, even when the app comes back later.
+    if a is None or ledger_revision(c, a["room_id"], a["goal_id"]) != a["revision"]:
         return None
     return {k: v for k, v in a["fields"].items() if k in a["grant"]["fields"]}
 
@@ -434,11 +435,18 @@ def ask(
 
     connected = APPS if connected is None else connected
     wanted = canonical(dict(mentions=sorted(set(mentions)), team=bool(team)))
+    revision = ledger_revision(c, room_id, object_key)
     seq = post(
-        c, room_id, "user", client_message_id, text, goal_id=object_key, route=wanted
+        c,
+        room_id,
+        "user",
+        client_message_id,
+        text,
+        goal_id=object_key,
+        revision=revision,
+        route=wanted,
     )
     start(c, object_key, room=room_id)
-    revision = ledger_revision(c, room_id, object_key)
     known = facts(c, object_key)
     asked, missing = route(mentions, team, connected)
     sent = []
