@@ -283,3 +283,84 @@ def test_a_task_carried_by_hand_is_not_shared_through_the_relay(c, room, relay):
     handoff.export(c, x)
     with pytest.raises(ValueError, match="handoff"):
         guest.share(c, x, r)
+
+
+def lose_after(r, path):
+    """The relay does the call, and only its answer to the host is lost."""
+    original = r.call
+
+    def call(method, p, body=None):
+        got = original(method, p, body)
+        if p == path:
+            r.call = original
+            raise httpx.ReadTimeout("answer lost")
+        return got
+
+    r.call = call
+
+
+@pytest.mark.parametrize("ending", ["revoke", "correction", "expiry", "disconnect"])
+def test_a_share_whose_answer_was_lost_is_still_closed(c, room, relay, ending):
+    r, url, _ = relay
+    x, y = ask(c, room)[0], ask(c, room, 2)[0]
+    token = guest.share(c, x, r)["token"]
+    lose_after(r, "/host/share")
+    with pytest.raises(httpx.HTTPError):
+        guest.share(c, y, r)
+    assert rooms.one(c, "SELECT status FROM calls WHERE assignment_id=?", y) == (
+        "unknown",
+    )
+    assert tool(url, token, "read_assignment", assignment_id=y).status_code == 200
+    if ending == "revoke":
+        rooms.revoke(c, room["grant"])
+    elif ending == "correction":
+        handle(c, SCENES["promise_18"], "replay")
+    elif ending == "expiry":
+        c.q(
+            "UPDATE assignments SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?", y
+        )
+    if ending == "disconnect":
+        guest.disconnect(c, r)
+        assert tool(url, token, "list_assignments").status_code == 401
+    else:
+        closed = {d["assignment_id"] for d in guest.sync(c, r)}
+        assert y in closed
+        assert y not in [
+            t["assignment_id"] for t in tool(url, token, "list_assignments").json()
+        ]
+        assert tool(url, token, "read_assignment", assignment_id=y).status_code == 410
+    state = rooms.one(c, "SELECT status FROM calls WHERE assignment_id=?", y)[0]
+    assert state == "cancelled"
+
+
+def test_a_retried_share_is_looked_up_not_sent_again(c, room, relay):
+    r, url, home = relay
+    (x,) = ask(c, room)
+    lose_after(r, "/host/share")
+    with pytest.raises(httpx.HTTPError):
+        guest.share(c, x, r)
+    sent = []
+    original = r.call
+
+    def watch(method, p, body=None):
+        sent.append(p)
+        return original(method, p, body)
+
+    r.call = watch
+    again = guest.share(c, x, r)
+    assert "/host/share" not in sent and again["call"]["status"] == "sent"
+    # The token was never handed out, so the retry gives it now.
+    assert again["token"]
+    assert [
+        t["assignment_id"] for t in tool(url, again["token"], "list_assignments").json()
+    ] == [x]
+
+
+def test_the_relay_must_be_on_this_machine():
+    for url in (
+        "http://127.0.0.1:1@relay.example.com",
+        "https://relay.example.com",
+        "http://10.0.0.2:8000",
+    ):
+        with pytest.raises(ValueError, match="local"):
+            guest.Relay(url, "t")

@@ -152,6 +152,15 @@ def create(home, host_token):
             )
         return dict(status="open")
 
+    @app.get("/host/assignments/{assignment_id}")
+    def held(assignment_id: str, request: Request):
+        """Whether a share reached the relay, for a host whose answer was lost."""
+        host(request)
+        rows = q("SELECT status,read_at FROM assignments WHERE id=?", assignment_id)
+        if not rows:
+            return dict(status="absent", read=False)
+        return dict(status=rows[0][0], read=bool(rows[0][1]))
+
     @app.post("/host/revoke")
     def revoke(body: dict, request: Request):
         host(request)

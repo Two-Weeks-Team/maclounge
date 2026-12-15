@@ -202,8 +202,16 @@ def test_the_service_delivers_through_a_named_local_recipient_only(
     (done,) = tick(c, stamp(seconds=11), execute=execute)
     assert done["state"] == "done" and len(delivered(sink)) == 1
     monkeypatch.setenv("LOUNGE_RECIPIENT_URL", "https://mail.example.com")
-    with pytest.raises(ValueError, match="recipient"):
+    with pytest.raises(ValueError, match="local"):
         service.delivery("live")
+    for sneaky in (
+        "http://127.0.0.1:1@mail.example.com",
+        "https://127.0.0.1:1",
+        "http://127.0.0.2:1",
+    ):
+        monkeypatch.setenv("LOUNGE_RECIPIENT_URL", sneaky)
+        with pytest.raises(ValueError, match="local"):
+            service.delivery("live")
     monkeypatch.delenv("LOUNGE_RECIPIENT_URL")
     assert service.delivery("live")[0].__name__ == "local_files"
     assert service.delivery("replay")[0].__name__ == "mock"

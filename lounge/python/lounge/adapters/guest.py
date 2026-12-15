@@ -12,9 +12,20 @@ from lounge import rooms
 from . import call_of, reserve, set_call
 
 
+LOCAL = ("127.0.0.1", "localhost", "::1")
+
+
+def local_only(url):
+    """Only a relay or recipient on this machine, until a real one is chosen and paid for. The host is parsed, so a
+    user part like http://127.0.0.1:1@elsewhere does not pass."""
+    u = httpx.URL(url)
+    require(u.scheme == "http" and u.host in LOCAL and not u.userinfo, "local")
+    return str(u).rstrip("/")
+
+
 class Relay:
     def __init__(self, url, host_token, client=None):
-        self.url = url.rstrip("/")
+        self.url = local_only(url)
         self.http = client or httpx.Client(timeout=5)
         self.headers = {"authorization": f"Bearer {host_token}"}
 
@@ -47,34 +58,44 @@ def task(c, assignment_id):
 
 
 def share(c, assignment_id, relay):
-    """Shares one task with the app's account. Returns the token the user gives that app, for a short time."""
+    """Shares one task with the app's account. Returns the token the user gives that app, for a short time.
+
+    A share whose answer was lost may still be on the relay. It is marked unknown, closed like any open share when
+    the ledger stops allowing it, and on a retry looked up instead of sent again.
+    """
     t = task(c, assignment_id)
     fields = rooms.project_for(c, t["recipient_id"], assignment_id)
     require(fields is not None, "grant")
     call_id, new = reserve(c, assignment_id, "guest")
-    require(call_of(c, call_id)["adapter"] == "guest", "handoff")
-    if not new:
-        return dict(call=call_of(c, call_id), token=None)
+    call = call_of(c, call_id)
+    require(call["adapter"] == "guest", "handoff")
+    if not new and call["status"] not in ("unknown", "failed"):
+        return dict(call=call, token=None)
     try:
-        relay.call(
-            "POST",
-            "/host/share",
-            dict(
-                assignment_id=assignment_id,
-                fields=fields,
-                **{k: t[k] for k in t if k != "recipient_id"},
-            ),
-        )
+        held = None if new else relay.call("GET", f"/host/assignments/{assignment_id}")
+        if held is None or held.get("status") == "absent":
+            relay.call(
+                "POST",
+                "/host/share",
+                dict(
+                    assignment_id=assignment_id,
+                    fields=fields,
+                    **{k: t[k] for k in t if k != "recipient_id"},
+                ),
+            )
         token = relay.call(
             "POST",
             "/host/principal",
             dict(app=t["app"], account=t["account"], until=t["expires_at"]),
         )
-    except (ValueError, httpx.HTTPError) as e:
-        # Nothing reached the app; a later share may try again.
+    except ValueError as e:
+        # The relay answered and refused: nothing of this task is on it.
         set_call(c, call_id, status="failed", reason=f"relay:{e}")
         raise
-    set_call(c, call_id, status="sent", remote_ref=assignment_id)
+    except httpx.HTTPError as e:
+        set_call(c, call_id, status="unknown", reason=f"relay:{type(e).__name__}")
+        raise
+    set_call(c, call_id, status="sent", remote_ref=assignment_id, reason="")
     return dict(
         call=call_of(c, call_id), token=token["token"], expires_at=token["expires_at"]
     )
@@ -118,7 +139,7 @@ def sync(c, relay):
     out = []
     for call_id, aid in rooms.one_all(
         c,
-        "SELECT id,assignment_id FROM calls WHERE adapter='guest' AND status IN ('sent','waiting')",
+        "SELECT id,assignment_id FROM calls WHERE adapter='guest' AND status IN ('sent','waiting','unknown')",
     ):
         t = task(c, aid)
         if rooms.project_for(c, t["recipient_id"], aid) is None:
@@ -139,7 +160,7 @@ def disconnect(c, relay):
     read = set(got["read"])
     for call_id, aid in rooms.one_all(
         c,
-        "SELECT id,assignment_id FROM calls WHERE adapter='guest' AND status IN ('sent','waiting')",
+        "SELECT id,assignment_id FROM calls WHERE adapter='guest' AND status IN ('sent','waiting','unknown')",
     ):
         set_call(
             c,

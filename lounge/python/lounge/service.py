@@ -25,8 +25,9 @@ def delivery(mode):
         return mock, lookup
     url = os.environ.get("LOUNGE_RECIPIENT_URL")
     if url:
-        require(url.startswith(("http://127.0.0.1:", "http://localhost:")), "recipient")
-        return recipient(url)
+        from .adapters.guest import local_only
+
+        return recipient(local_only(url))
     return local_files, lookup
 
 
