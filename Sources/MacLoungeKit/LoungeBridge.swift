@@ -215,22 +215,29 @@ public enum LoungeSpool {
   }
 }
 
-/// Which card each decision frame was sent for. Kept on disk, so a refusal that arrives after a restart, even for a
-/// frame the host already confirmed and the spool let go, still reaches the card it was about and no other.
+/// Which card each decision frame was sent for, and which cards the ledger refused. Kept on disk, so a refusal that
+/// arrives after a restart, even for a frame the host already confirmed and the spool let go, still reaches the card
+/// it was about and no other, and a refused card the host shows again keeps its notice on every later run.
 public struct LoungeDecisions {
   public static let limit = 200
-  private var pairs: [[String]]
+  private struct Saved: Codable {
+    var pairs: [[String]]
+    var refused: [String]
+  }
+  private var saved: Saved
   private let file: URL?
 
   public init(file: URL?) {
     self.file = file
-    if let file, let data = try? Data(contentsOf: file),
-      let saved = try? JSONDecoder().decode([[String]].self, from: data)
-    {
-      pairs = saved.filter { $0.count == 2 }
+    let data = file.flatMap { try? Data(contentsOf: $0) }
+    if let data, let both = try? JSONDecoder().decode(Saved.self, from: data) {
+      saved = both
+    } else if let data, let pairs = try? JSONDecoder().decode([[String]].self, from: data) {
+      saved = Saved(pairs: pairs, refused: [])
     } else {
-      pairs = []
+      saved = Saved(pairs: [], refused: [])
     }
+    saved.pairs = saved.pairs.filter { $0.count == 2 }
   }
 
   /// The decision a spooled frame carries: its frame ID and the card it decides.
@@ -249,32 +256,38 @@ public struct LoungeDecisions {
     return (id, card)
   }
 
-  public func card(for frame: String) -> String? { pairs.first { $0[0] == frame }?[1] }
+  public func card(for frame: String) -> String? { saved.pairs.first { $0[0] == frame }?[1] }
+
+  /// Whether the ledger refused a decision on this card. Such a card offers no choice again.
+  public func isRefused(_ card: String) -> Bool { saved.refused.contains(card) }
 
   public mutating func record(frame: String, card: String) {
     guard self.card(for: frame) == nil else { return }
-    pairs.append([frame, card])
-    if pairs.count > Self.limit { pairs.removeFirst(pairs.count - Self.limit) }
+    saved.pairs.append([frame, card])
+    if saved.pairs.count > Self.limit { saved.pairs.removeFirst(saved.pairs.count - Self.limit) }
     save()
   }
 
-  /// The card a refused frame was for, once. A second refusal of the same frame finds nothing.
+  /// The card a refused frame was for. The card stays refused; the frame is not looked up again.
   public mutating func take(_ frame: String) -> String? {
-    guard let i = pairs.firstIndex(where: { $0[0] == frame }) else { return nil }
-    let card = pairs.remove(at: i)[1]
+    guard let i = saved.pairs.firstIndex(where: { $0[0] == frame }) else { return nil }
+    let card = saved.pairs.remove(at: i)[1]
+    if !saved.refused.contains(card) { saved.refused.append(card) }
+    if saved.refused.count > Self.limit { saved.refused.removeFirst(saved.refused.count - Self.limit) }
     save()
     return card
   }
 
   /// The ledger settled this card, so no later refusal can be about a decision on it.
   public mutating func forget(card: String) {
-    let before = pairs.count
-    pairs.removeAll { $0[1] == card }
-    if pairs.count != before { save() }
+    let before = (saved.pairs.count, saved.refused.count)
+    saved.pairs.removeAll { $0[1] == card }
+    saved.refused.removeAll { $0 == card }
+    if (saved.pairs.count, saved.refused.count) != before { save() }
   }
 
   private func save() {
-    guard let file, let data = try? JSONEncoder().encode(pairs) else { return }
+    guard let file, let data = try? JSONEncoder().encode(saved) else { return }
     try? data.write(to: file, options: .atomic)
     try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
   }

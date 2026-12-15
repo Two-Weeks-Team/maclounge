@@ -249,6 +249,12 @@ final class BridgeClient: ObservableObject {
       .joined(separator: ", ")
     fields["초안"] = (b["drafts"] as? [String])?.first
     cards.removeAll { $0.id == id }
+    // The host replays its queue on every connection. A card the ledger refused a decision on comes back as the
+    // same notice, never with its choices again.
+    if decided.isRefused(id) {
+      cards.append(.refused(id: id))
+      return
+    }
     cards.append(
       LoungeCard(
         id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,

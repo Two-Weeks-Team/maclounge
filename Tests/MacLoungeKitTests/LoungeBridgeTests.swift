@@ -183,7 +183,10 @@ extension LoungeBridgeTests {
     XCTAssertNil(again.card(for: "f2"), "a settled decision never turns into a notice")
     XCTAssertEqual(again.take("f1"), "r1")
     var third = LoungeDecisions(file: file)
-    XCTAssertNil(third.take("f1"), "the same refusal is applied once")
+    XCTAssertNil(third.take("f1"), "the frame is looked up once")
+    XCTAssertTrue(third.isRefused("r1"), "but the card stays refused on every later run")
+    XCTAssertFalse(third.isRefused("r2"))
+    XCTAssertTrue(LoungeDecisions(file: file).isRefused("r1"))
     let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
     XCTAssertEqual((attrs[.posixPermissions] as? Int).map { $0 & 0o777 }, 0o600)
   }
