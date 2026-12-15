@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from cottage.core import require, stamp
+from cottage.core import stamp
 
 from .daemon import drain
 from .executor import local_files, lookup, mock, recipient, tick
