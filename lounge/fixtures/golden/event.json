@@ -1,0 +1,18 @@
+{
+  "dedupe_key": "ca681cc46f210de129f6c5837e53f33e5e619ca8cea45552a4d35e0238fcb79c",
+  "graph_versions": {
+    "focus": 1,
+    "meeting": 1,
+    "reading": 1
+  },
+  "id": "01a27919-6260-7445-96fa-9b03923cc5e2",
+  "kind": "page_dwell",
+  "payload": {
+    "seconds": 120,
+    "text": "12월 20일 정오 마감. 시제품 설명서 1부 제출."
+  },
+  "source": "feed",
+  "subject": "AI 제품 지원 공고",
+  "ts": "2026-12-15T09:47:16.448Z",
+  "url": "https://example.invalid/notice"
+}

@@ -1,0 +1,119 @@
+"""The socket ACK means durable delivery to inbox. Only the ledger can settle a decision."""
+
+import asyncio
+import json
+import os
+import socket
+import stat
+
+from cottage.core import HOME, Core, canonical, require, stamp, uid
+
+from .controls import correct
+
+
+def incoming(c, f):
+    kind = f["type"]
+    b = f["body"]
+    if kind == "event":
+        require(b["source"] in ("mac", "mac_ax"))
+        c.ingest(b)
+    elif kind == "approval_decision":
+        c.decide(b)
+    elif kind == "cancel":
+        c.cancel(c.get("receipts", b["receipt_id"])["request_id"])
+    elif kind == "correct":
+        correct(c, b["verdict_id"], b["decision"], b.get("note", ""))
+    elif kind == "ignored":
+        v = c.get("verdicts", b["verdict_id"])
+        c.record_signal(
+            dict(
+                kind="ignored",
+                ref_id=v["id"],
+                flow_id=v["flow_id"],
+                version=v["version"],
+                event_id=v["event_id"],
+                node_id=v["node_id"],
+                detail={},
+            )
+        )
+    elif kind == "proposal_decision":
+        require(b["type"] in ("approve", "reject"))
+        c.decide_proposal(b["proposal_id"], b["type"], reason=b.get("reason", ""))
+    else:
+        raise ValueError("unknown frame")
+
+
+def drain(c):
+    for id, data in c.q(
+        "SELECT id,data FROM inbox WHERE data!='' ORDER BY rowid LIMIT 100"
+    ):
+        with c.tx():
+            if not c.q("SELECT id FROM inbox WHERE id=? AND data!=''", id):
+                continue
+            try:
+                f = json.loads(data)
+                incoming(c, f)
+            except (ValueError, TypeError, KeyError, IndexError):
+                c.enqueue_bridge("error", dict(ref=id, error="invalid or settled"))
+            c.q("UPDATE inbox SET data='' WHERE id=?", id)
+
+
+async def client(c, reader, writer):
+    def send(kind, body, seq=0):
+        writer.write(
+            (
+                canonical(
+                    dict(v=1, type=kind, body=body, seq=seq, id=uid(), ts=stamp())
+                )
+                + "\n"
+            ).encode()
+        )
+
+    cursor = None
+    try:
+        while True:
+            try:
+                line = await asyncio.wait_for(reader.readline(), 0.2)
+                if not line:
+                    break
+                f = json.loads(line)
+                require(
+                    f["v"] == 1 and len(f["id"]) == 36 and isinstance(f["body"], dict)
+                )
+                if f["type"] == "hello":
+                    cursor = f["body"].get("after_seq", 0)
+                else:
+                    c.q(
+                        "INSERT OR IGNORE INTO inbox VALUES(?,?)", f["id"], canonical(f)
+                    )
+                send("ack", dict(ref=f["id"], ok=True))
+                if f["type"] == "hello":
+                    send("hello_ack", dict(backend="python-ref", core_version="1"))
+            except asyncio.TimeoutError:
+                pass
+            if cursor is not None:
+                for row in c.next_bridge(cursor):
+                    cursor = row["seq"]
+                    send(row["type"], row["body"], cursor)
+            await writer.drain()
+    except (ValueError, KeyError, ConnectionError, TypeError):
+        pass
+    finally:
+        writer.close()
+
+
+async def serve(home=HOME):
+    os.umask(0o077)
+    c = Core(home / "lounge.db", "ref")
+    path = home / "cottaged.sock"
+    if path.exists():
+        require(stat.S_ISSOCK(path.lstat().st_mode))
+        with socket.socket(socket.AF_UNIX) as sock:
+            require(sock.connect_ex(str(path)) != 0, "already running")
+        path.unlink()
+    server = await asyncio.start_unix_server(
+        lambda r, w: client(c, r, w), path, limit=131072
+    )
+    path.chmod(0o600)
+    async with server:
+        await server.serve_forever()

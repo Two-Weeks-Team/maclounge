@@ -8,6 +8,28 @@ struct PhoneAgentView: View {
 
     var body: some View {
         Form {
+            if let card = link.loungeCard, link.status == .live {
+                Section("라운지 · " + card.title) {
+                    ForEach(card.fields.keys.sorted(), id: \.self) { key in
+                        Text(verbatim: key + " · " + (card.fields[key] ?? ""))
+                    }
+                    if card.phoneChoices.contains("approve") {
+                        Button("승인") { link.loungeReply = LoungeReply(card: card, choice: "approve") }
+                            .accessibilityIdentifier("lounge-approve")
+                    }
+                    if card.phoneChoices.contains("reject") {
+                        Button("거절", role: .destructive) { link.loungeReply = LoungeReply(card: card, choice: "reject") }
+                            .accessibilityIdentifier("lounge-reject")
+                    }
+                    if card.phoneChoices.contains("cancel") {
+                        Button("되돌리기") { link.loungeReply = LoungeReply(card: card, choice: "cancel") }
+                            .accessibilityIdentifier("lounge-cancel")
+                    }
+                    if card.kind == "proposal" {
+                        Text("흐름 변경은 Mac에서 비교한 뒤 결정하세요.").foregroundStyle(.secondary)
+                    }
+                }.disabled(link.loungeReply != nil)
+            }
             if link.status != .live {
                 Label("Reconnect to your Mac to ask a question.", systemImage: "cable.connector")
             } else if let update = link.agent {
@@ -47,6 +69,10 @@ struct PhoneAgentView: View {
                 Section("Connect Mac Agent") {
                     Text("Open Mac Agent in MacLounge on your Mac and turn on Allow iPhone requests.")
                     Text("Both devices need a version with Mac Agent.").foregroundStyle(.secondary)
+                    if link.loungeCard == nil {
+                        Text("라운지 카드는 Mac의 라운지에서 등록한 iPhone으로 보내기를 켜면 여기에 표시됩니다.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }

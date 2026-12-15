@@ -1,0 +1,555 @@
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from uuid6 import uuid7
+
+from .history import History
+from .persistence import Persistence
+from .proposals import Proposals
+
+try:
+    from . import _core
+except ImportError:
+    _core = None
+BACKEND = "rust" if _core and not os.getenv("LOUNGE_REF") else "ref"
+HOME = Path(
+    os.environ.get(
+        "LOUNGE_HOME",
+        Path.home()
+        / (
+            "Library/Application Support/Lounge"
+            if sys.platform == "darwin"
+            else ".lounge"
+        ),
+    )
+)
+
+
+def uid():
+    return str(uuid7())
+
+
+def stamp(t=None, **delta):
+    return (
+        ((t or datetime.now(timezone.utc)) + timedelta(**delta))
+        .astimezone(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def canonical(v):
+    return json.dumps(
+        v, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False
+    )
+
+
+def sha(s):
+    return hashlib.sha256(s.encode()).hexdigest()
+
+
+def digest(r):
+    return sha(canonical({k: r[k] for k in ("tool", "args", "evidence_ids")}))
+
+
+def require(yes, msg="invalid"):
+    if not yes:
+        raise ValueError(msg)
+
+
+RULES = dict(
+    email_address=r"(?i)[\w.%+-]+@[\w.-]+\.[a-z]{2,}",
+    token=r"(?i)(?:sk-|ghp_|xox)[\w./+=-]+",
+    resident=r"\b\d{6}-\d{7}\b",
+    card=r"\b(?:\d[ -]?){15}\d\b",
+    secret=r"[A-Za-z0-9+/=_-]{32,}",
+    phone=r"\+?\d[\d ().-]{7,}\d",
+)
+
+
+def scrub(s):
+    if BACKEND == "rust":
+        return _core.scrub(s)
+    removed = []
+    for name, pattern in RULES.items():
+        s, n = re.subn(pattern, f"[removed:{name}]", s)
+        if n:
+            removed.append(name)
+    return s, removed
+
+
+def clean(v):
+    if isinstance(v, str):
+        return scrub(v)[0]
+    if isinstance(v, dict):
+        return {scrub(k)[0]: clean(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return list(map(clean, v))
+    return v
+
+
+TABLES = "evidence verdicts drafts silence_receipts approval_requests approval_decisions receipts node_runs tools signals preferences".split()
+ACTIONS = {
+    "send_email": {"to", "subject", "body"},
+    "create_event": {"title", "start", "end", "description"},
+    "run_mac_action": {"kind", "target"},
+}
+
+
+def check_args(tool, args):
+    require(
+        tool in ACTIONS
+        and set(args) == ACTIONS[tool]
+        and all(isinstance(v, str) for v in args.values()),
+        "arguments",
+    )
+    if tool == "send_email":
+        require(
+            re.fullmatch(r"[^@\s,;<>]+@[^@\s,;<>]+", args["to"])
+            and not re.search(r"[\r\n]", args["subject"]),
+            "address",
+        )
+    if tool == "create_event":
+        start, end = map(datetime.fromisoformat, (args["start"], args["end"]))
+        require(start.tzinfo and end.tzinfo and end > start, "time")
+    if tool == "run_mac_action":
+        require(args["kind"] in ("open_url", "reveal_file", "open_draft"))
+        if args["kind"] == "open_url":
+            require(args["target"].startswith("https://"))
+        else:
+            require(
+                Path(args["target"])
+                .resolve()
+                .is_relative_to((HOME / "drafts").resolve())
+            )
+
+
+class Core(History, Persistence, Proposals):
+    def __init__(self, path, backend=BACKEND):
+        self.path = Path(path)
+        self.backend = backend
+        self.lock = threading.RLock()
+        self.depth = 0
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.path.touch(mode=0o600, exist_ok=True)
+        if backend == "rust":
+            self.db = _core.Database(str(path))
+        else:
+            self.db = sqlite3.connect(
+                str(path), isolation_level=None, check_same_thread=False
+            )
+            self.db.executescript(Path(__file__).with_name("schema.sql").read_text())
+
+    def q(self, sql, *args):
+        with self.lock:
+            if self.backend == "rust":
+                return json.loads(self.db.query(sql, canonical(args)))
+            return self.db.execute(sql, args).fetchall()
+
+    @contextmanager
+    def tx(self):
+        with self.lock:
+            outer = self.depth == 0
+            if outer:
+                self.q("BEGIN IMMEDIATE")
+            marker = f"nested_{self.depth}"
+            if not outer:
+                self.q("SAVEPOINT " + marker)
+            self.depth += 1
+            try:
+                yield
+                if outer:
+                    self.q("COMMIT")
+                else:
+                    self.q("RELEASE " + marker)
+            except BaseException:
+                if outer:
+                    self.q("ROLLBACK")
+                else:
+                    self.q("ROLLBACK TO " + marker)
+                    self.q("RELEASE " + marker)
+                raise
+            finally:
+                self.depth -= 1
+
+    def data(self, sql, *args):
+        return [json.loads(r[0]) for r in self.q(sql, *args)]
+
+    def get(self, table, id):
+        require(table in TABLES + ["events", "graph_proposals"])
+        rows = self.data(f"SELECT data FROM {table} WHERE id=?", id)
+        require(rows, f"missing {table}")
+        return rows[0]
+
+    def add(self, table, event, fields, id=None):
+        require(table in TABLES)
+        obj = {**fields, "id": id or uid()}
+        self.q(
+            f"INSERT INTO {table}(id,event,data) VALUES(?,?,?)",
+            obj["id"],
+            event,
+            canonical(obj),
+        )
+        return obj
+
+    def trace(self, event):
+        return {
+            "event": self.get("events", event),
+            "bridge": [
+                dict(type=k, body=json.loads(b))
+                for k, b in self.q(
+                    "SELECT kind,body_json FROM bridge_queue WHERE event=? AND kind IN ('card','cat_state','receipt') ORDER BY seq",
+                    event,
+                )
+            ],
+            **{
+                t: self.data(
+                    f"SELECT data FROM {t} WHERE event=? ORDER BY rowid", event
+                )
+                for t in TABLES
+            },
+        }
+
+    def native(self, op, row):
+        with self.lock:
+            return json.loads(self.db.ledger(op, canonical(row)))
+
+    def ingest(self, new):
+        e = dict(
+            id=uid(),
+            ts=stamp(datetime.fromisoformat(new["ts"])) if new.get("ts") else stamp(),
+            source=new["source"],
+            kind=new["kind"],
+            subject=new["subject"],
+            url=new.get("url"),
+            payload=new.get("payload", {}),
+        )
+        if e["source"] in ("mac", "mac_ax"):
+            e.update(clean({k: e[k] for k in ("subject", "url", "payload")}))
+        if self.backend == "rust":
+            result = self.native("ingest", e)
+            return result["kind"], result["event"]
+        key = sha("|".join(e[k] or "" for k in ("source", "kind", "url", "subject")))
+        with self.tx():
+            rows = self.data("SELECT data FROM events WHERE dedupe_key=?", key)
+            if rows:
+                orig = rows[0]
+                ev = self.add_evidence(
+                    dict(
+                        event_id=orig["id"],
+                        source_ref="local",
+                        excerpt="Already received",
+                    )
+                )
+                self.record_verdict(
+                    dict(
+                        event_id=orig["id"],
+                        decision="silent",
+                        reason_code="duplicate",
+                        rationale="이미 처리한 항목입니다.",
+                        evidence_ids=[ev["id"]],
+                        run_id=uid(),
+                    )
+                )
+                return "Duplicate", orig
+            e.update(
+                dedupe_key=key,
+                graph_versions=dict(
+                    self.q(
+                        "SELECT flow_id,max(version) FROM graph_versions GROUP BY flow_id"
+                    )
+                ),
+            )
+            self.q(
+                "INSERT INTO events(id,dedupe_key,data) VALUES(?,?,?)",
+                e["id"],
+                key,
+                canonical(e),
+            )
+            return "New", e
+
+    def next_pending_events(self, limit=10):
+        return self.data(
+            "SELECT data FROM events WHERE processed=0 ORDER BY rowid LIMIT ?", limit
+        )
+
+    def add_evidence(self, e):
+        if self.backend == "rust":
+            return self.native("add_evidence", e)
+        text = e["excerpt"]
+        excerpt, kinds = scrub(text)
+        ref, extra = scrub(e["source_ref"])
+        return self.add(
+            "evidence",
+            e["event_id"],
+            dict(
+                event_id=e["event_id"],
+                source_ref=ref,
+                revision=sha(text),
+                fetched_at=stamp(),
+                fresh_until=stamp(hours=1),
+                excerpt=excerpt[:1000],
+                discarded=sorted(set(kinds + extra)),
+            ),
+        )
+
+    def verify(self, event, ids):
+        require(
+            ids
+            and all(
+                self.q("SELECT 1 FROM evidence WHERE event=? AND id=?", event, i)
+                for i in ids
+            ),
+            "근거를 먼저 읽으세요",
+        )
+
+    def record_verdict(self, v):
+        if self.backend == "rust":
+            return self.native("record_verdict", v)
+        with self.tx():
+            self.verify(v["event_id"], v["evidence_ids"])
+            require(v["decision"] in ("act", "ask", "hold", "silent"))
+            if v["decision"] == "ask":
+                require(v.get("question"))
+            if v["decision"] == "hold":
+                require(v.get("recheck_at"))
+            obj = self.add("verdicts", v["event_id"], v)
+            if obj["decision"] == "silent":
+                self.record_silence(obj["id"])
+            if obj["decision"] == "hold":
+                self.q(
+                    "INSERT INTO timers VALUES(?,?,?,?)",
+                    obj["id"],
+                    v["event_id"],
+                    v["recheck_at"],
+                    canonical(obj),
+                )
+            return obj
+
+    def record_silence(self, id):
+        v = self.get("verdicts", id)
+        require(v["decision"] == "silent")
+        return self.add(
+            "silence_receipts",
+            v["event_id"],
+            dict(
+                verdict_id=id,
+                reason_code=v["reason_code"],
+                evidence_ids=v["evidence_ids"],
+            ),
+        )
+
+    def enqueue_bridge(self, kind, body, event=None):
+        return self.q(
+            "INSERT INTO bridge_queue(kind,body_json,created_at,event) VALUES(?,?,?,?) RETURNING seq",
+            kind,
+            canonical(body),
+            stamp(),
+            event,
+        )[0][0]
+
+    def next_bridge(self, after_seq=0, limit=100):
+        return [
+            dict(seq=s, type=k, body=json.loads(b))
+            for s, k, b in self.q(
+                "SELECT seq,kind,body_json FROM bridge_queue WHERE seq>? ORDER BY seq LIMIT ?",
+                after_seq,
+                limit,
+            )
+        ]
+
+    def request_approval(self, r):
+        v = self.get("verdicts", r["verdict_id"])
+        event = v["event_id"]
+        require(v["decision"] == "act")
+        require(r["tool"] != "run_mac_action", "disabled connector")
+        check_args(r["tool"], r["args"])
+        if self.backend == "rust":
+            return self.native("request_approval", r)
+        self.verify(event, r["evidence_ids"])
+        with self.tx():
+            obj = self.add(
+                "approval_requests",
+                event,
+                dict(
+                    **r, digest=digest(r), summary=r["tool"], expires_at=stamp(hours=24)
+                ),
+            )
+            self.enqueue_bridge(
+                "approval_request", dict(obj, preview=obj["args"]), event
+            )
+            self.enqueue_bridge(
+                "cat_state", dict(state="wait", verdict_id=v["id"]), event
+            )
+            return obj
+
+    def wait_decision(self, id):
+        return next(
+            iter(self.data("SELECT data FROM approval_decisions WHERE id=?", id)), None
+        )
+
+    def decide(self, d):
+        with self.tx():
+            id = d["request_id"]
+            r = self.get("approval_requests", id)
+            v = self.get("verdicts", r["verdict_id"])
+            event = v["event_id"]
+            kind = d["type"]
+            if kind == "edit":
+                check_args(r["tool"], d["edited_args"])
+            if self.backend == "rust":
+                return self.native("decide", d)
+            now = stamp()
+            require(
+                kind in ["approve", "reject", "edit"]
+                and d["device"] in ["mac", "iphone", "cli"]
+            )
+            require(d["digest"] == r["digest"] == digest(r), "digest")
+            require(not self.wait_decision(id), "settled")
+            if r["expires_at"] <= now:
+                require(kind == "reject", "expired")
+            decision = dict(
+                request_id=id,
+                digest=r["digest"],
+                type=kind,
+                at=now,
+                device=d["device"],
+                message=scrub(d.get("message", ""))[0],
+            )
+            if kind != "approve" and not (
+                kind == "reject" and decision["message"] == "expired"
+            ):
+                self.record_signal(
+                    dict(
+                        kind="edit" if kind == "edit" else "rejection",
+                        ref_id=id,
+                        event_id=event,
+                        flow_id=v.get("flow_id"),
+                        version=v.get("version"),
+                        node_id=v.get("node_id"),
+                        detail=dict(tool=r["tool"], hash=sha(canonical(d))),
+                    )
+                )
+                if kind == "edit":
+                    require(r["tool"] != "run_mac_action")
+                    replacement = self.request_approval(
+                        dict(
+                            verdict_id=v["id"],
+                            tool=r["tool"],
+                            args=d["edited_args"],
+                            evidence_ids=r["evidence_ids"],
+                        )
+                    )
+                    decision.update(
+                        replacement=replacement["id"], edited_args=d["edited_args"]
+                    )
+            self.q(
+                "INSERT INTO approval_decisions VALUES(?,?,?)",
+                id,
+                event,
+                canonical(decision),
+            )
+            self.enqueue_bridge("decided", dict(request_id=id), event)
+            if kind != "approve":
+                return replacement if kind == "edit" else decision
+            rec = dict(
+                id=uid(),
+                request_id=id,
+                digest=r["digest"],
+                state="pending_undo",
+                undo_until=stamp(seconds=10),
+                result={},
+                idempotency_key=r["digest"],
+            )
+            self.q(
+                "INSERT INTO receipts VALUES(?,?,?,?)",
+                rec["id"],
+                event,
+                canonical(rec),
+                id,
+            )
+            self.enqueue_bridge("receipt", rec, event)
+            return rec
+
+    def transition(self, id, old, state, result):
+        with self.tx():
+            rec = self.get("receipts", id)
+            require(rec["state"] == old, "state")
+            rec.update(state=state, result=result)
+            event = self.q(
+                "UPDATE receipts SET data=? WHERE id=? RETURNING event",
+                canonical(rec),
+                id,
+            )[0][0]
+            self.enqueue_bridge("receipt", rec, event)
+            return rec
+
+    def cancel(self, request_id):
+        if self.backend == "rust":
+            return self.native("cancel", request_id)
+        with self.tx():
+            rec = self.data("SELECT data FROM receipts WHERE request_id=?", request_id)[
+                0
+            ]
+            require(stamp() < rec["undo_until"], "too late")
+            return self.transition(rec["id"], "pending_undo", "cancelled", {})
+
+    def claim_executable(self, now):
+        with self.lock:
+            if self.backend == "rust":
+                return json.loads(self.db.claim(now))
+            with self.tx():
+                out = []
+                for r in self.data(
+                    "SELECT data FROM receipts WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=?",
+                    now,
+                ):
+                    req = self.get("approval_requests", r["request_id"])
+                    d = self.wait_decision(req["id"])
+                    require(
+                        d["type"] == "approve"
+                        and digest(req) == req["digest"] == d["digest"] == r["digest"]
+                    )
+                    out.append(
+                        (req, self.transition(r["id"], "pending_undo", "executing", {}))
+                    )
+                return out
+
+    def finish(self, id, ok, result):
+        return self.transition(id, "executing", "done" if ok else "failed", result)
+
+    def recover(self, lookup=lambda key: None):
+        out = []
+        with self.tx():
+            for r in self.data(
+                "SELECT data FROM receipts WHERE json_extract(data,'$.state')='executing'"
+            ):
+                result = lookup(r["idempotency_key"])
+                out.append(
+                    self.finish(
+                        r["id"], bool(result), result or {"error": "interrupted"}
+                    )
+                )
+                if not result:
+                    self.enqueue_bridge(
+                        "card",
+                        dict(title="실행 중단 · 결과를 확인하세요", receipt_id=r["id"]),
+                        self.q("SELECT event FROM receipts WHERE id=?", r["id"])[0][0],
+                    )
+        return out
+
+
+def open(path=HOME / "lounge.db"):
+    return Core(path)
+
+
+if _core:
+    _core.Core = Core

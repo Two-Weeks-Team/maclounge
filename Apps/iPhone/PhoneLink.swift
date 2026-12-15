@@ -11,6 +11,8 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
     @Published private(set) var actionQueue = ActionQueue()
+    @Published private(set) var loungeCard: LoungeCard?
+    @Published var loungeReply: LoungeReply?
     @Published private(set) var agent: AgentUpdate?
     @Published private(set) var pendingAgent: AgentRequest?
     private var agentDeadline: TimeInterval = 0
@@ -348,6 +350,8 @@ final class PhoneLink: ObservableObject {
         status = .waiting
         activeRoute = nil
         actionQueue = ActionQueue()
+        loungeCard = nil
+        loungeReply = nil
         agent = nil
         pendingAgent = nil
         storage = StorageFlow()
@@ -601,6 +605,7 @@ final class PhoneLink: ObservableObject {
                 disconnectStorage()
             }
             receiveStorage(poll.storage, now: time, key: key)
+            if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
             if agent != poll.agent { agent = poll.agent }
             if let pendingAgent, time >= agentDeadline || pendingAgent.session != agent?.session ||
                 agent?.id == pendingAgent.id || agent?.phase == .busy {
@@ -647,7 +652,7 @@ final class PhoneLink: ObservableObject {
                                                                earlierTheme: earlierTheme)
             let status = PhoneStatus(action: action, visit: visitSignal,
                                      storage: outboundStorage,
-                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, catStage: visit.stage)
+                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

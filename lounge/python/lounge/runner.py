@@ -1,0 +1,142 @@
+import json
+from datetime import datetime, timedelta
+import re
+from cottage.core import canonical
+
+from cottage.core import require, stamp, uid
+from langgraph.types import Command
+
+from .graph.compile import compiled, flows_for
+from .paths import ROOT
+
+
+def seed(c):
+    with c.tx():
+        for name, hour in dict(
+            morning_brief=8, nightly_improve=2, nightly_prefs=2, day_report=18
+        ).items():
+            c.q(
+                "INSERT OR IGNORE INTO rhythms VALUES(?,?,?,?,?)",
+                name,
+                f"0 {hour} * * *",
+                "Asia/Seoul",
+                "coalesce_latest",
+                stamp(),
+            )
+        for p in sorted((ROOT / "flows").glob("*.json")):
+            if not c.list_graph_versions(p.stem):
+                c.put_graph_version(p.stem, json.loads(p.read_text()), author="seed")
+
+
+def drive(c, e, flow, mode, state):
+    version = e["graph_versions"][flow]
+    spec = c.graph_version(flow, version)["spec"]
+    graph = compiled(c, flow, version, mode)
+    cfg = {
+        "configurable": {"thread_id": e["id"] + ":" + flow},
+        "metadata": {"flow_id": flow, "graph_version": version},
+        "recursion_limit": spec["policy"]["max_steps"],
+    }
+    result = graph.invoke(state, cfg)
+    if stops := result.get("__interrupt__"):
+        value = stops[0].value
+        if "wait" in value:
+            params = value["wait"]
+            until = params["until"]
+            due = params.get("timeout", "24h") if until == "next" else until
+            if match := re.fullmatch(r"(\d+)([smhd])", due):
+                n, unit = match.groups()
+                due = stamp(seconds=int(n) * dict(s=1, m=60, h=3600, d=86400)[unit])
+            else:
+                due = stamp(datetime.fromisoformat(due))
+            c.q(
+                "INSERT OR REPLACE INTO timers VALUES(?,?,?,?)",
+                result["run_id"],
+                e["id"],
+                due,
+                canonical(dict(flow=flow, mode=mode, wait=until)),
+            )
+            return result
+        require(
+            len(stops) == 1 and len(value.get("action_requests", [])) == 1,
+            "unsupported interrupt",
+        )
+        a = value["action_requests"][0]
+        args = dict(a["args"])
+        ids = args.pop("evidence_ids")
+        trace = c.trace(e["id"])
+        v = next(v for v in trace["verdicts"] if v["run_id"] == result["run_id"])
+        require(
+            not any(r["verdict_id"] == v["id"] for r in trace["approval_requests"]),
+            "repeat action",
+        )
+        if a["name"] == "send_email":
+            require(args["to"] in e["payload"].get("attendees", []), "attendee")
+        c.request_approval(
+            dict(tool=a["name"], args=args, evidence_ids=ids, verdict_id=v["id"])
+        )
+    return result
+
+
+def process(c, e, mode):
+    for flow in flows_for(c, e):
+        c.enqueue_bridge("cat_state", dict(state="work"), e["id"])
+        drive(
+            c,
+            e,
+            flow,
+            mode,
+            dict(
+                event=e,
+                run_id=uid(),
+                flow=flow,
+                version=e["graph_versions"][flow],
+                mode=mode,
+            ),
+        )
+    c.q("UPDATE events SET processed=1 WHERE id=?", e["id"])
+    return e
+
+
+def handle(c, event, mode):
+    kind, e = c.ingest(event)
+    return process(c, e, mode) if kind == "New" else e
+
+
+def resolve(c, r, choice, **kw):
+    r = c.get("approval_requests", r["id"])
+    if r["expires_at"] <= stamp():
+        choice = "reject"
+        kw = dict(message="expired")
+    result = c.decide(
+        dict(request_id=r["id"], digest=r["digest"], device="cli", type=choice, **kw)
+    )
+    if choice != "edit":
+        resume(c, r)
+    return result
+
+
+def resume(c, r):
+    v = c.get("verdicts", r["verdict_id"])
+    e = c.get("events", v["event_id"])
+    d = c.wait_decision(r["id"])
+    edited = any(
+        x.get("replacement") == r["id"] for x in c.trace(e["id"])["approval_decisions"]
+    )
+    decision = dict(type=d["type"])
+    if d["type"] == "reject":
+        decision.update(message=d["message"] or "거절")
+    elif edited:
+        decision = dict(
+            type="edit",
+            edited_action=dict(
+                name=r["tool"], args=dict(r["args"], evidence_ids=r["evidence_ids"])
+            ),
+        )
+    return drive(
+        c,
+        e,
+        v["flow_id"],
+        v.get("mode", "replay"),
+        Command(resume={"decisions": [decision]}),
+    )

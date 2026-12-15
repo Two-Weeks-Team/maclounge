@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "until"
+  ],
+  "properties": {
+    "until": {
+      "type": "string",
+      "minLength": 1
+    },
+    "timeout": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

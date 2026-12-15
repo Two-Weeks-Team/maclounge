@@ -1,0 +1,43 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "mode",
+    "skill",
+    "tools",
+    "actions"
+  ],
+  "properties": {
+    "model": {"type": "string", "pattern": "^[a-z][a-z0-9_]*:[A-Za-z0-9_./:-]+$"},
+    "mode": {
+      "type": "string",
+      "minLength": 1
+    },
+    "skill": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1
+    },
+    "subagents": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

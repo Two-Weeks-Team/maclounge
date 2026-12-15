@@ -1,0 +1,143 @@
+{
+  "spec": "lounge.graph/v1",
+  "id": "meeting",
+  "name": "회의 앞뒤",
+  "trigger": {
+    "event_kinds": [
+      "calendar.upcoming",
+      "calendar.ended"
+    ]
+  },
+  "state": {},
+  "nodes": [
+    {
+      "id": "t",
+      "type": "trigger",
+      "params": {},
+      "pos": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "when",
+      "type": "branch",
+      "params": {
+        "cases": [
+          {
+            "if": "event.kind == 'calendar.upcoming'",
+            "to": "brief"
+          },
+          {
+            "else": "notes"
+          }
+        ]
+      },
+      "pos": [
+        225,
+        0
+      ]
+    },
+    {
+      "id": "brief",
+      "type": "agent",
+      "params": {
+        "mode": "brief",
+        "skill": "meeting-brief",
+        "tools": [
+          "read_calendar",
+          "read_mail"
+        ],
+        "actions": []
+      },
+      "pos": [
+        450,
+        0
+      ]
+    },
+    {
+      "id": "brief_card",
+      "type": "card",
+      "params": {
+        "template": "brief"
+      },
+      "pos": [
+        675,
+        0
+      ]
+    },
+    {
+      "id": "notes",
+      "type": "agent",
+      "params": {
+        "mode": "followup",
+        "skill": "followup-email",
+        "tools": [
+          "read_calendar",
+          "read_mail"
+        ],
+        "actions": [
+          "send_email"
+        ]
+      },
+      "pos": [
+        450,
+        155
+      ]
+    },
+    {
+      "id": "ok",
+      "type": "approval",
+      "params": {
+        "actions": [
+          "send_email"
+        ],
+        "allowed_decisions": [
+          "approve",
+          "edit",
+          "reject"
+        ]
+      },
+      "pos": [
+        675,
+        155
+      ]
+    },
+    {
+      "id": "send",
+      "type": "action",
+      "params": {
+        "tool": "send_email"
+      },
+      "pos": [
+        900,
+        155
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "t",
+      "to": "when"
+    },
+    {
+      "from": "brief",
+      "to": "brief_card"
+    },
+    {
+      "from": "notes",
+      "to": "ok"
+    },
+    {
+      "from": "ok",
+      "to": "send"
+    }
+  ],
+  "policy": {
+    "locked_nodes": [
+      "ok",
+      "send"
+    ],
+    "max_steps": 40
+  }
+}

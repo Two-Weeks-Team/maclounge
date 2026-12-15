@@ -1,5 +1,7 @@
 # MacLounge
 
+[라운지 #32 · 합성 데모 실행과 검증](lounge/README.md)
+
 I was using an iPhone on my desk for automated tests and hands-on validation of autonomous workflows. Between runs, I hated seeing that screen sit blank. The phone was already plugged into my Mac, so I gave its screen a job between tests.
 
 MacLounge turns a spare iPhone into a live Mac system monitor and a quiet place for a cat to rest. At a glance, I can see what the CPU has been doing or whether the Mac is under memory pressure. The Mac Actions menu puts everyday actions, like opening my Downloads folder, within reach.

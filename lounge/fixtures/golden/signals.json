@@ -1,0 +1,14 @@
+{
+  "at": "2026-12-15T09:47:17.782Z",
+  "detail": {
+    "hash": "2f11dba368f62d8d365b35ec80a9cc978b9ea4dea774bf54406b84f73685c250",
+    "tool": "send_email"
+  },
+  "event_id": "01a27919-6747-799f-94b6-a5c7fdbbb530",
+  "flow_id": "meeting",
+  "id": "01a27919-6796-72a3-9938-85a7e84bf29b",
+  "kind": "rejection",
+  "node_id": "notes",
+  "ref_id": "01a27919-6794-73ba-9bcc-10e3ee19b5f8",
+  "version": 1
+}

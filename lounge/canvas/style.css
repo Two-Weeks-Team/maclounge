@@ -1,0 +1,169 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  font:
+    14px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    sans-serif;
+  color: #253c37;
+  background: #f8f9f6;
+}
+.app {
+  display: grid;
+  grid-template-columns: 222px minmax(0, 1fr);
+  min-height: 100vh;
+}
+aside {
+  padding: 18px;
+  background: #173b36;
+  color: #e5f0e6;
+}
+aside button,
+aside b,
+small {
+  display: block;
+}
+h1 {
+  font-size: 24px;
+  letter-spacing: -1px;
+}
+h4 {
+  color: #a8bfb6;
+  margin: 32px 0 10px;
+}
+aside button {
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  border: 0;
+  width: 100%;
+}
+aside div {
+  padding: 10px 0;
+  border-top: 1px solid #41605c;
+}
+aside .idea {
+  border: 1px solid #81ad9a;
+  color: #dbf7c9;
+}
+.chosen,
+aside button:hover {
+  background: #325951;
+}
+section {
+  padding: 22px;
+  min-width: 0;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+h2 {
+  margin-right: auto;
+  font-size: 21px;
+}
+button,
+input,
+textarea,
+select {
+  background: white;
+  color: inherit;
+  padding: 9px 14px;
+  border-radius: 9px;
+  border: 1px solid #d8deda;
+  font: inherit;
+}
+button,
+summary,
+tr {
+  cursor: pointer;
+}
+button:hover,
+tr:hover {
+  background: #e3f2eb;
+}
+.primary {
+  background: #146750;
+  color: white;
+}
+.primary:hover {
+  background: #135743;
+}
+.workspace,
+.plot {
+  background: white;
+  border: 1px solid #dfe4df;
+  border-radius: 14px;
+  height: 58vh;
+  overflow: hidden;
+}
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.plot {
+  height: 290px;
+  position: relative;
+}
+.plot > b {
+  position: absolute;
+  top: 10px;
+  left: 15px;
+}
+.react-flow__node {
+  border: 1px solid #95afa6;
+  border-radius: 12px;
+  box-shadow: 0 4px 8px #223d3310;
+}
+.react-flow__node b {
+  font-size: 16px;
+  display: block;
+}
+.green,
+.mint {
+  background: #daf1df;
+  border-color: #409565;
+}
+.red,
+[role="alert"] {
+  background: #ffdcd2;
+  color: #9c311a;
+}
+.orange {
+  background: #ffe7c4;
+}
+.blue {
+  background: #c8e7ff;
+}
+.react-flow__handle {
+  width: 10px;
+  height: 10px;
+  background: #387363;
+}
+table,
+textarea {
+  width: 100%;
+  border-collapse: collapse;
+}
+td {
+  border-top: 1px solid #dae0dc;
+  padding: 7px 12px;
+}
+label {
+  display: inline-grid;
+  gap: 3px;
+  margin: 0 10px 10px 0;
+}
+details,
+article {
+  margin: 16px 0;
+}
+small {
+  opacity: 0.8;
+}
+summary {
+  color: #156450;
+}

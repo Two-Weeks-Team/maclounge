@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "base_hash",
+    "base_version",
+    "ops",
+    "spec"
+  ],
+  "properties": {
+    "base_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "base_version": {
+      "type": "integer"
+    },
+    "flow_id": {
+      "type": "string"
+    },
+    "ops": {
+      "type": "array"
+    },
+    "spec": {
+      "type": "string"
+    }
+  }
+}

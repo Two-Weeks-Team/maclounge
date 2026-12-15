@@ -83,6 +83,8 @@ private struct MacMenu: View {
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
         if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
+        Button("라운지에 보내기…") { LoungeWindow.show() }.keyboardShortcut("l", modifiers: [.command,.shift])
+        Button("흐름…") { FlowWindow.show() }
         Button("Mac Agent…") { AgentWindow.show(link.agent) }
         Button("Inspect Disk Space…") { DiskSpaceWindow.show() }
         Divider()

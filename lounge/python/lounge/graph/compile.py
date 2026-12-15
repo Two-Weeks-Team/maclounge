@@ -1,0 +1,210 @@
+import time
+from typing import Annotated
+
+from cottage.core import canonical, clean, require, stamp
+from cottage.persistence import CottageCheckpointSaver, CottageStore
+from langgraph.errors import GraphInterrupt
+from langgraph.graph import END, StateGraph
+from langgraph.types import interrupt
+
+from lounge.agent import build_agent
+
+from .nodes import local_step
+from .spec import expr, routes, validate
+
+
+def environment(e):
+    return {**e["payload"], "event": e}
+
+
+def flows_for(c, e):
+    for flow, version in e["graph_versions"].items():
+        trigger = c.graph_version(flow, version)["spec"]["trigger"]
+        if e["kind"] in trigger["event_kinds"] and expr(
+            trigger.get("filter", "True"), environment(e)
+        ):
+            yield flow
+
+
+def card(c, s):
+    v = s["verdict"]
+    e = s["event"]
+    t = c.trace(e["id"])
+    c.enqueue_bridge(
+        "card",
+        dict(
+            verdict_id=v["id"],
+            decision=v["decision"],
+            title=e["subject"],
+            one_line=v["rationale"],
+            question=v.get("question"),
+            evidence=[
+                dict(label=a["source_ref"], url=e.get("url"))
+                for a in t["evidence"]
+                if a["id"] in v["evidence_ids"]
+            ],
+            drafts=[d["path"] for d in t["drafts"] if d["verdict_id"] == v["id"]],
+        ),
+        e["id"],
+    )
+    c.enqueue_bridge(
+        "cat_state",
+        dict(state="wait" if v["decision"] == "ask" else "bring", verdict_id=v["id"]),
+        e["id"],
+    )
+
+
+def step(c, n, s, mode, config):
+    e = s["event"]
+    eid = e["id"]
+    ty = n["type"]
+    p = n["params"]
+    if ty == "agent":
+        if (
+            mode == "live"
+            and e["payload"].get("focused")
+            and not e["payload"].get("urgent")
+        ):
+            ev = c.add_evidence(
+                dict(
+                    event_id=eid, source_ref="activity", excerpt="편집기 집중 25분 이상"
+                )
+            )
+            c.add("tools", eid, dict(name="read_mac_activity", at=stamp()))
+            v = c.record_verdict(
+                dict(
+                    event_id=eid,
+                    evidence_ids=[ev["id"]],
+                    decision="hold",
+                    reason_code="focus",
+                    rationale="집중 시간에 들어온 항목입니다.",
+                    recheck_at=stamp(hours=1),
+                    run_id=s["run_id"],
+                    flow_id=s["flow"],
+                    version=s["version"],
+                    node_id=n["id"],
+                )
+            )
+            c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
+            return dict(s, decision="hold", verdict=v, stop=True)
+        agent = build_agent(c, s, dict(p, node_id=n["id"]), mode)
+        agent.invoke(
+            {
+                "messages": [
+                    (
+                        "user",
+                        canonical(clean(dict(kind=e["kind"], subject=e["subject"]))),
+                    )
+                ]
+            },
+            config,
+        )
+        trace = c.trace(eid)
+        v = next(x for x in trace["verdicts"] if x["run_id"] == s["run_id"])
+        s = dict(s, verdict=v, decision=v["decision"])
+        if v["decision"] == "ask":
+            card(c, s)
+        if v["decision"] in ("silent", "hold"):
+            c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
+        if v["decision"] != "act":
+            s["stop"] = True
+    elif ty == "approval":
+        requests = [
+            r
+            for r in c.trace(eid)["approval_requests"]
+            if r["verdict_id"] == s["verdict"]["id"] and r["tool"] in p["actions"]
+        ]
+        if requests:
+            d = c.wait_decision(requests[-1]["id"])
+            require(d and d["type"] in p["allowed_decisions"])
+            s = dict(s, approval=d, decision=d["type"], stop=d["type"] != "approve")
+    elif ty == "action":
+        if d := s.get("approval"):
+            require(
+                d["type"] == "approve"
+                and c.get("approval_requests", d["request_id"])["tool"] == p["tool"]
+            )
+            require(c.q("SELECT 1 FROM receipts WHERE request_id=?", d["request_id"]))
+    elif ty == "card":
+        card(c, s)
+    elif ty in ("filter", "attention", "dedupe", "read", "draft"):
+        return local_step(c, n, s)
+    elif ty == "wait":
+        interrupt(dict(wait=p))
+    return s
+
+
+def compile(spec, c, mode):
+    validate(spec)
+    g = StateGraph(Annotated[dict, lambda previous, current: current])
+
+    def wrap(n):
+        def execute(s, config):
+            rec = dict(
+                event_id=s["event"]["id"],
+                run_id=s["run_id"],
+                flow_id=s["flow"],
+                version=s["version"],
+                node_id=n["id"],
+                entered_at=stamp(),
+            )
+            c.enqueue_bridge("node_run", dict(rec, phase="enter"), rec["event_id"])
+            start = time.monotonic()
+            outcome = "error"
+            try:
+                answer = step(c, n, s, mode, config)
+                outcome = "ok"
+                return answer
+            except GraphInterrupt:
+                outcome = "interrupted"
+                raise
+            finally:
+                c.record_node_run(
+                    dict(
+                        rec,
+                        outcome=outcome,
+                        left_at=stamp(),
+                        ms=int((time.monotonic() - start) * 1000),
+                    )
+                )
+
+        return execute
+
+    def choose(edges):
+        def route(s):
+            if not s.get("stop"):
+                for cond, dest in edges:
+                    if cond is None or expr(cond, {**environment(s["event"]), **s}):
+                        return dest
+            return END
+
+        return route
+
+    for n in spec["nodes"]:
+        g.add_node(n["id"], wrap(n))
+        if n["type"] in ("trigger", "rhythm"):
+            g.set_entry_point(n["id"])
+    for n in spec["nodes"]:
+        edges = routes(spec, n)
+        if not edges:
+            g.add_edge(n["id"], END)
+        elif (
+            len(edges) == 1
+            and edges[0][0] is None
+            and n["type"] not in ("agent", "approval", "attention", "filter", "dedupe")
+        ):
+            g.add_edge(n["id"], edges[0][1])
+        else:
+            g.add_conditional_edges(
+                n["id"], choose(edges), list(dict.fromkeys(t for _, t in edges)) + [END]
+            )
+    return g.compile(checkpointer=CottageCheckpointSaver(c), store=CottageStore(c))
+
+
+def compiled(c, flow, version, mode):
+    key = (flow, version, mode)
+    if not hasattr(c, "graphs"):
+        c.graphs = {}
+    if key not in c.graphs:
+        c.graphs[key] = compile(c.graph_version(flow, version)["spec"], c, mode)
+    return c.graphs[key]

@@ -1,0 +1,18 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cron",
+    "tz"
+  ],
+  "properties": {
+    "cron": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tz": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

@@ -15,3 +15,14 @@ xcuserdata/
 
 # Python caches from Blender scripts
 __pycache__/
+
+/.local32/
+/.venv/
+/loung*/target/
+/loung*/canvas/node_modules/
+/loung*/canvas/dist/
+/loung*/canvas/test-results/
+*.so
+.env
+.pytest_cache/
+.ruff_cache/

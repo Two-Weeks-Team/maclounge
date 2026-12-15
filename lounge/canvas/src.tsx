@@ -1,0 +1,560 @@
+import React, { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ReactFlow,
+  Controls,
+  Background,
+  MiniMap,
+  Position,
+  applyNodeChanges,
+  applyEdgeChanges,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import "./style.css";
+
+const key = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+const api = async (path, method = "GET", body?) => {
+  const response = await fetch(path, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(key ? { Authorization: "Bearer " + key } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw data;
+  return data;
+};
+import { evaluate } from "./expression";
+function Preview({ condition }) {
+  const [result, setResult] = useState("");
+  useEffect(() => {
+    let ok = true;
+    const timer = setTimeout(
+      () =>
+        api("/condition", "POST", { expr: condition })
+          .then((tree) => {
+            if (ok)
+              setResult(
+                evaluate(tree, {
+                  event: { kind: "page_dwell", payload: { seconds: 120 } },
+                  seconds: 120,
+                })
+                  ? "참"
+                  : "거짓",
+              );
+          })
+          .catch(() => {
+            if (ok) setResult("식 오류");
+          }),
+      200,
+    );
+    return () => {
+      ok = false;
+      clearTimeout(timer);
+    };
+  }, [condition]);
+  return <small>120초 문서 예시 · {result}</small>;
+}
+const labels = {
+  trigger: "시작",
+  attention: "관심",
+  agent: "판단",
+  branch: "분기",
+  action: "실행",
+  approval: "승인",
+  card: "카드",
+  draft: "초안",
+  dedupe: "중복",
+  rhythm: "시각",
+  wait: "대기",
+  filter: "조건",
+  read: "조회",
+};
+const defaults = {
+  card: { template: "summary" },
+  attention: { min_dwell_s: 120 },
+  filter: { if: "True" },
+  dedupe: { key: "event.url", window: "24h" },
+  agent: {
+    mode: "reading",
+    skill: "reading-triage",
+    tools: ["read_source"],
+    actions: [],
+  },
+  branch: { cases: [{ else: "t" }] },
+  action: { tool: "send_email" },
+  approval: {
+    actions: ["send_email"],
+    allowed_decisions: ["approve", "reject"],
+  },
+  read: { tool: "read_source" },
+  draft: { template: "note" },
+  wait: { until: "next" },
+  rhythm: { cron: "0 8 * * *", tz: "Asia/Seoul" },
+};
+const empty = {},
+  noPath = [];
+function Board({
+  spec,
+  other = null,
+  side = "",
+  onChange = null,
+  select = null,
+  heat = empty,
+  active = empty,
+  path = noPath,
+  error = "",
+}: any) {
+  const [nodes, setNodes] = useState([]),
+    [edges, setEdges] = useState([]);
+  useEffect(() => {
+    setNodes(
+      spec.nodes.map((n) => {
+        const peer = other?.nodes.find((o) => o.id === n.id);
+        const count = heat[n.id];
+        const status = active[n.id];
+        let color =
+          error === n.id
+            ? "red"
+            : path.includes(n.id) || status?.phase === "enter"
+              ? "blue"
+              : other && !peer
+                ? side === "after"
+                  ? "green"
+                  : "red"
+                : peer && JSON.stringify(n) !== JSON.stringify(peer)
+                  ? "orange"
+                  : count?.runs
+                    ? "mint"
+                    : "";
+        return {
+          id: n.id,
+          position: { x: n.pos[0], y: n.pos[1] },
+          sourcePosition: Position.Right,
+          targetPosition: Position.Left,
+          className: color,
+          data: {
+            label: (
+              <>
+                <small>
+                  {labels[n.type]}{" "}
+                  {spec.policy.locked_nodes.includes(n.id) ? " · 잠금" : ""}
+                </small>
+                <b>{n.id}</b>
+                <small>
+                  {count
+                    ? count.runs +
+                      "회 · 거절 " +
+                      count.rejections +
+                      " · 수정 " +
+                      count.corrections
+                    : ""}{" "}
+                  {status?.outcome} {status?.ms != null && status.ms + " ms"}
+                </small>
+              </>
+            ),
+          },
+        };
+      }),
+    );
+    setEdges([
+      ...spec.edges.map((e, i) => ({
+        id: "e" + i,
+        source: e.from,
+        target: e.to,
+        label: e.when,
+      })),
+      ...spec.nodes
+        .filter((n) => n.type === "branch")
+        .flatMap((n) =>
+          n.params.cases.map((c, i) => ({
+            source: n.id,
+            target: c.to || c.else,
+            id: n.id + i,
+            label: c.if ? "조건 " + (i + 1) : "그 외",
+            deletable: false,
+          })),
+        ),
+    ]);
+  }, [spec, other, heat, active, path, error]);
+  return (
+    <ReactFlow
+      nodes={nodes}
+      edges={edges}
+      fitView
+      minZoom={0.16}
+      nodesDraggable={!!onChange}
+      nodesConnectable={!!onChange}
+      deleteKeyCode={onChange ? "Backspace" : null}
+      onNodeClick={(_, n) => select?.(n.id)}
+      onNodesChange={(changes) => {
+        setNodes((ns) => applyNodeChanges(changes, ns));
+        const ids = changes.filter((x) => x.type === "remove").map((x) => x.id);
+        if (ids.length)
+          onChange?.({
+            ...spec,
+            nodes: spec.nodes.filter((n) => !ids.includes(n.id)),
+            edges: spec.edges.filter(
+              (e) => !ids.includes(e.from) && !ids.includes(e.to),
+            ),
+          });
+      }}
+      onEdgesChange={(changes) => {
+        setEdges((es) => applyEdgeChanges(changes, es));
+        const ids = changes.filter((x) => x.type === "remove").map((x) => x.id);
+        if (ids.length)
+          onChange?.({
+            ...spec,
+            edges: spec.edges.filter((_, i) => !ids.includes("e" + i)),
+          });
+      }}
+      onNodeDragStop={(_, node) =>
+        onChange?.({
+          ...spec,
+          nodes: spec.nodes.map((n) =>
+            n.id === node.id
+              ? { ...n, pos: [node.position.x, node.position.y] }
+              : n,
+          ),
+        })
+      }
+      onConnect={(e) =>
+        onChange?.({
+          ...spec,
+          edges: [...spec.edges, { from: e.source, to: e.target }],
+        })
+      }
+    >
+      <Background gap={18} />
+      {onChange && (
+        <>
+          <MiniMap pannable />
+          <Controls />
+        </>
+      )}
+    </ReactFlow>
+  );
+}
+
+function App() {
+  const [flows, setFlows] = useState([]),
+    [proposals, setProposals] = useState([]),
+    [versions, setVersions] = useState([]),
+    [schema, setSchema] = useState({}),
+    [spec, set] = useState<any>(),
+    [selected, pick] = useState(""),
+    [proposal, compare] = useState<any>(),
+    [row, mark] = useState<any>(),
+    [error, fail] = useState<any>({}),
+    [heat, paint] = useState({}),
+    [runs, live] = useState({}),
+    [events, list] = useState([]),
+    [patch, edit] = useState(""),
+    [kind, choose] = useState("card");
+  async function load(flow) {
+    const prefix = "/flows/" + flow;
+    const [f, p, v, h, ev] = await Promise.all([
+      api("/flows"),
+      api("/proposals"),
+      api(prefix + "/versions"),
+      api(prefix + "/heat"),
+      api(prefix + "/events"),
+    ]);
+    const s = await api(prefix + "/versions/" + v.at(-1).version);
+    setFlows(f);
+    setProposals(p);
+    setVersions(v.reverse());
+    set(s);
+    paint(h);
+    list(ev);
+    pick("");
+    compare(null);
+    fail({});
+    mark(null);
+    live({});
+  }
+  async function view(p) {
+    await load(p.flow_id);
+    compare(p);
+    edit(JSON.stringify(p.patch, null, 2));
+    mark(null);
+  }
+  useEffect(() => {
+    let socket;
+    api("/schemas")
+      .then(async (s) => {
+        setSchema(s);
+        await load("meeting");
+        if (location.pathname.includes("/proposals/"))
+          view(await api("/proposals/" + location.pathname.split("/").pop()));
+        socket = new WebSocket("ws://" + location.host + "/live");
+        socket.onmessage = (e) => {
+          let { type, body } = JSON.parse(e.data);
+          if (type === "node_run")
+            live((r) => ({
+              ...r,
+              [body.flow_id]: { ...r[body.flow_id], [body.node_id]: body },
+            }));
+          if (type === "proposal") api("/proposals").then(setProposals);
+        };
+      })
+      .catch(fail);
+    return () => socket?.close();
+  }, []);
+  if (!spec) return <h2>{error.code || "라운지 연결 중"}</h2>;
+  const node = spec.nodes.find((n) => n.id === selected);
+  const base = "/flows/" + spec.id;
+  const update = async (path, method, body, flow = spec.id) => {
+    try {
+      await api(path, method, body);
+      await load(flow);
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const decide = (choice) => {
+    try {
+      update(
+        "/proposals/" + proposal.id + "/decision",
+        "POST",
+        {
+          decision: choice,
+          patch: choice === "edit" ? JSON.parse(patch) : null,
+        },
+        proposal.flow_id,
+      );
+    } catch {
+      fail({ code: "JSON 형식 오류" });
+    }
+  };
+  function add(k) {
+    const id = k + "_" + (spec.nodes.length + 1);
+    const pos = node ? [node.pos[0] + 230, node.pos[1]] : [0, 200];
+    set({
+      ...spec,
+      policy: {
+        ...spec.policy,
+        locked_nodes: ["approval", "action"].includes(k)
+          ? [...spec.policy.locked_nodes, id]
+          : spec.policy.locked_nodes,
+      },
+      nodes: [...spec.nodes, { type: k, id, pos, params: defaults[k] || {} }],
+      edges: node ? [...spec.edges, { from: node.id, to: id }] : spec.edges,
+    });
+    pick(id);
+  }
+  return (
+    <div className="app">
+      <aside>
+        <h1>◒ 라운지</h1>
+        <h4>내 흐름</h4>
+        {flows.map((f) => (
+          <button
+            key={f.id}
+            className={spec.id === f.id && !proposal ? "chosen" : ""}
+            onClick={() => load(f.id)}
+          >
+            {f.name}
+          </button>
+        ))}
+        <h4>변경 제안 · {proposals.length}</h4>
+        {proposals.map((p) => (
+          <button className="idea" key={p.id} onClick={() => view(p)}>
+            {p.title}
+          </button>
+        ))}
+        <h4>{spec.name} · 버전 기록</h4>
+        {versions.map((v) => (
+          <div data-hash={v.spec_hash} key={v.version}>
+            <small>
+              v{v.version} · {v.author} · {v.created_at.slice(0, 10)}
+            </small>
+            {v.active ? (
+              <b>활성 v{v.version}</b>
+            ) : (
+              <button
+                onClick={() =>
+                  update(base + "/rollback", "POST", { to_version: v.version })
+                }
+              >
+                v{v.version}로 되돌리기
+              </button>
+            )}
+          </div>
+        ))}
+      </aside>
+      <section>
+        {error.code && (
+          <p role="alert">
+            {error.node_id} · {error.code}
+          </p>
+        )}
+        {proposal ? (
+          <>
+            <header>
+              <h2>{proposal.title}</h2>
+              <button onClick={() => decide("reject")}>거절</button>
+              <button className="primary" onClick={() => decide("approve")}>
+                승인
+              </button>
+            </header>
+            <p>{proposal.rationale}</p>
+            <div className="pair">
+              {["before", "after"].map((side, i) => (
+                <div className="plot" key={side}>
+                  <b>{i ? "변경 후" : "변경 전"}</b>
+                  <Board
+                    spec={proposal[side]}
+                    other={proposal[i ? "before" : "after"]}
+                    side={side}
+                    path={row?.[i ? "new_path" : "old_path"]}
+                  />
+                </div>
+              ))}
+            </div>
+            <h3>달라지는 회의 · {proposal.simulation.changed.length}건</h3>
+            <table>
+              <tbody>
+                {proposal.simulation.changed.map((r, i) => (
+                  <tr key={i} onClick={() => mark(r)}>
+                    <td>회의 {i + 1}</td>
+                    <td>{r.event_id.slice(-8)}</td>
+                    <td>{r.before === "email" ? "메일 초안" : r.before}</td>
+                    <td>→</td>
+                    <td>{r.after === "note" ? "메모" : r.after}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <details>
+              <summary>패치 편집</summary>
+              <textarea
+                rows={12}
+                value={patch}
+                onChange={(e) => edit(e.target.value)}
+              />
+              <button onClick={() => decide("edit")}>수정 후 승인</button>
+            </details>
+          </>
+        ) : (
+          <>
+            <header>
+              <h2>{spec.name}</h2>
+              <select value={kind} onChange={(e) => choose(e.target.value)}>
+                {Object.keys(schema).map((k) => (
+                  <option key={k} value={k}>
+                    {labels[k]}
+                  </option>
+                ))}
+              </select>
+              <button
+                draggable
+                onDragStart={(e) => e.dataTransfer.setData("text/plain", kind)}
+                onClick={() => add(kind)}
+              >
+                {labels[kind]} 추가
+              </button>
+              <button
+                className="primary"
+                onClick={() =>
+                  update(base, "PUT", {
+                    ...spec,
+                    base_version: versions[0].version,
+                  })
+                }
+              >
+                저장
+              </button>
+            </header>
+            <div
+              className="workspace"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                if (e.dataTransfer.getData("text/plain") === kind) add(kind);
+              }}
+            >
+              <Board
+                key={spec.id + versions[0].version}
+                spec={spec}
+                onChange={set}
+                select={pick}
+                heat={heat}
+                active={runs[spec.id]}
+                error={error.node_id}
+                path={row?.nodes}
+              />
+            </div>
+            {node ? (
+              <article key={node.id}>
+                <h3>
+                  {labels[node.type]} · {node.id}
+                </h3>
+                {Object.entries<any>(schema[node.type].properties || {}).map(
+                  ([k, d]) => (
+                    <label key={k}>
+                      {k}
+                      <input
+                        defaultValue={
+                          typeof node.params[k] === "string"
+                            ? node.params[k]
+                            : JSON.stringify(node.params[k])
+                        }
+                        onChange={(e) => {
+                          try {
+                            const text = e.target.value;
+                            const value =
+                              d.type === "string" ? text : JSON.parse(text);
+                            set({
+                              ...spec,
+                              nodes: spec.nodes.map((n) =>
+                                n.id === node.id
+                                  ? {
+                                      ...n,
+                                      params: { ...n.params, [k]: value },
+                                    }
+                                  : n,
+                              ),
+                            });
+                            fail({});
+                          } catch {
+                            fail({ code: "JSON 형식 오류", node_id: node.id });
+                          }
+                        }}
+                      />
+                      {k === "if" && <Preview condition={node.params[k]} />}
+                    </label>
+                  ),
+                )}
+              </article>
+            ) : (
+              <p>
+                노드를 선택하고 새 노드를 추가하면 두 노드가 연결됩니다.
+                연결선을 끌어서 경로를 바꿀 수 있습니다.
+              </p>
+            )}
+            <select
+              aria-label="재생할 사례"
+              onChange={(e) =>
+                api(base + "/replay", "POST", { event_id: e.target.value })
+                  .then(mark)
+                  .catch(fail)
+              }
+            >
+              <option>사례 재생</option>
+              {events.map((e) => (
+                <option value={e.id} key={e.id}>
+                  {e.subject}
+                </option>
+              ))}
+            </select>
+            {row?.output && <b>{row.output}</b>}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+createRoot(document.getElementById("app")).render(<App />);
