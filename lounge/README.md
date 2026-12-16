@@ -41,6 +41,23 @@ cat "$work/eval/metrics.json"
 - `demo`는 문서 120초와 재방문, 회의 전후, 집중과 하루 보고, 질문과 침묵을 거칩니다. 사내 회의 메일을 세 번 거절한 뒤 밤과 아침을 모의합니다. 회의 초안 9건 중 7건이 바뀌는 전후 경로를 검토하고 승인합니다. 다음 회의의 메모와 되돌린 뒤의 이메일 초안을 비교합니다. 총 18개 이벤트와 흐름 이력 등 25줄, 모의 영수증 2건이 기대값입니다.
 - `eval`은 [봉인한 합성 기대값](quality/SEALED)과 대조합니다. 판정 120건, 프로필별 같은 문서 20건씩, 개선 20건과 별도 스트레스 사례를 다룹니다. 개선 시험 12건은 모두 제안 보류가 정답입니다. 독립 평가자의 판정, 실제 성공률, 절약 시간이나 모델 속도를 나타내지 않습니다.
 
+## 알림 판단 기준선
+
+[알림 판단 구현·수용 기준](../docs/superpowers/plans/2026-12-16-lounge-notifications.md)의 A~I는 순서대로 검증합니다. [기준선의 반례와 결과](EVIDENCE.md)는 별도로 기록했습니다. 위 설치를 마친 뒤 `lounge/`에서 합성 데이터로 실행합니다. 기존 시험만으로 추가 반례가 해소됐다고 판정할 수 없습니다.
+
+```sh
+(
+  set -e
+  unset LOUNGE_LIVE_DECISION LOUNGE_MODEL
+  export LOUNGE_HOME="$(mktemp -d)"
+  LOUNGE_REF=1 python -m pytest -p no:cacheprovider -q -rs tests/test_revisions.py tests/test_attention.py tests/test_dates.py tests/test_claims.py::test_every_scene_passes_and_checks tests/test_rooms.py::test_the_rule_picks_chatgpt_by_default_and_never_falls_back tests/test_live_decision.py
+  LOUNGE_REF=1 lounge scenes --out "$LOUNGE_HOME/ref"
+  env -u LOUNGE_REF lounge scenes --out "$LOUNGE_HOME/rust"
+)
+```
+
+실모델 시험을 건너뛴 수와 재생 통과 수를 구분합니다. 장면 결과는 수신처를 모의한 기록입니다. 새 기능의 검증 방법은 위 기준표와 아래 전체 시험을 함께 사용합니다.
+
 ## 검증과 자료 재생성
 
 ```sh
