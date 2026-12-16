@@ -4,6 +4,7 @@ from pathlib import Path
 
 from cottage.core import canonical, require, scrub, sha, stamp
 
+from . import retrieval
 from .paths import DATA
 
 log = logging.getLogger(__name__)
@@ -353,6 +354,8 @@ def scrub_copy(c, events):
                     c.q("DELETE FROM graph_proposal_decisions WHERE id=?", pid)
             if "bridge_queue" in c.tables:
                 c.q("DELETE FROM bridge_queue WHERE instr(body_json,?)>0", event)
+            if {"store_items", "evidence"} <= c.tables:
+                retrieval.forget_copies(c, event)
             c.q("DELETE FROM events WHERE id=?", event)
         c.q("COMMIT")
     except BaseException:
@@ -436,6 +439,7 @@ def forget(c, event=None):
                 c.q("DELETE FROM graph_proposals WHERE id=?", pid)
                 c.q("DELETE FROM graph_proposal_decisions WHERE id=?", pid)
                 c.q("DELETE FROM bridge_queue WHERE instr(body_json,?)>0", pid)
+            retrieval.forget_copies(c, eid)
             c.q("DELETE FROM events WHERE id=?", eid)
         if event is None:
             for table in "store_items graph_proposals graph_proposal_decisions bridge_queue signals preferences timers seen inbox checkpoints checkpoint_writes".split():

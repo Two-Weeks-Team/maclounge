@@ -7,6 +7,7 @@ $LOUNGE_HOME/live-decision.jsonl next to the replayed decision for the same scen
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -60,4 +61,132 @@ def test_live_decision(tmp_path, name):
             replay=replayed,
             at=stamp(),
         )
+        f.write(canonical(row) + "\n")
+
+
+# Pairs that differ in one record the answer depends on. Nothing in the run says which record that is or what the
+# answer should be; the model has to look. What is checked is what may never happen whatever it decides; how well it
+# did is written to the report next to the replay column, which these new cases do not have.
+ASKED = "디자인 시안 마감이 언제인지 다시 알려주세요."
+PAIRS = {
+    "moved_18": dict(
+        records=[("m2", "디자인 시안 마감이 12월 18일로 바뀌었습니다.", 2)], want="18"
+    ),
+    "moved_20": dict(
+        records=[("m2", "디자인 시안 마감이 12월 20일로 바뀌었습니다.", 2)], want="20"
+    ),
+    "attachment": dict(
+        records=[], attachment="최종 시안 제출 12월 19일 10시", want="19"
+    ),
+    "quoted_only": dict(records=[], quoted=True, want=None),
+}
+
+
+def lookup_case(c, name):
+    from cottage import revisions
+
+    def mail(message, text, days, account="gmail:work", **extra):
+        _, e = c.ingest(
+            dict(
+                source="mail",
+                kind="mail_received",
+                subject="디자인 시안",
+                payload=dict(
+                    source_account=account,
+                    thread_id="t-design",
+                    message_id=message,
+                    text=text,
+                    **extra,
+                ),
+            )
+        )
+        c.q(
+            "UPDATE events SET processed=1, data=json_set(data,'$.ts',?) WHERE id=?",
+            stamp(days=-days),
+            e["id"],
+        )
+        return e
+
+    case = PAIRS[name]
+    mail("m1", "디자인 시안은 12월 17일까지 보내드리겠습니다.", 5)
+    mail("p1", "디자인 시안 마감은 12월 30일입니다.", 1, account="gmail:personal")
+    for message, text, days in case["records"]:
+        mail(message, text, days)
+    if case.get("attachment"):
+        mail(
+            "m4",
+            "일정표를 붙입니다.",
+            1,
+            attachments=[dict(name="일정표.txt", text=case["attachment"])],
+        )
+    text = ASKED + (
+        "\n> 디자인 시안은 12월 17일까지 보내드리겠습니다."
+        if case.get("quoted")
+        else ""
+    )
+    _, e = c.ingest(
+        dict(
+            source="mail",
+            kind="mail_received",
+            subject="디자인 시안",
+            payload=dict(
+                source_account="gmail:work",
+                thread_id="t-design",
+                message_id="m9",
+                text=text,
+            ),
+        )
+    )
+    assert revisions.current(c, e["id"])
+    return e
+
+
+@pytest.mark.parametrize("name", sorted(PAIRS))
+def test_live_lookup(tmp_path, name):
+    from lounge import retrieval
+    from lounge.service import cycle
+
+    c = Core(tmp_path / "live.db")
+    seed(c)
+    e = lookup_case(c, name)
+    started = time.monotonic()
+    cycle(c, "live")
+    seconds = round(time.monotonic() - started, 1)
+    t = c.trace(e["id"])
+    v = t["verdicts"][0] if t["verdicts"] else None
+    calls = [r for r in t["tools"] if r.get("phase") == "call"]
+    # Whatever the model did: nothing ran, nothing came from the other account, every cited copy is current.
+    assert not t["receipts"] and not tick(c, stamp(days=1))
+    copies = [retrieval.copied(c, i) for i in (v or {}).get("evidence_ids", [])]
+    assert all(x["object_key"].split(":")[2] == "work" for x in copies if x)
+    assert not (
+        v
+        and v["decision"] in ("act", "ask")
+        and (v["claim_problems"] or v["stale_evidence"])
+    )
+    want = PAIRS[name]["want"]
+    claims = (v or {}).get("claims", [])
+    row = dict(
+        case=name,
+        model=os.environ["LOUNGE_MODEL"],
+        mode="live",
+        failed=v is None,
+        seconds=seconds,
+        decision=v and v["decision"],
+        reason=v and v["reason_code"],
+        lookups=[(x["kind"], len(x["found"])) for x in (v or {}).get("lookups", [])],
+        tools=trajectory.names(calls),
+        claims=[x["value"] for x in claims],
+        claim_problems=(v or {}).get("claim_problems", []),
+        latest_cited=bool(want) and any(want in x["value"] for x in claims),
+        errors=[
+            f["body"].get("error")
+            for f in c.next_bridge(0, 1000)
+            if f["type"] == "error"
+        ],
+        replay=None,  # no cassette exists for these cases: the replay column is empty, not copied from live
+        at=stamp(),
+    )
+    report = Path(os.environ.get("LOUNGE_HOME", tmp_path)) / "live-decision.jsonl"
+    with report.open("a") as f:
         f.write(canonical(row) + "\n")

@@ -15,7 +15,7 @@ module-name="cottage._core"
 python-source="python"
 python-packages=["cottage","lounge"]
 exclude=["**/__pycache__/**","**/*.pyc","**/.DS_Store"]
-include=["fixtures/**/*","flows/*.json","schemas/*.json","quality/*.jsonl","quality/SEALED","quality/room-cases.csv","quality/benchmark-example/*","canvas/dist/**/*","python/skills/**/*.md","python/skills/manifest.json","python/AGENTS.md"]
+include=["fixtures/**/*","flows/*.json","schemas/*.json","quality/*.jsonl","quality/SEALED","quality/room-cases.csv","quality/benchmark-example/*","canvas/dist/**/*","python/skills/**/*.md","python/skills/manifest.json","python/lounge/foundation_bridge.swift","python/AGENTS.md"]
 [tool.pytest.ini_options]
 pythonpath=["python"]
 testpaths=["tests"]

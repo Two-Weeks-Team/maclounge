@@ -1,0 +1,162 @@
+"""The on-device Apple model is used only when named, never instead of another provider, and its tool calls go through
+the same agent as any model's. The relay is checked here with a stand-in helper; the real model runs only in
+test_live_decision.py on a Mac that has it."""
+
+import json
+import stat
+import sys
+
+import pytest
+from cottage.core import Core
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import tool
+from lounge import connections, foundation
+from lounge.agent import Guard
+from lounge.runner import seed
+
+FAKE = """#!{python}
+import json, sys
+first = json.loads(sys.stdin.readline())
+log = open({log!r}, "a", buffering=1)
+log.write(json.dumps(first, ensure_ascii=False) + "\\n")
+if first["prompt"] == "fail":
+    print(json.dumps(dict(type="error", message="Provided 5000 tokens, but the maximum allowed is 4,096.")), flush=True)
+    sys.exit()
+print(json.dumps(dict(type="call", name="lookup", args=dict(q="시안"))), flush=True)
+reply = json.loads(sys.stdin.readline())
+log.write(json.dumps(reply, ensure_ascii=False) + "\\n")
+print(json.dumps(dict(type="final", content="done:" + reply["content"])), flush=True)
+"""
+
+
+@pytest.fixture
+def fake(tmp_path, monkeypatch):
+    log = tmp_path / "log.jsonl"
+    path = tmp_path / "helper"
+    path.write_text(FAKE.format(python=sys.executable, log=str(log)))
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(foundation, "helper", lambda: path)
+    monkeypatch.setattr(foundation, "available", lambda: None)
+    return log
+
+
+@tool
+def lookup(q: str) -> str:
+    """Look something up."""
+    return q
+
+
+def test_a_tool_call_comes_back_to_the_agent_and_its_answer_goes_on(fake):
+    model = foundation.FoundationChatModel().bind_tools([lookup])
+    first = [
+        SystemMessage(content=[{"type": "text", "text": "규칙"}]),
+        HumanMessage(content="사건"),
+    ]
+    asked = model.invoke(first)
+    (call,) = asked.tool_calls
+    assert (call["name"], call["args"]) == ("lookup", {"q": "시안"})
+    # bind_tools makes a new copy for each call, as the agent does; the helper is the same one.
+    again = foundation.FoundationChatModel.bind_tools(model, [lookup])
+    done = again.invoke(
+        first + [asked, ToolMessage(content="결과", tool_call_id=call["id"])]
+    )
+    assert done.content == "done:결과" and not done.tool_calls
+    sent, reply = [json.loads(x) for x in fake.read_text().splitlines()]
+    assert sent["instructions"] == "규칙" and sent["prompt"] == "사건"
+    assert [t["name"] for t in sent["tools"]] == ["lookup"] and sent["require"] is None
+    assert reply == dict(type="result", content="결과")
+
+
+def test_a_full_context_ends_the_run_without_a_decision(fake):
+    out = foundation.FoundationChatModel().invoke([HumanMessage(content="fail")])
+    assert (
+        out.content == "모델 문맥 한도를 넘어 판단을 보류합니다." and not out.tool_calls
+    )
+
+
+def test_without_the_model_the_run_fails_and_nothing_else_is_used(monkeypatch):
+    monkeypatch.setattr(foundation, "available", lambda: "not a Mac")
+    monkeypatch.setenv("LOUNGE_MODEL", "apple:foundation")
+    model = connections.live_model()
+    assert isinstance(model, foundation.FoundationChatModel)
+    with pytest.raises(RuntimeError, match="unavailable: not a Mac"):
+        model.invoke([HumanMessage(content="사건")])
+    monkeypatch.setenv("LOUNGE_MODEL", "apple:other")
+    with pytest.raises(ValueError):
+        connections.live_model()
+    with pytest.raises(ValueError):
+        connections.live_model(
+            "openai:gpt-4.1"
+        )  # no switching provider from the one named
+
+
+def test_status_says_whether_the_mac_has_it(monkeypatch):
+    monkeypatch.setenv("LOUNGE_MODEL", "apple:foundation")
+    monkeypatch.setattr(foundation, "available", lambda: "macOS 26 or later")
+    s = connections.model_status()
+    assert (s["provider"], s["adapter_installed"], s["ready"]) == (
+        "apple",
+        False,
+        False,
+    )
+    monkeypatch.setattr(foundation, "available", lambda: None)
+    assert connections.model_status()["ready"] is True
+
+
+class Request:
+    def __init__(self, tools):
+        self.tools = tools
+        self.messages = []
+
+    def override(self, **kw):
+        r = Request(kw.get("tools", self.tools))
+        r.messages = self.messages
+        return r
+
+
+def test_the_model_is_offered_only_what_the_run_may_call(tmp_path):
+    c = Core(tmp_path / "db")
+    seed(c)
+    _, e = c.ingest(dict(source="paste", kind="user_share", subject="x"))
+    g = Guard(c, e["id"], "run", "judge", ["read_source", "submit_verdict"])
+    shown = []
+    tools = [
+        dict(name=n)
+        for n in (
+            "ls",
+            "read_file",
+            "write_file",
+            "task",
+            "read_source",
+            "submit_verdict",
+            "grep",
+        )
+    ]
+    g.wrap_model_call(
+        Request(tools), lambda r: shown.extend(t["name"] for t in r.tools) or []
+    )
+    assert shown == ["read_file", "read_source", "submit_verdict"]
+
+
+def test_a_run_reads_one_skill_and_each_file_once(tmp_path):
+    c = Core(tmp_path / "db")
+    seed(c)
+    _, e = c.ingest(dict(source="paste", kind="user_share", subject="x"))
+    g = Guard(c, e["id"], "run", "judge", [])
+
+    class Call:
+        def __init__(self, path):
+            self.tool_call = dict(id=path, name="read_file", args=dict(file_path=path))
+            self.state = {}
+
+    def read(path):
+        out = g.wrap_tool_call(
+            Call(path), lambda r: ToolMessage(content="본문", tool_call_id=path)
+        )
+        return out.status, out.content
+
+    assert read("/skills/reading-triage/SKILL.md") == ("success", "본문")
+    assert read("/skills/reading-triage/references/criteria.md") == ("success", "본문")
+    assert read("/skills/day-report/SKILL.md")[0] == "error"
+    assert read("/skills/reading-triage/SKILL.md") == ("error", "이미 읽은 파일입니다")
+    assert read("/tmp/mail.txt") == ("error", "스킬 파일만 읽을 수 있습니다")

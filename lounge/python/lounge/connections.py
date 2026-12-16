@@ -22,6 +22,8 @@ PROVIDERS = {
     "anthropic": ("langchain_anthropic", "ANTHROPIC_API_KEY"),
     "google_genai": ("langchain_google_genai", "GOOGLE_API_KEY"),
     "ollama": ("langchain_ollama", None),
+    # Apple's on-device model, chosen only by name; see foundation.py.
+    "apple": (None, None),
 }
 
 
@@ -34,6 +36,10 @@ def model_status():
     )
     module, key = PROVIDERS.get(provider, (None, None))
     installed = find_spec(module) is not None if module else None
+    if provider == "apple":
+        from .foundation import available
+
+        installed = model == "foundation" and available() is None
     configured = bool(os.getenv(key)) if key else None
     return dict(
         valid_format=valid,
@@ -56,6 +62,11 @@ def live_model(override=None):
             override.partition(":")[0] == name.partition(":")[0], "different provider"
         )
         name = override
+    if name.partition(":")[0] == "apple":
+        from .foundation import FoundationChatModel
+
+        require(name == "apple:foundation", "apple:foundation only")
+        return FoundationChatModel()
     return init_chat_model(name)
 
 
