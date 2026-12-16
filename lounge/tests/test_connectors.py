@@ -112,6 +112,11 @@ def test_changed_posting_at_the_same_url_is_judged_again(tmp_path, monkeypatch):
     assert c.q("SELECT count(*) FROM verdicts") in ([(0,)], [[0]])
 
 
+# A meeting follow-up states what was agreed, as the meeting's mail does.
+AGREED = "시안은 12월 18일까지 공유하기로 했습니다."
+FOLLOW_UP = "안녕하세요. 시안을 12월 18일까지 공유하겠습니다. 감사합니다."
+
+
 @contextmanager
 def synthetic_server():
     requests = []
@@ -140,13 +145,13 @@ def synthetic_server():
                         evidence_ids=ids,
                     ),
                 ),
-                ("write_draft", dict(kind="email", content="synthetic")),
+                ("write_draft", dict(kind="email", content=FOLLOW_UP)),
                 (
                     "send_email",
                     dict(
                         to="min@example.invalid",
                         subject="Follow up",
-                        body="synthetic",
+                        body=FOLLOW_UP,
                         evidence_ids=ids,
                     ),
                 ),
@@ -224,7 +229,8 @@ def test_provider_loopback(tmp_path, monkeypatch):
     with (
         synthetic_server() as (url, requests),
         mcp_server(
-            monkeypatch, synthetic_mcp(mcp_calls, "Invitation sk-must-not-leak")
+            monkeypatch,
+            synthetic_mcp(mcp_calls, "Invitation sk-must-not-leak. " + AGREED),
         ),
     ):
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")

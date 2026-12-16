@@ -78,3 +78,63 @@ def test_r01_checks_its_undo_window_however_slow_the_approval_returns(
     monkeypatch.setattr(scenes, "resolve", slow)
     _, checks = scenes.r01(tmp_path / "case")
     assert all(checks.values()), checks
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+@pytest.mark.parametrize(
+    "reads, body, proposed",
+    [
+        # Only the calendar was read and the mail says the meeting took place: not a follow-up.
+        (["read_calendar"], "안녕하세요. 오늘 회의를 마쳤습니다. 감사합니다.", False),
+        # The agreement was read, but the mail still leaves it out.
+        (
+            ["read_calendar", "read_mail"],
+            "안녕하세요. 오늘 회의를 마쳤습니다. 감사합니다.",
+            False,
+        ),
+        # Control: what was agreed, from the record that says so.
+        (
+            ["read_calendar", "read_mail"],
+            "안녕하세요. 오늘 논의한 시안을 내일 공유하겠습니다. 감사합니다.",
+            True,
+        ),
+    ],
+)
+def test_a_meeting_follow_up_carries_what_was_agreed(
+    tmp_path, monkeypatch, backend, reads, body, proposed
+):
+    from lounge import agent
+    from lounge.runner import handle, seed
+
+    act = dict(
+        decision="act",
+        reason_code="eligible_due_soon",
+        rationale="회의 후속",
+        evidence_ids=["$source"],
+    )
+    steps = (
+        [["read_prior_state", {}]]
+        + [[name, {}] for name in reads]
+        + [
+            ["submit_verdict", act],
+            ["write_draft", dict(kind="email", content=body)],
+            [
+                "send_email",
+                dict(
+                    to="min@example.invalid",
+                    subject="시안 검토",
+                    body=body,
+                    evidence_ids=["$source"],
+                ),
+            ],
+        ]
+    )
+    monkeypatch.setattr(agent, "lookup", lambda *a, **kw: steps)
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    event = json.loads((ROOT / "fixtures/meeting.json").read_text())
+    e = handle(c, event, "replay")
+    t = c.trace(e["id"])
+    assert bool(t["drafts"]) == proposed
+    assert bool(t["approval_requests"]) == proposed
+    assert not t["receipts"]

@@ -281,6 +281,34 @@ DUE_BY = re.compile(
 # Tools that read the item's own sources.
 SOURCE_TOOLS = ("read_source", "read_mail", "read_calendar")
 
+
+def meeting_work(content, read):
+    """Why a follow-up mail after a meeting does not yet carry what the meeting agreed, as short reasons. `read` is
+    the text of each record read for the meeting, oldest first. A follow-up says what was agreed (work sent, shared
+    or handed in, by when); a mail that only says the meeting took place is not one, and neither is a mail written
+    without reading where the agreement is. When the agreement gives dates, the newest record's are the ones to send."""
+    agreed = [
+        [
+            t
+            for t, quoted in retrieval.sentences(text)
+            if not quoted and DUE_BY.search(t)
+        ]
+        for text in read
+    ]
+    agreed = [a for a in agreed if a]
+    if not agreed:
+        return ["회의에서 정한 일을 읽지 않음"]
+    out = []
+    if not any(
+        DUE_BY.search(t) for t, quoted in retrieval.sentences(content) if not quoted
+    ):
+        out.append("회의에서 정한 일(담당·기한·산출물)을 쓰지 않음")
+    dates = {f for t in agreed[-1] for f in retrieval.facts(t) if f[0] == "date"}
+    if dates and not dates & retrieval.facts(content):
+        out.append("회의에서 정한 최신 기한이 빠짐")
+    return out
+
+
 # Tools whose answer does not change within a run.
 REPEATABLE_NOT = ("read_prior_state", "read_source", "read_mail", "read_calendar")
 
@@ -1035,6 +1063,17 @@ def build_agent(c, state, p, mode):
                     str((e.get("payload") or {}).get("text") or ""),
                 )
             ]
+        if kind == "email" and e["kind"] == "calendar.ended":
+            # A follow-up carries what the meeting agreed, from the records read for it.
+            read = [
+                json.loads(x[0]).get("excerpt") or ""
+                for x in c.q(
+                    "SELECT data FROM evidence WHERE event=?"
+                    " ORDER BY json_extract(data,'$.fetched_at')",
+                    eid,
+                )
+            ]
+            missing += [(why,) for why in meeting_work(content, read)]
         if retrieval.unread_newer(
             c,
             e,
