@@ -169,13 +169,33 @@ def recipient(url, timeout=1.0):
     http = httpx.Client(timeout=timeout)
     paths = dict(send_email="mail", create_event="events")
 
-    def lookup(c, key):
+    def lookup(c, key, want=None):
+        """What the recipient holds under this key: a dict when it shows the delivery planned, None when it says it has
+        none, and Unknown when its answer cannot settle it."""
+        if want is None:
+            rows = c.data(
+                "SELECT data FROM receipts WHERE json_extract(data,'$.idempotency_key')=?",
+                key,
+            )
+            plan = rows[0].get("plan") if rows else None
+            if not plan:
+                return None  # The plan is stored before the request leaves, so nothing left.
+            if plan.get("recipient") != url:
+                # The run went to another recipient. Its key is not shown here, and this one cannot settle it.
+                raise Unknown("the run was planned for another recipient")
+            want = plan["kind"]
         r = http.get(f"{url}/deliveries/{key}")
         if r.status_code == 404:
             return None
         r.raise_for_status()
-        got = r.json()
-        return dict(delivered=got["kind"], id=got["id"], recovered=True)
+        try:
+            got = r.json()
+            kind, id = got["kind"], got["id"]
+        except (ValueError, KeyError, TypeError):
+            raise Unknown("the recipient's record could not be read") from None
+        if kind != want or not isinstance(id, str) or not id:
+            raise Unknown("the recipient's record does not match the delivery")
+        return dict(delivered=kind, id=id, recovered=True)
 
     def execute(c, req, receipt):
         kind = paths.get(req["tool"])
@@ -188,22 +208,43 @@ def recipient(url, timeout=1.0):
             canonical(plan),
             receipt["id"],
         )
+
+        def ask(why, refused=False):
+            # It may have arrived. Ask, and never send it again. Only a refusal the recipient stated, with its word
+            # that it holds nothing, reads failed; an answer that cannot settle it leaves the run unknown.
+            try:
+                found = lookup(c, key, kind)
+            except (httpx.HTTPError, Unknown) as e:
+                raise Unknown(
+                    f"{why}; the lookup did not settle it ({type(e).__name__})"
+                ) from None
+            if found is not None:
+                return found
+            if refused:
+                raise PermissionError(why)
+            raise Unknown(why)
+
         try:
             r = http.post(
                 f"{url}/{kind}", json=req["args"], headers={"idempotency-key": key}
             )
-        except httpx.TimeoutException:
-            # It may have arrived. Ask, and never send it again.
-            try:
-                found = lookup(c, key)
-            except httpx.HTTPError:
-                found = None
-            if found is None:
-                raise Unknown("no answer from the recipient") from None
-            return found
         except httpx.ConnectError:
             raise ConnectionError("recipient unreachable") from None
-        r.raise_for_status()
-        return dict(delivered=kind, id=r.json()["id"])
+        except httpx.HTTPError as e:
+            # A timeout, or a connection that broke after the request left.
+            return ask(f"no answer from the recipient ({type(e).__name__})")
+        if 400 <= r.status_code < 500 and r.status_code not in (408, 409, 429):
+            # The recipient answered that it would not take this one. Still, look before calling it failed.
+            return ask(f"refused by the recipient ({r.status_code})", refused=True)
+        if not r.is_success:
+            return ask(f"the recipient answered {r.status_code}")
+        try:
+            got = r.json()
+            id, named = got["id"], got.get("kind", kind)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            id, named = None, kind
+        if not isinstance(id, str) or not id or named != kind:
+            return ask("an answer that does not show this delivery")
+        return dict(delivered=kind, id=id)
 
     return execute, lookup

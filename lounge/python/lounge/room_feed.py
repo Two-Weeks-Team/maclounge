@@ -6,7 +6,7 @@ Nothing here decides for the user. A room that follows several promises does not
 
 import json
 
-from cottage.core import require
+from cottage.core import require, uid
 from cottage.revisions import OWNER
 
 from . import rooms
@@ -145,6 +145,31 @@ def refresh(c):
         publish(c, room_id)
 
 
+def resend(c):
+    """After forgetting: the devices drop every room they hold, then take each room again as the ledger has it now,
+    each line once as it was last sent, forgotten text included as forgotten, and its promises and tasks. What was
+    queued for rooms before goes, so forgetting again never piles up copies."""
+    with c.tx():
+        latest = {}
+        for (body,) in c.q(
+            "SELECT body_json FROM bridge_queue WHERE kind='room_line' ORDER BY seq"
+        ):
+            line = json.loads(body)
+            latest[(line["room_id"], line["seq"])] = line
+        c.q(
+            "DELETE FROM bridge_queue WHERE kind IN ('room_line','room_info','rooms_reset')"
+        )
+        c.enqueue_bridge("rooms_reset", dict(id=uid()))
+        kept = {r for (r,) in c.q("SELECT id FROM rooms WHERE owner=?", OWNER)}
+        for (room_id, _), line in sorted(
+            latest.items(), key=lambda x: (x[0][0], x[0][1])
+        ):
+            if room_id in kept:
+                c.enqueue_bridge("room_line", line)
+        for room_id in sorted(kept):
+            c.enqueue_bridge("room_info", info(c, room_id))
+
+
 def room_of(c, assignment_id):
     row = rooms.one(c, "SELECT room_id FROM assignments WHERE id=?", assignment_id)
     require(row is not None, "assignment")
@@ -182,7 +207,16 @@ def write(c, b):
     require(isinstance(revision, int) and not isinstance(revision, bool), "revision")
     current = rooms.ledger_revision(c, room_id, key)
     if revision != current:
-        rooms.post(c, room_id, "user", b["client_message_id"], text)
+        # Both lines are about this promise, so forgetting it forgets them too.
+        rooms.post(
+            c,
+            room_id,
+            "user",
+            b["client_message_id"],
+            text,
+            goal_id=key,
+            revision=revision,
+        )
         rooms.post(
             c,
             room_id,
@@ -190,6 +224,8 @@ def write(c, b):
             f"changed:{b['client_message_id']}",
             f"보낸 뒤 약속이 바뀌어 과제를 만들지 않았어요. {changes(c, key, revision, current)}."
             " 바뀐 내용을 확인하고 다시 골라 보내 주세요.",
+            goal_id=key,
+            revision=current,
         )
         return dict(assignments=[], waiting=[], changed=True)
     out = rooms.ask(

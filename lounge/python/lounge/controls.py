@@ -1,8 +1,12 @@
+import logging
 import shutil
+from pathlib import Path
 
 from cottage.core import canonical, require, scrub, sha, stamp
 
 from .paths import DATA
+
+log = logging.getLogger(__name__)
 
 
 def correct(c, id, decision, note=""):
@@ -67,28 +71,287 @@ def pref(c, id, action):
         return p
 
 
+ROOM_TABLES = "calls results assignments read_cursors messages room_goals grants members rooms identities".split()
+
+
+def forget_in_rooms(c, keys):
+    """What rooms hold about the forgotten commitments: the tasks, with the excerpts they showed and the answers to
+    them, what was written about the commitments, the frames still waiting for the devices, and the goal threads.
+    Other commitments and the rooms themselves stay."""
+    for key in keys:
+        for room_id, seq in c.q(
+            "SELECT room_id,seq FROM messages WHERE goal_id=?", key
+        ):
+            # Kept, with its text forgotten: a device that reads the line again sees no gap in the room.
+            c.q(
+                "UPDATE bridge_queue SET body_json=json_set(body_json,'$.text',?) WHERE kind='room_line' AND json_extract(body_json,'$.room_id')=? AND json_extract(body_json,'$.seq')=?",
+                FORGOTTEN,
+                room_id,
+                seq,
+            )
+        c.q("UPDATE messages SET body=? WHERE goal_id=?", FORGOTTEN, key)
+        for (aid,) in c.q("SELECT id FROM assignments WHERE goal_id=?", key):
+            c.q(
+                "DELETE FROM bridge_queue WHERE kind='room_handoff' AND json_extract(body_json,'$.assignment_id')=?",
+                aid,
+            )
+        # Answers and calls go with their tasks.
+        c.q("DELETE FROM assignments WHERE goal_id=?", key)
+        c.q("DELETE FROM room_goals WHERE object_key=?", key)
+        c.q(
+            "DELETE FROM bridge_queue WHERE kind='room_info' AND instr(body_json,?)>0",
+            key,
+        )
+        for (thread,) in c.q(
+            "SELECT DISTINCT thread FROM checkpoints WHERE substr(thread,-length(?)-1)=?",
+            key,
+            "/" + key,
+        ):
+            c.cp_delete_thread(thread)
+
+
+FORGOTTEN = "(잊은 내용)"
+
+
+SQLITE = b"SQLite format 3\x00"
+# Tables every ledger version has, beside events: a file without them is someone else's database.
+LEDGER = {
+    "events",
+    "verdicts",
+    "approval_requests",
+    "receipts",
+    "bridge_queue",
+    "checkpoints",
+}
+WAL = (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")
+PENDING = ".forget-pending.json"
+
+
+class Copy:
+    """A ledger copy an upgrade left behind, opened as plain SQLite, so forgetting reaches it too."""
+
+    def __init__(self, path):
+        import sqlite3
+
+        self.db = sqlite3.connect(str(path), isolation_level=None, timeout=1)
+        try:
+            for pragma in ("foreign_keys=ON", "secure_delete=ON"):
+                self.db.execute("PRAGMA " + pragma)
+            self.tables = {
+                name
+                for (name,) in self.db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+        except BaseException:
+            self.db.close()
+            raise
+
+    def q(self, sql, *args):
+        return self.db.execute(sql, args).fetchall()
+
+    def cp_delete_thread(self, thread):
+        for table in ("checkpoint_writes", "checkpoints"):
+            if table in self.tables:
+                self.q(f"DELETE FROM {table} WHERE thread=?", thread)
+
+
+def head(path, n=16):
+    with open(path, "rb") as f:
+        return f.read(n)
+
+
+def forget_in_backups(home, event, ask=True):
+    """The copies upgrades made hold the forgotten records too, so forgetting reaches them as well.
+
+    Forgetting everything removes each copy; forgetting one event takes it, and what rooms hold about its
+    commitments, out of each copy and rewrites the file, so nothing of it can be read back. Only a file that opens as
+    a ledger, with its events, is touched: other commitments in a copy, a file the store did not make whatever its
+    name, and the target of a link all stay. A copy that cannot be read now, because it is locked or unreadable, is
+    left as it is and recorded in backups/.forget-pending.json; the next forget tries it again. Returns the copies
+    still waiting, by path from home. With ask=False, only the copies still waiting are tried again."""
+    import json
+
+    from cottage.store import backup_candidates
+
+    home = Path(home)
+    record = home / "backups" / PENDING
+    pending = json.loads(record.read_text()) if record.is_file() else {}
+    candidates = {
+        str(p.relative_to(home)): p
+        for p in backup_candidates(home)
+        if not p.name.endswith(("-wal", "-shm"))
+    }
+    # A retry reaches only what still carries an upgrade's name, whatever the record says.
+    pending = {k: v for k, v in pending.items() if k in candidates}
+    for name in candidates if ask else []:
+        asked = pending.get(name, [])
+        pending[name] = (
+            ["*"] if event is None or "*" in asked else sorted({*asked, event})
+        )
+    left = {}
+    # Folders this forget emptied of the copies it removed: only those are taken away once empty.
+    emptied = set()
+    for name, events in sorted(pending.items()):
+        path = candidates[name]
+        try:
+            if head(path) != SQLITE:
+                continue  # Not a ledger, whatever its name.
+            copy = Copy(path)
+            try:
+                if not LEDGER <= copy.tables:
+                    # Named like an upgrade's copy, yet not a ledger: kept, and shown as not checked.
+                    log.warning("%s is not a ledger copy; it is kept as it is", name)
+                    left[name] = events
+                    continue
+                if events == ["*"]:
+                    copy.q(
+                        "BEGIN IMMEDIATE"
+                    )  # Fails while anything else holds the copy.
+                    copy.q("ROLLBACK")
+                else:
+                    scrub_copy(copy, events)
+            finally:
+                copy.db.close()
+            if events == ["*"]:
+                for f in (
+                    path,
+                    path.with_name(path.name + "-wal"),
+                    path.with_name(path.name + "-shm"),
+                ):
+                    f.unlink(missing_ok=True)
+                if path.parent != home / "backups":
+                    emptied.add(path.parent)
+        except Exception as e:  # noqa: BLE001 - kept and tried again, never removed unchecked
+            log.warning("ledger copy %s waits to be forgotten: %s", name, e)
+            left[name] = events
+    if event is None and ask:
+        for d in sorted(
+            ({p.parent for p in backup_candidates(home)} | emptied) - {home / "backups"}
+        ):
+            if not d.is_dir() or d.is_symlink():
+                continue
+            for f in d.iterdir():
+                # A write-ahead log whose ledger is gone holds pages of it and nothing to restore.
+                if (
+                    f.name.endswith("-wal")
+                    and not f.with_name(f.name[:-4]).exists()
+                    and head(f, 4) in WAL
+                ):
+                    f.unlink()
+                    f.with_name(f.name[:-4] + "-shm").unlink(missing_ok=True)
+            if not any(d.iterdir()):
+                d.rmdir()
+    if left:
+        record.write_text(json.dumps(left, ensure_ascii=False, indent=1))
+    else:
+        record.unlink(missing_ok=True)
+    return sorted(left)
+
+
+def scrub_copy(c, events):
+    c.q("PRAGMA wal_checkpoint(TRUNCATE)")
+    c.q("BEGIN IMMEDIATE")
+    try:
+        for event in events:
+            keys = (
+                [
+                    k
+                    for (k,) in c.q(
+                        "SELECT DISTINCT object_key FROM revisions WHERE event_id=?",
+                        event,
+                    )
+                ]
+                if "revisions" in c.tables
+                else []
+            )
+            if {
+                "messages",
+                "assignments",
+                "room_goals",
+                "bridge_queue",
+                "checkpoints",
+            } <= c.tables:
+                forget_in_rooms(c, keys)
+            if "checkpoints" in c.tables:
+                for (thread,) in c.q(
+                    "SELECT DISTINCT thread FROM checkpoints WHERE thread LIKE ?",
+                    event + ":%",
+                ):
+                    c.cp_delete_thread(thread)
+            if "graph_proposals" in c.tables:
+                for (pid,) in c.q(
+                    "SELECT id FROM graph_proposals WHERE instr(data,?)>0", event
+                ):
+                    c.q("DELETE FROM graph_proposals WHERE id=?", pid)
+                    c.q("DELETE FROM graph_proposal_decisions WHERE id=?", pid)
+            if "bridge_queue" in c.tables:
+                c.q("DELETE FROM bridge_queue WHERE instr(body_json,?)>0", event)
+            c.q("DELETE FROM events WHERE id=?", event)
+        c.q("COMMIT")
+    except BaseException:
+        c.q("ROLLBACK")
+        raise
+    c.q("VACUUM")
+    c.q("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def shown(c, events):
+    """What the devices may hold of these events: the IDs their cards, confirmations and tasks go by."""
+    import json
+
+    ids = set()
+    for eid in events:
+        for (body,) in c.q("SELECT body_json FROM bridge_queue WHERE event=?", eid):
+            b = json.loads(body)
+            ids |= {
+                b[k]
+                for k in ("request_id", "proposal_id", "id", "verdict_id")
+                if isinstance(b.get(k), str)
+            }
+        t = c.trace(eid)
+        ids |= {x["id"] for part in ("approval_requests", "verdicts") for x in t[part]}
+    return dict(all=False, ids=sorted(ids), events=sorted(events))
+
+
 def forget(c, event=None):
+    from .graph import goals
+
     root = c.home
     with c.tx():
         events = [event] if event else [x for (x,) in c.q("SELECT id FROM events")]
-        for eid in events:
-            t = c.trace(eid)
+        traces = {eid: c.trace(eid) for eid in events}
+        # Every event is checked before anything is removed: a refusal leaves the ledger and every file as they were.
+        for t in traces.values():
             require(
                 not any(r["state"] == "executing" for r in t["receipts"]), "executing"
             )
-            for v in t["verdicts"]:
-                path = root / "drafts" / v["id"]
-                if path.is_dir():
-                    shutil.rmtree(path)
-            for r in t["receipts"]:
+        gone = dict(all=True) if event is None else shown(c, events)
+        # Files go last, once every row is gone and the devices are told, just before the commit.
+        files, folders = [], []
+        if event:
+            forget_in_rooms(
+                c,
+                [
+                    k
+                    for (k,) in c.q(
+                        "SELECT DISTINCT object_key FROM revisions WHERE event_id=?",
+                        event,
+                    )
+                ],
+            )
+        for eid in events:
+            t = traces[eid]
+            folders += [root / "drafts" / v["id"] for v in t["verdicts"]]
+            files += [
+                root / folder / (r["idempotency_key"] + suffix)
+                for r in t["receipts"]
                 for folder, suffix in (
                     ("mock", ".json"),
                     ("outbox", ".eml"),
                     ("outbox", ".ics"),
-                ):
-                    (root / folder / (r["idempotency_key"] + suffix)).unlink(
-                        missing_ok=True
-                    )
+                )
+            ]
             for (thread,) in c.q(
                 "SELECT DISTINCT thread FROM checkpoints WHERE thread LIKE ?",
                 eid + ":%",
@@ -104,8 +367,25 @@ def forget(c, event=None):
         if event is None:
             for table in "store_items graph_proposals graph_proposal_decisions bridge_queue signals preferences timers seen inbox checkpoints checkpoint_writes".split():
                 c.q("DELETE FROM " + table)
-            for name in ("smtp.jsonl", "extra.jsonl"):
-                (root / name).unlink(missing_ok=True)
-        if (root / "profile.md").exists():
-            profile(c)
+            for table in ROOM_TABLES:
+                c.q("DELETE FROM " + table)
+            files += [root / name for name in ("smtp.jsonl", "extra.jsonl")]
+        # The Mac drops the cards, phone confirmations and task names of what was forgotten, and the Mac and the
+        # phone drop what they hold of rooms and take them again as the ledger has them now. Both are queued with the
+        # forgetting itself: a stop before the commit keeps everything, after it the devices are told.
+        c.enqueue_bridge("forgotten", gone)
+        from .room_feed import resend
+
+        resend(c)
+        for path in folders:
+            if path.is_dir():
+                shutil.rmtree(path)
+        for path in files:
+            path.unlink(missing_ok=True)
+    if (root / "profile.md").exists():
+        profile(c)
+    waiting = forget_in_backups(root, event)
+    # Goals the host already started are read again, so a commitment that comes back starts over.
+    goals.SEEN.pop((str(c.file), id(c)), None)
     c.q("PRAGMA wal_checkpoint(TRUNCATE)")
+    return waiting

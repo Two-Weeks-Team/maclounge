@@ -33,10 +33,10 @@ def test_meeting(tmp_path, backend, choice):
         resolve(c, r, "edit", edited_args=dict(r["args"], subject="편집"))
         r = c.trace(e["id"])["approval_requests"][-1]
         assert not tick(c, stamp(days=2))
-    resolve(c, r, "reject" if choice == "reject" else "approve")
+    got = resolve(c, r, "reject" if choice == "reject" else "approve")
     if choice == "cancel":
         c.cancel(r["id"])
-    assert not tick(c, stamp(seconds=9))
+    assert not tick(c, just_before(got) if "undo_until" in got else stamp(seconds=9))
     executed = tick(c, stamp(seconds=11))
     if choice in ("approve", "edit"):
         assert len(executed) == 1 and executed[0]["state"] == "done"
@@ -50,3 +50,30 @@ def test_meeting(tmp_path, backend, choice):
     assert len(trace["approval_requests"]) == 1 + (choice == "edit")
     assert trace["silence_receipts"][-1]["reason_code"] == "duplicate"
     assert trace["node_runs"][-1]["outcome"] == "ok"
+
+
+def just_before(receipt):
+    """A second before the receipt's own undo deadline, whatever time it took to get here."""
+    from datetime import datetime, timedelta
+
+    end = datetime.fromisoformat(receipt["undo_until"].replace("Z", "+00:00"))
+    return stamp(end - timedelta(seconds=1))
+
+
+def test_r01_checks_its_undo_window_however_slow_the_approval_returns(
+    tmp_path, monkeypatch
+):
+    import time
+
+    from lounge import scenes
+
+    real = scenes.resolve
+
+    def slow(*args, **kw):
+        out = real(*args, **kw)
+        time.sleep(1.15)
+        return out
+
+    monkeypatch.setattr(scenes, "resolve", slow)
+    _, checks = scenes.r01(tmp_path / "case")
+    assert all(checks.values()), checks

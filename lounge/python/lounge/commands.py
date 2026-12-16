@@ -150,8 +150,9 @@ def execute(c, a):
         folder = a.out or tempfile.mkdtemp(dir=HOME)
         return dict(path=str(folder), metrics=evaluate(folder))
     if cmd == "forget":
-        forget(c, a.event)
-        return "deleted"
+        waiting = forget(c, a.event)
+        # A locked or unreadable ledger copy in backups keeps the record until the next forget can reach it.
+        return dict(deleted=True, backups_waiting=waiting) if waiting else "deleted"
     if cmd == "explain":
         return c.get("verdicts", a.id)
     if cmd == "correct":

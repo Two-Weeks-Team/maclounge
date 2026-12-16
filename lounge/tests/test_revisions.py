@@ -20,11 +20,13 @@ def c(request, tmp_path):
 def meeting(version, day, **extra):
     e = json.loads((ROOT / "fixtures/meeting.json").read_text())
     e["payload"].update(
-        source_account="google:work",
-        occurrence="slot1",
-        source_version=version,
-        read_mail=f"12월 {day}일 전달",
-        **extra,
+        dict(
+            source_account="google:work",
+            occurrence="slot1",
+            source_version=version,
+            read_mail=f"12월 {day}일 전달",
+        )
+        | extra
     )
     return e
 
@@ -325,3 +327,55 @@ def test_a_second_approval_of_the_same_work_settles_its_task(c):
     blocked = one if states[one["id"]] == "blocked" else two
     ((event,),) = c.q("SELECT event FROM receipts WHERE id=?", blocked["id"])
     assert cat(c, event)[-1] == "sleep"
+
+
+@pytest.mark.parametrize(
+    "mail_account,calendar_account,linked",
+    [
+        ("gmail:work", "google:work", True),
+        ("google:work", "google:work", True),
+        ("outlook:work", "outlook:work", True),
+        ("gmail:personal", "google:work", False),
+        # Only Gmail and Google Calendar are known to be one account; any other pair is left alone.
+        ("gmail:work", "outlook:work", False),
+        ("outlook:work", "google:work", False),
+        ("google:work", "gmail:work", False),
+        # Accounts whose names begin alike, or carry colons, are told apart.
+        ("gmail:work", "google:work:2", False),
+        ("gmail:work:2", "google:work", False),
+        ("gmail:a:b", "google:a:b", True),
+        ("gmail:a", "google:a:b", False),
+    ],
+)
+def test_mail_moves_only_its_own_accounts_calendar_event(
+    c, mail_account, calendar_account, linked
+):
+    _, cal = c.ingest(meeting(1, 17, source_account=calendar_account))
+    pending = propose(c, cal, "회의 17일")
+    _, m = c.ingest(
+        mail(
+            "m9",
+            "회의 자료는 18일까지요.",
+            source_account=mail_account,
+            calendar_uid="review",
+            occurrence="slot1",
+        )
+    )
+    assert (m["revision"]["object_key"] == cal["revision"]["object_key"]) is linked
+    # Another account's mail leaves the calendar request waiting.
+    assert (pending["id"] in open_requests(c)) is not linked
+
+
+def test_an_account_and_uid_that_spell_the_same_key_stay_apart(c):
+    # calendar:google:a:b:x/slot1 is both account google:a with UID b:x and account google:a:b with UID x.
+    _, cal = c.ingest(meeting(1, 17, source_account="google:a", external_id="b:x"))
+    _, m = c.ingest(
+        mail(
+            "m9",
+            "자료는 18일까지요.",
+            source_account="gmail:a:b",
+            calendar_uid="x",
+            occurrence="slot1",
+        )
+    )
+    assert m["revision"]["object_key"] != cal["revision"]["object_key"]

@@ -289,4 +289,114 @@ final class RoomSyncTests: XCTestCase {
     XCTAssertEqual(paste.action, .paste)
     XCTAssertEqual(paste.text, "초안입니다")
   }
+
+  func testAReplacedLedgerLeavesNoEarlierRoomOrStepBehind() throws {
+    let carrying = RoomInfo.Task(
+      id: "a1", app: "Claude", goal: "제안서", revision: 1, state: "사용자 전달 중", next: "답 붙여넣기 또는 중단")
+    var first = RoomOutbox(sessionID: "s1")
+    first.add(roomID: "r", name: "방", line: line(1))
+    first.update(roomID: "r", name: "방", info: RoomInfo(goals: info.goals, tasks: [carrying]))
+    first.add(roomID: "old", name: "지난 방", line: line(1))
+    var phone = RoomInbox()
+    sync(&first, &phone)
+    // Written on the earlier ledger's room, and not yet taken when the host's ledger is replaced.
+    XCTAssertTrue(phone.write("17일로 해 주세요", in: "r", to: to, id: "p1"))
+    XCTAssertTrue(phone.act(.paste, on: "a1", in: "r", text: "초안입니다", id: "t1"))
+    // The Mac starts a new run of the outbox, and the host sends this ledger's room: the promise moved on, and the
+    // task is back to its handoff. The earlier ledger's other room is not in it.
+    var second = RoomOutbox(sessionID: "s2")
+    let restored = RoomInfo(
+      goals: [RoomInfo.Goal(key: "k1", title: "제안서 PDF", revision: 2, followed: true)],
+      tasks: [RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서", revision: 2, state: "직접 전달 대기", next: "전달문 복사")])
+    second.add(roomID: "r", name: "방", line: line(1))
+    second.update(roomID: "r", name: "방", info: restored)
+    // Even sent before the phone holds the new room, the Mac takes neither.
+    let early = try XCTUnwrap(phone.reply())
+    XCTAssertNil(second.receive(RoomFrame(
+      sessionID: "s2", kind: early.kind, roomID: early.roomID, messageID: early.messageID, text: early.text,
+      address: early.address, taskID: early.taskID, action: early.action)))
+    XCTAssertEqual(sync(&second, &phone), [], "nothing decided on the earlier room goes to the new ledger")
+    XCTAssertEqual(phone.pending, 0)
+    XCTAssertFalse(phone.sending(.paste, on: "a1"))
+    XCTAssertEqual(phone.rooms.map(\.id), ["r"], "the earlier ledger's other room is gone from the phone")
+    XCTAssertEqual(second.rooms.map(\.id), ["r"])
+  }
+
+  func testAnEmptyNewLedgerEmptiesThePhoneAndWhatItWrote() {
+    var first = RoomOutbox(sessionID: "s1")
+    first.add(roomID: "r", name: "방", line: line(1, "17일 초안"))
+    first.update(roomID: "r", name: "방", info: info)
+    var phone = RoomInbox()
+    sync(&first, &phone)
+    XCTAssertTrue(phone.write("17일로 해 주세요", in: "r", to: to, id: "p1"))
+    // The host's ledger is replaced by one with no rooms yet. The Mac has nothing to send but the new run itself.
+    var second = RoomOutbox(sessionID: "s2", reset: "g2")
+    XCTAssertEqual(sync(&second, &phone), [])
+    XCTAssertEqual(phone.sessionID, "s2")
+    XCTAssertEqual(phone.rooms.map(\.id), [], "the earlier ledger's room is gone from the phone")
+    XCTAssertEqual(phone.pending, 0, "what was written about it is not sent into the new ledger")
+    XCTAssertNil(second.next(), "once the phone answers under the new run, nothing more goes")
+    // A room the new ledger makes later, under the same ID, takes nothing written before.
+    second.add(roomID: "r", name: "방", line: line(1, "새 줄"))
+    second.update(roomID: "r", name: "방", info: info)
+    XCTAssertEqual(sync(&second, &phone), [])
+    XCTAssertEqual(phone.rooms.first?.lines.map(\.text), ["새 줄"])
+  }
+
+  func testTheSameLedgerChangeTwiceKeepsWhatThePhoneWrote() {
+    // The Mac relaunched after a forget it had already passed on: the phone keeps its unsent write.
+    var first = RoomOutbox(sessionID: "s1", reset: "f1")
+    first.add(roomID: "r", name: "방", line: line(1))
+    first.update(roomID: "r", name: "방", info: info)
+    var phone = RoomInbox()
+    sync(&first, &phone)
+    XCTAssertTrue(phone.write("보내기 전", in: "r", to: to, id: "p1"))
+    var second = RoomOutbox(sessionID: "s2", reset: "f1")
+    second.add(roomID: "r", name: "방", line: line(1))
+    second.update(roomID: "r", name: "방", info: info)
+    XCTAssertEqual(sync(&second, &phone), ["p1"])
+  }
+
+  func testAWriteForARoomThatDidNotComeBackDoesNotHoldUpTheOthers() {
+    var first = RoomOutbox(sessionID: "s1")
+    for id in ["A", "B"] {
+      first.add(roomID: id, name: id, line: line(1))
+      first.update(roomID: id, name: id, info: info)
+    }
+    var phone = RoomInbox()
+    sync(&first, &phone)
+    XCTAssertTrue(phone.write("A에", in: "A", to: to, id: "pA"))
+    XCTAssertTrue(phone.write("B에", in: "B", to: to, id: "pB"))
+    var second = RoomOutbox(sessionID: "s2")
+    second.add(roomID: "B", name: "B", line: line(1))
+    second.update(roomID: "B", name: "B", info: info)
+    XCTAssertEqual(sync(&second, &phone), ["pB"], "the write for room A waits; the one for B goes")
+  }
+
+  func testTheMacTakesOnlyAStepTheTaskStillTakes() {
+    var mac = RoomOutbox(sessionID: "s")
+    let waiting = RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서", revision: 1, state: "직접 전달 대기", next: "전달문 복사")
+    mac.update(roomID: "r", name: "방", info: RoomInfo(goals: info.goals, tasks: [waiting]))
+    let paste = RoomFrame(sessionID: "s", kind: .task, roomID: "r", messageID: "t1", text: "답", taskID: "a1", action: .paste)
+    XCTAssertNil(mac.receive(paste))
+    let stale = RoomFrame(
+      sessionID: "s", kind: .post, roomID: "r", messageID: "p1", text: "글", address: RoomAddress(goal: "k1", revision: 0))
+    XCTAssertNil(mac.receive(stale))
+    let handoff = RoomFrame(sessionID: "s", kind: .task, roomID: "r", messageID: "h1", taskID: "a1", action: .handoff)
+    XCTAssertEqual(mac.receive(handoff)?.action, .handoff)
+  }
+
+  func testTheMacKeepsEveryPromiseWhileThePhoneGetsWhatFits() {
+    var mac = RoomOutbox(sessionID: "s")
+    let goals = (1...100).map {
+      RoomInfo.Goal(key: "k\($0)", title: "고객 제안 회의 시안 검토 및 기한 확인 \($0)", revision: 1, followed: $0 == 7)
+    }
+    mac.update(roomID: "A", name: "업무", info: RoomInfo(goals: goals, tasks: []))
+    XCTAssertEqual(mac.rooms.first?.info?.goals.count, 100, "the Mac window lists every promise")
+    var phone = RoomInbox()
+    sync(&mac, &phone)
+    let held = phone.rooms.first?.info
+    XCTAssertLessThan(held?.goals.count ?? 100, 100)
+    XCTAssertEqual((held?.goals.count ?? 0) + (held?.more ?? 0), 100)
+  }
 }

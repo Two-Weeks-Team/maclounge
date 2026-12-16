@@ -654,7 +654,13 @@ final class PhoneLink: ObservableObject {
             // The confirmation repeats the user's own approval from this session. Nothing else answers it.
             loungeConfirmed = poll.loungeConfirm.flatMap { approvedInSession.contains($0.requestID) ? $0.nonce : nil }
             if let frame = poll.room {
+                let run = rooms.sessionID
                 rooms.apply(frame)
+                if rooms.sessionID != run {
+                    // Handoffs asked of another Mac run never come; the clipboard keeps what the user copied.
+                    askedHandoffs = []
+                    copiedHandoff = nil
+                }
                 if frame.kind == .handoff, let task = frame.taskID, askedHandoffs.remove(task) != nil {
                     // Only a copy the user asked for on this phone, in this session, touches the clipboard.
                     if let text = frame.text { UIPasteboard.general.string = text }

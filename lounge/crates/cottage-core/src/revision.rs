@@ -92,21 +92,15 @@ fn linked(c: &Core, account: &str, message: &str) -> Result<Vec<String>> {
     Ok(keys)
 }
 
-fn calendar(c: &Core, uid: &str, occurrence: Option<&str>) -> Result<Vec<String>> {
-    let want = format!("{uid}/{}", occurrence.unwrap_or(""));
-    let keys = strings(
-        c,
-        "SELECT object_key FROM object_heads WHERE owner=? AND object_key LIKE 'calendar:%' ORDER BY updated_at DESC",
-        &[&OWNER],
-    )?;
-    Ok(keys
-        .into_iter()
-        .filter(|k| {
-            let parts: Vec<&str> = k.splitn(4, ':').collect();
-            parts.len() == 4 && parts[3].rsplit_once('#').map(|x| x.0) == Some(want.as_str())
-        })
-        .take(1)
-        .collect())
+/// The newest event with this UID and occurrence in the mail's own account, or in a Gmail account's Google
+/// Calendar of the same name; see calendar_heads in revisions.py.
+fn calendar(c: &Core, account: &str, uid: &str, occurrence: Option<&str>) -> Result<Vec<String>> {
+    let paired = match account.split_once(':') {
+        Some(("gmail", name)) => format!("google:{name}"),
+        _ => account.to_owned(),
+    };
+    let tail = format!("{uid}/{}#", occurrence.unwrap_or(""));
+    strings(c, "WITH x AS (SELECT h.object_key k,h.updated_at u,CASE WHEN json_type(e.data,'$.payload.source_account')='text' AND instr(substr(json_extract(e.data,'$.payload.source_account'),2),':')>0 THEN json_extract(e.data,'$.payload.source_account') ELSE 'local:me' END a FROM object_heads h JOIN events e ON e.id=h.event_id WHERE h.owner=? AND h.object_key LIKE 'calendar:%') SELECT k FROM x WHERE a IN (?,?) AND substr(k,1,length('calendar:'||a||':'||?))='calendar:'||a||':'||? ORDER BY u DESC LIMIT 1", &[&OWNER, &account, &paired, &tail, &tail])
 }
 
 fn resolve(c: &Core, i: &Value) -> Result<(Vec<String>, Option<&'static str>)> {
@@ -120,7 +114,7 @@ fn resolve(c: &Core, i: &Value) -> Result<(Vec<String>, Option<&'static str>)> {
         return Ok((known, None));
     }
     if let Some(uid) = text(&i["calendar_uid"]) {
-        let keys = calendar(c, uid, text(&i["occurrence"]))?;
+        let keys = calendar(c, account, uid, text(&i["occurrence"]))?;
         if !keys.is_empty() {
             return Ok((keys, Some("calendar_uid")));
         }

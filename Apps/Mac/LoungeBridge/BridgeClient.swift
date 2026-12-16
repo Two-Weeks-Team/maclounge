@@ -331,6 +331,15 @@ final class BridgeClient: ObservableObject {
       attend(.focus(b["focused"] as? Bool ?? false))
       return
     }
+    if kind == "forgotten" {
+      forgot(b)
+      return
+    }
+    if kind == "rooms_reset" {
+      // The user forgot something: rooms start over from what the host sends next.
+      resetRooms(b["id"] as? String ?? UUID().uuidString)
+      return
+    }
     if kind.hasPrefix("room_") {
       room(kind, b)
       return
@@ -401,11 +410,24 @@ final class BridgeClient: ObservableObject {
     phoneConfirm = nil
     phoneConfirmDeadline = nil
     if !gone.isEmpty, error != HostRefusals.staleNotice { error = HostRefusals.replacedNotice }
+    // Rooms of the earlier ledger go too. A new run of the outbox makes the phone start over as well, and the host
+    // sends this ledger's rooms again from the start.
+    resetRooms(generation ?? UUID().uuidString)
     cursor = 0
     send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": 0], queue: false)
   }
 
   // MARK: Rooms
+
+  /// Drops every room this Mac and the phone hold, with the handoffs asked for and the one last copied. What the user
+  /// copied stays on the clipboard. The host then sends the rooms as the ledger has them now.
+  private func resetRooms(_ reset: String) {
+    outbox = RoomOutbox(reset: reset)
+    rooms = outbox.rooms
+    phoneHandoffs = []
+    askedHandoffs = []
+    copiedHandoff = nil
+  }
 
   private func room(_ kind: String, _ b: [String: Any]) {
     guard let roomID = b["room_id"] as? String else { return }
@@ -486,6 +508,25 @@ final class BridgeClient: ObservableObject {
     guard let text = taken.text, let roomID = taken.roomID, let address = taken.address, let id = taken.messageID
     else { return }
     write(text, in: roomID, to: address, id: id)
+  }
+
+  /// The user forgot events: their cards, a phone confirmation waiting on them and their task names go. Other
+  /// events' cards stay, and nothing goes to the phone about them again.
+  private func forgot(_ b: [String: Any]) {
+    let all = b["all"] as? Bool == true
+    let ids = Set(b["ids"] as? [String] ?? [])
+    let gone = { (id: String) in all || ids.contains(id) }
+    cards.removeAll { gone($0.id) }
+    if let pending = pendingPhone, gone(pending) { pendingPhone = nil }
+    if let confirm = phoneConfirm, gone(confirm.requestID) {
+      phoneConfirm = nil
+      phoneConfirmDeadline = nil
+    }
+    if all {
+      tasks = LoungeTasks()
+    } else {
+      for event in b["events"] as? [String] ?? [] { tasks.catState("sleep", event: event) }
+    }
   }
 
   // MARK: Phone confirmation

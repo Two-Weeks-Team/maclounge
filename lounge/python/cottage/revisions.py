@@ -145,15 +145,29 @@ def head(c, key):
 
 
 def calendar_heads(c, account, uid, occurrence):
-    out = []
-    for key, at in c.q(
-        "SELECT object_key,updated_at FROM object_heads WHERE owner=? AND object_key LIKE 'calendar:%' ORDER BY updated_at DESC",
-        OWNER,
-    ):
-        rest = key.split(":", 3)
-        if len(rest) == 4 and rest[3].rsplit("#", 1)[0] == f"{uid}/{occurrence or ''}":
-            out.append(key)
-    return out[:1]
+    """The newest event with this UID and occurrence in the mail's own account, or in the one calendar known to belong
+    to it: a Gmail account's Google Calendar of the same name. Any other pair is a different account as far as the
+    ledger knows (accounts keep their provider), so a mail never moves another account's event or its approval.
+
+    The calendar account is read from the head's own event, never parsed out of the key, so an account with colons or
+    one whose name only begins like another's is never mistaken for it."""
+    return [
+        k
+        for (k,) in c.q(
+            CALENDAR_HEAD,
+            OWNER,
+            *calendars_of(account),
+            *[f"{uid}/{occurrence or ''}#"] * 2,
+        )
+    ]
+
+
+def calendars_of(account):
+    provider, name = account.split(":", 1)
+    return account, f"google:{name}" if provider == "gmail" else account
+
+
+CALENDAR_HEAD = "WITH x AS (SELECT h.object_key k,h.updated_at u,CASE WHEN json_type(e.data,'$.payload.source_account')='text' AND instr(substr(json_extract(e.data,'$.payload.source_account'),2),':')>0 THEN json_extract(e.data,'$.payload.source_account') ELSE 'local:me' END a FROM object_heads h JOIN events e ON e.id=h.event_id WHERE h.owner=? AND h.object_key LIKE 'calendar:%') SELECT k FROM x WHERE a IN (?,?) AND substr(k,1,length('calendar:'||a||':'||?))='calendar:'||a||':'||? ORDER BY u DESC LIMIT 1"
 
 
 def linked(c, account, message):

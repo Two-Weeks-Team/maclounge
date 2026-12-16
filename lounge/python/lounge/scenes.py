@@ -49,6 +49,14 @@ def later(c, seconds=11):
     return tick(c, stamp(seconds=seconds), execute=local_files)
 
 
+def around(c, receipt, seconds):
+    """A tick at a time set by the receipt's own undo deadline, so a slow machine cannot move it across the boundary."""
+    from datetime import datetime, timedelta
+
+    end = datetime.fromisoformat(receipt["undo_until"].replace("Z", "+00:00"))
+    return tick(c, stamp(end + timedelta(seconds=seconds)), execute=local_files)
+
+
 def texts(c):
     """Decoded bodies of the published .eml and .ics files."""
     from email import message_from_bytes
@@ -87,14 +95,14 @@ def r01(home):
     c = ledger(home)
     t = run(c, "customer")
     (r,) = t["approval_requests"]
-    resolve(c, r, "approve")
-    early = later(c, 9)
-    later(c)
+    receipt = resolve(c, r, "approve")
+    early = around(c, receipt, -1)
+    done = around(c, receipt, 1)
     return [c], dict(
         draft=[d["type"] for d in t["drafts"]] == ["email"],
         grounded=r["args"]["to"] == "client@example.invalid"
         and "12월 17일" in r["args"]["body"],
-        undo_window_respected=early == [],
+        undo_window_respected=early == [] and len(done) == 1,
         one_local_file=len(outbox(c)) == 1 and "12월 17일" in texts(c)[0],
     )
 

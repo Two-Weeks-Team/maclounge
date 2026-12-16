@@ -212,3 +212,133 @@ def test_an_expired_request_reads_apart_from_a_refusal(c):
     (end,) = cards(c, "goal-finish")
     assert "기한이 지나" in end["title"] and "거절" not in end["title"]
     assert not tick(c, stamp(days=1)) and not files(c)
+
+
+def test_a_waiting_goal_is_read_again_only_when_the_ledger_or_the_clock_moves(
+    c, monkeypatch
+):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    g = graph(c)
+    reads = []
+    real = g.get_state
+    monkeypatch.setattr(
+        g, "get_state", lambda cfg, **kw: reads.append(cfg) or real(cfg, **kw)
+    )
+    for _ in range(3):
+        assert advance(c) == []
+    assert reads == [], "nothing changed: no checkpoint is read again"
+    # The reminder's deadline passes: the goal moves without anything else changing.
+    advance(c, stamp(hours=13))
+    assert len(cards(c, "goal-remind")) == 1 and len(reads) == 1
+    reads.clear()
+    # The goal moved, so the next cycle reads it once to learn what it waits on now, and the ones after do not.
+    advance(c, stamp(hours=14))
+    advance(c, stamp(hours=14))
+    assert len(reads) == 1 and len(cards(c, "goal-remind")) == 1
+    # A decision arrives: the goal reads its checkpoint once and moves on.
+    resolve(c, request_of(c, a["id"]), "reject")
+    assert advance(c, stamp(hours=14)) and goal(c)["outcome"] == "rejected"
+
+
+def test_a_goal_another_process_moved_is_read_again(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    advance(c)
+    other = Core(c.path, c.backend)
+    resolve(other, request_of(other, a["id"]), "reject")
+    advance(other)
+    assert goal(other)["outcome"] == "rejected"
+    assert advance(c) == [] and goal(c)["outcome"] == "rejected"
+    assert not files(c)
+
+
+def test_a_goal_forgotten_by_another_process_starts_again_when_its_promise_returns(c):
+    """The host's memory of started goals is checked against the checkpoints: 'lounge forget' runs in its own
+    process, and a promise that comes back after it starts its goal again without a host restart."""
+    import os
+    import subprocess
+    import sys
+
+    from lounge.graph.goals import PERSONAL, thread
+
+    event = handle(c, SCENES["promise_17"], "replay")["id"]
+    advance(c)
+    (key,) = c.q("SELECT object_key FROM object_heads")[0]
+
+    def started():
+        return c.q(
+            "SELECT count(*) FROM checkpoints WHERE thread=?",
+            thread("local", PERSONAL, key),
+        )[0][0]
+
+    assert started()
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from cottage.core import Core; from lounge.controls import forget;"
+            " forget(Core(sys.argv[1], sys.argv[2]), sys.argv[3])",
+            str(c.path),
+            c.backend,
+            event,
+        ],
+        env=dict(os.environ, LOUNGE_HOME=str(c.home)),
+        check=True,
+        timeout=120,
+    )
+    assert not started()
+    handle(c, SCENES["promise_18"], "replay")
+    advance(c)
+    assert started()
+    assert goal(c)["waiting"] == ["decision"]
+
+
+def test_a_goal_waiting_for_a_request_reads_the_ledger_only_when_one_is_added(
+    c, monkeypatch
+):
+    from lounge.graph import goals
+
+    handle(c, SCENES["unclear"], "replay")
+    advance(c)
+    advance(c)
+    assert goal(c)["waiting"] == ["request"]
+    looked = []
+    real = goals.current_request
+    monkeypatch.setattr(
+        goals, "current_request", lambda c, e: looked.append(e) or real(c, e)
+    )
+    for _ in range(3):
+        advance(c)
+    assert looked == [], "nothing was asked, so nothing is read again"
+    handle(c, SCENES["customer"], "replay")
+    advance(c)
+    assert looked, "a new request anywhere is looked at once"
+    looked.clear()
+    advance(c)
+    assert looked == []
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_a_request_that_takes_a_forgotten_requests_place_is_still_seen(c, forgotten):
+    """Forgetting, in another process, the promise that held the last request lets SQLite give the next request the
+    same rowid. The waiting goal still sees its own request in the same host, as a restarted host would."""
+    from lounge.controls import forget
+    from lounge.runner import process
+
+    first = handle(c, SCENES["customer"], "replay")
+    kind, second = c.ingest(SCENES["promise_17"])
+    assert kind == "New"
+    advance(c)
+    advance(c)
+    assert any(s["waiting"] == ["request"] for s in status(c))
+    if forgotten:
+        forget(Core(c.path, c.backend), first["id"])
+    process(c, second, "replay")
+    for _ in range(3):
+        advance(c)
+    here = [s["waiting"] for s in status(c)]
+    restarted = Core(c.path, c.backend)
+    advance(restarted)
+    assert here == [s["waiting"] for s in status(restarted)]
+    assert ["decision"] in here

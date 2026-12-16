@@ -160,6 +160,31 @@ def move_all(files, folder):
             os.replace(f, folder / f.name)
 
 
+# How an upgrade names what it leaves in <home>/backups: a stamp of UTC time, the store's file name and the process.
+STAMP = r"\d{8}T\d{6}-(?P<name>.+)-\d+"
+
+
+def backup_candidates(home):
+    """Files in <home>/backups named the way an upgrade names them: v<N>-<stamp>.db copies, the store's own file
+    and its sidecars in retired-v1-<stamp>, the half-made copy in failed-<stamp>, and the old sidecars in
+    replaced-v<N>-<stamp>. Links are never followed. A name proves nothing alone: whether a file really is a ledger
+    copy is for the caller to check."""
+    import re
+
+    folder = Path(home) / "backups"
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    found = [f for f in folder.iterdir() if re.fullmatch(rf"v\d+-{STAMP}\.db", f.name)]
+    for d in folder.iterdir():
+        m = re.fullmatch(rf"(retired-v1|failed|replaced-v\d+)-{STAMP}", d.name)
+        if not m or not d.is_dir() or d.is_symlink():
+            continue
+        name = re.escape(m["name"])
+        own = rf"({name}|\.migrating-{name}-.+)(-wal|-shm)?"
+        found += [f for f in d.iterdir() if re.fullmatch(own, f.name)]
+    return sorted(f for f in found if f.is_file() and not f.is_symlink())
+
+
 def sidecars(path):
     return [
         path,

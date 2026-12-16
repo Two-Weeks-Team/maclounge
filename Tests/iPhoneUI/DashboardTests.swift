@@ -2077,12 +2077,17 @@ final class DashboardTests: XCTestCase {
     /// a quarter second apart, which waits out the menu's opening animation, and once the element itself can take the
     /// tap. A single accessibility query can take longer than the polling window on CI. Always allow the second read
     /// needed for comparison. Returns nil rather than a point the user could not reach.
+    ///
+    /// A swipe scrolls the menu, but a swipe that lands while the menu is laid out again closes it. So the menu is only
+    /// scrolled for a row below its visible edge, or for a row on screen that stays covered for a second. A row that
+    /// cannot take the tap for a moment while the dashboard behind the menu updates is read again instead.
     private func settledCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
         let screen = app.frame
         var deadline = Date.now.addingTimeInterval(10)
         var previous: CGRect?
         var reads = 0
         var scrolls = 0
+        var covered = 0
         repeat {
             let frame = element.exists ? element.frame : .null
             reads += 1
@@ -2092,17 +2097,22 @@ final class DashboardTests: XCTestCase {
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 // At large text sizes a row can lie below the menu's visible edge while its frame is still on screen,
                 // so a tap at its center lands on whatever covers it. Scroll the menu until the row itself is hittable.
-                let hidden = frame.maxY > screen.maxY - 16 || !element.isHittable
-                if hidden, scrolls < 3 {
+                let below = frame.maxY > screen.maxY - 16
+                let hittable = !below && element.isHittable
+                covered = below || hittable ? 0 : covered + 1
+                if below || covered >= 4, scrolls < 3, element.exists {
                     app.swipeUp(velocity: .slow)
                     scrolls += 1
+                    covered = 0
                     // The swipe can outlast the first window. Require two new reads after it.
                     previous = nil
                     reads = 0
                     deadline = Date.now.addingTimeInterval(10)
                     continue
                 }
-                if !hidden, screen.contains(center) { return center }
+                if hittable, screen.contains(center) { return center }
+            } else {
+                covered = 0  // Covered counts only while the row stays where it is.
             }
             previous = usable ? frame : nil
             Thread.sleep(forTimeInterval: 0.25)

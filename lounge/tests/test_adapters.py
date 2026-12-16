@@ -343,3 +343,84 @@ def test_a_reply_without_its_room_is_not_stored(c, room):
     t.replies[call["remote_ref"]] = reply
     assert local.status(c, call["id"], t)["reason"] == "refused:mismatch"
     assert results(c) == 0
+
+
+def test_a_send_turned_away_goes_again_once_its_wait_is_over(c, room):
+    t, x = Synthetic(), task(c, room)
+    t.fail = RateLimited(stamp(seconds=90))
+    call = local.dispatch(c, x, t)
+    assert (
+        call["status"] == "waiting" and call["remote_ref"] is None and len(t.sent) == 1
+    )
+    t.fail = None
+    # Before the time the app gave, nothing goes; asking to dispatch again does not send either.
+    assert local.status(c, call["id"], t)["status"] == "waiting"
+    assert local.dispatch(c, x, t)["status"] == "waiting" and len(t.sent) == 1
+    again = local.status(c, call["id"], t, now=stamp(seconds=120))
+    assert again["status"] == "sent" and again["remote_ref"] and len(t.sent) == 2
+    t.replies[again["remote_ref"]] = answer_to(
+        call, result_id="r1", revision=1, answer="초안", room_id=room["id"]
+    )
+    assert local.status(c, call["id"], t)["status"] == "answered"
+    assert (
+        local.status(c, call["id"], t, now=stamp(seconds=300))["status"] == "answered"
+    )
+    assert len(t.sent) == 2 and results(c) == 1
+
+
+@pytest.mark.parametrize("change", ["revoke", "withdraw", "correct", "expire"])
+def test_a_turned_away_task_is_not_sent_again_once_it_may_no_longer_go(c, room, change):
+    t, x = Synthetic(), task(c, room)
+    t.fail = RateLimited(stamp(seconds=90))
+    call = local.dispatch(c, x, t)
+    t.fail = None
+    if change == "revoke":
+        rooms.revoke(c, c.q("SELECT id FROM grants")[0][0])
+    elif change == "withdraw":
+        rooms.withdraw(c, x)
+    elif change == "correct":
+        handle(c, SCENES["promise_18"], "replay")
+    else:
+        c.q("UPDATE assignments SET expires_at=? WHERE id=?", stamp(seconds=-1), x)
+    ended = local.status(c, call["id"], t, now=stamp(seconds=120))
+    assert ended["status"] == "cancelled" and ended["retry_after"] is None
+    assert (
+        local.status(c, call["id"], t, now=stamp(seconds=300))["status"] == "cancelled"
+    )
+    assert len(t.sent) == 1 and results(c) == 0
+
+
+def test_a_retry_goes_once_even_when_asked_again_while_it_is_leaving(c, room, tmp_path):
+    other = Core(tmp_path / "lounge.db", c.backend)
+
+    class Busy(Synthetic):
+        def send(self, app, task):
+            if len(self.sent) == 1:
+                # Another caller looks at the call while this send is still out.
+                self.nested = local.status(
+                    other, call["id"], self, now=stamp(seconds=120)
+                )
+            return super().send(app, task)
+
+    t, x = Busy(), task(c, room)
+    t.fail = RateLimited(stamp(seconds=90))
+    call = local.dispatch(c, x, t)
+    t.fail = None
+    done = local.status(c, call["id"], t, now=stamp(seconds=120))
+    assert (
+        t.nested["status"] == "unknown"
+        and done["status"] == "sent"
+        and len(t.sent) == 2
+    )
+
+
+def test_a_retry_whose_answer_is_lost_is_never_sent_a_third_time(c, room):
+    t, x = Synthetic(), task(c, room)
+    t.fail = RateLimited(stamp(seconds=90))
+    call = local.dispatch(c, x, t)
+    t.fail = TimeoutError()
+    lost = local.status(c, call["id"], t, now=stamp(seconds=120))
+    t.fail = None
+    assert lost["status"] == "unknown" and lost["remote_ref"] is None
+    assert local.status(c, call["id"], t, now=stamp(seconds=600))["status"] == "unknown"
+    assert len(t.sent) == 2

@@ -233,8 +233,7 @@ def test_provider_loopback(tmp_path, monkeypatch):
         (r,) = t["approval_requests"]
         assert len(requests) == 6 and not t["receipts"]
         assert not (tmp_path / "outbox").exists()
-        resolve(c, r, "approve")
-        assert not tick(c, stamp(seconds=9), execute=local_files)
+        assert not tick(c, just_before(resolve(c, r, "approve")), execute=local_files)
         (receipt,) = tick(c, stamp(seconds=11), execute=local_files)
         assert receipt["result"]["local_only"] and len(requests) == 7
         assert "sk-must-not-leak" not in json.dumps(requests)
@@ -309,3 +308,11 @@ def test_live_node_provider(monkeypatch):
     with pytest.raises(ValueError, match="different provider"):
         live_model("anthropic:other")
     assert live_model("openai:other").model_name == "other"
+
+
+def just_before(receipt):
+    """A second before the receipt's own undo deadline, whatever time it took to get here."""
+    from datetime import datetime, timedelta
+
+    end = datetime.fromisoformat(receipt["undo_until"].replace("Z", "+00:00"))
+    return stamp(end - timedelta(seconds=1))

@@ -16,6 +16,10 @@ from .runner import drive, process, resolve, resume
 from .sources import focus, report
 
 
+# One HTTP client per recipient for the life of the process; a cycle runs twice a second.
+RECIPIENTS = {}
+
+
 def delivery(mode):
     """How approved actions leave: the replay mock, a synthetic recipient the user named, or local files.
 
@@ -27,7 +31,10 @@ def delivery(mode):
     if url:
         from .adapters.guest import local_only
 
-        return recipient(local_only(url))
+        url = local_only(url)
+        if url not in RECIPIENTS:
+            RECIPIENTS[url] = recipient(url)
+        return RECIPIENTS[url]
     return local_files, lookup
 
 

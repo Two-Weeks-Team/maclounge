@@ -216,3 +216,146 @@ def test_the_service_delivers_through_a_named_local_recipient_only(
     monkeypatch.delenv("LOUNGE_RECIPIENT_URL")
     assert service.delivery("live")[0].__name__ == "local_files"
     assert service.delivery("replay")[0].__name__ == "mock"
+
+
+@pytest.mark.parametrize(
+    "answer, found, state",
+    [
+        ("502", False, "unknown"),
+        ("read_error", False, "unknown"),
+        ("bad_json", False, "unknown"),
+        ("read_error", True, "done"),
+        ("502", True, "done"),
+        ("400", False, "failed"),
+        ("400", True, "done"),
+    ],
+)
+def test_a_send_that_may_have_arrived_is_looked_up_never_failed(
+    c, monkeypatch, answer, found, state
+):
+    posts = []
+
+    def handle(request):
+        if request.method == "GET":
+            if found:
+                return httpx.Response(200, json=dict(kind="mail", id="m1"))
+            return httpx.Response(404)
+        posts.append(request)
+        if answer == "read_error":
+            raise httpx.ReadError(
+                "connection broke after the request left", request=request
+            )
+        if answer == "bad_json":
+            return httpx.Response(200, content=b"<html>")
+        return httpx.Response(int(answer))
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw)
+    )
+    execute, _ = recipient("http://127.0.0.1:1")
+    decide(c, propose(c, "send_email"))
+    (done,) = tick(c, stamp(seconds=11), execute=execute)
+    assert done["state"] == state and len(posts) == 1
+    assert not tick(c, stamp(days=1), execute=execute) and len(posts) == 1
+
+
+def test_the_service_keeps_one_client_per_recipient(monkeypatch):
+    from lounge import service
+
+    made = []
+    monkeypatch.setattr(
+        service, "recipient", lambda url: made.append(url) or (object(), object())
+    )
+    monkeypatch.setattr(service, "RECIPIENTS", {})
+    monkeypatch.setenv("LOUNGE_RECIPIENT_URL", "http://127.0.0.1:1")
+    first = service.delivery("live")
+    assert service.delivery("live") is first and made == ["http://127.0.0.1:1"]
+
+
+@pytest.mark.parametrize(
+    "post, found, state",
+    [
+        (502, httpx.Response(200, content=b"not-json"), "unknown"),
+        (502, httpx.Response(200, json={}), "unknown"),
+        (502, httpx.Response(200, json=dict(kind="events", id="m1")), "unknown"),
+        (502, httpx.Response(200, json=dict(kind="mail", id=None)), "unknown"),
+        (502, httpx.Response(500), "unknown"),
+        (400, httpx.Response(500), "unknown"),
+        (400, httpx.Response(200, content=b"not-json"), "unknown"),
+        (200, httpx.Response(404), "unknown"),
+        (502, httpx.Response(200, json=dict(kind="mail", id="m1")), "done"),
+    ],
+)
+def test_only_a_record_that_shows_this_delivery_settles_it(
+    c, monkeypatch, post, found, state
+):
+    posts = []
+
+    def handle(request):
+        if request.method == "GET":
+            return found
+        posts.append(request)
+        if post == 200:
+            return httpx.Response(200, json=dict(id=None))
+        return httpx.Response(post)
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw)
+    )
+    execute, lookup = recipient("http://127.0.0.1:1")
+    decide(c, propose(c, "send_email"))
+    (done,) = tick(c, stamp(seconds=11), execute=execute)
+    assert done["state"] == state and len(posts) == 1
+    assert not tick(c, stamp(days=1), execute=execute) and len(posts) == 1
+
+
+def test_recovery_keeps_a_run_unknown_when_the_record_cannot_settle_it(c, monkeypatch):
+    def handle(request):
+        return httpx.Response(200, json=dict(kind="events", id="e1"))
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw)
+    )
+    _, lookup = recipient("http://127.0.0.1:1")
+    decide(c, propose(c, "send_email"))
+    ((_, r),) = c.claim_executable(stamp(seconds=11))
+    c.q(
+        "UPDATE receipts SET data=json_set(data,'$.plan',json(?)) WHERE id=?",
+        '{"recipient": "http://127.0.0.1:1", "kind": "mail"}',
+        r["id"],
+    )
+    (out,) = c.recover(lambda key: lookup(c, key))
+    assert out["state"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "post_wrong_kind", "changed_url", "same_url"]
+)
+def test_a_delivery_is_settled_only_by_its_own_recipient_and_kind(c, monkeypatch, case):
+    asked = []
+
+    def handle(request):
+        asked.append((request.method, request.url.port))
+        kind = "events" if case == "post_wrong_kind" else "mail"
+        return httpx.Response(200, json=dict(kind=kind, id="r1"))
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw)
+    )
+    execute, lookup = recipient("http://127.0.0.1:1")
+    decide(c, propose(c, "send_email"))
+    if case.endswith("_url"):
+        ((req, r),) = c.claim_executable(stamp(seconds=11))
+        execute(c, req, r)  # It stops here, before the run is settled.
+        if case == "changed_url":
+            _, lookup = recipient("http://127.0.0.1:2")
+        (settled,) = c.recover(lambda key: lookup(c, key))
+    else:
+        (settled,) = tick(c, stamp(seconds=11), execute=execute)
+    assert not tick(c, stamp(days=1), execute=execute)
+    assert settled["state"] == ("done" if case in ("valid", "same_url") else "unknown")
+    assert ("GET", 2) not in asked and asked.count(("POST", 1)) == 1

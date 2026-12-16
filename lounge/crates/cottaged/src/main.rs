@@ -38,10 +38,7 @@ fn handle(mut stream: UnixStream, path: &Path) -> Result<()> {
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                ()
-            }
+                ) => {}
             Err(e) => return Err(e.into()),
             Ok(_) => {
                 ensure!(buf.len() <= 131072);
