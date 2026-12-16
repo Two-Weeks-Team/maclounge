@@ -120,4 +120,17 @@ final class AttentionPolicyTests: XCTestCase {
     XCTAssertEqual(one.standing("keep-awake:"), [b])
     XCTAssertEqual(one.standing("goal"), [])
   }
+
+  func testAnOfferSaidAfterFocusLeavesTheCatWhenAnsweredButOtherNewsStays() {
+    let offer = KeepAwakeOffer.item("lounge:a")
+    let (said, _, _) = run([.focus(true), .state("bring", key: offer + "/offer"), .focus(false)])
+    XCTAssertEqual(said.shown, "bring")
+    XCTAssertNil(run([.withdraw(offer)], from: said).0.shown, "answered: the cat goes back to sleep")
+    let (both, _, _) = run([
+      .focus(true), .state("bring", key: offer + "/offer"), .state("wait", key: "goal/1/wait"), .focus(false),
+    ])
+    let (left, _, again) = run([.withdraw(offer), .withdraw(offer)], from: both)
+    XCTAssertEqual(left.shown, "wait", "the decision still waits")
+    XCTAssertTrue(again.isEmpty)
+  }
 }

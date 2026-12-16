@@ -10,8 +10,8 @@ public struct Attention: Equatable, Sendable {
   /// Items that asked for attention while the user was busy, by key, with the state they asked for.
   public private(set) var held: [String: String] = [:]
   private var announced: Set<String> = []
-  /// The item whose state is on screen.
-  private var shownItem: String?
+  /// The items the state on screen stands for: one item, or every item a summary after focus covered.
+  private var shownItems: Set<String> = []
   /// Items taken back after they were said: they no longer stand.
   private var withdrawn: Set<String> = []
   public init() {}
@@ -62,7 +62,7 @@ extension Attention {
         break
       }
       next.shown = state == "sleep" ? nil : state
-      next.shownItem = next.shown == nil ? nil : item
+      next.shownItems = next.shown == nil ? [] : [item]
       if interrupting.contains(state), !next.announced.contains(key) {
         keys = [key]
       }
@@ -75,15 +75,13 @@ extension Attention {
     case .withdraw(let item):
       next.withdrawn.insert(item)
       next.held = next.held.filter { $0.key.split(separator: "/").dropLast().joined(separator: "/") != item }
-      if next.shownItem == item {
-        next.shown = nil
-        next.shownItem = nil
-      }
+      // The cat leaves its state only when nothing it stands for is left.
+      if next.shownItems.remove(item) != nil, next.shownItems.isEmpty { next.shown = nil }
     }
     if previous.quiet, !next.quiet, !next.held.isEmpty {
       // One summary when focus ends, for whatever still needs the user.
       next.shown = next.held.values.contains("wait") ? "wait" : "bring"
-      next.shownItem = nil
+      next.shownItems = Set(next.held.keys.map(Self.item(of:)))
       keys = next.held.keys.sorted().filter { !next.announced.contains($0) }
       next.held = [:]
     }

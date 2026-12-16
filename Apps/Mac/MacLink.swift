@@ -151,12 +151,14 @@ final class MacLink: ObservableObject {
     /// Hands a new Keep Awake offer to the cat, and takes back one that was answered or whose task ended.
     private func raiseKeepAwakeOffer() {
         let open = keepAwake.offer.open?.key
-        guard open != raisedOffer else { return }
-        if let raised = raisedOffer { BridgeClient.started?.withdrawOffer(task: raised) }
-        if let open, let text = keepAwake.offer.text(title: keepAwakeTitle(open)) {
-            BridgeClient.started?.offerKeepAwake(task: open, text: text)
+        if open != raisedOffer {
+            if let raised = raisedOffer { BridgeClient.started?.withdrawOffer(task: raised) }
+            if let open, let text = keepAwake.offer.text(title: keepAwakeTitle(open)) {
+                BridgeClient.started?.offerKeepAwake(task: open, text: text)
+            }
+            raisedOffer = open
         }
-        raisedOffer = open
+        // Every pass: an offer held while the user was busy appears here once the cat has said it.
         let said = BridgeClient.started?.standingOffers.first { $0 == open }
         let notice = said.flatMap { keepAwake.offer.text(title: keepAwakeTitle($0)) }
         if notice != keepAwakeNotice { keepAwakeNotice = notice }
