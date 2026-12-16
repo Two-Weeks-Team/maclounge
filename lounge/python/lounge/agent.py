@@ -1,6 +1,7 @@
 import json
 from typing import Literal, TypedDict
 
+from cottage import revisions
 from cottage.core import canonical, digest, require, scrub, sha, stamp
 from deepagents import FilesystemPermission, create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
@@ -422,14 +423,27 @@ def build_agent(c, state, p, mode):
             )
         # Only this account's own handling counts: another account's item with the same id is another commitment.
         mine = retrieval.scope(e)["account"]
-        rows = [c.trace(x["id"]) for x in old if retrieval.account_of(x) == mine]
+        here = revisions.identity(e)
+
+        def same(x):
+            # The very item again: the same object (occurrence included), the same kept fields and the same provider
+            # version. A correction, a newer version or another occurrence is a new item, whatever was done before.
+            i = revisions.identity(x)
+            return (i["object_key"], i["semantic"], i["version"]) == (
+                here["object_key"],
+                here["semantic"],
+                here["version"],
+            )
+
+        kept = [x for x in old if retrieval.account_of(x) == mine]
         prior = [
             dict(
+                same_item=same(x),
                 verdicts=[v["decision"] for v in r["verdicts"]],
                 drafts=[d["type"] for d in r["drafts"]],
                 approvals=[a["state"] for a in r["receipts"]],
             )
-            for r in rows
+            for x, r in ((x, c.trace(x["id"])) for x in kept)
         ]
         ev = c.add_evidence(
             dict(event_id=eid, source_ref="prior", excerpt=canonical(prior))
@@ -603,10 +617,19 @@ def build_agent(c, state, p, mode):
                 problems.append(dict(claim=None, reason="newer record not cited"))
                 newer.extend(unread)
             rationale = scrub(rationale)[0]
+            # Earlier handling counts only for this very item, and not when what was scheduled for it was stopped.
             handled = any(
-                p["drafts"]
-                or set(p["verdicts"]) & {"act", "ask"}
-                or set(p["approvals"]) & {"done", "pending_undo", "executing"}
+                p["same_item"]
+                and not (
+                    p["approvals"]
+                    and set(p["approvals"])
+                    <= {"blocked", "cancelled", "expired", "failed"}
+                )
+                and (
+                    p["drafts"]
+                    or set(p["verdicts"]) & {"act", "ask"}
+                    or set(p["approvals"]) & {"done", "pending_undo", "executing"}
+                )
                 for p in prior_found
             )
             if decision == "silent" and reason_code in (
