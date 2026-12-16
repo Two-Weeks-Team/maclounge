@@ -2349,6 +2349,26 @@ final class DashboardTests: XCTestCase {
 }
 
 extension DashboardTests {
+    /// A menu opened before the Mac's first reading still acts once the readings, the Mac going live and a room arrive
+    /// every second while it is open. Its rows reflect the state when it opened; nothing pauses the updates.
+    func testMenuOpenedBeforeTheMacConnectsStillOpensMacAgent() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let mac = RoomMac()
+        mac.change {
+            $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 1, author: "라운지", text: "방을 열었어요"))
+        }
+        openManagementMenu(in: app)
+        XCTAssertTrue(app.buttons["Mac Agent"].waitForExistence(timeout: 5))
+        try withRoomUpdates(mac, key: key) {
+            XCTAssertTrue(wait { mac.polls >= 3 }, "the Mac went live and sent its room while the menu was open")
+            tapMenuItem("Mac Agent", in: app)
+            XCTAssertTrue(app.buttons["room"].waitForExistence(timeout: 8), "the row chosen in the open menu acts")
+        }
+    }
+
     /// The phone shows a room the Mac shares, sends only about the promise the user chose, and shows each task's real
     /// state and next step as the Mac reports it.
     func testRoomSendsAboutTheChosenPromiseAndShowsTaskStates() throws {
@@ -2551,7 +2571,12 @@ private final class RoomMac: @unchecked Sendable {
 
     func change(_ apply: (inout RoomOutbox) -> Void) { lock.withLock { apply(&outbox) } }
     func next() -> RoomFrame? { lock.withLock { outbox.next() } }
+    private var pollCount = 0
+    /// Polls the phone has answered, with or without a room frame.
+    var polls: Int { lock.withLock { pollCount } }
+
     func receive(_ frame: RoomFrame?) {
+        lock.withLock { pollCount += 1 }
         guard let frame else { return }
         lock.withLock {
             guard let taken = outbox.receive(frame) else { return }

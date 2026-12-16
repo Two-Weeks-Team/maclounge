@@ -168,7 +168,7 @@ struct DashboardView: View {
                     .accessibilityLabel("Connection Help")
                     .accessibilityIdentifier("connectionHelp")
                 }
-                managementMenu.background(.thinMaterial, in: Circle().inset(by: 4))
+                managementMenu(ink: .primary).background(.thinMaterial, in: Circle().inset(by: 4))
             }
             .lineLimit(1).minimumScaleFactor(0.75)
             .padding(.horizontal, 20)
@@ -211,7 +211,7 @@ struct DashboardView: View {
                     .accessibilityLabel("Connection Help")
                     .accessibilityIdentifier("connectionHelp")
                 }
-                managementMenu
+                managementMenu(ink: DeviceFinish.caseInk)
             }
         }
         .frame(minHeight: 32)
@@ -219,18 +219,26 @@ struct DashboardView: View {
         .foregroundStyle(DeviceFinish.caseInk)
     }
 
-    // Built only from the values its rows show, so the once-a-second poll does not lay an open menu out again. A tap that
-    // lands while an open menu is laid out again is lost, and the user would have to choose the row a second time.
-    private var managementMenu: some View {
-        ManagementMenu(
-            state: ManagementMenu.State(
+    // A UIKit menu whose rows are built when it opens. The once-a-second poll and a Mac coming online never replace
+    // an open menu, so a row the user taps always acts; SwiftUI's Menu replaced the open menu whenever a row's state
+    // changed, and the replaced menu took no taps.
+    private func managementMenu(ink: Color) -> some View {
+        ManagementMenu(ink: ink) { [link] in
+            ManagementMenu.Rows(
                 live: link.status == .live, actionPending: link.actionQueue.isPending,
                 canInviteCat: link.canInviteCat, hasRoom: link.darkAppearance != nil,
-                largeText: dynamicTypeSize > .large, classic: classic, reduceMotion: reduceMotion),
-            page: { page = $0 }, toggleClassic: { classic.toggle() },
-            request: { [link] in link.request($0) },
-            invite: { [link] in link.inviteCat(reduceMotion: $0) })
-        .equatable()
+                largeText: dynamicTypeSize > .large, classic: classic)
+        } choose: { [link] choice in
+            switch choice {
+            case let .page(target): page = target
+            case .toggleClassic: classic.toggle()
+            case let .action(action):
+                if link.status == .live, !link.actionQueue.isPending { link.request(action) }
+            case .invite:
+                if link.canInviteCat { link.inviteCat(reduceMotion: reduceMotion) }
+            }
+        }
+        .frame(minWidth: 44, minHeight: 44)
     }
 
     private var pairing: some View {
@@ -663,53 +671,86 @@ private struct HiddenFromVoiceOver: ViewModifier {
     }
 }
 
-/// The dashboard's menu. It compares equal while the rows it shows are the same, so SwiftUI keeps an open menu as it is.
-private struct ManagementMenu: View, Equatable {
-    struct State: Equatable {
+/// The dashboard's menu. Its rows are read when it opens, from the state as it is then, and the menu object itself
+/// stays the same across updates, so an open menu is never swapped out under the user's finger.
+private struct ManagementMenu: UIViewRepresentable {
+    struct Rows {
         var live: Bool
         var actionPending: Bool
         var canInviteCat: Bool
         var hasRoom: Bool
         var largeText: Bool
         var classic: Bool
-        var reduceMotion: Bool
     }
 
-    let state: State
-    let page: (DashboardView.ManagementPage) -> Void
-    let toggleClassic: () -> Void
-    let request: (MacAction) -> Void
-    let invite: (Bool) -> Void
+    enum Choice {
+        case page(DashboardView.ManagementPage)
+        case toggleClassic
+        case action(MacAction)
+        case invite
+    }
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.state == rhs.state }
+    let ink: Color
+    let rows: () -> Rows
+    let choose: (Choice) -> Void
 
-    var body: some View {
-        Menu {
-            Button("Mac Agent", systemImage: "sparkles") { page(.agent) }
-            Menu("Mac Actions", systemImage: "macwindow") {
-                ForEach(MacAction.allCases, id: \.self) { action in
-                    Button(action.title, systemImage: action.icon) { request(action) }
-                }
-            }
-            .disabled(!state.live || state.actionPending)
+    final class Coordinator {
+        var rows: () -> Rows
+        var choose: (Choice) -> Void
 
-            Button("Invite to Your Mac", systemImage: "pawprint") { invite(state.reduceMotion) }
-                .disabled(!state.canInviteCat)
-
-            if state.hasRoom, !state.largeText {
-                Button(state.classic ? "Living Room" : "Classic Dashboard", systemImage: "rectangle.2.swap") {
-                    toggleClassic()
-                }
-            }
-            if state.classic || !state.hasRoom || state.largeText {
-                Button("Decorate Lounge", systemImage: "paintbrush") { page(.decorate) }
-            }
-            Button("Settings", systemImage: "gearshape") { page(.settings) }
-        } label: {
-            Image(systemName: "ellipsis")
-                .frame(minWidth: 44, minHeight: 44)
+        init(rows: @escaping () -> Rows, choose: @escaping (Choice) -> Void) {
+            self.rows = rows
+            self.choose = choose
         }
-        .accessibilityLabel("MacLounge Menu")
-        .accessibilityIdentifier("managementMenu")
+
+        func elements() -> [UIMenuElement] {
+            let now = rows()
+            let pick = choose
+            func item(_ title: String, _ icon: String, disabled: Bool = false, _ choice: Choice) -> UIAction {
+                UIAction(title: title, image: UIImage(systemName: icon), attributes: disabled ? .disabled : []) { _ in
+                    pick(choice)
+                }
+            }
+            let actionsOff = !now.live || now.actionPending
+            var out: [UIMenuElement] = [
+                item("Mac Agent", "sparkles", .page(.agent)),
+                UIMenu(title: "Mac Actions", image: UIImage(systemName: "macwindow"),
+                       children: MacAction.allCases.map { item($0.title, $0.icon, disabled: actionsOff, .action($0)) }),
+                item("Invite to Your Mac", "pawprint", disabled: !now.canInviteCat, .invite),
+            ]
+            if now.hasRoom, !now.largeText {
+                out.append(item(now.classic ? "Living Room" : "Classic Dashboard", "rectangle.2.swap", .toggleClassic))
+            }
+            if now.classic || !now.hasRoom || now.largeText {
+                out.append(item("Decorate Lounge", "paintbrush", .page(.decorate)))
+            }
+            out.append(item("Settings", "gearshape", .page(.settings)))
+            return out
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(rows: rows, choose: choose) }
+
+    func makeUIView(context: Context) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: "ellipsis")
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+        let button = UIButton(configuration: configuration)
+        let coordinator = context.coordinator
+        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { completion in
+            completion(coordinator.elements())
+        }])
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = "MacLounge Menu"
+        button.accessibilityIdentifier = "managementMenu"
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        // The closures change with every update; the menu does not.
+        context.coordinator.rows = rows
+        context.coordinator.choose = choose
+        button.tintColor = UIColor(ink)
     }
 }
