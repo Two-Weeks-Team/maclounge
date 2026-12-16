@@ -106,10 +106,12 @@ def test_a_job_over_its_memory_is_stopped(monkeypatch):
 @needs
 def test_a_job_that_ends_over_its_memory_between_samples_is_not_used(monkeypatch):
     # The samples see nothing (a job that ends before the first one): its own peak, read when it ends, still counts.
+    # Linux stops it while it runs (the address space limit), macOS refuses it when it ends; neither result is used.
     monkeypatch.setitem(sandbox.LIMITS, "memory_mb", 256)
     monkeypatch.setattr(sandbox, "resident_mb", lambda pid: 0)
+    expected = "result is not used" if sys.platform == "darwin" else "MemoryError"
     for _ in range(3):
-        with pytest.raises(RuntimeError, match="result is not used"):
+        with pytest.raises(RuntimeError, match=expected):
             sandbox.run("probe", dict(allocate_mb=384))
     assert sandbox.run("probe", dict(allocate_mb=64))["allocated"] == 64 * 1024 * 1024
 
