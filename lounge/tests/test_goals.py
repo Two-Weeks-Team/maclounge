@@ -299,7 +299,7 @@ def test_a_goal_waiting_for_a_request_reads_the_ledger_only_when_one_is_added(
 ):
     from lounge.graph import goals
 
-    handle(c, SCENES["unclear"], "replay")
+    waiting = handle(c, SCENES["unclear"], "replay")["id"]
     advance(c)
     advance(c)
     assert goal(c)["waiting"] == ["request"]
@@ -313,7 +313,7 @@ def test_a_goal_waiting_for_a_request_reads_the_ledger_only_when_one_is_added(
     assert looked == [], "nothing was asked, so nothing is read again"
     handle(c, SCENES["customer"], "replay")
     advance(c)
-    assert looked, "a new request anywhere is looked at once"
+    assert waiting not in looked, "another event's request does not wake this goal"
     looked.clear()
     advance(c)
     assert looked == []

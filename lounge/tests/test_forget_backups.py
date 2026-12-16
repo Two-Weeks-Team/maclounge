@@ -177,3 +177,52 @@ def test_forgetting_everything_takes_away_only_the_folders_it_emptied(c, tmp_pat
     assert (kept / "notes.txt").read_text() == "사용자 파일"
     assert not (kept / "lounge.db").exists()
     assert mine.is_dir()
+
+
+def test_a_failing_profile_update_still_forgets_the_copies(c, home, monkeypatch):
+    from lounge import controls
+
+    (c.home / "profile.md").write_text("# 프로필\n")
+    monkeypatch.setattr(
+        controls, "profile", lambda c: (_ for _ in ()).throw(OSError("disk"))
+    )
+    with pytest.raises(OSError):
+        forget(c, home["mine"])
+    for path in home["copies"]:
+        assert events_in(path) == {home["other"]}, path
+    untouched(home)
+    assert not (home["b"] / PENDING).exists()
+
+
+@pytest.mark.parametrize("everything", [False, True])
+def test_a_forget_that_stops_after_the_commit_is_finished_by_asking_again(
+    c, home, monkeypatch, everything
+):
+    from lounge import controls
+
+    real = controls.forget_in_backups
+    monkeypatch.setattr(
+        controls,
+        "forget_in_backups",
+        lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        forget(c, None if everything else home["mine"])
+    # The ledger forgot; the copies still hold it, and the record says so.
+    assert not c.q("SELECT 1 FROM events WHERE id=?", home["mine"])
+    assert all(home["mine"] in events_in(p) for p in home["copies"])
+    assert (home["b"] / PENDING).exists()
+    monkeypatch.setattr(controls, "forget_in_backups", real)
+    assert forget(c, home["mine"]) == []
+    for path in home["copies"]:
+        if everything:
+            assert not path.exists()
+        else:
+            assert events_in(path) == {home["other"]}, path
+    untouched(home)
+    assert not (home["b"] / PENDING).exists()
+
+
+def test_forgetting_an_unknown_event_is_still_refused(c, home):
+    with pytest.raises(ValueError):
+        forget(c, "no-such-event")
