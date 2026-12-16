@@ -89,6 +89,16 @@ def drive(c, e, flow, mode, state):
             if str(exc) not in ("recipient", "date"):
                 raise
             # The draft stays for the user. Nothing reaches approval until the source agrees.
+            if not any(d["verdict_id"] == v["id"] for d in trace["drafts"]):
+                # Nothing was prepared: the verdict says so instead of an act with nothing behind it.
+                v.update(
+                    decision="hold",
+                    reason_code="info_missing",
+                    rationale="근거에 없는 내용이 있어 준비를 멈췄습니다. "
+                    + v["rationale"],
+                    recheck_at=stamp(hours=1),
+                )
+                c.q("UPDATE verdicts SET data=? WHERE id=?", canonical(v), v["id"])
             c.enqueue_bridge(
                 "card",
                 dict(

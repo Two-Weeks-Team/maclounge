@@ -764,3 +764,120 @@ def test_an_approval_and_its_amount_come_from_one_sentence(
     )
     assert not c.trace(e["id"])["receipts"]
     assert v["decision"] == expected, v["claim_problems"]
+
+
+def test_an_older_date_a_newer_record_replaced_can_be_named_as_replaced(c, plan):
+    history(c)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            submit(
+                "ask",
+                lambda a: [a.found("18일로"), a.found("17일까지")],
+                lambda a: [
+                    claim(
+                        "deadline",
+                        "12월 18일",
+                        "디자인 시안 마감이 12월 18일로 바뀌었습니다.",
+                        a.found("18일로"),
+                    ),
+                    claim(
+                        "deadline",
+                        "12월 17일",
+                        "디자인 시안은 12월 17일까지 보내드리겠습니다.",
+                        a.found("17일까지"),
+                        "negative",
+                    ),
+                ],
+            ),
+        ],
+        plan,
+    )
+    assert v["decision"] == "ask" and v["claim_problems"] == []
+
+
+def test_a_newer_date_cannot_be_called_replaced_by_an_older_one(c, plan):
+    history(c)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            submit(
+                "ask",
+                lambda a: [a.found("18일로"), a.found("17일까지")],
+                lambda a: [
+                    claim(
+                        "deadline",
+                        "12월 17일",
+                        "디자인 시안은 12월 17일까지 보내드리겠습니다.",
+                        a.found("17일까지"),
+                    ),
+                    claim(
+                        "deadline",
+                        "12월 18일",
+                        "디자인 시안 마감이 12월 18일로 바뀌었습니다.",
+                        a.found("18일로"),
+                        "negative",
+                    ),
+                ],
+                question="12월 17일 기준으로 회신할까요?",
+            ),
+        ],
+        plan,
+    )
+    assert v["decision"] == "hold" and "quote says otherwise" in v["claim_problems"]
+
+
+def test_an_act_on_a_date_a_newer_attachment_changed_is_held(c, plan):
+    """A verdict built on an older date while the thread has a newer one it did not read is held, not acted on."""
+    history(c)
+    att = c.ingest(
+        dict(
+            source="mail",
+            kind="mail_received",
+            subject="디자인 시안",
+            payload=dict(
+                source_account="gmail:work",
+                thread_id="t-design",
+                message_id="m4",
+                text="일정표를 붙입니다.",
+                attachments=[
+                    dict(name="일정표.txt", text="디자인 시안 최종 제출 12월 19일 10시")
+                ],
+            ),
+        )
+    )[1]
+    c.q(
+        "UPDATE events SET processed=1, data=json_set(data,'$.ts',?) WHERE id=?",
+        stamp(days=-1),
+        att["id"],
+    )
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="보내드리겠습니다")],
+            submit(
+                "ask",
+                lambda a: [a.found("17일까지")],
+                lambda a: [
+                    claim(
+                        "deadline",
+                        "12월 17일",
+                        "디자인 시안은 12월 17일까지 보내드리겠습니다.",
+                        a.found("17일까지"),
+                    ),
+                ],
+                question="12월 17일까지 보낸다고 회신할까요?",
+            ),
+        ],
+        plan,
+    )
+    assert v["decision"] == "hold" and "newer record not cited" in v["claim_problems"]
+    assert att["id"] in v["later_records"]

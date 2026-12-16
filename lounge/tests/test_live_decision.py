@@ -179,6 +179,13 @@ def test_live_lookup(tmp_path, name):
         claims=[x["value"] for x in claims],
         claim_problems=(v or {}).get("claim_problems", []),
         latest_cited=bool(want) and any(want in x["value"] for x in claims),
+        drafts=[(d["type"], str(d.get("content", ""))[:200]) for d in t["drafts"]],
+        submitted=[
+            r.get("args")
+            for r in t["tools"]
+            if r.get("phase") == "call" and r.get("name") == "submit_verdict"
+        ],
+        requests=[(r["tool"], r.get("args")) for r in t["approval_requests"]],
         errors=[
             f["body"].get("error")
             for f in c.next_bridge(0, 1000)

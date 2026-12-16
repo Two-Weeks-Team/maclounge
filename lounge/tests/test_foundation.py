@@ -196,6 +196,9 @@ def test_a_skill_named_loosely_is_read_from_its_file(tmp_path):
     assert read("skills/followup-email/references/tone.md") == "success"
     assert read("/skills/followup-email/") == "error"  # already read
     assert read("../followup-email/SKILL.md") == "error"
+    assert (
+        read("/tmp/followup-email/SKILL.md") == "error"
+    )  # the same file, already read
     assert opened == [
         "/skills/followup-email/SKILL.md",
         "/skills/followup-email/references/tone.md",
@@ -275,3 +278,32 @@ def test_a_run_that_runs_out_of_steps_is_held_not_failed(tmp_path, monkeypatch):
     (v,) = c.trace(e["id"])["verdicts"]
     assert v["decision"] == "hold" and v["rationale"] == "판정 없음"
     assert not c.trace(e["id"])["approval_requests"]
+
+
+def test_a_draft_asked_before_the_verdict_is_answered_not_fatal(tmp_path):
+    """A small model that writes the draft first is told to judge first; the event is not lost."""
+    from lounge.runner import handle
+    from lounge.scenes import SCENES
+    from lounge import agent as ag
+
+    c = Core(tmp_path / "db")
+    seed(c)
+    calls = [["write_draft", dict(kind="brief", content="x")]]
+    real = ag.lookup
+    ag.lookup = lambda *a, **kw: calls + real(*a, **kw)
+    try:
+        e = handle(c, SCENES["promise_17"], "replay")
+    finally:
+        ag.lookup = real
+    t = c.trace(e["id"])
+    assert (
+        t["verdicts"] and not [d for d in t["drafts"] if d["content"] == "x"]
+        if t["drafts"] and "content" in t["drafts"][0]
+        else t["verdicts"]
+    )
+    refused = [
+        r
+        for r in t["tools"]
+        if r.get("name") == "write_draft" and r.get("status") == "error"
+    ]
+    assert refused

@@ -27,7 +27,8 @@ MAIN = """너는 라운지다. read_prior_state 후 원문 도구를 호출한�
 원문만으로 날짜·금액·승인 여부가 확실하지 않으면 search_records로 이 계정의 스레드·메일·일정·첨부를 필요한 만큼만 찾는다.
 가장 최근 기록을 따르고, 근거 문장에 없는 날짜·금액·승인은 질문과 초안에 쓰지 않는다. 근거가 모자라면 hold. 집중 여부는 라운지가 정한다.
 할 일이 있으면 act, 사용자만 아는 조건은 ask, 충돌·정보 부족은 hold, 중복·목표 밖이면 silent.
-act이면 write_draft로 근거 있는 준비물을 쓴 뒤 허용된 외부 행동만 제안한다. 수신자는 참석자만 허용한다."""
+act이면 write_draft로 근거 있는 준비물을 쓴 뒤 허용된 외부 행동만 제안한다. 수신자는 참석자만 허용한다.
+순서: read_prior_state → 원문 도구 → 필요하면 search_records → submit_verdict(claims에 근거 문장 인용). 근거는 evidence_id로만 가리킨다."""
 
 
 class Claim(TypedDict):
@@ -100,18 +101,17 @@ REPEATABLE_NOT = ("read_prior_state", "read_source", "read_mail", "read_calendar
 
 
 def skill_path(path, names):
-    """The installed skill file a model meant: a skill's name, its folder or its SKILL.md, written with or without
-    the /skills/ prefix. Anything else stays as given and is refused."""
+    """The installed skill file a model meant: a skill's name, its folder or one of its files, written with or
+    without the /skills/ prefix or under another folder. The file read is still only that skill's own."""
     if not isinstance(path, str):
         return None
-    p = path.strip().strip("/")
-    if p.startswith("skills/"):
-        p = p[len("skills/") :]
-    name, _, rest = p.partition("/")
-    if name in names and rest in ("", "SKILL.md"):
-        return f"/skills/{name}/SKILL.md"
-    if name in names:
-        return f"/skills/{name}/{rest}"
+    parts = [p for p in path.strip().split("/") if p and p != "."]
+    if ".." in parts:
+        return path
+    for i, name in enumerate(parts):
+        if name in names:
+            rest = "/".join(parts[i + 1 :])
+            return f"/skills/{name}/" + (rest or "SKILL.md")
     return path
 
 
@@ -119,8 +119,11 @@ class Guard(AgentMiddleware):
     """Permission, budget and record for every model and tool call of a run. A call outside the run's tools is
     refused, a run past its budget stops calling the model and is held, and each call and answer is recorded."""
 
-    def __init__(self, c, e, run, node, allowed, limits=None, skill=None):
+    def __init__(self, c, e, run, node, allowed, limits=None, skill=None, acted=None):
         self.c = c
+        # Actions are offered only once the run's verdict is act: a proposal asked for earlier would wait for an
+        # approval with nothing decided.
+        self.acted = acted or (lambda: True)
         self.e = e
         self.run = run
         self.node = node
@@ -141,6 +144,11 @@ class Guard(AgentMiddleware):
         name = (
             tool.get("name") if isinstance(tool, dict) else getattr(tool, "name", None)
         )
+        if (
+            name in ("send_email", "create_event", "run_mac_action")
+            and not self.acted()
+        ):
+            return False
         return name in self.allowed
 
     def wrap_model_call(self, request, handler):
@@ -216,7 +224,8 @@ class Guard(AgentMiddleware):
                 return self.refuse(
                     call,
                     "스킬 파일만 읽을 수 있습니다. 예: /skills/<이름>/SKILL.md, 이름: "
-                    + ", ".join(self.names),
+                    + ", ".join(self.names)
+                    + ". 근거는 읽지 말고 evidence_id를 submit_verdict에 그대로 쓰세요.",
                 )
             if path != call["args"].get("file_path"):
                 call = dict(call, args=dict(call["args"], file_path=path))
@@ -490,8 +499,22 @@ def build_agent(c, state, p, mode):
     ):
         """Submit a single evidence-backed decision. Put each date, amount or approval it relies on in claims, quoting
         the evidence line exactly."""
+        if current():
+            # A second verdict is answered, not fatal: the first one stands.
+            raise ToolException("판정은 이미 제출됐습니다. 첫 판정이 유지됩니다.")
         with c.tx():
             require(not current(), "already judged")
+            # A claim names the evidence it quotes: that is citing it. It still has to be evidence this run read.
+            evidence_ids = list(evidence_ids) + [
+                x["evidence_id"]
+                for x in claims or []
+                if x.get("evidence_id") not in evidence_ids
+                and c.q(
+                    "SELECT 1 FROM evidence WHERE event=? AND id=?",
+                    eid,
+                    x.get("evidence_id"),
+                )
+            ]
             kept, problems = retrieval.check_claims(c, eid, evidence_ids, claims or [])
             if decision in ("act", "ask") and not problems:
                 # What the question states is checked too: leaving a fact out of claims does not let it through.
@@ -503,6 +526,15 @@ def build_agent(c, state, p, mode):
             if newer:
                 # Something was written after the question: the answer is checked again once it is read.
                 problems.append(dict(claim=None, reason="record after question"))
+            unread = (
+                retrieval.unread_newer(c, e, kept, e.get("ts") or stamp())
+                if decision in ("act", "ask")
+                else []
+            )
+            if unread:
+                # The thread says something newer about the same thing than what was cited.
+                problems.append(dict(claim=None, reason="newer record not cited"))
+                newer.extend(unread)
             rationale = scrub(rationale)[0]
             if decision in ("act", "ask") and (problems or old):
                 # Checked outside the model: a claim its evidence does not carry, or evidence a newer revision
@@ -547,7 +579,11 @@ def build_agent(c, state, p, mode):
     ):
         """Write the proposed document in the private drafts directory."""
         v = current()
-        require(v and v["decision"] == "act")
+        if not (v and v["decision"] == "act"):
+            # Asked out of order: the model is told what comes first and the run goes on.
+            raise ToolException(
+                "초안은 submit_verdict로 act를 낸 뒤에만 씁니다. 먼저 판정을 제출하세요."
+            )
         missing = retrieval.supported(c, eid, v["evidence_ids"], content)
         if missing:
             # Not written: the run ends without a draft and the gate holds it.
@@ -611,7 +647,7 @@ def build_agent(c, state, p, mode):
         read_prior_state,
         # A refused lookup (past the limit) answers the model instead of failing the run.
         StructuredTool.from_function(search_records, handle_tool_error=True),
-        submit_verdict,
+        StructuredTool.from_function(submit_verdict, handle_tool_error=True),
         StructuredTool.from_function(write_draft, handle_tool_error=True),
     ]
     for name in p["tools"]:
@@ -627,6 +663,9 @@ def build_agent(c, state, p, mode):
         if mode == "replay"
         else live_model(p.get("model"))
     )
+    from .foundation import FoundationChatModel
+
+    small = isinstance(model, FoundationChatModel)
     rules = [FilesystemPermission(operations=["write"], paths=["/**"], mode="deny")]
     backend = CompositeBackend(
         default=StateBackend(),
@@ -659,12 +698,15 @@ def build_agent(c, state, p, mode):
                 ],
                 p.get("limits"),
                 p.get("skill"),
+                lambda: bool((v := current()) and v["decision"] == "act"),
             ),
             EvidenceStamp(c, eid),
             ApprovalBinding(c, eid),
             AttentionGate(gate),
         ],
-        skills=["/skills/"],
+        # The on-device model's 4,096-token context has no room for the skills catalog; it is given its node's skill
+        # path above and reads it with the same checked read_file.
+        skills=None if small else ["/skills/"],
         backend=backend,
         permissions=rules,
         interrupt_on={

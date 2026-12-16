@@ -317,6 +317,32 @@ def check_claims(c, eid, evidence_ids, claims):
             problems.append(dict(claim=claim, reason=why[0]))
         else:
             kept.append(dict(claim, quote=quote))
+
+    # A claim that an older record no longer holds stands when a newer record the verdict also cites, in the sender's
+    # own words, states another value of the same kind: a later record is what a correction looks like.
+    def at(ev):
+        item = copied(c, ev) or {}
+        return item.get("at") or ""
+
+    for p in list(problems):
+        old = p["claim"]
+        if not (
+            p["reason"] == "quote says otherwise"
+            and old.get("polarity") == "negative"
+            and old.get("kind") in ("deadline", "date", "amount", "person")
+        ):
+            continue
+        newer = [
+            k
+            for k in kept
+            if k.get("kind") == old.get("kind")
+            and k.get("polarity", "positive") != "negative"
+            and facts(str(k.get("value"))) != facts(str(old.get("value")))
+            and at(k.get("evidence_id")) > at(old.get("evidence_id"))
+        ]
+        if newer:
+            problems.remove(p)
+            kept.append(dict(old, superseded_by=newer[0]["evidence_id"]))
     return kept, problems
 
 
@@ -351,3 +377,30 @@ def forget_copies(c, event):
     ):
         c.q("DELETE FROM evidence WHERE id=?", key)
         c.q("DELETE FROM store_items WHERE ns=? AND key=?", NS, key)
+
+
+def unread_newer(c, e, kept, as_of):
+    """Records of this thread, newer than what a positive date or amount claim cites, whose own words state another
+    value of that kind about the same thing. A verdict built on the older value is held until they are read."""
+    out = set()
+    for claim in kept:
+        if claim.get("polarity") == "negative" or claim.get("superseded_by"):
+            continue
+        said = facts(str(claim.get("value") or ""))
+        sorts = {f[0] for f in said} - {"time"}
+        item = copied(c, claim.get("evidence_id")) or {}
+        since = item.get("at") or (e.get("ts") if not item else "")
+        if not sorts or not since:
+            continue
+        about = terms(str(claim.get("quote") or "")) - terms(
+            str(claim.get("value") or "")
+        )
+        for kind in ("thread", "attachment"):
+            for eid, data, source, text in candidates(c, e, kind, as_of):
+                if (data.get("ts") or "") <= since:
+                    continue
+                for _, _, line, quoted in lines(text):
+                    other = {f for f in facts(line) if f[0] in sorts} - said
+                    if other and not quoted and about & terms(line):
+                        out.add(eid)
+    return sorted(out)
