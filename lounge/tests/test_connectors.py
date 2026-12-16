@@ -995,3 +995,373 @@ def test_the_meeting_time_is_not_taken_for_what_is_due(monkeypatch, tmp_path, ba
     (v,) = t["verdicts"]
     # The meeting's own time is set aside; what is due, from the mail, is the deadline the verdict keeps.
     assert v["decision"] == "ask" and [x["value"] for x in v["claims"]] == ["12월 18일"]
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_task_due_date_in_the_calendar_entry_is_kept_and_the_meeting_time_is_not(
+    monkeypatch, tmp_path, backend
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    meeting = "편집 회의를 12월 16일 오전 10시에 마쳤습니다."
+    agreement = "은서 담당자가 12월 23일까지 편집본을 보내기로 했습니다."
+
+    def submit(a):
+        def key(n):
+            return a.json(n)[0]["evidence_id"]
+
+        def claim(value, quote):
+            return dict(
+                evidence_id=key("read_calendar"),
+                kind="deadline",
+                value=value,
+                quote=quote,
+                polarity="positive",
+            )
+
+        return dict(
+            decision="ask",
+            reason_code="eligible_due_soon",
+            rationale="회의 후속",
+            question="12월 23일까지 편집본을 보낼까요?",
+            evidence_ids=[key("read_calendar")],
+            claims=[
+                claim("12월 16일 오전 10시", meeting),
+                claim("12월 23일", agreement),
+            ],
+        )
+
+    steps = [
+        ["read_prior_state", {}],
+        ["read_calendar", {}],
+        ["read_mail", {}],
+        ["submit_verdict", submit],
+    ]
+    monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    with mcp_server(
+        monkeypatch,
+        synthetic_mcp(
+            [], calendar=meeting + " " + agreement, mail="합의대로 진행합니다."
+        ),
+    ):
+        grant_mcp(c, "gmail:work")
+        e = handle(
+            c,
+            dict(scene, payload=dict(scene["payload"], source_account="gmail:work")),
+            "live",
+        )
+    (v,) = c.trace(e["id"])["verdicts"]
+    assert v["decision"] == "ask" and [x["value"] for x in v["claims"]] == ["12월 23일"]
+
+
+@pytest.mark.parametrize(
+    "sentence, kept",
+    [
+        ("편집 회의를 12월 16일 오전 10시에 마쳤습니다.", False),
+        ("12월 16일 오전 10시까지 편집 회의를 진행했습니다.", False),
+        ("고객 제안 회의 12월 14일 10:00-11:00.", False),
+        ("은서 담당자가 12월 23일까지 편집본을 보내기로 했습니다.", True),
+        ("편집본 제출일은 12월 23일입니다.", True),
+        ("회의 자료는 12월 16일까지 공유합니다.", True),
+    ],
+)
+def test_a_calendar_sentence_counts_as_due_only_when_it_gives_work(sentence, kept):
+    from lounge.agent import DUE_BY
+
+    assert bool(DUE_BY.search(sentence)) == kept
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_deadline_claim_that_names_no_date_is_left_out(
+    monkeypatch, tmp_path, backend
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    mail = "제안서 PDF는 12월 18일까지 고객에게 보내기로 했습니다."
+
+    def submit(a):
+        ev = a.json("read_mail")[0]["evidence_id"]
+        return dict(
+            decision="ask",
+            reason_code="eligible_due_soon",
+            rationale="회의 후속",
+            question="12월 18일까지 보낼까요?",
+            evidence_ids=[ev],
+            claims=[
+                dict(
+                    evidence_id=ev,
+                    kind="deadline",
+                    value="12월 18일",
+                    quote=mail,
+                    polarity="positive",
+                ),
+                dict(
+                    evidence_id=ev,
+                    kind="deadline",
+                    value="없음",
+                    quote=mail,
+                    polarity="positive",
+                ),
+            ],
+        )
+
+    steps = [["read_prior_state", {}], ["read_mail", {}], ["submit_verdict", submit]]
+    monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    with mcp_server(monkeypatch, synthetic_mcp([], mail=mail)):
+        grant_mcp(c, "gmail:work")
+        e = handle(
+            c,
+            dict(scene, payload=dict(scene["payload"], source_account="gmail:work")),
+            "live",
+        )
+    (v,) = c.trace(e["id"])["verdicts"]
+    assert v["decision"] == "ask" and [x["value"] for x in v["claims"]] == ["12월 18일"]
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+@pytest.mark.parametrize("asked, decision", [("금요일", "ask"), ("수요일", "hold")])
+def test_a_weekday_deadline_is_kept_and_checked(
+    monkeypatch, tmp_path, backend, asked, decision
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    mail = "편집본은 금요일까지 보내기로 했습니다."
+
+    def submit(a):
+        ev = a.json("read_mail")[0]["evidence_id"]
+        return dict(
+            decision="ask",
+            reason_code="eligible_due_soon",
+            rationale="회의 후속",
+            question=f"{asked}까지 보낼까요?",
+            evidence_ids=[ev],
+            claims=[
+                dict(
+                    evidence_id=ev,
+                    kind="deadline",
+                    value=asked,
+                    quote=mail,
+                    polarity="positive",
+                )
+            ],
+        )
+
+    steps = [["read_prior_state", {}], ["read_mail", {}], ["submit_verdict", submit]]
+    monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    with mcp_server(monkeypatch, synthetic_mcp([], mail=mail)):
+        grant_mcp(c, "gmail:work")
+        e = handle(
+            c,
+            dict(scene, payload=dict(scene["payload"], source_account="gmail:work")),
+            "live",
+        )
+    (v,) = c.trace(e["id"])["verdicts"]
+    # A value with no date in it is not nothing: it is kept and read against its quote.
+    assert v["decision"] == decision
+    if decision == "ask":
+        assert [x["value"] for x in v["claims"]] == ["금요일"]
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+@pytest.mark.parametrize("attendees", [1, 2])
+def test_a_mail_to_one_of_several_attendees_is_asked_about_first(
+    monkeypatch, tmp_path, backend, attendees
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    mail = "제안서 PDF는 12월 18일까지 보내기로 했습니다."
+
+    def ev(a):
+        return [a.json("read_mail")[0]["evidence_id"]]
+
+    def submit(a):
+        return dict(
+            decision="act",
+            reason_code="eligible_due_soon",
+            rationale="회의 후속",
+            evidence_ids=ev(a),
+            claims=[
+                dict(
+                    evidence_id=ev(a)[0],
+                    kind="deadline",
+                    value="12월 18일",
+                    quote=mail,
+                    polarity="positive",
+                )
+            ],
+        )
+
+    def send(a):
+        return dict(
+            to="b@example.invalid",
+            subject="후속",
+            body="12월 18일까지 보내드리겠습니다.",
+            evidence_ids=ev(a),
+        )
+
+    steps = [
+        ["read_prior_state", {}],
+        ["read_mail", {}],
+        ["submit_verdict", submit],
+        ["write_draft", dict(kind="email", content="12월 18일까지 보내드리겠습니다.")],
+        ["send_email", send],
+    ]
+    monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    listed = ["b@example.invalid", "a@example.invalid"][:attendees]
+    payload = dict(scene["payload"], source_account="gmail:work", attendees=listed)
+    with mcp_server(monkeypatch, synthetic_mcp([], mail=mail)):
+        grant_mcp(c, "gmail:work")
+        e = handle(c, dict(scene, payload=payload), "live")
+    t = c.trace(e["id"])
+    asked = [
+        b["body"]
+        for b in t["bridge"]
+        if b["type"] == "card" and b["body"].get("reason") == "recipient"
+    ]
+    assert not t["receipts"]
+    if attendees == 1:
+        # The only attendee: the proposal waits for approval as before.
+        assert [r["args"]["to"] for r in t["approval_requests"]] == [
+            "b@example.invalid"
+        ] and not asked
+    else:
+        # Several: nothing waits for approval on the model's pick; the card asks who it is for.
+        assert not t["approval_requests"] and asked and asked[0]["decision"] == "ask"
+
+
+def followup_run(monkeypatch, tmp_path, backend, attendees, send):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    mail = "제안서 PDF는 12월 18일까지 보내기로 했습니다."
+
+    def submit(a):
+        ref = a.json("read_mail")[0]["ref"]
+        return dict(
+            decision="act",
+            reason_code="eligible_due_soon",
+            rationale="회의 후속",
+            evidence_ids=[ref],
+            claims=[
+                dict(
+                    evidence_id=ref,
+                    kind="deadline",
+                    value="12월 18일",
+                    quote=mail,
+                    polarity="positive",
+                )
+            ],
+        )
+
+    steps = [
+        ["read_prior_state", {}],
+        ["read_mail", {}],
+        ["submit_verdict", submit],
+        ["write_draft", dict(kind="email", content="12월 18일까지 보내드리겠습니다.")],
+    ] + ([["send_email", send]] if send else [])
+    monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    payload = dict(scene["payload"], source_account="gmail:work", attendees=attendees)
+    with mcp_server(monkeypatch, synthetic_mcp([], mail=mail)):
+        grant_mcp(c, "gmail:work")
+        e = handle(c, dict(scene, payload=payload), "live")
+    return c, e
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+@pytest.mark.parametrize("choice", ["approve", "reject"])
+def test_a_proposal_citing_short_names_waits_with_the_full_ids_and_resumes(
+    monkeypatch, tmp_path, backend, choice
+):
+    from lounge.executor import tick
+    from lounge.runner import resolve
+
+    def send(a):
+        return dict(
+            to="b@example.invalid",
+            subject="후속",
+            body="12월 18일까지 보내드리겠습니다.",
+            evidence_ids=[a.json("read_mail")[0]["ref"]],
+        )
+
+    c, e = followup_run(monkeypatch, tmp_path, backend, ["b@example.invalid"], send)
+    t = c.trace(e["id"])
+    (r,) = t["approval_requests"]
+    # The request holds the evidence the run read under its own id, not the short name the model wrote.
+    assert r["evidence_ids"] == [
+        x["id"] for x in t["evidence"] if x["id"] in r["evidence_ids"]
+    ] and all(len(i) > 8 for i in r["evidence_ids"])
+    resolve(c, r, choice)
+    tick(c, stamp(seconds=11))
+    receipts = c.trace(e["id"])["receipts"]
+    assert len(receipts) == (1 if choice == "approve" else 0)
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_proposal_citing_a_name_the_run_never_gave_waits_for_nothing(
+    monkeypatch, tmp_path, backend
+):
+    def send(a):
+        return dict(
+            to="b@example.invalid",
+            subject="후속",
+            body="12월 18일까지 보내드리겠습니다.",
+            evidence_ids=["e9"],
+        )
+
+    c, e = followup_run(monkeypatch, tmp_path, backend, ["b@example.invalid"], send)
+    t = c.trace(e["id"])
+    assert not t["approval_requests"] and not t["receipts"]
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_drafted_reply_with_several_attendees_and_no_proposal_asks_who_by_name(
+    monkeypatch, tmp_path, backend
+):
+    c, e = followup_run(
+        monkeypatch, tmp_path, backend, ["a@example.invalid", "b@example.invalid"], None
+    )
+    t = c.trace(e["id"])
+    asked = [
+        b["body"]
+        for b in t["bridge"]
+        if b["type"] == "card" and b["body"].get("reason") == "recipient"
+    ]
+    assert not t["approval_requests"] and len(asked) == 1
+    assert (
+        asked[0]["candidates"] == ["a@example.invalid", "b@example.invalid"]
+        and "누구에게" in asked[0]["question"]
+    )

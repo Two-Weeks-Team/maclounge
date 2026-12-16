@@ -76,6 +76,22 @@ class EvidenceStamp(AgentMiddleware):
             ]
         return out
 
+    def stamped(self, response):
+        # The model's calls carry the ids themselves before anything reads them: the approval step stops on the call
+        # as the model made it, so a short name left there would reach the request.
+        for m in getattr(response, "result", None) or []:
+            if isinstance(m, AIMessage) and m.tool_calls:
+                m.tool_calls = [
+                    dict(t, args=self.named(t.get("args"))) for t in m.tool_calls
+                ]
+        return response
+
+    def wrap_model_call(self, request, handler):
+        return self.stamped(handler(request))
+
+    async def awrap_model_call(self, request, handler):
+        return self.stamped(await handler(request))
+
     def wrap_tool_call(self, request, handler):
         named = self.named(request.tool_call.get("args"))
         if named is not request.tool_call.get("args"):
@@ -125,6 +141,30 @@ def cleaned(content):
 
 
 PLAIN = {"mail": "메일", "attachment": "첨부", "calendar": "일정", "thread": "스레드"}
+
+
+def recipients_line(e, actions):
+    """Who a proposed mail may go to, as the event itself lists them: its attendees' addresses, nothing from a document
+    or another field. Given only to a node that may propose a mail; the approval and the recipient check stay."""
+    if "send_email" not in actions:
+        return ""
+    found = [
+        a
+        for a in (e.get("payload") or {}).get("attendees") or []
+        if isinstance(a, str) and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", a)
+    ]
+    return "\n허용된 받는 사람: " + (", ".join(dict.fromkeys(found)) or "없음")
+
+
+NONE_VALUE = re.compile(
+    r"|없음|없다|미정|해당 없음|모름|none|null|n/?a|-", re.IGNORECASE
+)
+
+# A sentence that gives work to be done: something sent, handed in, shared, answered or finished, or a due date by name.
+# A sentence that only says when the meeting ran ("10시까지 회의를 진행했습니다") has none of these.
+DUE_BY = re.compile(
+    r"보내|보낼|전달|제출|공유|회신|답장|완료|마치기로|끝내기로|하기로|드리기로|마감|기한|납기|due|deliver|send|submit"
+)
 
 # Tools whose answer does not change within a run.
 REPEATABLE_NOT = ("read_prior_state", "read_source", "read_mail", "read_calendar")
@@ -651,14 +691,23 @@ def build_agent(c, state, p, mode):
         if current():
             # A second verdict is answered, not fatal: the first one stands.
             raise ToolException("판정은 이미 제출됐습니다. 첫 판정이 유지됩니다.")
+        # A claim whose value says there is none ("없음", "미정", empty) states nothing to check; it is left out rather
+        # than failing the verdict. Any other value, a weekday included, is checked against its quote as before.
+        claims = [
+            x
+            for x in claims
+            if not NONE_VALUE.fullmatch(" ".join(str(x.get("value") or "").split()))
+        ]
         if e["kind"].startswith("calendar."):
-            # The meeting's own date and time, as its calendar entry gives them, is when it met, not what is due. Such
-            # a claim is set aside, never counted as a deadline; the rest of the verdict is checked as it is.
+            # The meeting's own date and time, as its calendar entry gives them, is when it met, not what is due. A
+            # deadline quoted from the calendar entry is set aside unless its sentence gives work to be done by then
+            # (a task agreed in the description); the rest of the verdict is checked as it is.
             claims = [
                 x
                 for x in claims
                 if not (
                     x.get("kind") == "deadline"
+                    and not DUE_BY.search(str(x.get("quote") or ""))
                     and c.q(
                         "SELECT 1 FROM evidence WHERE event=? AND id=?"
                         " AND json_extract(data,'$.source_ref')='read_calendar'",
@@ -916,7 +965,8 @@ def build_agent(c, state, p, mode):
         + "\n이 노드의 스킬: /skills/"
         + p["skill"]
         + "/SKILL.md\n노드 메모 "
-        + scrub(p.get("note", ""))[0],
+        + scrub(p.get("note", ""))[0]
+        + recipients_line(e, p.get("actions", [])),
         middleware=[
             Guard(
                 c,

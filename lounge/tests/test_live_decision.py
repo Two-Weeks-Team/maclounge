@@ -238,6 +238,8 @@ MEETING = dict(
     ),
 )
 CALENDAR = "고객 제안 회의 12월 14일 10:00-11:00. 참석자: client@example.invalid, 민준."
+# The same entry as a person reads it: the attendee's address is only in the event's own attendee list.
+CALENDAR_NAMES = "고객 제안 회의 12월 14일 10:00-11:00. 참석자: 고객사 담당자, 민준."
 FOLLOWUP = "회의 결과입니다. 제안서 PDF는 담당자 민준이 12월 18일까지 고객에게 보내기로 했습니다."
 
 
@@ -251,13 +253,18 @@ def skill_reads(t):
     )
 
 
+@pytest.mark.parametrize("address", ["in_text", "listed_only"])
 @pytest.mark.parametrize("granted", [True, False])
-def test_live_meeting_followup_over_mcp(tmp_path, monkeypatch, granted):
+def test_live_meeting_followup_over_mcp(tmp_path, monkeypatch, granted, address):
     from lounge.connections import grant_mcp
     from test_connectors import mcp_server, synthetic_mcp
 
     calls = []
-    api = synthetic_mcp(calls, mail=FOLLOWUP, calendar=CALENDAR)
+    api = synthetic_mcp(
+        calls,
+        mail=FOLLOWUP,
+        calendar=CALENDAR if address == "in_text" else CALENDAR_NAMES,
+    )
     with mcp_server(monkeypatch, api):
         c = Core(tmp_path / "live.db")
         seed(c)
@@ -287,7 +294,10 @@ def test_live_meeting_followup_over_mcp(tmp_path, monkeypatch, granted):
         f.write(
             canonical(
                 dict(
-                    case="meeting_mcp" + ("" if granted else "_ungranted"),
+                    case="meeting_mcp"
+                    + ("" if granted else "_ungranted")
+                    + "_"
+                    + address,
                     model=os.environ["LOUNGE_MODEL"],
                     seconds=round(time.monotonic() - started, 1),
                     mcp_calls=[x[0] for x in calls],

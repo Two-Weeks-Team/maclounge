@@ -99,19 +99,67 @@ def drive(c, e, flow, mode, state):
                     recheck_at=stamp(hours=1),
                 )
                 c.q("UPDATE verdicts SET data=? WHERE id=?", canonical(v), v["id"])
-            c.enqueue_bridge(
-                "card",
-                dict(
-                    id=v["id"],
-                    verdict_id=v["id"],
-                    decision="ask",
-                    title=e["subject"],
-                    question="원문 근거에 없는 날짜나 받는 사람이 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
-                    reason=str(exc),
-                ),
-                e["id"],
+            if str(exc) == "recipient":
+                ask_recipient(c, e, v)
+            else:
+                c.enqueue_bridge(
+                    "card",
+                    dict(
+                        id=v["id"],
+                        verdict_id=v["id"],
+                        decision="ask",
+                        title=e["subject"],
+                        question="원문 근거에 없는 날짜가 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
+                        reason=str(exc),
+                    ),
+                    e["id"],
+                )
+        return result
+    if run_id := result.get("run_id"):
+        trace = c.trace(e["id"])
+        v = next((v for v in trace["verdicts"] if v["run_id"] == run_id), None)
+        if (
+            v
+            and v["decision"] == "act"
+            and len(attendees(e)) > 1
+            and any(
+                d["verdict_id"] == v["id"] and d.get("type") == "email"
+                for d in trace["drafts"]
             )
+            and not any(r["verdict_id"] == v["id"] for r in trace["approval_requests"])
+        ):
+            # A reply was drafted for one of several people and nothing says which: the user is asked, by name.
+            ask_recipient(c, e, v)
     return result
+
+
+def attendees(e):
+    return list(
+        dict.fromkeys(
+            str(a).lower()
+            for a in (e.get("payload") or {}).get("attendees") or []
+            if "@" in str(a)
+        )
+    )
+
+
+def ask_recipient(c, e, v):
+    """The card that asks who a drafted reply is for. It lists the event's own attendees on the user's screen; nothing
+    is sent and no approval waits until one is chosen."""
+    c.enqueue_bridge(
+        "card",
+        dict(
+            id=v["id"],
+            verdict_id=v["id"],
+            decision="ask",
+            title=e["subject"],
+            question="회신 초안을 썼어요. 누구에게 보낼까요? 후보: "
+            + ", ".join(attendees(e)),
+            candidates=attendees(e),
+            reason="recipient",
+        ),
+        e["id"],
+    )
 
 
 def estimate(c, flow, runs=20):
@@ -270,6 +318,12 @@ def unsupported(c, request):
         )
     except ValueError as exc:
         return str(exc) or "arguments"
+    if request["tool"] == "send_email":
+        # One of several attendees: what is kept of the sources has their addresses removed, so nothing cited can say
+        # which one is meant. The user says who; the model's pick is not taken.
+        e = c.get("events", v["event_id"])
+        if len(attendees(e)) > 1:
+            return "recipient"
     # Structured fields (recipient, start, end) are the source check above; the prose is read for what it states.
     text = "\n".join(
         str(v)

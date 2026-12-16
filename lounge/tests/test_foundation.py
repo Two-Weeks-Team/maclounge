@@ -538,3 +538,73 @@ def test_the_skill_read_is_given_as_steps_not_evidence_and_its_path_is_named():
     assert "/skills/followup-email/SKILL.md" in reminders["read_file"]
     (reader,) = [t for t in sent["tools"] if t["name"] == "read_file"]
     assert "/skills/followup-email/SKILL.md" in reader["description"]
+
+
+def test_the_proposal_step_gets_only_its_action_and_the_allowed_recipients():
+    from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+
+    from lounge import foundation
+
+    sent = {}
+
+    class Proc:
+        def __init__(self):
+            self.stdin = self
+
+        def write(self, s):
+            sent.update(json.loads(s))
+
+        def flush(self):
+            pass
+
+    model = foundation.FoundationChatModel(
+        tools=[
+            dict(name=n, description="", parameters={"type": "object"})
+            for n in (
+                "read_prior_state",
+                "read_mail",
+                "submit_verdict",
+                "write_draft",
+                "send_email",
+            )
+        ]
+    )
+    rows = [
+        SystemMessage(content="규칙\n허용된 받는 사람: client@example.invalid"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                dict(id="1", name="submit_verdict", args={"evidence_ids": ["e2"]})
+            ],
+        ),
+        ToolMessage(tool_call_id="1", content="ok"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                dict(
+                    id="2",
+                    name="write_draft",
+                    args={"kind": "email", "content": "초안"},
+                )
+            ],
+        ),
+        ToolMessage(tool_call_id="2", content="ok"),
+    ]
+    orig = (foundation.available, foundation.helper, foundation.subprocess.Popen)
+    try:
+        foundation.available = lambda: None
+        foundation.helper = lambda: "helper"
+        foundation.subprocess.Popen = lambda *a, **k: Proc()
+        model._start(rows, propose=model.action())
+    finally:
+        foundation.available, foundation.helper, foundation.subprocess.Popen = orig
+    # A step of its own: the one action, what was drafted and who it may go to, nothing to read again.
+    assert model.session["phase"] == "propose"
+    assert [t["name"] for t in sent["tools"]] == ["send_email"] and sent[
+        "require"
+    ] == "send_email"
+    assert (
+        "허용된 받는 사람: client@example.invalid" in sent["prompt"]
+        and "초안" in sent["prompt"]
+    )
+    assert "e2" in sent["prompt"]
