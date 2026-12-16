@@ -105,6 +105,10 @@ fn calendar(c: &Core, account: &str, uid: &str, occurrence: Option<&str>) -> Res
 
 fn resolve(c: &Core, i: &Value) -> Result<(Vec<String>, Option<&'static str>)> {
     let own = field(i, "object_key")?.to_owned();
+    // Courtesy never places itself on a commitment: it neither revises one nor asks which one it changes.
+    if i["courtesy"] == true {
+        return Ok((vec![own], None));
+    }
     let Some(message) = text(&i["message_id"]) else {
         return Ok((vec![own], None));
     };

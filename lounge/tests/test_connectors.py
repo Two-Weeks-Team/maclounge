@@ -240,21 +240,55 @@ def test_provider_loopback(tmp_path, monkeypatch):
         assert len(list((tmp_path / "outbox").glob("*.eml"))) == 1
 
 
-def test_mcp_reads_only(monkeypatch):
-    import asyncio
+@contextmanager
+def mcp_server(monkeypatch, api):
+    """A synthetic MCP server on loopback; yields a function that stops it."""
     import time
 
     import uvicorn
-    from lounge.connections import mcp_read, source_text
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("LOUNGE_MCP_URL", f"http://127.0.0.1:{port}/mcp")
+    server = uvicorn.Server(
+        uvicorn.Config(api.streamable_http_app(), log_level="error", ws="none")
+    )
+    thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+
+    def stop():
+        server.should_exit = True
+        thread.join(10)
+        sock.close()
+
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.05)
+        assert server.started
+        yield stop
+    finally:
+        stop()
+
+
+def synthetic_mcp(calls, mail="Invitation from demo@example.invalid"):
     from mcp.server.fastmcp import FastMCP
 
-    calls = []
     api = FastMCP("synthetic", stateless_http=True, json_response=True)
 
     @api.tool()
     def read_mail(query: str, limit: int):
         calls.append(("mail", query, limit))
-        return "Invitation from demo@example.invalid"
+        if mail is None:
+            raise RuntimeError("mailbox unavailable")
+        if mail == "slow":
+            import time
+
+            time.sleep(3)
+        return mail
 
     @api.tool()
     def read_calendar(start: str, end: str):
@@ -266,38 +300,140 @@ def test_mcp_reads_only(monkeypatch):
         calls.append("unexpected")
         return "disabled"
 
-    event = dict(
-        kind="calendar.ended", subject="Review", ts="2026-12-14T10:00:00Z", payload={}
+    return api
+
+
+EVENT = dict(
+    kind="calendar.ended",
+    subject="Review",
+    ts="2026-12-14T10:00:00Z",
+    payload=dict(source_account="gmail:work"),
+)
+
+
+def test_mcp_reads_only(monkeypatch, tmp_path):
+    from lounge.connections import grant_mcp, source_text
+
+    calls = []
+    c = Core(tmp_path / "db")
+    with mcp_server(monkeypatch, synthetic_mcp(calls)):
+        grant_mcp(c, "gmail:work")
+        assert source_text(EVENT, "read_mail", "replay", c) == "Review" and not calls
+        result = source_text(EVENT, "read_mail", "live", c)
+        assert "Invitation" in result and "demo@" not in result
+        assert "Review" in source_text(EVENT, "read_calendar", "live", c)
+    assert calls == [
+        ("mail", "Review", 10),
+        ("calendar", "2026-12-13T10:00:00+00:00", "2026-12-15T10:00:00+00:00"),
+    ]
+
+
+def refused(c, event=EVENT, name="read_mail"):
+    import asyncio
+
+    from lounge.connections import SourceUnavailable, mcp_read
+
+    with pytest.raises(SourceUnavailable) as caught:
+        asyncio.run(mcp_read(c, name, event))
+    return str(caught.value)
+
+
+def test_mcp_refuses_what_was_not_granted(monkeypatch, tmp_path):
+    import asyncio
+
+    from lounge.connections import grant_mcp, mcp_read, revoke_mcp
+
+    calls = []
+    c = Core(tmp_path / "db")
+    api = synthetic_mcp(calls)
+    with mcp_server(monkeypatch, api) as stop:
+        assert refused(c) == "not granted"
+        with pytest.raises(ValueError):
+            asyncio.run(mcp_read(c, "send_email", EVENT))
+        grant_mcp(c, "gmail:work")
+        other = dict(EVENT, payload=dict(source_account="gmail:home"))
+        assert refused(c, other) == "other account"
+        assert refused(c, dict(EVENT, payload={})) == "other account"
+        # The server lists one more tool after the grant: nothing is called until it is granted again.
+        api.add_tool(lambda: "new", name="delete_mail")
+        assert refused(c) == "tool list changed"
+        grant_mcp(c, "gmail:work")
+        assert asyncio.run(mcp_read(c, "read_mail", EVENT))
+        revoke_mcp(c)
+        assert refused(c) == "revoked"
+        grant_mcp(c, "gmail:work")
+        stop()
+        assert refused(c) not in ("", "revoked")
+    assert calls == [("mail", "Review", 10)]
+
+
+@pytest.mark.parametrize("mail", [None, "slow"])
+def test_mcp_failure_and_timeout_are_refused(monkeypatch, tmp_path, mail):
+    from lounge import connections
+
+    monkeypatch.setattr(connections, "MCP_TIMEOUT_S", 1)
+    calls = []
+    c = Core(tmp_path / "db")
+    with mcp_server(monkeypatch, synthetic_mcp(calls, mail)):
+        connections.grant_mcp(c, "gmail:work")
+        reason = refused(c)
+    assert reason == ("timeout" if mail == "slow" else reason) and reason
+    assert calls == [("mail", "Review", 10)]
+
+
+def test_mcp_returns_text_only():
+    from lounge.connections import SourceUnavailable, result_text
+
+    assert (
+        result_text([dict(type="text", text="a"), dict(type="text", text="b")])
+        == "a\nb"
     )
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    for bad in ([dict(type="image", data="x")], dict(text="a"), 3):
+        with pytest.raises(SourceUnavailable):
+            result_text(bad)
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_a_source_that_cannot_be_read_holds_the_event(monkeypatch, tmp_path, revoked):
+    from lounge.connections import grant_mcp, revoke_mcp
+    from lounge.paths import ROOT
+    from lounge.runner import handle, seed
+
+    for k in (
+        "OPENAI_ORG_ID",
+        "OPENAI_ORGANIZATION",
+        "OPENAI_PROJECT",
+        "OPENAI_PROXY",
+        "OPENAI_API_BASE",
+    ):
+        monkeypatch.delenv(k, raising=False)
+    calls = []
+    api = synthetic_mcp(calls)
+    with synthetic_server() as (url, requests), mcp_server(monkeypatch, api):
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-        monkeypatch.setenv("LOUNGE_MCP_URL", f"http://127.0.0.1:{port}/mcp")
-        server = uvicorn.Server(
-            uvicorn.Config(api.streamable_http_app(), log_level="error", ws="none")
-        )
-        thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-        thread.start()
-        try:
-            for _ in range(100):
-                if server.started:
-                    break
-                time.sleep(0.05)
-            assert server.started
-            assert source_text(event, "read_mail", "replay") == "Review" and not calls
-            result = source_text(event, "read_mail", "live")
-            assert "Invitation" in result and "demo@" not in result
-            assert "Review" in source_text(event, "read_calendar", "live")
-            with pytest.raises(ValueError):
-                asyncio.run(mcp_read("send_email", event))
-            assert calls == [
-                ("mail", "Review", 10),
-                ("calendar", "2026-12-13T10:00:00+00:00", "2026-12-15T10:00:00+00:00"),
-            ]
-        finally:
-            server.should_exit = True
-            thread.join(10)
+        monkeypatch.setenv("OPENAI_BASE_URL", url)
+        monkeypatch.setenv("OPENAI_API_KEY", "test-only")
+        monkeypatch.setenv("LOUNGE_MODEL", "openai:fixture")
+        c = Core(tmp_path / "db")
+        seed(c)
+        grant_mcp(c, "gmail:work")
+        if revoked:
+            revoke_mcp(c)
+        else:
+            api.add_tool(lambda: "new", name="delete_mail")
+        event = json.loads((ROOT / "fixtures/meeting.json").read_text())
+        for k in ("read_mail", "read_calendar"):
+            event["payload"].pop(k, None)
+        event["payload"]["source_account"] = "gmail:work"
+        e = handle(c, event, "live")
+        t = c.trace(e["id"])
+    assert [(v["decision"], v["reason_code"]) for v in t["verdicts"]] == [
+        ("hold", "source_unavailable")
+    ]
+    assert not t["approval_requests"] and not t["receipts"] and calls == []
+    assert not c.q(
+        "SELECT 1 FROM bridge_queue WHERE kind IN ('card','error') AND event=?", e["id"]
+    )
 
 
 def test_live_node_provider(monkeypatch):

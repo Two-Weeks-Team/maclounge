@@ -5,6 +5,7 @@ facts that matter. ingest() is the reference ledger's half; the Rust ledger impl
 from the same identity.
 """
 
+import re
 import unicodedata
 
 from . import core as _c
@@ -25,6 +26,48 @@ META = {
     "quoted",
     "sent_by_owner",
 }
+# A message that only greets, thanks or passes something on. Any number, question, request or scheduling word in
+# it makes it more than that, so "감사합니다. 마감은 18일로 정정합니다" is still a change.
+COURTESY = re.compile(
+    r"(?:[가-힣A-Za-z]{1,10}\s*님\s*,?\s*)?"
+    r"(?:"
+    r"안녕하세요|안녕하십니까|반갑습니다|"
+    r"(?:정말\s*|대단히\s*|진심으로\s*|늘\s*|항상\s*)?"
+    r"(?:감사합니다|감사드립니다|감사해요|고맙습니다|고마워요)|"
+    r"수고(?:하셨습니다|하세요|많으셨습니다)|"
+    r"좋은\s*(?:하루|주말|저녁|오후|아침|한\s*주)\s*(?:되세요|보내세요)|"
+    r"(?:잘\s*)?(?:받았습니다|확인했습니다)|"
+    r"(?:자료\s*|파일\s*)?공유(?:드립니다|합니다)|"
+    r"thanks?(?:\s+(?:you|a\s+lot|so\s+much))*|thank\s+you(?:\s+so\s+much)?|"
+    r"hi|hello|cheers|best(?:\s+regards)?|regards|noted|received"
+    r")",
+    re.IGNORECASE,
+)
+MORE = re.compile(
+    r"[0-9?]|부탁|요청|주세요|해\s*주|까지|마감|일정|정정|변경|취소|회의|미팅|주실|주시|드릴|please|due|by\s",
+    re.IGNORECASE,
+)
+
+
+def courtesy(e):
+    """True for a mail or share whose own text only greets, thanks or passes something on, with nothing attached."""
+    if e.get("kind") not in ("mail_received", "user_share") or e.get("url"):
+        return False
+    p = e.get("payload") or {}
+    if any(p.get(k) for k in ("attachments", "attachment", "files", "url")):
+        return False
+    text = (
+        p.get("text")
+        if isinstance(p.get("text"), str) and p["text"].strip()
+        else e.get("subject")
+    )
+    if not isinstance(text, str) or MORE.search(text):
+        return False
+    parts = [re.sub(r"^[\W_]+|[\W_]+$", "", s) for s in re.split(r"[.!\n。~]+", text)]
+    parts = [s for s in parts if s]
+    return bool(parts) and all(COURTESY.fullmatch(s) for s in parts)
+
+
 VERDICTS = ("unchanged", "revised", "resolved", "older", "ambiguous")
 QUESTION = "이 내용이 어느 약속을 바꾸는지 확인해 주세요."
 
@@ -76,6 +119,8 @@ def identity(e):
         calendar_uid=text("calendar_uid") if message else None,
         occurrence=text("occurrence"),
         sent_by_owner=p.get("sent_by_owner") is True and bool(message),
+        # Courtesy never places itself on a commitment: it neither revises one nor asks which one it changes.
+        courtesy=courtesy(e),
         version=version,
         semantic=_c.sha(_c.canonical(norm(facts))),
         legacy=None,
@@ -190,7 +235,7 @@ def linked(c, account, message):
 
 def resolve(c, i):
     """Return (objects, basis). Several objects mean the message cannot be placed on one commitment."""
-    if not i["message_id"]:
+    if not i["message_id"] or i.get("courtesy"):
         return [i["object_key"]], None
     known = linked(c, i["account"], i["message_id"])
     if known:

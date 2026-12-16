@@ -4,7 +4,7 @@ from typing import Annotated
 
 from cottage.core import canonical, clean, require, stamp
 from cottage.persistence import CottageCheckpointSaver, CottageStore
-from langgraph.errors import GraphInterrupt
+from langgraph.errors import GraphBubbleUp, GraphInterrupt
 from langgraph.graph import END, StateGraph
 from langgraph.types import interrupt
 
@@ -58,12 +58,18 @@ def card(c, s):
                 if a["id"] in v["evidence_ids"]
             ],
             drafts=[d["path"] for d in t["drafts"] if d["verdict_id"] == v["id"]],
+            urgent=bool(e.get("urgent")),
         ),
         e["id"],
     )
+    # The cat and the card share the verdict as their key and say the same about urgency.
     c.enqueue_bridge(
         "cat_state",
-        dict(state="wait" if v["decision"] == "ask" else "bring", verdict_id=v["id"]),
+        dict(
+            state="wait" if v["decision"] == "ask" else "bring",
+            verdict_id=v["id"],
+            urgent=bool(e.get("urgent")),
+        ),
         e["id"],
     )
 
@@ -74,11 +80,7 @@ def step(c, n, s, mode, config):
     ty = n["type"]
     p = n["params"]
     if ty == "agent":
-        if (
-            mode == "live"
-            and e["payload"].get("focused")
-            and not e["payload"].get("urgent")
-        ):
+        if mode == "live" and e["payload"].get("focused") and not e.get("urgent"):
             ev = c.add_evidence(
                 dict(
                     event_id=eid, source_ref="activity", excerpt="편집기 집중 25분 이상"
@@ -110,17 +112,29 @@ def step(c, n, s, mode, config):
             c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
             return dict(s, decision="hold", verdict=v, stop=True)
         agent = build_agent(c, s, dict(p, node_id=n["id"]), mode)
-        agent.invoke(
-            {
-                "messages": [
-                    (
-                        "user",
-                        canonical(clean(dict(kind=e["kind"], subject=e["subject"]))),
-                    )
-                ]
-            },
-            config,
-        )
+        try:
+            agent.invoke(
+                {
+                    "messages": [
+                        (
+                            "user",
+                            canonical(
+                                clean(dict(kind=e["kind"], subject=e["subject"]))
+                            ),
+                        )
+                    ]
+                },
+                config,
+            )
+        except GraphBubbleUp:
+            raise
+        except Exception:
+            # A source that could not be read already holds this run; the model stopping after that changes nothing.
+            if not any(
+                x["run_id"] == s["run_id"] and x["reason_code"] == "source_unavailable"
+                for x in c.trace(eid)["verdicts"]
+            ):
+                raise
         trace = c.trace(eid)
         v = next(x for x in trace["verdicts"] if x["run_id"] == s["run_id"])
         s = dict(s, verdict=v, decision=v["decision"])

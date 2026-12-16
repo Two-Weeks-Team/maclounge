@@ -43,6 +43,15 @@ def parser(sub):
     p.add_argument("--mail", action="store_true")
     p.add_argument("--calendar", action="store_true")
     p.add_argument("--since", default="28d")
+    p = sub.add_parser(
+        "mcp", help="grant, revoke or show the local MCP mail and calendar reads"
+    )
+    p.add_argument("action", choices=["grant", "revoke", "status"])
+    p.add_argument(
+        "--account", help="the one account these reads are for, like gmail:work"
+    )
+    p = sub.add_parser("urgent", help="let a deadline within 30 minutes through focus")
+    p.add_argument("state", choices=["on", "off", "status"])
     p = sub.add_parser("forget")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--all", action="store_true")
@@ -87,6 +96,21 @@ def execute(c, a):
                     ]
             path.write_text(text)
         return str(path)
+    if cmd == "mcp":
+        from .connections import grant_mcp, mcp_grant, revoke_mcp
+
+        if a.action == "grant":
+            return grant_mcp(c, a.account)
+        if a.action == "revoke":
+            return revoke_mcp(c)
+        grant = mcp_grant(c)
+        return grant and dict(grant, fingerprint=grant["fingerprint"][:12])
+    if cmd == "urgent":
+        from .sources import set_urgent, urgent_enabled
+
+        if a.state != "status":
+            set_urgent(c, a.state == "on")
+        return dict(urgent=urgent_enabled(c))
     if cmd == "feeds":
         from .connections import refresh
 

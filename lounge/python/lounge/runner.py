@@ -4,6 +4,7 @@ from datetime import datetime
 import re
 from cottage.core import canonical
 
+from cottage import revisions
 from cottage.core import require, stamp, uid
 from langgraph.types import Command
 
@@ -11,6 +12,7 @@ from . import trajectory
 from .telemetry import untraced
 from .graph.compile import compiled, flows_for
 from .paths import ROOT
+from .sources import urgent_now
 
 
 def seed(c):
@@ -115,6 +117,27 @@ def estimate(c, flow, runs=20):
 
 
 def process(c, e, mode):
+    if revisions.courtesy(e):
+        return quiet(
+            c,
+            e,
+            mode,
+            "courtesy",
+            "인사·감사·공유만 있는 입력",
+            "인사나 감사만 있어 알리지 않습니다.",
+        )
+    if not revisions.current(c, e["id"]):
+        # A later revision arrived before this one ran: the old text never reaches a model, a card or an alert.
+        return quiet(
+            c,
+            e,
+            mode,
+            "superseded",
+            "새 판본이 먼저 도착함",
+            "이미 바뀐 내용이라 알리지 않습니다.",
+        )
+    # Read from the text and the clock here, never from the payload: a sender cannot mark its own mail urgent.
+    e["urgent"] = urgent_now(c, e)
     try:
         flows = list(flows_for(c, e))
         if not flows:
@@ -142,6 +165,25 @@ def process(c, e, mode):
             )
     finally:
         settle(c, e["id"])
+    c.q("UPDATE events SET processed=1 WHERE id=?", e["id"])
+    return e
+
+
+def quiet(c, e, mode, reason, excerpt, rationale):
+    """Recorded as a run with no call, and silent: no model, no card, no alert."""
+    run = uid()
+    trajectory.begin(c, e, run, None, mode)
+    ev = c.add_evidence(dict(event_id=e["id"], source_ref="local", excerpt=excerpt))
+    c.record_verdict(
+        dict(
+            event_id=e["id"],
+            decision="silent",
+            reason_code=reason,
+            rationale=rationale,
+            evidence_ids=[ev["id"]],
+            run_id=run,
+        )
+    )
     c.q("UPDATE events SET processed=1 WHERE id=?", e["id"])
     return e
 

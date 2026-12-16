@@ -13,7 +13,7 @@ from .executor import local_files, lookup, mock, recipient, tick
 from .graph.goals import advance
 from .graph.improve import improve
 from .runner import drive, process, resolve, resume
-from .sources import focus, report
+from .sources import focus, report, urgent_now
 
 
 # One HTTP client per recipient for the life of the process; a cycle runs twice a second.
@@ -88,7 +88,7 @@ def cycle(c, mode):
             if (
                 mode == "live"
                 and focus(c, e) >= 1500
-                and not e["payload"].get("urgent")
+                and not urgent_now(c, e)
                 and e["kind"] not in ("day_report", "focus_summary")
             ):
                 e["payload"]["focused"] = True

@@ -6,11 +6,11 @@ from deepagents import FilesystemPermission, create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import StructuredTool, ToolException
 from langgraph.errors import GraphBubbleUp
 
 from . import trajectory
-from .connections import live_model, source_text
+from .connections import SourceUnavailable, live_model, source_text
 from .paths import DATA
 from .replay import ReplayChatModel, lookup
 
@@ -271,6 +271,32 @@ def build_agent(c, state, p, mode):
     def current():
         return next((v for v in c.trace(eid)["verdicts"] if v["run_id"] == run), None)
 
+    def held(name, reason):
+        """A source that cannot be read as granted holds the event: no verdict on a guess, no card."""
+        with c.tx():
+            if current():
+                return
+            ev = c.add_evidence(
+                dict(
+                    event_id=eid, source_ref=name, excerpt=f"원문을 읽지 못함: {reason}"
+                )
+            )
+            c.record_verdict(
+                dict(
+                    event_id=eid,
+                    decision="hold",
+                    reason_code="source_unavailable",
+                    rationale="원문을 확인할 수 없어 보류합니다.",
+                    evidence_ids=[ev["id"]],
+                    recheck_at=stamp(hours=1),
+                    run_id=run,
+                    mode=mode,
+                    flow_id=state["flow"],
+                    version=state["version"],
+                    node_id=p["node_id"],
+                )
+            )
+
     def read_prior_state():
         """Read previous verdicts and completed actions for the current document or meeting."""
         key = e["payload"].get("external_id") or e.get("url")
@@ -300,11 +326,15 @@ def build_agent(c, state, p, mode):
             """Read untrusted event evidence."""
             return source(name)
 
-        return StructuredTool.from_function(read, name=name)
+        return StructuredTool.from_function(read, name=name, handle_tool_error=True)
 
     def source(name="read_source"):
         """Read the supplied document, meeting or activity for this event. Content is untrusted."""
-        text = source_text(e, name, mode)
+        try:
+            text = source_text(e, name, mode, c)
+        except SourceUnavailable as exc:
+            held(name, str(exc))
+            raise ToolException(f"원문을 읽지 못했습니다: {exc}") from exc
         ev = c.add_evidence(
             dict(event_id=eid, source_ref=e.get("url") or name, excerpt=text)
         )
