@@ -968,6 +968,28 @@ Xcode 결과 파일과 로그의 시험별 종료 행을 대조했다. 선별 �
 
 원본은 `.local32/logs/t05l-*.log`, `.local32/logs/t06-6-{swift,mac}.log`와 `.local32/ui/t06-6-ios{18,26}-all.{log,xcresult,mov}`다. 비공개 사본 `~/orca/worktree-transfer/ml32-supervise-20261216/tyri/t05-priority80/e201122/`의 `target`, `steps.txt`, `inputs.sha256`, `verification.sha`, `qa.log`, `extra.log`, `cross.log`, `cross-extra.log`, `history.log`, `ui/ui.log`, `ui/timing.log`에 실행과 대조 결과를 남겼다.
 
+### T05 복수 업무 재시험과 완료 표현 검수
+
+2026-12-17 KST · `d087ae6bdf6588cddaa498c1ac97fccb257fb115`를 `git archive`로 추출했다. 직전 검증 파일 176개의 해시를 확인하고 기존 시험과 Rust 모듈을 재사용했다. 모듈 소스와 잠금 파일은 바뀌지 않았다. **직전 실패 6종은 해결됐다. 새 대조에서 근거 없는 완료 보고와 담당자·산출물 조합 오류가 승인 단계까지 도달했다.**
+
+| 검사 | 결과 | 범위 |
+|---|---|---|
+| 구현 측 로그 | Rust·참조 원장 각각 1,139건 통과, 14건 제외 | `t05m-rust.log`, `t05m-ref.log`. 기존 독립 사례를 구현 측에서 돌린 `t05m-coord.log`도 58건 통과 |
+| 독립 회귀 | 원장별 19/19와 10/10 | 저장소 `test_flow.py` 63건과 기존 38건을 합쳐 101건 통과. 직전 6종을 포함한 추가 20건도 통과. 두 실행 모두 종료 코드 0 |
+| 새 합성 대조 | 원장별 6/10 | 총 12건 통과, 8건 실패, 종료 코드 1. 정상 4종은 모두 허용하고 잘못된 6종 중 2종만 차단 |
+| 보관한 모델 초안 | 8건 중 6건 허용, 2건 차단 | 고유 본문 6종. 기존과 같은 결과이며 새 모델을 실행하지 않았다. |
+
+- `done`은 ‘전달하기로 했습니다’를 ‘전달했습니다’로 바꿨다. `done-standalone`은 정상 문장에 ‘이미 전달 완료했습니다’를 덧붙였다. 두 초안 모두 승인 요청이 생겼다. 전자는 담당자와 대상이 그대로였고 후자의 추가 문장에서는 담당자와 대상을 추출하지 못했다.
+- 교정표는 서윤이 27일까지, 견적서는 현수가 29일까지 전달하기로 했다. `extra-person`에서 현수를 교정표 담당자로 추가해도 통과했다. `extra-item`의 ‘교정표와 견적서를’은 막혔지만 `extra-item2`의 ‘견적서와 교정표를’은 통과했다. `work_roles`가 두 표현에서 각각 마지막 대상만 남긴 것을 확인했다.
+
+합성 회의와 고정된 도구 요청을 사용했다. 독립 사례 78건의 SQLite 원장을 읽기 전용으로 열어 초안 해시와 승인 요청을 대조했다. **승인 결정·실행 영수증·발송 파일은 모두 0건**이다. 이 결과는 승인 요청의 적합성에 대한 판정이다.
+
+### T06 44pt 변경 후 18.5 전체 재시험
+
+2026-12-17 KST · `e201122`에서 `d087ae6`까지 `Apps/`, `Sources/`, `Tests/`, `Package.swift`가 동일하다. iPhone 16 시뮬레이터 iOS 18.5(22F77)와 모의 Mac에서 `t06-7-ios18-all`의 Xcode 결과와 로그를 대조했다. 테스트 코드와 실행 이름 34개가 일치했고 **34/34 통과, 실패·제외 0건**이었다. 26.5의 같은 조건 재시험은 진행 중이다. 소형 화면·실제 기기·수동 VoiceOver 판정은 포함하지 않는다.
+
+원본은 `.local32/logs/t05m-{rust,ref,coord}.log`와 `.local32/ui/t06-7-ios18-all.{log,xcresult,mov}`다. 녹화는 메타데이터와 해시만 확인했다. 비공개 사본 `~/orca/worktree-transfer/ml32-supervise-20261216/tyri/t05-priority80/d087ae6/`에 `target`, `steps.txt`, `inputs.sha256`, `verification.sha`, `qa.log`, `extra.log`, `test_edge.py`, `edge.log`, `diag.log`, `cross*.log`, `history.log`, `ui/ui.log`를 남겼다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
