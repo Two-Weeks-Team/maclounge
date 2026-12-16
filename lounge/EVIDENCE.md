@@ -148,6 +148,23 @@
 
 로컬 `tyri/t05-79/`의 `steps.txt`, `selected.log`, `check_amend.py`, `one_backend.py`, `*-isolated.log`, `amend_socket.py`, `transport-*.log`, `swift.log`, `host-check.log`, `wheel.sha256`과 `checks-79.sha256`에 보관한다. 전체 시험의 판정 대상은 `recheck-*.log`다.
 
+### T06 캔버스와 수정 내용 재검증
+
+12월 16일 KST · `27c891bf3df7d91dc8487a718ff28d22535cca2d`. **캔버스는 추가 브라우저 시험 3건 실패로 보류한다.** 깨끗한 사본에서 서버 예제 대조 2건, Node 22.24.0과 Zod 4.3.6으로 설치·빌드, 기존 Playwright 10건 모두 종료 0이었다.
+
+정상 화면을 띄운 뒤 호스트 응답의 한 필드만 바꿔 같은 흐름을 다시 열었다. 쓰기 요청은 전부 차단하고 횟수를 측정했다. 추가 4건 중 1건만 통과했다. 종료 1, 저장·승인 요청 0건이다.
+
+| 응답 변경 | 기대 결과와 실제 관측 |
+|---|---|
+| 판본 번호에 문자열 사용 | 이전 화면 유지와 경고 표시 통과 |
+| 판본의 생성일 누락 | `created_at.slice`에서 예외가 발생했고 이전 화면이 사라졌다. |
+| 흐름의 정책 누락 | `policy.locked_nodes`를 읽다가 예외가 발생했고 이전 화면이 사라졌다. |
+| 다른 흐름의 판본 응답 | 화면은 유지됐지만 잘못된 흐름이라는 경고가 없었다. |
+
+이 커밋 위에 R05-E 수정 중간 사본 `stage.patch`를 적용한 별도 시험은 36/36 통과, 종료 0이었다. 두 원장 모두 잘못된 5개 수정안에서 새 카드 생성은 0건이고 기존 예약은 취소됐다. 새 커밋의 구현과 대조하기 전까지는 중간 결과다.
+
+로컬 `tyri/t06-80/`의 `steps.txt`, `examples.log`, `build.log`, `browser.log`, `edge.spec.ts`, `edge.log`, `stage.log`, `stage.sha256` 및 `checks-canvas.sha256`에 보관했다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
