@@ -464,7 +464,12 @@ class FoundationChatModel(BaseChatModel):
                     for t in tools
                 ]
             self.session.update(
-                phase="read", called=set(), asked=set(), redrafted=False
+                phase="read",
+                called=set(),
+                asked=set(),
+                done=set(),
+                sources=sources,
+                redrafted=False,
             )
         elif split and propose:
             # The draft is written: whether it goes to the other side is asked in a session of its own, with the one
@@ -540,9 +545,14 @@ class FoundationChatModel(BaseChatModel):
         last = messages[-1] if messages else None
         pending = self.session.get("pending")
         if isinstance(last, ToolMessage) and pending and last.tool_call_id == pending:
-            if last.status == "error" and (sent := self.session.get("pending_call")):
-                # A refused call (out of order, a made-up path) did not happen: asking for it again later is not a
-                # repeat, and it still counts as unread.
+            if (
+                last.status == "error"
+                and self.session.get("phase") == "read"
+                and (sent := self.session.get("pending_call"))
+            ):
+                # A refused read (out of order, a made-up path) did not happen: asking for it again later is not a
+                # repeat, and it still counts as unread. In deciding and drafting, the same refused call again is
+                # still a repeat and ends the run, so a model stuck on one refused draft cannot spend its steps.
                 self.session.get("asked", set()).discard(sent)
                 if sent[0] not in self.session.get("done", set()):
                     self.session.get("called", set()).discard(sent[0])
@@ -571,9 +581,15 @@ class FoundationChatModel(BaseChatModel):
         if self.session.get("phase") == "read" and (
             out["type"] == "final" or again or CONTEXT.search(str(out.get("message")))
         ):
-            # Done reading, or the reading filled the small context: the decision is made from what was read.
-            self._start(messages, decide=True)
-            out = self._read()
+            # Done reading, or the reading filled the small context: the decision is made from what was read. Nothing
+            # of the event's own sources was read: there is nothing to decide from, and the run ends without asking.
+            sources = self.session.get("sources") or []
+            if sources and not set(sources) & self.session.get("done", set()):
+                self.close()
+                out = dict(type="final", content="원문을 읽지 못해 판정하지 않습니다.")
+            else:
+                self._start(messages, decide=True)
+                out = self._read()
         if (
             self.session.get("phase") == "draft"
             and out["type"] == "final"

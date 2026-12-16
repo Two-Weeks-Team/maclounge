@@ -698,3 +698,73 @@ def test_a_refused_read_asked_again_is_read_not_taken_as_a_repeat(
     else:
         # The reading ended and the decision started in a fresh session.
         assert len(starts) == 2 and starts[1]["start"] == ["submit_verdict"]
+
+
+def test_the_same_refused_call_while_deciding_still_ends_the_run(tmp_path, monkeypatch):
+    """Only a refused read may be asked again. In deciding or drafting, the same refused call again is no progress:
+    the run stops instead of spending its steps on it."""
+    log = tmp_path / "log.jsonl"
+    path = tmp_path / "helper"
+    path.write_text(REPEAT.format(python=sys.executable, log=str(log)))
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(foundation, "helper", lambda: path)
+    monkeypatch.setattr(foundation, "available", lambda: None)
+    model = foundation.FoundationChatModel().bind_tools([read_file, submit_verdict])
+    first = [SystemMessage(content="규칙"), HumanMessage(content="사건")]
+    asked = model.invoke(first)
+    (call,) = asked.tool_calls
+    model.session["phase"] = "decide"
+    answer = ToolMessage(content="거부", tool_call_id=call["id"], status="error")
+    again = foundation.FoundationChatModel.bind_tools(
+        model, [read_file, submit_verdict]
+    ).invoke(first + [asked, answer])
+    assert not again.tool_calls and "반복" in again.content
+
+
+UNREAD = """#!{python}
+import json, sys
+log = open({log!r}, "a", buffering=1)
+first = json.loads(sys.stdin.readline())
+log.write(json.dumps(dict(start=[t["name"] for t in first["tools"]])) + "\\n")
+if any(t["name"] == "submit_verdict" for t in first["tools"]):
+    print(json.dumps(dict(type="call", name="submit_verdict", args=dict(decision="act"))), flush=True)
+    sys.exit()
+print(json.dumps(dict(type="call", name="read_prior_state", args={{}})), flush=True)
+json.loads(sys.stdin.readline())
+print(json.dumps(dict(type="final", content="다 읽었다")), flush=True)
+"""
+
+
+@tool
+def read_prior_state() -> str:
+    """Earlier handling."""
+    return ""
+
+
+@tool
+def read_source() -> str:
+    """The event's own source."""
+    return ""
+
+
+def test_a_reading_that_never_reached_the_source_is_not_decided(tmp_path, monkeypatch):
+    """The model read the earlier handling and stopped without reading the mail itself: there is nothing to decide
+    from, so the run ends there instead of asking for a verdict the guard can only refuse."""
+    log = tmp_path / "log.jsonl"
+    path = tmp_path / "helper"
+    path.write_text(UNREAD.format(python=sys.executable, log=str(log)))
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(foundation, "helper", lambda: path)
+    monkeypatch.setattr(foundation, "available", lambda: None)
+    tools = [read_prior_state, read_source, submit_verdict]
+    model = foundation.FoundationChatModel().bind_tools(tools)
+    first = [SystemMessage(content="규칙"), HumanMessage(content="사건")]
+    asked = model.invoke(first)
+    (call,) = asked.tool_calls
+    assert call["name"] == "read_prior_state"
+    done = foundation.FoundationChatModel.bind_tools(model, tools).invoke(
+        first + [asked, ToolMessage(content="없음", tool_call_id=call["id"])]
+    )
+    assert not done.tool_calls and "원문" in done.content
+    starts = [json.loads(x) for x in log.read_text().splitlines()]
+    assert len(starts) == 1, "no decision session was started"
