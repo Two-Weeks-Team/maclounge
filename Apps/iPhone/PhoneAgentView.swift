@@ -56,7 +56,7 @@ struct PhoneAgentView: View {
                         Text("흐름 변경은 Mac에서 비교한 뒤 결정하세요.").foregroundStyle(.secondary)
                     }
                 }.disabled(link.loungeReply != nil)
-                .onChange(of: card.id) { _, id in edits.keep(only: [id]) }
+                .onChange(of: LoungeEdits.key(card)) { _, _ in edits.keep(only: [card]) }
             }
             if link.status == .live, !link.loungeAccess.isEmpty {
                 Section("라운지 · 읽지 못한 자료") {

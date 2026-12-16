@@ -176,25 +176,29 @@ public struct LoungeConfirm: Codable, Equatable, Sendable {
   }
 }
 
-/// Wording the user is changing on receipt cards, kept per card: a later receipt never shows an earlier one's edits,
-/// and the same card coming again keeps what was typed.
+/// Wording the user is changing on receipt cards, kept per card and ledger generation: a later receipt, or the same id
+/// from a ledger that replaced the first, never shows earlier edits; the same card coming again keeps what was typed.
 public struct LoungeEdits: Equatable, Sendable {
   private var byCard = [String: [String: String]]()
   public init() {}
+  public static func key(_ card: LoungeCard) -> String { (card.generation ?? "") + "|" + card.id }
   public func value(_ key: String, in card: LoungeCard) -> String {
-    byCard[card.id]?[key] ?? card.wording?[key] ?? ""
+    byCard[Self.key(card)]?[key] ?? card.wording?[key] ?? ""
   }
   public mutating func set(_ value: String, _ key: String, in card: LoungeCard) {
-    byCard[card.id, default: [:]][key] = value
+    byCard[Self.key(card), default: [:]][key] = value
   }
   /// Only what differs from the approved wording: empty once the user puts the text back as it was, so no change is
   /// offered and nothing is sent.
   public func changes(in card: LoungeCard) -> [String: String] {
     guard let wording = card.wording else { return [:] }
-    return (byCard[card.id] ?? [:]).filter { wording[$0.key] != nil && wording[$0.key] != $0.value }
+    return (byCard[Self.key(card)] ?? [:]).filter { wording[$0.key] != nil && wording[$0.key] != $0.value }
   }
   /// Forget the edits of cards no longer shown.
-  public mutating func keep(only ids: Set<String>) { byCard = byCard.filter { ids.contains($0.key) } }
+  public mutating func keep(only cards: [LoungeCard]) {
+    let shown = Set(cards.map(Self.key))
+    byCard = byCard.filter { shown.contains($0.key) }
+  }
 }
 
 /// What a card's fields are called on screen. The keys stay as the host sent them; only the label is shown.

@@ -59,7 +59,7 @@ struct LoungePanel: View {
       ScrollView {
         LazyVStack(alignment: .leading) {
           // Each card keeps its own view state: what was typed on one card never shows on another.
-          ForEach(client.cards.reversed()) { card in ApprovalView(card: card).id(card.id) }
+          ForEach(client.cards.reversed()) { card in ApprovalView(card: card).id(LoungeEdits.key(card)) }
         }
       }
     }.padding(22).frame(minWidth: 510, minHeight: 435)

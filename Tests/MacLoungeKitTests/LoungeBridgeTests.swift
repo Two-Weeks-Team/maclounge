@@ -101,8 +101,14 @@ extension LoungeBridgeTests {
     edits.set("Print", "body", in: a)
     XCTAssertTrue(edits.changes(in: a).isEmpty)
     edits.set("x", "body", in: a)
-    edits.keep(only: [b.id])
+    edits.keep(only: [b])
     XCTAssertEqual(edits.value("body", in: a), "Print")
+    // The same id from a ledger that replaced the first starts from its own wording.
+    edits.set("7Different", "body", in: b)
+    var renewed = try receipt("b", "NewLedger")
+    renewed.generation = "g2"
+    XCTAssertEqual(edits.value("body", in: renewed), "NewLedger")
+    XCTAssertTrue(edits.changes(in: renewed).isEmpty)
   }
 
   func testCardFieldsReadInKoreanInTheOrderOfAMail() {

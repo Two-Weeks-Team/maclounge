@@ -14,7 +14,8 @@ final class BridgeClient: ObservableObject {
   }
   static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
   @Published var cards: [LoungeCard] = []
-  /// The wording of each approval request shown, by request: a receipt in its undo window offers it for a change.
+  /// The wording of each approval request shown, by ledger generation and request: a receipt in its undo window offers
+  /// it for a change, and only a receipt from the same ledger.
   private var wordings = [String: [String: String]]()
   @Published var state = "sleep"
   /// Lounge tasks for Keep Awake, by event.
@@ -353,7 +354,10 @@ final class BridgeClient: ObservableObject {
       let next = b["generation"] as? String
       let earlier = generation
       generation = next
-      if let next, let earlier, next != earlier { generationChanged() }
+      if let next, let earlier, next != earlier {
+        wordings.removeAll()
+        generationChanged()
+      }
       return
     }
     if kind == "error", b["error"] as? String == "old_generation" {
@@ -424,7 +428,7 @@ final class BridgeClient: ObservableObject {
         id: rid, state: b["state"] as? String, reason: reason, undoUntil: b["undo_until"] as? String)
       {
         if b["state"] as? String == "pending_undo", let request = b["request_id"] as? String,
-          let wording = wordings[request]
+          let wording = wordings[(generation ?? "") + "|" + request]
         {
           card.request = request
           card.wording = wording
@@ -436,7 +440,9 @@ final class BridgeClient: ObservableObject {
     }
     guard ["approval_request", "proposal", "card"].contains(kind) else { return }
     var fields = b["preview"] as? [String: String] ?? [:]
-    if kind == "approval_request", let preview = b["preview"] as? [String: String] { wordings[id] = preview }
+    if kind == "approval_request", let preview = b["preview"] as? [String: String] {
+      wordings[(generation ?? "") + "|" + id] = preview
+    }
     for key in ["one_line", "question", "rationale", "canvas_path", "expires_at"] {
       fields[key] = b[key] as? String
     }
