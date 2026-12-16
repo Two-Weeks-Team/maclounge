@@ -241,3 +241,41 @@ def test_a_large_promise_list_is_cut_to_what_a_room_can_use(c, room):
     goals = room_feed.info(c, room)["goals"]
     assert len(goals) == room_feed.OTHERS
     assert all(len(g["title"]) <= 80 for g in goals)
+
+
+def test_a_frame_that_fails_unexpectedly_is_refused_and_the_rest_go_on(c, room):
+    frame(
+        c,
+        "room_post",
+        room_id=room,
+        client_message_id="m1",
+        text="초안 써 줘",
+        goal=KEY,
+        revision=1,
+    )
+    (task,) = out(c, "room_info")[-1]["tasks"]
+    frame(c, "room_handoff", assignment_id=task["id"])
+    # An answer that is not text fails past the checks the room makes. It must not stop the host.
+    bad = frame(c, "room_paste", assignment_id=task["id"], text=123)
+    assert {"ref": bad, "error": "failed"} in errors(c)
+    # Nothing is left unread, so no approved run waits behind it, and the next frame still lands.
+    assert c.q("SELECT count(*) FROM inbox WHERE data!=''")[0][0] == 0
+    frame(c, "room_paste", assignment_id=task["id"], text="초안입니다")
+    assert out(c, "room_line")[-1]["text"] == "초안입니다"
+
+
+def test_a_decision_frame_that_fails_unexpectedly_is_rolled_back_and_refused(
+    c, monkeypatch
+):
+    import lounge.daemon as d
+
+    def broken(c, f):
+        c.q("DELETE FROM approval_requests")
+        raise RuntimeError("disk")
+
+    monkeypatch.setattr(d, "incoming", broken)
+    before = c.q("SELECT count(*) FROM approval_requests")
+    bad = frame(c, "approval_decision", request_id="x")
+    assert c.q("SELECT count(*) FROM approval_requests") == before
+    assert {"ref": bad, "error": "failed"} in errors(c)
+    assert c.q("SELECT count(*) FROM inbox WHERE data!=''")[0][0] == 0

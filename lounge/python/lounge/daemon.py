@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from cottage.core import HOME, Core, canonical, require, stamp, uid
 
 from .controls import correct
 from .host_transport import BOUND, admit, claim, endpoint, generation, reading
+
+log = logging.getLogger(__name__)
 
 
 def incoming(c, f):
@@ -66,7 +69,19 @@ def room_frame(c, id, data):
         room(c, f["type"], f["body"])
     except (ValueError, TypeError, KeyError, IndexError):
         c.enqueue_bridge("error", dict(ref=id, error="invalid or settled"))
+    except Exception:  # noqa: BLE001 - see unreadable()
+        unreadable(c, id)
+        return
     c.q("UPDATE inbox SET data='' WHERE id=?", id)
+
+
+def unreadable(c, id):
+    """A frame that failed in a way nobody expected is refused and marked read, so it cannot stop the host each time it
+    starts, nor hold every approved run behind an unread inbox. The Mac is told, and the user can send it again."""
+    log.exception("inbox frame %s failed", id)
+    with c.tx():
+        c.enqueue_bridge("error", dict(ref=id, error="failed"))
+        c.q("UPDATE inbox SET data='' WHERE id=?", id)
 
 
 def stale_frame(data, current):
@@ -107,15 +122,18 @@ def drained(c):
         if kind in ROOM_FRAMES:
             room_frame(c, id, data)
             continue
-        with c.tx():
-            if not c.q("SELECT id FROM inbox WHERE id=? AND data!=''", id):
-                continue
-            try:
-                f = json.loads(data)
-                incoming(c, f)
-            except (ValueError, TypeError, KeyError, IndexError):
-                c.enqueue_bridge("error", dict(ref=id, error="invalid or settled"))
-            c.q("UPDATE inbox SET data='' WHERE id=?", id)
+        try:
+            with c.tx():
+                if not c.q("SELECT id FROM inbox WHERE id=? AND data!=''", id):
+                    continue
+                try:
+                    f = json.loads(data)
+                    incoming(c, f)
+                except (ValueError, TypeError, KeyError, IndexError):
+                    c.enqueue_bridge("error", dict(ref=id, error="invalid or settled"))
+                c.q("UPDATE inbox SET data='' WHERE id=?", id)
+        except Exception:  # noqa: BLE001 - its writes were rolled back
+            unreadable(c, id)
     if handled:
         # A correction, a decision or a room step can change what every room shows.
         from .room_feed import refresh
