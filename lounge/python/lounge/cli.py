@@ -64,6 +64,11 @@ def main():
     sub.add_parser(
         "goals", help="list each followed promise, its revision and what it waits for"
     )
+    bench = sub.add_parser(
+        "benchmark", help="judge recorded comparison trials under a locked plan"
+    )
+    bench.add_argument("--plan", type=Path)
+    bench.add_argument("--trials", type=Path)
     scenes = sub.add_parser("scenes", help="reproduce R01-R09 and check every record")
     scenes.add_argument("--out", type=Path, required=True)
     from .commands import execute, parser
@@ -73,6 +78,23 @@ def main():
     room_parser(sub)
     run.add_argument("--no-canvas", action="store_true")
     a = p.parse_args()
+    if a.cmd == "benchmark":
+        import json
+
+        from .benchmark import Invalid, judge, status
+
+        if not (a.plan and a.trials):
+            for row in status():
+                print(canonical(row))
+            return
+        trials = [
+            json.loads(line) for line in a.trials.read_text().splitlines() if line
+        ]
+        try:
+            print(canonical(judge(json.loads(a.plan.read_text()), trials)))
+        except Invalid as exc:
+            p.exit(2, f"benchmark refused: {exc}\n")
+        return
     if a.cmd == "scenes":
         from .scenes import main as scenes_main
 
