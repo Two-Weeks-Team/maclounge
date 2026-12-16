@@ -394,8 +394,19 @@ def advance(c, now=None):
             began |= start(c, key, owner=owner)
     if began:
         seen = marks(c)
-    # Requests are only ever added, so a goal waiting for one looks again only after one was.
-    (requests,) = c.q("SELECT coalesce(max(rowid),0) FROM approval_requests")[0]
+    # A live event's requests are only ever added, never removed, so a goal waiting for one looks again only after its
+    # own event's count grew. Counted per event, in one read per cycle: a ledger-wide mark such as the highest rowid
+    # can stay the same when forgetting removed the last request and SQLite gives the next one the same rowid.
+    asked = {
+        event: n
+        for event, n in c.q(
+            "SELECT event,count(*) FROM approval_requests WHERE event IS NOT NULL GROUP BY event"
+        )
+    }
+
+    def requests(values):
+        return asked.get(values.get("event_id"), 0)
+
     moved = []
     for owner, room, key in followed(c):
         goal = (owner, room, key)
@@ -408,11 +419,12 @@ def advance(c, now=None):
         if (
             held
             and held[0] == mark
-            and signal(c, held[1], held[2], now, asked=held[3] != requests) is None
+            and signal(c, held[1], held[2], now, asked=held[3] != requests(held[1]))
+            is None
         ):
             # Still waiting, and the ledger shows nothing new for it: the deadline, a new revision, a decision,
             # a request or a result are all checked without reading the checkpoint again.
-            asleep[goal] = (*held[:3], requests)
+            asleep[goal] = (*held[:3], requests(held[1]))
             continue
         cfg = config(dict(owner=owner, room=room, goal=key))
         st = graph(c).get_state(cfg)
@@ -441,7 +453,7 @@ def advance(c, now=None):
             graph(c).invoke(Command(resume=value), cfg)
             moved.append(key)
         else:
-            asleep[goal] = (mark, st.values, waits[0], requests)
+            asleep[goal] = (mark, st.values, waits[0], requests(st.values))
     return moved
 
 

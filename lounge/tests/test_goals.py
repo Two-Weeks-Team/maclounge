@@ -317,3 +317,28 @@ def test_a_goal_waiting_for_a_request_reads_the_ledger_only_when_one_is_added(
     looked.clear()
     advance(c)
     assert looked == []
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_a_request_that_takes_a_forgotten_requests_place_is_still_seen(c, forgotten):
+    """Forgetting, in another process, the promise that held the last request lets SQLite give the next request the
+    same rowid. The waiting goal still sees its own request in the same host, as a restarted host would."""
+    from lounge.controls import forget
+    from lounge.runner import process
+
+    first = handle(c, SCENES["customer"], "replay")
+    kind, second = c.ingest(SCENES["promise_17"])
+    assert kind == "New"
+    advance(c)
+    advance(c)
+    assert any(s["waiting"] == ["request"] for s in status(c))
+    if forgotten:
+        forget(Core(c.path, c.backend), first["id"])
+    process(c, second, "replay")
+    for _ in range(3):
+        advance(c)
+    here = [s["waiting"] for s in status(c)]
+    restarted = Core(c.path, c.backend)
+    advance(restarted)
+    assert here == [s["waiting"] for s in status(restarted)]
+    assert ["decision"] in here
