@@ -14,6 +14,25 @@ from lounge.paths import ROOT
 from lounge.runner import seed
 
 
+def host_ready(path, proc, timeout=30):
+    """Wait for the host's socket to take connections. A host that is still starting, as under a full parallel run,
+    gets the whole timeout; a host that exited is reported with its exit code at once, never as a missing socket."""
+    end = time.monotonic() + timeout
+    while True:
+        if proc.poll() is not None:
+            raise AssertionError(f"host exited before listening: {proc.returncode}")
+        if path.exists():
+            with socket.socket(socket.AF_UNIX) as probe:
+                try:
+                    probe.connect(str(path))
+                    return
+                except OSError:
+                    pass
+        if time.monotonic() > end:
+            raise TimeoutError(f"host still starting after {timeout}s")
+        time.sleep(0.05)
+
+
 @pytest.mark.parametrize("backend", ["ref", "rust"])
 def test_offline(backend):
     from lounge.daemon import drain
@@ -46,10 +65,7 @@ def test_offline(backend):
         )
         j = subprocess.Popen(cmd, env=dict(os.environ, LOUNGE_HOME=d, LOUNGE_REF="1"))
         try:
-            for _ in range(100):
-                if path.exists():
-                    break
-                time.sleep(0.05)
+            host_ready(path, j)
             # The umask keeps the socket owner-only from the moment it is bound; the host then narrows it to 0600,
             # which can land just after the socket appears.
             assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
@@ -99,10 +115,7 @@ def test_both_hosts_take_exactly_the_frames_the_mac_sends(backend):
         )
         j = subprocess.Popen(cmd, env=dict(os.environ, LOUNGE_HOME=d, LOUNGE_REF="1"))
         try:
-            for _ in range(100):
-                if path.exists():
-                    break
-                time.sleep(0.05)
+            host_ready(path, j)
             frames = {
                 kind: dict(v=1, id=uid(), ts=stamp(), type=kind, body={})
                 for kind in [*accepted, "drop_tables"]
@@ -155,10 +168,7 @@ def test_a_decision_stamped_by_an_earlier_host_generation_is_refused(backend):
         j = subprocess.Popen(cmd, env=dict(os.environ, LOUNGE_HOME=d, LOUNGE_REF="1"))
         try:
             path = home / "cottaged.sock"
-            for _ in range(100):
-                if path.exists():
-                    break
-                time.sleep(0.05)
+            host_ready(path, j)
 
             def frame(kind, body):
                 return dict(v=1, id=uid(), ts=stamp(), type=kind, body=body)

@@ -6,7 +6,6 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ from lounge.host_transport import generation, rotate
 from lounge.paths import ROOT
 from lounge.runner import handle, seed
 from lounge.scenes import SCENES
+from test_bridge import host_ready
 
 CASES = ["current", "new_socket", "same_socket", "before_drain"]
 
@@ -37,10 +37,7 @@ def approve(backend, case, home):
         cmd, env=dict(os.environ, LOUNGE_HOME=str(home), LOUNGE_REF="1")
     )
     try:
-        for _ in range(300):
-            if (home / "cottaged.sock").exists():
-                break
-            time.sleep(0.025)
+        host_ready(home / "cottaged.sock", host)
         if case == "new_socket":
             rotate(store)
         with socket.socket(socket.AF_UNIX) as s:
