@@ -57,7 +57,7 @@ const page = (chapter, body) => ({ chapter, body });
 const pages = [
   page(
     "01   /   LOUNGE",
-    '<div class="cover"><h1>라운지</h1><h2>회의가 끝나면 초안이 오고,<br>집중하는 동안엔 조용합니다.</h2><p>맥에서 혼자 일하는 사람을 위한 로컬 에이전트</p></div><aside>등록 팀명 미확인　·　내부 검토본</aside>',
+    '<div class="cover"><h1>라운지</h1><h2>회의가 끝나면 초안을 준비하고,<br>집중할 때는 급한 일만 알립니다.</h2><p>맥에서 혼자 일하는 사람을 위한 로컬 에이전트</p></div><aside>ComBba　·　개인 1인　·　내부 검토본</aside>',
   ),
   page(
     "02   /   사용자",

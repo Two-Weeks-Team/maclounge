@@ -1,5 +1,13 @@
 # #32 검증 기록
 
+## 등록과 제출 조건
+
+2026년 12월 16일 KST. [이슈 등록 기록](https://github.com/Two-Weeks-Team/maclounge/issues/32#issuecomment-7729466162)의 AIFactory와 Luma 등록 계정이 직접 확인받은 계정과 일치했다. 제공받은 대회 팀 화면에서 **ComBba, 리더 ComBba, 팀원 1명**을 확인했다. 원본과 계정 정보는 제출용 소스에서 제외한다. 표지 생성기에 등록명을 반영했다. 기존 PDF와 영상은 이전 버전이다.
+
+[접수 및 심사](https://aifactory.space/ko/competitions/9326), [규칙](https://aifactory.space/ko/competitions/9326/rules), [공지](https://aifactory.space/ko/competitions/9326/posts), [제출 문의](https://aifactory.space/ko/competitions/9326/posts/qna/3319)를 다시 확인했다. 공개 최소 요건 6개, 심사 5개와 제출물 5종은 [계획표](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md#공개-규칙-점검)와 일치한다. 마감은 12월 21일 20시 KST다. 팀 탭의 ‘제출 규칙 없음’과 별도로 전체 단일 ZIP 여부에 대한 문의는 미답변이다. 조회 가능한 브라우저에는 로그인 화면이 표시됐다. 등록 계정의 제출 화면에서 파일별 용량·확장자·추가 약관을 읽기 전까지 포장 형식은 미확정이다. 제출은 하지 않았다.
+
+로컬 비공개 근거는 `ml32-supervise-20261216/tyri/t03-72/`의 `account-match.log`, `team.sha256`, `registration-private.log`, `public-check.md`에 보관한다. 아래 H0 기준표는 당시 검수 기록이다. 등록 이름과 인원은 이 절을 따른다. 이전 선정 여부와 외부 자료별 권리 확인은 남아 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
