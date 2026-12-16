@@ -376,3 +376,43 @@ def test_forgetting_everything_empties_every_room_table(c, room):
         assert c.q(f"SELECT count(*) FROM {table}")[0][0] == 0, table
     assert sent_since_reset(c) == []
     assert mine.read_text() == "사용자 파일"
+
+
+def test_forgetting_again_and_again_sends_each_line_once(c, room):
+    from lounge.controls import forget
+
+    events = [
+        handle(c, SCENES[name], "replay")["id"] for name in ("customer", "unclear")
+    ]
+    follow_two(c, room)
+    lines = c.q("SELECT count(*) FROM messages")[0][0]
+    for event in events:
+        forget(c, event)
+        assert (
+            c.q("SELECT count(*) FROM bridge_queue WHERE kind='room_line'")[0][0]
+            == lines
+        )
+        assert (
+            c.q("SELECT count(*) FROM bridge_queue WHERE kind='rooms_reset'")[0][0] == 1
+        )
+
+
+def test_forgetting_an_event_tells_the_mac_which_cards_go(c, room):
+    from lounge.controls import forget
+
+    other = handle(c, SCENES["customer"], "replay")["id"]
+    (mine,) = c.q("SELECT event_id FROM revisions WHERE object_key=?", KEY)[0]
+    c.enqueue_bridge(
+        "card", dict(verdict_id="synthetic-prior", title="t", one_line="x"), mine
+    )
+    theirs = {r["id"] for r in c.trace(other)["approval_requests"]}
+    forget(c, mine)
+    (gone,) = [
+        json.loads(b)
+        for (b,) in c.q("SELECT body_json FROM bridge_queue WHERE kind='forgotten'")
+    ]
+    assert gone["all"] is False and gone["events"] == [mine]
+    assert "synthetic-prior" in gone["ids"] and not theirs & set(gone["ids"])
+    assert not c.q(
+        "SELECT 1 FROM bridge_queue WHERE instr(body_json,'synthetic-prior')>0 AND kind!='forgotten'"
+    )

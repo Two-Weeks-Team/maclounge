@@ -147,19 +147,26 @@ def refresh(c):
 
 def resend(c):
     """After forgetting: the devices drop every room they hold, then take each room again as the ledger has it now,
-    its lines as they were last sent, forgotten text included as forgotten, and its promises and tasks."""
+    each line once as it was last sent, forgotten text included as forgotten, and its promises and tasks. What was
+    queued for rooms before goes, so forgetting again never piles up copies."""
     with c.tx():
-        c.enqueue_bridge("rooms_reset", dict(id=uid()))
+        latest = {}
         for (body,) in c.q(
             "SELECT body_json FROM bridge_queue WHERE kind='room_line' ORDER BY seq"
         ):
             line = json.loads(body)
-            if (
-                rooms.one(c, "SELECT 1 FROM rooms WHERE id=?", line["room_id"])
-                is not None
-            ):
+            latest[(line["room_id"], line["seq"])] = line
+        c.q(
+            "DELETE FROM bridge_queue WHERE kind IN ('room_line','room_info','rooms_reset')"
+        )
+        c.enqueue_bridge("rooms_reset", dict(id=uid()))
+        kept = {r for (r,) in c.q("SELECT id FROM rooms WHERE owner=?", OWNER)}
+        for (room_id, _), line in sorted(
+            latest.items(), key=lambda x: (x[0][0], x[0][1])
+        ):
+            if room_id in kept:
                 c.enqueue_bridge("room_line", line)
-        for (room_id,) in c.q("SELECT id FROM rooms WHERE owner=?", OWNER):
+        for room_id in sorted(kept):
             c.enqueue_bridge("room_info", info(c, room_id))
 
 

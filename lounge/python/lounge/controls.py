@@ -114,6 +114,15 @@ FORGOTTEN = "(잊은 내용)"
 
 
 SQLITE = b"SQLite format 3\x00"
+# Tables every ledger version has, beside events: a file without them is someone else's database.
+LEDGER = {
+    "events",
+    "verdicts",
+    "approval_requests",
+    "receipts",
+    "bridge_queue",
+    "checkpoints",
+}
 WAL = (b"\x37\x7f\x06\x82", b"\x37\x7f\x06\x83")
 PENDING = ".forget-pending.json"
 
@@ -168,25 +177,30 @@ def forget_in_backups(home, event, ask=True):
     home = Path(home)
     record = home / "backups" / PENDING
     pending = json.loads(record.read_text()) if record.is_file() else {}
-    for path in backup_candidates(home) if ask else []:
-        if path.name.endswith(("-wal", "-shm")):
-            continue
-        name = str(path.relative_to(home))
+    candidates = {
+        str(p.relative_to(home)): p
+        for p in backup_candidates(home)
+        if not p.name.endswith(("-wal", "-shm"))
+    }
+    # A retry reaches only what still carries an upgrade's name, whatever the record says.
+    pending = {k: v for k, v in pending.items() if k in candidates}
+    for name in candidates if ask else []:
         asked = pending.get(name, [])
         pending[name] = (
             ["*"] if event is None or "*" in asked else sorted({*asked, event})
         )
     left = {}
     for name, events in sorted(pending.items()):
-        path = home / name
-        if not path.is_file() or path.is_symlink():
-            continue
+        path = candidates[name]
         try:
             if head(path) != SQLITE:
                 continue  # Not a ledger, whatever its name.
             copy = Copy(path)
             try:
-                if "events" not in copy.tables:
+                if not LEDGER <= copy.tables:
+                    # Named like an upgrade's copy, yet not a ledger: kept, and shown as not checked.
+                    log.warning("%s is not a ledger copy; it is kept as it is", name)
+                    left[name] = events
                     continue
                 if events == ["*"]:
                     copy.q(
@@ -276,12 +290,31 @@ def scrub_copy(c, events):
     c.q("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
+def shown(c, events):
+    """What the devices may hold of these events: the IDs their cards, confirmations and tasks go by."""
+    import json
+
+    ids = set()
+    for eid in events:
+        for (body,) in c.q("SELECT body_json FROM bridge_queue WHERE event=?", eid):
+            b = json.loads(body)
+            ids |= {
+                b[k]
+                for k in ("request_id", "proposal_id", "id", "verdict_id")
+                if isinstance(b.get(k), str)
+            }
+        t = c.trace(eid)
+        ids |= {x["id"] for part in ("approval_requests", "verdicts") for x in t[part]}
+    return dict(all=False, ids=sorted(ids), events=sorted(events))
+
+
 def forget(c, event=None):
     from .graph import goals
 
     root = c.home
     with c.tx():
         events = [event] if event else [x for (x,) in c.q("SELECT id FROM events")]
+        gone = dict(all=True) if event is None else shown(c, events)
         if event:
             forget_in_rooms(
                 c,
@@ -332,6 +365,8 @@ def forget(c, event=None):
                 (root / name).unlink(missing_ok=True)
         if (root / "profile.md").exists():
             profile(c)
+    # The Mac drops the cards, phone confirmations and task names of what was forgotten.
+    c.enqueue_bridge("forgotten", gone)
     # The Mac and the phone drop what they hold of rooms, and take them again as the ledger has them now.
     from .room_feed import resend
 

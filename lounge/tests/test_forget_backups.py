@@ -137,3 +137,26 @@ def test_a_locked_copy_is_not_removed_unchecked_when_forgetting_everything(c, ho
     assert forget_in_backups(c.home, None, ask=False) == []
     assert not locked.exists()
     untouched(home)
+
+
+def test_a_database_that_only_looks_like_a_copy_is_kept_and_shown(c, home):
+    b = home["b"]
+    for name in ("v1-calendar.db", "v2-20261204T000000-calendar.db-7.db"):
+        db = sqlite3.connect(str(b / name))
+        db.execute("CREATE TABLE events(id TEXT PRIMARY KEY, appointment TEXT)")
+        db.execute("INSERT INTO events VALUES('calendar-only','SYNTHETIC_APPOINTMENT')")
+        db.commit()
+        db.close()
+    waiting = forget(c)
+    assert (b / "v1-calendar.db").exists(), (
+        "a name unlike an upgrade's is never a candidate"
+    )
+    assert (b / "v2-20261204T000000-calendar.db-7.db").exists(), (
+        "an upgrade's name without a ledger inside is kept"
+    )
+    assert waiting == ["backups/v2-20261204T000000-calendar.db-7.db"], (
+        "and shown as not checked"
+    )
+    for path in home["copies"]:
+        assert not path.exists()
+    untouched(home)
