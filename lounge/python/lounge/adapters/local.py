@@ -27,6 +27,19 @@ def dispatch(c, assignment_id, transport):
         # A task the user is carrying by hand is never sent to the app as well.
         require(call["adapter"] == "local", "handoff")
         return call
+    return send(c, call_id, assignment_id, transport)
+
+
+def refused_for_now(call, now=None):
+    """A send the app turned away for now: it never took the task, so it may go again once the wait is over."""
+    return (
+        call["status"] == "waiting"
+        and call["remote_ref"] is None
+        and (call["retry_after"] is None or (now or stamp()) >= call["retry_after"])
+    )
+
+
+def send(c, call_id, assignment_id, transport):
     a = rooms.one(
         c,
         "SELECT recipient_id,room_id,revision,purpose FROM assignments WHERE id=?",
@@ -57,13 +70,22 @@ def dispatch(c, assignment_id, transport):
     except Exception as e:  # noqa: BLE001 - a lost reply: it may or may not have arrived
         set_call(c, call_id, status="unknown", reason=type(e).__name__)
     else:
-        set_call(c, call_id, status="sent", remote_ref=ref)
+        set_call(
+            c, call_id, status="sent", remote_ref=ref, reason=None, retry_after=None
+        )
     return call_of(c, call_id)
 
 
 def status(c, call_id, transport, now=None):
-    """Looks the call up. It never sends again: a call left waiting or unknown is only asked about."""
+    """Looks the call up. It never sends again what may have arrived: a call left unknown, or sent and waiting, is
+    only asked about. A send the app turned away before taking it goes again once its wait is over."""
     call = call_of(c, call_id)
+    if refused_for_now(call, now):
+        require(
+            probe(transport)["reply"] == "verified" and transport.cost() == 0,
+            "unsupported",
+        )
+        return send(c, call_id, call["assignment_id"], transport)
     if (
         call["status"] not in ("sent", "waiting", "unknown")
         or call["remote_ref"] is None

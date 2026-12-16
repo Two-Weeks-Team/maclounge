@@ -343,3 +343,26 @@ def test_a_reply_without_its_room_is_not_stored(c, room):
     t.replies[call["remote_ref"]] = reply
     assert local.status(c, call["id"], t)["reason"] == "refused:mismatch"
     assert results(c) == 0
+
+
+def test_a_send_turned_away_goes_again_once_its_wait_is_over(c, room):
+    t, x = Synthetic(), task(c, room)
+    t.fail = RateLimited(stamp(seconds=90))
+    call = local.dispatch(c, x, t)
+    assert (
+        call["status"] == "waiting" and call["remote_ref"] is None and len(t.sent) == 1
+    )
+    t.fail = None
+    # Before the time the app gave, nothing goes; asking to dispatch again does not send either.
+    assert local.status(c, call["id"], t)["status"] == "waiting"
+    assert local.dispatch(c, x, t)["status"] == "waiting" and len(t.sent) == 1
+    again = local.status(c, call["id"], t, now=stamp(seconds=120))
+    assert again["status"] == "sent" and again["remote_ref"] and len(t.sent) == 2
+    t.replies[again["remote_ref"]] = answer_to(
+        call, result_id="r1", revision=1, answer="초안", room_id=room["id"]
+    )
+    assert local.status(c, call["id"], t)["status"] == "answered"
+    assert (
+        local.status(c, call["id"], t, now=stamp(seconds=300))["status"] == "answered"
+    )
+    assert len(t.sent) == 2 and results(c) == 1

@@ -188,22 +188,36 @@ def recipient(url, timeout=1.0):
             canonical(plan),
             receipt["id"],
         )
-        try:
-            r = http.post(
-                f"{url}/{kind}", json=req["args"], headers={"idempotency-key": key}
-            )
-        except httpx.TimeoutException:
+
+        def ask(why, refused=False):
             # It may have arrived. Ask, and never send it again.
             try:
                 found = lookup(c, key)
             except httpx.HTTPError:
                 found = None
-            if found is None:
-                raise Unknown("no answer from the recipient") from None
-            return found
+            if found is not None:
+                return found
+            if refused:
+                raise PermissionError(why)
+            raise Unknown(why)
+
+        try:
+            r = http.post(
+                f"{url}/{kind}", json=req["args"], headers={"idempotency-key": key}
+            )
         except httpx.ConnectError:
             raise ConnectionError("recipient unreachable") from None
-        r.raise_for_status()
-        return dict(delivered=kind, id=r.json()["id"])
+        except httpx.HTTPError as e:
+            # A timeout, or a connection that broke after the request left.
+            return ask(f"no answer from the recipient ({type(e).__name__})")
+        if 400 <= r.status_code < 500 and r.status_code not in (408, 409, 429):
+            # The recipient answered that it would not take this one. Still, look before calling it failed.
+            return ask(f"refused by the recipient ({r.status_code})", refused=True)
+        if not r.is_success:
+            return ask(f"the recipient answered {r.status_code}")
+        try:
+            return dict(delivered=kind, id=r.json()["id"])
+        except (ValueError, KeyError, TypeError):
+            return ask("an answer that could not be read")
 
     return execute, lookup

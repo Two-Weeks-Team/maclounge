@@ -216,3 +216,58 @@ def test_the_service_delivers_through_a_named_local_recipient_only(
     monkeypatch.delenv("LOUNGE_RECIPIENT_URL")
     assert service.delivery("live")[0].__name__ == "local_files"
     assert service.delivery("replay")[0].__name__ == "mock"
+
+
+@pytest.mark.parametrize(
+    "answer, found, state",
+    [
+        ("502", False, "unknown"),
+        ("read_error", False, "unknown"),
+        ("bad_json", False, "unknown"),
+        ("read_error", True, "done"),
+        ("502", True, "done"),
+        ("400", False, "failed"),
+        ("400", True, "done"),
+    ],
+)
+def test_a_send_that_may_have_arrived_is_looked_up_never_failed(
+    c, monkeypatch, answer, found, state
+):
+    posts = []
+
+    def handle(request):
+        if request.method == "GET":
+            if found:
+                return httpx.Response(200, json=dict(kind="mail", id="m1"))
+            return httpx.Response(404)
+        posts.append(request)
+        if answer == "read_error":
+            raise httpx.ReadError(
+                "connection broke after the request left", request=request
+            )
+        if answer == "bad_json":
+            return httpx.Response(200, content=b"<html>")
+        return httpx.Response(int(answer))
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handle), **kw)
+    )
+    execute, _ = recipient("http://127.0.0.1:1")
+    decide(c, propose(c, "send_email"))
+    (done,) = tick(c, stamp(seconds=11), execute=execute)
+    assert done["state"] == state and len(posts) == 1
+    assert not tick(c, stamp(days=1), execute=execute) and len(posts) == 1
+
+
+def test_the_service_keeps_one_client_per_recipient(monkeypatch):
+    from lounge import service
+
+    made = []
+    monkeypatch.setattr(
+        service, "recipient", lambda url: made.append(url) or (object(), object())
+    )
+    monkeypatch.setattr(service, "RECIPIENTS", {})
+    monkeypatch.setenv("LOUNGE_RECIPIENT_URL", "http://127.0.0.1:1")
+    first = service.delivery("live")
+    assert service.delivery("live") is first and made == ["http://127.0.0.1:1"]
