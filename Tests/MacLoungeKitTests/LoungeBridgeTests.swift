@@ -81,6 +81,30 @@ extension LoungeBridgeTests {
     XCTAssertEqual(try JSONDecoder().decode(LoungeCard.self, from: JSONEncoder().encode(receipt)).wording?["body"], "b")
   }
 
+  func testEditsStayWithTheirOwnReceiptAndOnlyRealChangesCount() throws {
+    func receipt(_ id: String, _ body: String) throws -> LoungeCard {
+      var card = try XCTUnwrap(LoungeCard.receipt(id: id, state: "pending_undo", undoUntil: "2026-12-16T00:00:10.000Z"))
+      card.request = "q-" + id
+      card.wording = ["to": id + "@x.invalid", "subject": "s", "body": body]
+      return card
+    }
+    let a = try receipt("a", "Print"), b = try receipt("b", "Different")
+    var edits = LoungeEdits()
+    edits.set("9Print", "body", in: a)
+    XCTAssertEqual(edits.changes(in: a), ["body": "9Print"])
+    // Another receipt shows its own wording and offers no change.
+    XCTAssertEqual(edits.value("body", in: b), "Different")
+    XCTAssertTrue(edits.changes(in: b).isEmpty)
+    // The same card coming again keeps what was typed.
+    XCTAssertEqual(edits.value("body", in: try receipt("a", "Print")), "9Print")
+    // Put back as it was: nothing to send, so the phone is not left waiting on an answer that never comes.
+    edits.set("Print", "body", in: a)
+    XCTAssertTrue(edits.changes(in: a).isEmpty)
+    edits.set("x", "body", in: a)
+    edits.keep(only: [b.id])
+    XCTAssertEqual(edits.value("body", in: a), "Print")
+  }
+
   func testCardFieldsReadInKoreanInTheOrderOfAMail() {
     XCTAssertEqual(LoungeLabels.sorted(["body", "to", "subject", "expires_at"]), ["to", "subject", "body", "expires_at"])
     XCTAssertEqual(["to", "subject", "body"].map(LoungeLabels.name), ["받는 사람", "제목", "본문"])

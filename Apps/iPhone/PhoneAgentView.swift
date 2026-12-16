@@ -5,7 +5,7 @@ struct PhoneAgentView: View {
     @ObservedObject var link: PhoneLink
     @State private var prompt = ""
     @FocusState private var typing: Bool
-    @State private var edits = [String: String]()
+    @State private var edits = LoungeEdits()
 
     var body: some View {
         Form {
@@ -24,14 +24,17 @@ struct PhoneAgentView: View {
                     }
                     if card.phoneChoices.contains("amend"), let wording = card.wording {
                         // The approved wording, changeable while the run waits: a change cancels it and asks again.
+                        // Edits belong to this card only; another receipt starts from its own wording.
                         ForEach(LoungeLabels.sorted(wording.keys.filter { $0 != "to" }), id: \.self) { key in
-                            TextField(LoungeLabels.name(key), text: Binding(get: { edits[key] ?? wording[key] ?? "" }, set: { edits[key] = $0 }),
+                            TextField(LoungeLabels.name(key), text: Binding(get: { edits.value(key, in: card) },
+                                                                            set: { edits.set($0, key, in: card) }),
                                       axis: .vertical)
                                 .accessibilityIdentifier("lounge-wording-\(key)")
                         }
-                        if !edits.isEmpty {
+                        let changes = edits.changes(in: card)
+                        if !changes.isEmpty {
                             Button("문구 수정 · 원래 예약 취소 후 새로 승인 받기") {
-                                link.loungeReply = LoungeReply(card: card, choice: "amend", edited: edits)
+                                link.loungeReply = LoungeReply(card: card, choice: "amend", edited: changes)
                             }
                             .accessibilityIdentifier("lounge-amend")
                         }
@@ -53,6 +56,7 @@ struct PhoneAgentView: View {
                         Text("흐름 변경은 Mac에서 비교한 뒤 결정하세요.").foregroundStyle(.secondary)
                     }
                 }.disabled(link.loungeReply != nil)
+                .onChange(of: card.id) { _, id in edits.keep(only: [id]) }
             }
             if link.status == .live, !link.loungeAccess.isEmpty {
                 Section("라운지 · 읽지 못한 자료") {

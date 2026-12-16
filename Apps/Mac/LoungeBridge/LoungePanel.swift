@@ -58,7 +58,8 @@ struct LoungePanel: View {
       }
       ScrollView {
         LazyVStack(alignment: .leading) {
-          ForEach(client.cards.reversed()) { card in ApprovalView(card: card) }
+          // Each card keeps its own view state: what was typed on one card never shows on another.
+          ForEach(client.cards.reversed()) { card in ApprovalView(card: card).id(card.id) }
         }
       }
     }.padding(22).frame(minWidth: 510, minHeight: 435)
@@ -76,6 +77,7 @@ struct ApprovalView: View {
   let card: LoungeCard
   @ObservedObject var client = BridgeClient.shared
   @State var fields = [String: String]()
+  @State var edits = LoungeEdits()
   @State var reason = ""
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -116,7 +118,7 @@ struct ApprovalView: View {
           // The approved wording, still changeable while the run waits. A change cancels the run and asks again.
           ForEach(LoungeLabels.sorted(wording.keys.filter { $0 != "to" }), id: \.self) { key in
             TextField(
-              LoungeLabels.name(key), text: Binding(get: { fields[key] ?? wording[key] ?? "" }, set: { fields[key] = $0 }),
+              LoungeLabels.name(key), text: Binding(get: { edits.value(key, in: card) }, set: { edits.set($0, key, in: card) }),
               axis: .vertical
             ).textFieldStyle(.roundedBorder).accessibilityIdentifier("loungeWording-\(key)")
           }
@@ -129,8 +131,8 @@ struct ApprovalView: View {
               Button("되돌리기 · \(Int(ceil(end.timeIntervalSince(time.date))))초") {
                 client.decide(card, "cancel")
               }
-              if card.wording != nil, !fields.isEmpty {
-                Button("문구 수정 · 원래 예약 취소 후 새로 승인 받기") { client.amend(card, fields) }
+              if card.wording != nil, !edits.changes(in: card).isEmpty {
+                Button("문구 수정 · 원래 예약 취소 후 새로 승인 받기") { client.amend(card, edits.changes(in: card)) }
                   .accessibilityIdentifier("loungeAmend")
               }
             }
