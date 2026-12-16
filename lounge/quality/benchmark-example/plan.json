@@ -1,0 +1,76 @@
+{
+  "$comment": "Example only: the shape of a plan locked before any trial runs. The numbers in trials.jsonl beside it are invented and are not a result.",
+  "axis": "A",
+  "lounge": "lounge",
+  "locked_at": "2026-12-20T09:00:00+09:00",
+  "participants": 3,
+  "min_pairs": 12,
+  "development_hashes": [
+    "sha256:example-dev-A03"
+  ],
+  "trials": [
+    {
+      "trial_id": "lounge-1",
+      "arm": "lounge",
+      "case_family": "A03",
+      "case_hash": "sha256:example-lounge-1",
+      "pair_id": "u1-medium"
+    },
+    {
+      "trial_id": "Muse-1",
+      "arm": "Muse",
+      "case_family": "A03",
+      "case_hash": "sha256:example-Muse-1",
+      "pair_id": "u1-medium"
+    },
+    {
+      "trial_id": "lounge-2",
+      "arm": "lounge",
+      "case_family": "A05",
+      "case_hash": "sha256:example-lounge-2",
+      "pair_id": "u2-medium"
+    },
+    {
+      "trial_id": "Muse-2",
+      "arm": "Muse",
+      "case_family": "A05",
+      "case_hash": "sha256:example-Muse-2",
+      "pair_id": "u2-medium"
+    },
+    {
+      "trial_id": "lounge-3",
+      "arm": "lounge",
+      "case_family": "A03",
+      "case_hash": "sha256:example-lounge-3",
+      "pair_id": "u3-medium"
+    },
+    {
+      "trial_id": "Muse-3",
+      "arm": "Muse",
+      "case_family": "A03",
+      "case_hash": "sha256:example-Muse-3",
+      "pair_id": "u3-medium"
+    },
+    {
+      "trial_id": "Pickle-1",
+      "arm": "Pickle",
+      "case_family": "A03",
+      "case_hash": "sha256:example-Pickle-1",
+      "pair_id": "u1-medium"
+    },
+    {
+      "trial_id": "Pickle-2",
+      "arm": "Pickle",
+      "case_family": "A05",
+      "case_hash": "sha256:example-Pickle-2",
+      "pair_id": "u2-medium"
+    },
+    {
+      "trial_id": "Pickle-3",
+      "arm": "Pickle",
+      "case_family": "A03",
+      "case_hash": "sha256:example-Pickle-3",
+      "pair_id": "u3-medium"
+    }
+  ]
+}

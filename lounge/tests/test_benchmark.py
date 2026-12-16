@@ -3,7 +3,7 @@
 import copy
 
 import pytest
-from lounge.benchmark import Invalid, cases, judge
+from lounge.benchmark import LOCKED, Invalid, cases, judge
 
 BASE = dict(
     case_family="A03",
@@ -35,7 +35,9 @@ def trial(arm, n, minutes, **kw):
         BASE,
         trial_id=f"{arm}-{n}",
         arm=arm,
-        case_hash=f"h{n}",
+        # Each product gets its own case of the same difficulty; the plan pairs them.
+        case_hash=f"{arm}-h{n}",
+        pair_id=f"p{n}",
         owner_minutes=minutes,
         **kw,
     )
@@ -46,9 +48,10 @@ def plan(rows, **kw):
         dict(
             axis="A",
             lounge="lounge",
-            assigned=sorted(r["trial_id"] for r in rows),
+            trials=[{k: r[k] for k in LOCKED} for r in rows],
             development_hashes=["dev1"],
             min_pairs=10,
+            participants=12,
             locked_at="2026-12-20T00:00:00Z",
         )
         | kw
@@ -188,3 +191,105 @@ def test_the_case_table_keeps_axes_apart_and_marks_access():
         table[0]["access"][arm] in ("not_run", "no_access") for arm in table[0]["arms"]
     )
     assert not set(table[0]["families"]) & set(table[1]["families"])
+
+
+def audit(case):
+    """The coordinator's audit cases, each on the same twenty planned pairs."""
+    rows = fair()
+    locked = plan(rows)
+    if case == "hide_failure":
+        rows[0] |= dict(task_complete=False, exclusion_reason="no_access")
+    elif case == "duplicate_id":
+        rows.append(dict(rows[0], case_hash="unplanned"))
+    elif case == "no_facts":
+        for t in rows[:20]:
+            t["verified_facts"] = 0
+    elif case == "negative_time":
+        for t in rows[:20]:
+            t["owner_minutes"] = -1
+    elif case == "string_false":
+        for t in rows[:20]:
+            t["task_complete"] = "false"
+    elif case == "reassign":
+        for t in rows[20:]:
+            t["arm"] = "other"
+    elif case == "new_case":
+        rows[0] = dict(rows[0], case_hash="swapped")
+    elif case == "new_pair":
+        rows[0] = dict(rows[0], pair_id="p7")
+    return locked, rows
+
+
+@pytest.mark.parametrize(
+    "case, why",
+    [
+        ("hide_failure", "although the product was reachable"),
+        ("duplicate_id", "recorded twice"),
+        ("negative_time", "owner_minutes"),
+        ("string_false", "true or false"),
+        ("reassign", "arm differ from the locked plan"),
+        ("new_case", "case_hash differ"),
+        ("new_pair", "pair_id differ"),
+    ],
+)
+def test_the_audit_cases_are_refused(case, why):
+    with pytest.raises(Invalid, match=why):
+        judge(*audit(case))
+
+
+def test_done_without_the_required_facts_is_not_a_correct_completion():
+    out = judge(*audit("no_facts"))["Muse"]
+    assert out["verdict"] == "FAIL" and out["completion"] == 0
+
+
+def test_more_facts_verified_than_required_is_refused():
+    rows = fair()
+    rows[1]["verified_facts"] = 4
+    with pytest.raises(Invalid, match="verified_facts"):
+        judge(plan(rows), rows)
+
+
+def test_pairs_follow_the_plan_not_the_case():
+    rows = fair()
+    out = judge(plan(rows), rows)["Muse"]
+    assert out["pairs"] == 20, (
+        "different cases of the same difficulty, paired by the plan"
+    )
+    assert {r["case_hash"] for r in rows[:20]}.isdisjoint(
+        r["case_hash"] for r in rows[20:]
+    )
+
+
+def test_automatic_only_numbers_stand_apart():
+    rows = fair()
+    for r in rows[20:32]:
+        r |= dict(mode="with_handoff", transfer_count=1, owner_minutes=5.0)
+    out = judge(plan(rows), rows)["Muse"]
+    assert out["auto_only_pairs"] == 8
+    assert out["auto_only_median_saving"] == pytest.approx(0.6)
+    assert out["median_saving"] < 0.6, "the mixed figure includes the handoff pairs"
+
+
+def test_one_participant_is_never_generalised():
+    rows = fair()
+    assert (
+        "that person's cases only"
+        in judge(plan(rows, participants=1), rows)["Muse"]["scope"]
+    )
+    assert judge(plan(rows), rows)["Muse"]["scope"].startswith("12 participants")
+
+
+def test_the_example_plan_runs_and_claims_nothing():
+    import json
+
+    from lounge.paths import ROOT
+
+    folder = ROOT / "quality/benchmark-example"
+    lines = (folder / "trials.jsonl").read_text().splitlines()
+    out = judge(
+        json.loads((folder / "plan.json").read_text()),
+        [json.loads(x) for x in lines if x],
+    )
+    assert out["Muse"]["verdict"] == "HOLD", "three pairs are fewer than the plan locks"
+    assert out["Pickle"]["verdict"] == "NOT_RUN" and out["Pickle"]["supported"] == 0
+    assert out["Muse"]["supported"] == 1
