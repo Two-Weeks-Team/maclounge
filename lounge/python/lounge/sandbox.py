@@ -20,11 +20,13 @@ import functools
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -252,11 +254,57 @@ def readable_paths(work):
     return package, sorted(paths)
 
 
+# What a job on macOS may read besides its own inputs: the system's libraries and data and the few devices Python
+# opens. Everything else, inside the home folder or not, is denied; listing metadata stays allowed so paths resolve.
+MAC_SYSTEM = (
+    "/System",
+    "/usr/lib",
+    "/usr/share",
+    "/Library/Apple",
+    "/private/var/db/dyld",
+    "/private/var/db/timezone",
+    "/dev/null",
+    "/dev/urandom",
+    "/dev/random",
+    "/dev/dtracehelper",
+)
+
+
+@functools.cache
+def mac_libraries():
+    """Folders of the shared libraries the interpreter and its compiled modules link to outside the system, such
+    as Homebrew's. Only those folders are added; the rest of their prefix stays unreadable."""
+    paths = sysconfig.get_paths()
+    binaries = [str(Path(sys.executable).resolve())]
+    for key in ("stdlib", "platstdlib", "platlib", "purelib"):
+        root = Path(paths[key])
+        binaries += [str(p) for p in root.rglob("*.so")] + [
+            str(p) for p in root.rglob("*.dylib")
+        ]
+    found = set()
+    for start in range(0, len(binaries), 200):
+        listed = subprocess.run(
+            ["/usr/bin/otool", "-L", *binaries[start : start + 200]],
+            capture_output=True,
+            text=True,
+        ).stdout
+        for line in listed.splitlines():
+            name = line.strip().split(" (compatibility")[0]
+            if (
+                line.startswith(("\t", " "))
+                and name.startswith("/")
+                and not name.startswith(("/usr/lib/", "/System/"))
+            ):
+                found.add(str(Path(name).parent))
+                found.add(str(Path(name).resolve().parent))
+    return sorted(found)
+
+
 def profile(work, readable, denied):
     def q(p):
         return json.dumps(str(Path(p).resolve()))
 
-    home = Path.home().resolve()
+    allowed = [*MAC_SYSTEM, *mac_libraries(), *map(str, readable), str(work)]
     lines = [
         "(version 1)",
         "(allow default)",
@@ -265,8 +313,11 @@ def profile(work, readable, denied):
         f"(allow process-exec (literal {q(sys.executable)}) (literal {q(Path(sys.executable).resolve())}))",
         "(deny file-write*)",
         f'(allow file-write* (subpath {q(work)}) (literal "/dev/null") (literal "/dev/dtracehelper"))',
-        f"(deny file-read* (subpath {q(home)}))",
-        "(allow file-read* " + " ".join(f"(subpath {q(p)})" for p in readable) + ")",
+        '(deny file-read* (subpath "/"))',
+        "(allow file-read-metadata)",
+        '(allow file-read* (literal "/") '
+        + " ".join(f"(subpath {q(p)})" for p in allowed)
+        + ")",
     ]
     lines += [f"(deny file-read* file-write* (subpath {q(p)}))" for p in denied]
     return "\n".join(lines)
@@ -292,6 +343,52 @@ def limit():
         except (AttributeError, ValueError, OSError):
             pass  # macOS does not enforce every memory limit; the wall clock and CPU limits still hold.
     os.setsid()
+
+
+def resident_mb(pid):
+    found = subprocess.run(
+        ["/bin/ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True
+    ).stdout.strip()
+    return int(found) / 1024 if found.isdigit() else 0
+
+
+def watch(job_process, kind, started):
+    """Wait for a job within the wall clock. macOS does not enforce an address space limit, so there the parent
+    reads the job's resident memory every fifth of a second and stops it above the limit."""
+    out, err = [], []
+    readers = [
+        threading.Thread(target=lambda s=s, b=b: b.append(s.read()), daemon=True)
+        for s, b in ((job_process.stdout, out), (job_process.stderr, err))
+    ]
+    for t in readers:
+        t.start()
+    reason = None
+    while job_process.poll() is None:
+        if time.monotonic() - started > LIMITS["wall_seconds"]:
+            reason = "isolated job timed out"
+        elif (
+            kind == "sandbox-exec"
+            and resident_mb(job_process.pid) > LIMITS["memory_mb"]
+        ):
+            reason = "isolated job used too much memory"
+        if reason:
+            try:
+                os.killpg(job_process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            job_process.wait()
+            break
+        time.sleep(0.2)
+    for t in readers:
+        t.join(5)
+    if reason:
+        raise RuntimeError(reason)
+    return subprocess.CompletedProcess(
+        job_process.args,
+        job_process.returncode,
+        (out or [b""])[0],
+        (err or [b""])[0],
+    )
 
 
 def run(job, payload, deny=()):
@@ -338,18 +435,16 @@ def run(job, payload, deny=()):
             grants = linux_grants(work, shown)
             command = [interpreter(), *command[1:]]
         started = time.monotonic()
-        try:
-            done = subprocess.run(
-                command,
-                env=env,
-                cwd=work,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=LIMITS["wall_seconds"],
-                preexec_fn=lambda: (limit(), grants is not None and confine(grants)),
-            )
-        except subprocess.TimeoutExpired as e:
-            raise RuntimeError("isolated job timed out") from e
+        job_process = subprocess.Popen(
+            command,
+            env=env,
+            cwd=work,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            preexec_fn=lambda: (limit(), grants is not None and confine(grants)),
+        )
+        done = watch(job_process, kind, started)
         if done.returncode != 0:
             tail = done.stderr.decode(errors="replace").strip().splitlines()[-1:] or [
                 ""

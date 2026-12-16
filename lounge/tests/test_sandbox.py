@@ -1,6 +1,7 @@
 """Isolated jobs: no network, no files outside the job and the code it runs, no other programs, no keys, limits on
 time and size, the job folder removed afterwards, and the product holds what needs a job when none can run."""
 
+import contextlib
 import json
 import socket
 import sys
@@ -94,13 +95,31 @@ def test_a_runaway_job_is_stopped(monkeypatch):
 
 
 @needs
-@pytest.mark.skipif(
-    sys.platform == "darwin", reason="macOS does not enforce an address-space limit"
-)
 def test_a_job_over_its_memory_is_stopped(monkeypatch):
+    # Linux enforces the address space limit in the job; macOS does not, so the parent stops it by its memory.
     monkeypatch.setitem(sandbox.LIMITS, "memory_mb", 256)
-    with pytest.raises(RuntimeError):
-        sandbox.run("probe", dict(allocate_mb=512))
+    with pytest.raises(RuntimeError, match="memory|MemoryError"):
+        sandbox.run("probe", dict(allocate_mb=1024))
+    assert sandbox.run("probe", dict(allocate_mb=64))["allocated"] == 64 * 1024 * 1024
+
+
+@needs
+def test_a_job_reads_no_unrelated_file_inside_or_outside_home(tmp_path):
+    import tempfile
+
+    places = dict(
+        in_home=Path.home(), system_tmp=Path(tempfile.gettempdir()), test_tmp=tmp_path
+    )
+    if Path("/private/tmp").is_dir():
+        places["private_tmp"] = Path("/private/tmp")
+    files = {}
+    with contextlib.ExitStack() as stack:
+        for name, place in places.items():
+            folder = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=place)))
+            (folder / "synthetic.txt").write_text("synthetic")
+            files[name] = str(folder / "synthetic.txt")
+        seen = sandbox.run("probe", dict(read=files))
+    assert {k: seen[k] for k in files} == {k: "PermissionError" for k in files}
 
 
 @needs
