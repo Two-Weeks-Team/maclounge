@@ -333,7 +333,13 @@ def test_a_second_approval_of_the_same_work_settles_its_task(c):
     "mail_account,calendar_account,linked",
     [
         ("gmail:work", "google:work", True),
+        ("google:work", "google:work", True),
+        ("outlook:work", "outlook:work", True),
         ("gmail:personal", "google:work", False),
+        # Only Gmail and Google Calendar are known to be one account; any other pair is left alone.
+        ("gmail:work", "outlook:work", False),
+        ("outlook:work", "google:work", False),
+        ("google:work", "gmail:work", False),
         # Accounts whose names begin alike, or carry colons, are told apart.
         ("gmail:work", "google:work:2", False),
         ("gmail:work:2", "google:work", False),

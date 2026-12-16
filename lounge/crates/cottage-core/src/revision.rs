@@ -92,12 +92,15 @@ fn linked(c: &Core, account: &str, message: &str) -> Result<Vec<String>> {
     Ok(keys)
 }
 
-/// The newest event with this UID and occurrence in a calendar of the same account as the mail; see
-/// calendar_heads in revisions.py.
+/// The newest event with this UID and occurrence in the mail's own account, or in a Gmail account's Google
+/// Calendar of the same name; see calendar_heads in revisions.py.
 fn calendar(c: &Core, account: &str, uid: &str, occurrence: Option<&str>) -> Result<Vec<String>> {
-    let name = account.split_once(':').map_or("", |x| x.1);
+    let paired = match account.split_once(':') {
+        Some(("gmail", name)) => format!("google:{name}"),
+        _ => account.to_owned(),
+    };
     let tail = format!("{uid}/{}#", occurrence.unwrap_or(""));
-    strings(c, "WITH x AS (SELECT h.object_key k,h.updated_at u,CASE WHEN json_type(e.data,'$.payload.source_account')='text' AND instr(substr(json_extract(e.data,'$.payload.source_account'),2),':')>0 THEN json_extract(e.data,'$.payload.source_account') ELSE 'local:me' END a FROM object_heads h JOIN events e ON e.id=h.event_id WHERE h.owner=? AND h.object_key LIKE 'calendar:%') SELECT k FROM x WHERE substr(a,instr(a,':')+1)=? AND substr(k,1,length('calendar:'||a||':'||?))='calendar:'||a||':'||? ORDER BY u DESC LIMIT 1", &[&OWNER, &name, &tail, &tail])
+    strings(c, "WITH x AS (SELECT h.object_key k,h.updated_at u,CASE WHEN json_type(e.data,'$.payload.source_account')='text' AND instr(substr(json_extract(e.data,'$.payload.source_account'),2),':')>0 THEN json_extract(e.data,'$.payload.source_account') ELSE 'local:me' END a FROM object_heads h JOIN events e ON e.id=h.event_id WHERE h.owner=? AND h.object_key LIKE 'calendar:%') SELECT k FROM x WHERE a IN (?,?) AND substr(k,1,length('calendar:'||a||':'||?))='calendar:'||a||':'||? ORDER BY u DESC LIMIT 1", &[&OWNER, &account, &paired, &tail, &tail])
 }
 
 fn resolve(c: &Core, i: &Value) -> Result<(Vec<String>, Option<&'static str>)> {
