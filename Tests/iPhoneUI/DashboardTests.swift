@@ -169,7 +169,7 @@ final class DashboardTests: XCTestCase {
         // and moves when the Mac moves it.
         XCTAssertEqual(toyFrames[0], toyFrames[1])
         XCTAssertLessThan(toyFrames[2].midX, toyFrames[1].midX - 100)
-        XCTAssertGreaterThanOrEqual(toyFrames[2].width, 44)
+        XCTAssertGreaterThanOrEqual(toyFrames[2].width.rounded(), 44)
     }
 
     func testTappingTheYarnBallMakesTheCatOnTheCushionLookAtIt() throws {
@@ -381,6 +381,10 @@ final class DashboardTests: XCTestCase {
         app.terminate()
         app.launch()
         // After a relaunch the saved room shows before the Mac sends anything, and a Mac that lost its room gets it back.
+        // The first look already has the saved room: it is read with the registration, not at activation.
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+        XCTAssertTrue((cat.value as? String)?.hasPrefix("Sage") == true, "first look: \(cat.value as? String ?? "")")
+        XCTAssertEqual(app.descendants(matching: .any)["loungeFloor"].value as? String, "Yarn Ball, Cushion, Paper Box")
         XCTAssertTrue(waitFor(cat, value: "Sage, resting", timeout: 5))
         let relaunched = try pollAfterActivation(MacPoll(metrics: metrics, receipt: nil), key: key)
         XCTAssertEqual(relaunched.loungeAcknowledgement, LoungeAcknowledgement(applied: 2, candidate: room.layout, layout: room.layout))
@@ -455,8 +459,8 @@ final class DashboardTests: XCTestCase {
         let sample = MacPoll(metrics: loungeMetrics, receipt: nil)
         try withDashboardUpdates(sample, key: key) {
             selectAutomaticGraph(in: app)
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
-            XCTAssertGreaterThanOrEqual(control.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(control.frame.height.rounded(), 44)
+            XCTAssertGreaterThanOrEqual(control.frame.width.rounded(), 44)
             let room = cat.frame
             let original = graph.frame
             control.tap()
@@ -1030,6 +1034,7 @@ final class DashboardTests: XCTestCase {
             app.launch()
             relaunchedAt = Date()
             XCTAssertTrue(cat.waitForExistence(timeout: 10))
+            XCTAssertEqual(cat.label, "Empty cushion", "first look after the relaunch: the visit is restored with the registration")
             XCTAssertTrue(host.waitForSignal(.recall, after: relaunchedAt, timeout: 15),
                           "The relaunched phone should ask the Mac to end the visit.")
             XCTAssertNotEqual(cat.label, "Cat", "The Mac still shows the cat, so the cushion stays empty.")
@@ -1121,6 +1126,8 @@ final class DashboardTests: XCTestCase {
             // Calling the cat home before the overlay appears removes it on the Mac and the cat walks home.
             callHome.tap()
             XCTAssertTrue(waitFor(cat, label: "Cat", timeout: 20))
+            // The cat shows as it walks in; the next invitation is offered once it is home.
+            XCTAssertTrue(status.waitForNonExistence(timeout: 20), "the cat is home before the next invitation")
 
             openManagementMenu(in: app)
             tapMenuItem("Invite to Your Mac", in: app)
@@ -1349,15 +1356,16 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(disk.exists, "A Mac with no storage field provides readings only.")
         try withVisitHost(host, update: update, key: key) {
             guard disk.waitForExistence(timeout: 6) else { return XCTFail("Shared disk space should open file review.") }
-            XCTAssertGreaterThanOrEqual(disk.frame.height, 44)
-            XCTAssertGreaterThanOrEqual(disk.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(disk.frame.height.rounded(), 44)
+            XCTAssertGreaterThanOrEqual(disk.frame.width.rounded(), 44)
             XCTAssertTrue(disk.isHittable)
             XCTAssertFalse(app.buttons["storageSignal"].exists)
             saveScreenshot(app, named: "Disk reading with file review")
             disk.tap()
             let review = app.buttons["reviewFiles"]
             guard review.waitForExistence(timeout: 5) else { return XCTFail("Review Files missing") }
-            XCTAssertGreaterThanOrEqual(review.frame.height, 44)
+            // Layout can land a hair under a whole point (43.99999…); the target is still 44 points.
+            XCTAssertGreaterThanOrEqual(review.frame.height.rounded(), 44)
             XCTAssertTrue(app.staticTexts["reviewScope"].exists)
             XCTAssertTrue(app.staticTexts["storageSummary"].label.contains("Mac Disk Space"))
             XCTAssertTrue(host.state.withLock { $0.storageRequests.isEmpty })

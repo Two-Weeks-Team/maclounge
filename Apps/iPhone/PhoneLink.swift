@@ -292,6 +292,9 @@ final class PhoneLink: ObservableObject {
             roomDark = savedLook.look(for: stored)
             registrationKnown = true
         } catch {}
+        // The saved room and a visit in progress show from the first frame too, not after activation.
+        showLounge()
+        if isPaired { restoreVisit() }
     }
 
     func setForeground(_ active: Bool) {
