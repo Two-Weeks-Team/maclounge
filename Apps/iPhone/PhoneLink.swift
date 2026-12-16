@@ -8,6 +8,9 @@ import UIKit
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
     @Published private(set) var darkAppearance: Bool?
+    /// The room's light or dark look as the Mac last sent it, kept across launches so a registered iPhone opens on
+    /// the same room before the Mac answers. nil until a Mac that shares its appearance has answered once.
+    @Published private(set) var roomDark: Bool? = UserDefaults.standard.object(forKey: "loungeDarkAppearance") as? Bool
     /// The Mac's Keep Awake line, present only while it is on there.
     @Published private(set) var keepAwake: KeepAwakeStatus?
     /// The choice the user asked to stop. Sent with every reply while the Mac still reports that choice.
@@ -236,7 +239,8 @@ final class PhoneLink: ObservableObject {
     }
 
     private func restoreVisit() {
-        // Earlier test builds kept the visit in UserDefaults.
+        // Earlier test builds kept the visit in UserDefaults; earlier releases could switch to a split dashboard.
+        UserDefaults.standard.removeObject(forKey: "classicDashboard")
         UserDefaults.standard.removeObject(forKey: "catVisitAway")
         UserDefaults.standard.removeObject(forKey: "catVisitInProgress")
         guard visit.id == nil, let key, let id = visitFile.visit(for: VisitRegistration.tag(for: key)) else { return }
@@ -370,6 +374,8 @@ final class PhoneLink: ObservableObject {
             pairingCode = nil
             resetReadings()
             visitFile.keep(nil)
+            roomDark = nil
+            UserDefaults.standard.removeObject(forKey: "loungeDarkAppearance")
             seenSuggestions.forget()
             retryRoomCleanup()
             showLounge()
@@ -683,6 +689,10 @@ final class PhoneLink: ObservableObject {
             lastReading = (Date(), route)
             self.metrics = poll.metrics
             if darkAppearance != poll.darkAppearance { darkAppearance = poll.darkAppearance }
+            if let dark = poll.darkAppearance, roomDark != dark {
+                roomDark = dark
+                UserDefaults.standard.set(dark, forKey: "loungeDarkAppearance")
+            }
             if keepAwake != poll.keepAwake { keepAwake = poll.keepAwake }
             // Once the Mac reports a different choice or none, an earlier stop is done or out of date.
             if poll.keepAwake?.id != keepAwakeStop { keepAwakeStop = nil }

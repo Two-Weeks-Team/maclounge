@@ -16,96 +16,250 @@ public enum RoomMotion {
         }
     }
 
-    private struct Step: Sendable {
+    struct Step: Sendable {
         let clip: String
         let start, end: Double
         let first, last, repeats: Int
         let x, y, targetX, targetY, direction, rise: Double
     }
 
-    private static let tour: [Step] = {
-        var track: [Step] = []
-        var x = 93.0, y = 664.0, direction = 1.0, time = 0.0
-        func play(_ clip: String, _ seconds: Double, _ first: Int, _ last: Int, times: Int = 1,
-                  toX: Double? = nil, toY: Double? = nil, rise: Double = 0) {
-            track.append(Step(clip: clip, start: time, end: time + seconds, first: first, last: last,
+    /// Where the cushion, the box and the yarn ball stand on the living room floor, from the Mac's room. The spots are
+    /// the Mac's left, middle and right, in the same order; x is the paw line of the 390-point room.
+    public struct Floor: Hashable, Sendable {
+        public static let spots: [Double] = [70, 195, 320]
+        /// The floor the cat walks on.
+        public static let floorY = 664.0
+        /// Where the cat sits on the cushion and inside the box.
+        public static let cushionY = 652.0
+        public static let boxY = 622.0
+
+        public let cushion, box, toy: Double
+
+        public init(_ layout: LoungeLayout) {
+            cushion = Self.spots[layout.spot(of: .cushion).rawValue]
+            box = Self.spots[layout.spot(of: .box).rawValue]
+            toy = Self.spots[layout.spot(of: .toy).rawValue]
+        }
+
+        public static let standard = Floor(.standard())
+    }
+
+    private static var tours: [Floor: [Step]] = [:]
+    private static let lock = NSLock()
+
+    private static func tour(_ floor: Floor) -> [Step] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let made = tours[floor] { return made }
+        let made = makeTour(floor)
+        tours[floor] = made
+        return made
+    }
+
+    /// Writes a track of steps from where the cat is: walks keep one pace, jumps arc, turns pivot in place.
+    struct Track {
+        var steps: [Step] = []
+        var x, y, direction: Double
+        var time = 0.0
+
+        mutating func play(_ clip: String, _ seconds: Double, _ first: Int, _ last: Int, times: Int = 1,
+                           toX: Double? = nil, toY: Double? = nil, rise: Double = 0) {
+            steps.append(Step(clip: clip, start: time, end: time + seconds, first: first, last: last,
                               repeats: times, x: x, y: y, targetX: toX ?? x, targetY: toY ?? y,
                               direction: direction, rise: rise))
             time += seconds
             x = toX ?? x
             y = toY ?? y
         }
-        func walk(_ cycles: Int) {
-            play("stride", 0.2, 0, 5)
-            // Each 16-frame cycle travels 32% of the 128-point canvas.
-            play("walk", 0.61 * Double(cycles), 0, 15, times: cycles, toX: x + direction * Double(cycles) * 40.96)
-            play("stride", 0.2, 5, 0)
-        }
-        func pivot() {
+        mutating func pivot() {
             play("stride", 0.16, 0, 5)
             play("pivot", 0.64, 0, 16)
             direction *= -1
             play("stride", 0.16, 5, 0)
         }
-        func jump(_ targetX: Double, _ targetY: Double, _ height: Double) {
+        mutating func face(_ target: Double) {
+            if (target - x) * direction < 0 { pivot() }
+        }
+        /// Walks at the one walking speed. The last cycle may be short, so the cat stops on the spot itself.
+        mutating func walk(to target: Double) {
+            guard abs(target - x) > 0.5 else { return }
+            face(target)
+            let distance = abs(target - x)
+            play("stride", 0.2, 0, 5)
+            play("walk", distance / speed, 0, 15, times: max(1, Int((distance / 40.96).rounded(.up))), toX: target)
+            play("stride", 0.2, 5, 0)
+        }
+        mutating func jump(_ targetX: Double, _ targetY: Double, _ height: Double) {
             play("spring", 0.32, 0, 7)
             play("leap", 0.34 + abs(targetY - y) * 0.0013, 0, 8, toX: targetX, toY: targetY, rise: height)
             play("land", 0.36, 0, 7)
         }
-        func stand() { play("stand", 0.38, 0, 5) }
-        func sit() { play("stand", 0.42, 5, 0) }
-        func meal(_ name: String, _ seconds: Double, _ count: Int) {
+        mutating func stand() { play("stand", 0.38, 0, 5) }
+        mutating func sit() { play("stand", 0.42, 5, 0) }
+        mutating func meal(_ name: String, _ seconds: Double, _ count: Int) {
             play("lower", 0.61, 0, 7, toY: 682)
             play(name, seconds, 0, 7, times: count)
-            play("lower", 0.59, 7, 0, toY: 664)
+            play("lower", 0.59, 7, 0, toY: Floor.floorY)
+        }
+        /// Off the cushion or out of the box, onto the floor beside it.
+        mutating func down() {
+            if y < Floor.floorY { jump(x + direction * 24, Floor.floorY, 10) }
+        }
+        /// From the floor onto the cushion, seated and facing into the room.
+        /// The side of `target` the cat is on, so it walks up to things without crossing them.
+        func side(of target: Double) -> Double { x > target ? 1 : -1 }
+
+        mutating func toCushion(_ floor: Floor) {
+            walk(to: floor.cushion + side(of: floor.cushion) * 24)
+            face(floor.cushion)
+            jump(floor.cushion, Floor.cushionY, 8)
+            if direction < 0 { pivot() }
+            sit()
+        }
+        /// A few swats at the yarn ball from beside it.
+        mutating func play(with floor: Floor) {
+            walk(to: floor.toy + side(of: floor.toy) * 34)
+            face(floor.toy)
+            sit()
+            play("swat", 1.1, 0, 5, times: 3)
+            play("happy", 0.6, 0, 5)
+            stand()
+        }
+    }
+
+    /// The day in the living room: meals at the two bowls, the box, the yarn ball and a nap on the cushion where the
+    /// Mac put them, then the TV and the window. It starts and ends seated on the cushion.
+    private static func makeTour(_ floor: Floor) -> [Step] {
+        var t = Track(x: floor.cushion, y: Floor.cushionY, direction: 1)
+        t.play("listen", 1.55, 0, 7)
+        t.stand()
+        t.down()
+        t.walk(to: 93)
+        t.meal("eat", 2.6, 3)
+        t.walk(to: 93 + 5 * 40.96)
+        t.meal("sip", 2.4, 5)
+        t.sit()
+        t.play("groom", 0.91, 0, 7)
+        t.play("wash", 1.25, 0, 7)
+        t.stand()
+        // The box: in, a short rest with only the head above its front, and out.
+        t.walk(to: floor.box + t.side(of: floor.box) * 30)
+        t.face(floor.box)
+        t.jump(floor.box, Floor.boxY, 12)
+        t.sit()
+        t.play("listen", 1.2, 0, 7)
+        t.play("tuck", 0.48, 0, 4)
+        t.play("sleep", 3.2, 0, 7)
+        t.play("tuck", 0.48, 4, 7)
+        t.stand()
+        t.down()
+        t.play(with: floor)
+        // The nap on the cushion.
+        t.walk(to: floor.cushion + t.side(of: floor.cushion) * 24)
+        t.face(floor.cushion)
+        t.jump(floor.cushion, Floor.cushionY, 8)
+        t.sit()
+        t.play("knead", 2.1, 0, 7, times: 2)
+        t.play("settle", 0.54, 0, 5)
+        t.play("tuck", 0.48, 0, 4)
+        t.play("sleep", 9.6, 0, 7, times: 3)
+        t.play("tuck", 0.48, 4, 7)
+        t.play("roll", 1.55, 0, 16)
+        t.play("settle", 0.54, 5, 0)
+        t.stand()
+        t.play("stretch", 1.6, 0, 7)
+        t.down()
+        // The TV stand and the window, as before.
+        t.walk(to: 93)
+        t.face(68)
+        t.jump(68, 554, 15)
+        if t.direction > 0 { t.pivot() }
+        t.sit()
+        t.play("gaze", 0.72, 0, 7)
+        t.play("gaze", 6, 7, 14, times: 2)
+        t.play("gaze", 0.6, 7, 0)
+        t.stand()
+        t.jump(102, 253, 17)
+        if t.direction < 0 { t.pivot() }
+        t.play("stride", 0.2, 0, 5)
+        t.play("walk", 2 * 0.61, 0, 15, times: 2, toX: 102 + 2 * 40.96)
+        t.play("stride", 0.2, 5, 0)
+        t.sit()
+        t.play("happy", 0.6, 0, 5)
+        t.play("wave", 1.25, 0, 7)
+        t.stand()
+        t.pivot()
+        t.play("stride", 0.2, 0, 5)
+        t.play("walk", 2 * 0.61, 0, 15, times: 2, toX: 102)
+        t.play("stride", 0.2, 5, 0)
+        t.jump(66, 554, 19)
+        t.pivot()
+        t.jump(93, Floor.floorY, 15)
+        t.toCushion(floor)
+        return t.steps
+    }
+
+    /// A trip the user starts by tapping the yarn ball twice: from where the cat is to the ball, a few swats, and back
+    /// to the cushion, where the day starts again.
+    public struct Trip: Sendable {
+        fileprivate let steps: [Step]
+        public var duration: Double { steps.last?.end ?? 0 }
+
+        public init(from pose: Pose, floor: Floor) {
+            var t = Track(x: pose.x, y: pose.y, direction: pose.direction)
+            if t.y > Floor.floorY { t.play("lower", 0.4, 7, 0, toY: Floor.floorY) }
+            if t.y < Floor.floorY {
+                t.jump(t.x + t.direction * 24, Floor.floorY, abs(t.y - Floor.floorY) > 30 ? 15 : 10)
+            }
+            t.play(with: floor)
+            t.toCushion(floor)
+            steps = t.steps
         }
 
-        play("listen", 1.55, 0, 7)
-        stand()
-        meal("eat", 2.6, 3)
-        walk(5)
-        meal("sip", 2.4, 5)
-        sit()
-        play("groom", 0.91, 0, 7)
-        play("wash", 1.25, 0, 7)
-        stand()
-        pivot()
-        jump(284, 606, 18)
-        sit()
-        play("knead", 2.1, 0, 7, times: 2)
-        play("settle", 0.54, 0, 5)
-        play("tuck", 0.48, 0, 4)
-        play("sleep", 9.6, 0, 7, times: 3)
-        play("tuck", 0.48, 4, 7)
-        play("roll", 1.55, 0, 16)
-        play("settle", 0.54, 5, 0)
-        stand()
-        play("stretch", 1.6, 0, 7)
-        jump(163, 630, 28)
-        jump(68, 554, 15)
-        pivot()
-        sit()
-        play("gaze", 0.72, 0, 7)
-        play("gaze", 6, 7, 14, times: 2)
-        play("gaze", 0.6, 7, 0)
-        stand()
-        jump(102, 253, 17)
-        walk(2)
-        sit()
-        play("happy", 0.6, 0, 5)
-        play("wave", 1.25, 0, 7)
-        stand()
-        walk(2)
-        pivot()
-        walk(4)
-        jump(66, 554, 19)
-        pivot()
-        jump(93, 664, 15)
-        sit()
-        return track
-    }()
+        public func pose(at time: Double, graph: Double? = nil) -> Pose {
+            RoomMotion.pose(in: steps, at: min(max(0, time), duration - 0.0001), graph: graph)
+        }
 
-    public static let duration = tour.last!.end
+        public func still(at time: Double) -> Pose {
+            RoomMotion.still(in: steps, at: min(max(0, time), duration - 0.0001))
+        }
+    }
+
+    /// The pose to show with Reduce Motion: the routine keeps its clock, but the cat is shown at its last still pose
+    /// while it walks, jumps or turns, so it moves from place to place without travel frames.
+    public static func still(at time: Double, floor: Floor = .standard) -> Pose {
+        let tour = tour(floor)
+        return still(in: tour, at: max(0, time).truncatingRemainder(dividingBy: tour.last!.end))
+    }
+
+    private static func still(in steps: [Step], at t: Double) -> Pose {
+        let now = steps.firstIndex(where: { t < $0.end }) ?? steps.count - 1
+        // The last still step, or for a trip that starts on the move, the first one ahead.
+        let index = steps[...now].lastIndex { !moving.contains($0.clip) }
+            ?? steps.firstIndex { !moving.contains($0.clip) } ?? now
+        let step = steps[index]
+        return pose(in: [step], at: step.start + (step.end - step.start) / 2)
+    }
+
+    /// Clips that carry the cat from one place or pose to another.
+    public static let moving: Set<String> = ["walk", "stride", "pivot", "spring", "leap", "land", "stand", "lower"]
+
+    /// The pose seated on the cushion that UI tests and Reduce Motion's first frame hold.
+    public static func resting(on floor: Floor) -> Pose {
+        Pose(clip: "settle", frame: 5, x: floor.cushion, y: Floor.cushionY, direction: 1, tilt: 0)
+    }
+
+    /// When the cat has sat down inside the box in the day's routine.
+    public static func boxTime(_ floor: Floor = .standard) -> Double {
+        let tour = tour(floor)
+        let inside = tour.first { abs($0.x - floor.box) < 1 && abs($0.y - Floor.boxY) < 1 && $0.clip == "listen" }
+        return inside.map { ($0.start + $0.end) / 2 } ?? 0
+    }
+
+    /// Points per second of walking.
+    public static let speed = 40.96 / 0.61
+
+    public static func duration(_ floor: Floor = .standard) -> Double { tour(floor).last!.end }
 
     /// A visit can interrupt any part of the tour, even a leap. Land before taking a step.
     public static func departure(from start: Pose, progress: Double) -> Pose {
@@ -156,13 +310,26 @@ public enum RoomMotion {
         return pose
     }
 
-    public static func pose(at time: Double, graph: Double? = nil) -> Pose {
-        let t = max(0, time).truncatingRemainder(dividingBy: duration)
-        let step = tour.first { t < $0.end } ?? tour[0]
+    /// Whether the cat sits inside the box at this pose, behind its front.
+    public static func inBox(_ pose: Pose, floor: Floor) -> Bool {
+        abs(pose.x - floor.box) < 1 && abs(pose.y - Floor.boxY) < 1
+    }
+
+    public static func pose(at time: Double, graph: Double? = nil, floor: Floor = .standard) -> Pose {
+        let tour = tour(floor)
+        return pose(in: tour, at: max(0, time).truncatingRemainder(dividingBy: tour.last!.end), graph: graph)
+    }
+
+    private static func pose(in tour: [Step], at t: Double, graph: Double? = nil) -> Pose {
+        let step = tour.first { t < $0.end } ?? tour[tour.count - 1]
         let f = (t - step.start) / (step.end - step.start)
         let phase = (f * Double(step.repeats)).truncatingRemainder(dividingBy: 1)
         let span = step.last - step.first
         var frame = step.first + span.signum() * Int(phase * Double(abs(span) + 1))
+        if step.clip == "walk" {
+            // The feet keep the walking pace whatever the distance.
+            frame = Int(abs(step.targetX - step.x) * f * 16 / 40.96) % 16
+        }
         if step.clip == "gaze", step.repeats > 1 {
             let down = max(-1, min(1, 1 - 2 * (graph ?? 0.5))) * min(1, f * 6, (1 - f) * 6)
             let offset = Int((asin(down) * 4 / .pi).rounded())

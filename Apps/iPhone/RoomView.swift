@@ -127,6 +127,13 @@ struct RoomScreen: View {
                         .focused($typing)
                         .lineLimit(2...6)
                         .accessibilityIdentifier("roomText")
+                    if let changed {
+                        // Right above the send button, so it stays in view with the keyboard up: why sending stopped.
+                        Text(verbatim: "보내기를 멈췄어요. " + changed)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("roomSendBlocked")
+                    }
                     Button("보내기", systemImage: "paperplane") {
                         guard let address = room.info?.address(goal, mentions: apps.sorted(), team: team),
                               address.revision == chosenRevision else { return }
@@ -139,13 +146,7 @@ struct RoomScreen: View {
                         ProgressView("Mac에 보내는 중 \(link.rooms.pending)건").accessibilityIdentifier("roomPending")
                     }
                 } footer: {
-                    if let changed {
-                        // Next to the send button the user just reached, with the keyboard up: why it stopped working.
-                        Text(verbatim: "보내기를 멈췄어요. " + changed)
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("roomSendBlocked")
-                    } else {
+                    if changed == nil {
                         Text(goal == nil
                              ? "약속을 고르면 보낼 수 있어요. 고르기 전에는 어떤 앱에도 보내지 않아요."
                              : "아무도 고르지 않으면 ChatGPT가 먼저 받아요. 앱 밖으로 보내는 일은 하나씩 승인해야 해요.")

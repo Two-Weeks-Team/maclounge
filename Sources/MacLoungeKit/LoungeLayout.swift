@@ -6,6 +6,14 @@ public enum LoungeTheme: String, Codable, CaseIterable, Identifiable, Sendable {
 
     public var id: Self { self }
     public var title: String { rawValue.capitalized }
+
+    /// The hue the iPhone's living room takes from this theme, as 0...1 RGB.
+    public var livingWash: (red: Double, green: Double, blue: Double) {
+        switch self {
+        case .terracotta: (0.80, 0.44, 0.31)
+        case .sage: (0.47, 0.62, 0.49)
+        }
+    }
 }
 
 /// The things that can be placed in the room. Each appears exactly once.
