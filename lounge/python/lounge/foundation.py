@@ -540,6 +540,14 @@ class FoundationChatModel(BaseChatModel):
         last = messages[-1] if messages else None
         pending = self.session.get("pending")
         if isinstance(last, ToolMessage) and pending and last.tool_call_id == pending:
+            if last.status == "error" and (sent := self.session.get("pending_call")):
+                # A refused call (out of order, a made-up path) did not happen: asking for it again later is not a
+                # repeat, and it still counts as unread.
+                self.session.get("asked", set()).discard(sent)
+                if sent[0] not in self.session.get("done", set()):
+                    self.session.get("called", set()).discard(sent[0])
+            elif sent := self.session.get("pending_call"):
+                self.session.setdefault("done", set()).add(sent[0])
             proc = self.session["proc"]
             proc.stdin.write(
                 json.dumps(
@@ -598,9 +606,9 @@ class FoundationChatModel(BaseChatModel):
         self.session["steps"] = self.session.get("steps", 0) + 1
         if out["type"] == "call":
             self.session.setdefault("called", set()).add(out["name"])
-            self.session.setdefault("asked", set()).add(
-                (out["name"], json.dumps(out.get("args") or {}, sort_keys=True))
-            )
+            key = (out["name"], json.dumps(out.get("args") or {}, sort_keys=True))
+            self.session.setdefault("asked", set()).add(key)
+            self.session["pending_call"] = key
             call = dict(name=out["name"], args=out.get("args") or {}, id=uid())
             self.session["pending"] = call["id"]
             message = AIMessage(content="", tool_calls=[call])

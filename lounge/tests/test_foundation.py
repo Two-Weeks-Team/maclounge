@@ -642,3 +642,59 @@ def test_what_is_proposed_follows_what_was_drafted(tools, kind, expected):
     ]
     # A mail reply is never turned into a calendar event, and a summary is not sent.
     assert model.action(rows) == expected
+
+
+REPEAT = """#!{python}
+import json, sys
+log = open({log!r}, "a", buffering=1)
+first = json.loads(sys.stdin.readline())
+log.write(json.dumps(dict(start=[t["name"] for t in first["tools"]])) + "\\n")
+for _ in range(2):
+    print(json.dumps(dict(type="call", name="read_file", args=dict(file_path="/skills/x/SKILL.md"))), flush=True)
+    reply = json.loads(sys.stdin.readline())
+    log.write(json.dumps(reply, ensure_ascii=False) + "\\n")
+print(json.dumps(dict(type="final", content="done")), flush=True)
+"""
+
+
+@tool
+def read_file(file_path: str) -> str:
+    """Read a file."""
+    return file_path
+
+
+@tool
+def submit_verdict(decision: str) -> str:
+    """Decide."""
+    return decision
+
+
+@pytest.mark.parametrize("status, reads_on", [("error", True), ("success", False)])
+def test_a_refused_read_asked_again_is_read_not_taken_as_a_repeat(
+    tmp_path, monkeypatch, status, reads_on
+):
+    """A read the run refused (out of order, say) did not happen: the same call later goes to the agent again instead of
+    ending the reading as a repeat. A read that succeeded and is asked again still ends the reading."""
+    log = tmp_path / "log.jsonl"
+    path = tmp_path / "helper"
+    path.write_text(REPEAT.format(python=sys.executable, log=str(log)))
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(foundation, "helper", lambda: path)
+    monkeypatch.setattr(foundation, "available", lambda: None)
+    model = foundation.FoundationChatModel().bind_tools([read_file, submit_verdict])
+    first = [SystemMessage(content="규칙"), HumanMessage(content="사건")]
+    asked = model.invoke(first)
+    (call,) = asked.tool_calls
+    answer = ToolMessage(
+        content="먼저 이전 처리 기록을 읽는다", tool_call_id=call["id"], status=status
+    )
+    again = foundation.FoundationChatModel.bind_tools(
+        model, [read_file, submit_verdict]
+    ).invoke(first + [asked, answer])
+    starts = [json.loads(x) for x in log.read_text().splitlines() if '"start"' in x]
+    if reads_on:
+        (repeat,) = again.tool_calls
+        assert repeat["name"] == "read_file" and len(starts) == 1
+    else:
+        # The reading ended and the decision started in a fresh session.
+        assert len(starts) == 2 and starts[1]["start"] == ["submit_verdict"]
