@@ -254,8 +254,10 @@ public struct RoomOutbox: Equatable, Sendable {
     public let id: String
     public var name: String
     public var lines: [RoomLine]
+    /// Everything the host sent, for the Mac window. The phone gets `phoneInfo`, cut to fit one frame.
     public var info: RoomInfo?
     public var latest: Int { lines.last?.seq ?? 0 }
+    var phoneInfo: RoomInfo? { info?.fitted() }
   }
 
   public let sessionID: String
@@ -303,9 +305,9 @@ public struct RoomOutbox: Equatable, Sendable {
   public mutating func update(roomID: String, name: String, info: RoomInfo) {
     if let i = rooms.firstIndex(where: { $0.id == roomID }) {
       rooms[i].name = name
-      rooms[i].info = info.fitted()
+      rooms[i].info = info
     } else {
-      rooms.append(Room(id: roomID, name: name, lines: [], info: info.fitted()))
+      rooms.append(Room(id: roomID, name: name, lines: [], info: info))
     }
   }
 
@@ -328,12 +330,17 @@ public struct RoomOutbox: Equatable, Sendable {
     let held = Set(frame.handoffs ?? [])
     handoffs.removeAll { held.contains($0.task) }
     guard let id = frame.messageID, let room = frame.roomID, rooms.contains(where: { $0.id == room }) else { return nil }
+    // Checked against the room as this run shows it now: a post about a promise that moved on, or a step the task no
+    // longer takes, was decided on a room that is gone, such as one of a ledger the host has since replaced.
+    let info = rooms.first(where: { $0.id == room })?.info
     switch frame.kind {
     case .post:
-      guard let text = frame.text, !text.isEmpty, text.count <= 2000, frame.address != nil else { return nil }
+      guard let text = frame.text, !text.isEmpty, text.count <= 2000, let address = frame.address,
+        info?.goals.contains(where: { $0.key == address.goal && $0.revision == address.revision }) == true
+      else { return nil }
     case .task:
       guard let task = frame.taskID, let action = frame.action,
-        rooms.first(where: { $0.id == room })?.info?.tasks.contains(where: { $0.id == task }) == true
+        info?.tasks.first(where: { $0.id == task }).map(action.fits) == true
       else { return nil }
       if action == .paste {
         guard let text = frame.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -371,32 +378,32 @@ public struct RoomOutbox: Equatable, Sendable {
         let start = room.lines.suffix(RoomSync.snapshotLines).first?.seq ?? 1
         let lines = fill(
           room.lines.filter { $0.seq >= start }, room: room.id, next: start, budget: RoomSync.frameBudget - infoBytes(room))
-        if lines.isEmpty && room.info == nil { continue }
+        if lines.isEmpty && room.phoneInfo == nil { continue }
         return RoomFrame(
           sessionID: sessionID, kind: .snapshot, roomID: room.id, name: room.name, base: start - 1, lines: lines,
-          confirmed: confirmed, info: room.info)
+          confirmed: confirmed, info: room.phoneInfo)
       }
-      if let info = room.info, have != nil, infoSeen[room.id] != info.digest, have! >= room.latest {
+      if let info = room.phoneInfo, have != nil, infoSeen[room.id] != info.digest, have! >= room.latest {
         return RoomFrame(
           sessionID: sessionID, kind: .delta, roomID: room.id, name: room.name, lines: [], confirmed: confirmed,
           info: info)
       }
       guard let have, have < room.latest else { continue }
-      let sendsInfo = infoSeen[room.id] != room.info?.digest
+      let sendsInfo = infoSeen[room.id] != room.phoneInfo?.digest
       let lines = fill(
         room.lines.filter { $0.seq > have }, room: room.id, next: have + 1,
         budget: RoomSync.frameBudget - (sendsInfo ? infoBytes(room) : 0))
       if lines.isEmpty { continue }
       return RoomFrame(
         sessionID: sessionID, kind: .delta, roomID: room.id, name: room.name, lines: lines, confirmed: confirmed,
-        info: infoSeen[room.id] == room.info?.digest ? nil : room.info)
+        info: infoSeen[room.id] == room.phoneInfo?.digest ? nil : room.phoneInfo)
     }
     return confirmed.map { RoomFrame(sessionID: sessionID, kind: .ack, confirmed: $0) }
   }
 
   /// Whole lines up to the frame budget, or the next missing piece of a long line.
   private func infoBytes(_ room: Room) -> Int {
-    room.info.flatMap { try? JSONEncoder().encode($0).count } ?? 0
+    room.phoneInfo.flatMap { try? JSONEncoder().encode($0).count } ?? 0
   }
 
   private func fill(_ lines: [RoomLine], room: String, next: Int, budget: Int) -> [RoomLine] {
@@ -471,6 +478,19 @@ public struct RoomInbox: Equatable, Sendable {
     for line in lines { take(line, into: &room) }
     if room.lines.count > RoomSync.keep { room.lines.removeFirst(room.lines.count - RoomSync.keep) }
     if let i = rooms.firstIndex(where: { $0.id == id }) { rooms[i] = room } else { rooms.append(room) }
+    // What the user wrote waits for the room as this run shows it. A post about a promise that moved on, or a step the
+    // task no longer takes, was decided on a room that is gone, such as one of a ledger the host has since replaced.
+    if let info = room.info {
+      outgoing.removeAll { item in
+        guard item.roomID == id else { return false }
+        switch item.kind {
+        case .post: return !info.goals.contains { $0.key == item.address?.goal && $0.revision == item.address?.revision }
+        case .task:
+          return info.tasks.first(where: { $0.id == item.taskID }).map { item.action?.fits($0) == true } != true
+        default: return false
+        }
+      }
+    }
   }
 
   private func take(_ line: RoomLine, into room: inout Room) {

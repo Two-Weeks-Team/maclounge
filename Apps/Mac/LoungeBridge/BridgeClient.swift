@@ -401,6 +401,11 @@ final class BridgeClient: ObservableObject {
     phoneConfirm = nil
     phoneConfirmDeadline = nil
     if !gone.isEmpty, error != HostRefusals.staleNotice { error = HostRefusals.replacedNotice }
+    // Rooms of the earlier ledger go too. A new run of the outbox makes the phone start over as well, and the host
+    // sends this ledger's rooms again from the start.
+    outbox = RoomOutbox()
+    rooms = outbox.rooms
+    phoneHandoffs = []
     cursor = 0
     send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": 0], queue: false)
   }
