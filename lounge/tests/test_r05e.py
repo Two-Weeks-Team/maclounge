@@ -169,3 +169,36 @@ def test_an_effect_is_checked_again_right_before_it_runs(c):
     done = c.get("receipts", receipt["id"])
     assert done["state"] == "failed" and done["result"]["error"] == "unsupported"
     assert tick  # imported for the run above
+
+
+@pytest.mark.parametrize("bump", [0, 1])
+def test_a_provider_revision_with_the_same_fields_stops_the_older_scheduled_run(
+    c, bump
+):
+    """The provider counts a newer version while the fields kept here look the same (the live source may differ): the
+    run scheduled on the older version never happens and the latest is read again. The same version again is still a
+    duplicate that calls nothing."""
+    from lounge.scenes import SCENES
+
+    r, receipt = approved(c)
+    scene = SCENES["promise_17"]
+    again = dict(scene, payload=dict(scene["payload"], source_version=1 + bump))
+    status, e = c.ingest(again)
+    state = c.get("receipts", receipt["id"])["state"]
+    # A newer version waits to be read and judged again; the same version is closed as a duplicate.
+    assert (status == "Duplicate") == (not bump)
+    assert c.q("SELECT processed FROM events WHERE id=?", e["id"])[0][0] == (
+        0 if bump else 1
+    )
+    later(c, 120)
+    if bump:
+        assert (
+            state == "blocked"
+            and c.get("receipts", receipt["id"])["state"] == "blocked"
+        )
+        assert outbox(c) == []
+    else:
+        assert state == "pending_undo"
+        assert (
+            c.get("receipts", receipt["id"])["state"] == "done" and len(outbox(c)) == 1
+        )

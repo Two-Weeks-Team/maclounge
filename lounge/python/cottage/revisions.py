@@ -155,6 +155,10 @@ def classify(previous, incoming):
                 if incoming["semantic"] == previous["semantic"]
                 else "ambiguous"
             )
+        if not incoming["sent_by_owner"]:
+            # The provider counts a change the fields we keep do not show (the live source may differ): it is a new
+            # revision, so what was scheduled on the older one stops and the latest source is read again.
+            return "revised"
     if incoming["semantic"] == previous["semantic"]:
         return "unchanged"
     if incoming["sent_by_owner"]:

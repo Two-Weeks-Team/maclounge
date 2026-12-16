@@ -54,6 +54,11 @@ fn classify(previous: Option<&Head>, i: &Value) -> &'static str {
         if b == a {
             return if semantic { "unchanged" } else { "ambiguous" };
         }
+        // The provider counts a change the kept fields do not show: a new revision, so what was scheduled on the
+        // older one stops and the latest source is read again.
+        if i["sent_by_owner"] != true {
+            return "revised";
+        }
     }
     if semantic {
         return "unchanged";
