@@ -103,7 +103,9 @@ NOT_NOW = re.compile(r"취소|없던|아니|않|지났|지난|cancel|n't|\bnot\b
 OTHER_DAY = re.compile(
     r"\d+\s*일(?!\s*(?:뒤|후))|내일|모레|다음\s*주|어제|\d+\s*[/.-]\s*\d+"
 )
-AFTER = re.compile(r"(\d{1,3})\s*(분|시간)\s*(?:뒤|후|내|안에|이내|남)")
+AFTER = re.compile(
+    r"(?:(\d{1,3})\s*시간\s*(반)?\s*)?(?:(\d{1,3})\s*분\s*)?(?:뒤|후|내|안에|이내|남)"
+)
 CLOCK = re.compile(
     r"(오전|오후)?\s*(\d{1,2})\s*(?::\s*(\d{2})|시(?!간)(?:\s*(\d{1,2})\s*분|\s*(반))?)"
 )
@@ -132,10 +134,10 @@ def urgent(e, now=None):
             if not DEADLINE.search(sentence) or NOT_NOW.search(sentence):
                 continue
             dues = []
-            for n, unit in AFTER.findall(sentence):
-                dues.append(
-                    arrived + timedelta(minutes=int(n) * (60 if unit == "시간" else 1))
-                )
+            for hours, half_hour, minutes in AFTER.findall(sentence):
+                if hours or minutes:
+                    total = int(hours or 0) * 60 + (30 if half_hour else 0)
+                    dues.append(arrived + timedelta(minutes=total + int(minutes or 0)))
             if not OTHER_DAY.search(sentence):
                 for half, hour, colon, minutes, thirty in CLOCK.findall(
                     AFTER.sub("", sentence)
@@ -143,13 +145,10 @@ def urgent(e, now=None):
                     h, m = int(hour), int(colon or minutes or (30 if thirty else 0))
                     if h > 23 or m > 59:
                         continue
-                    hours = (
-                        [h + 12]
-                        if half == "오후" and h < 12
-                        else [h]
-                        if half or h >= 12
-                        else [h, h + 12]
-                    )
+                    if half:  # 오전 12시 is midnight, 오후 12시 noon
+                        hours = [h % 12 + (12 if half == "오후" else 0)]
+                    else:
+                        hours = [h] if h >= 12 else [h, h + 12]
                     times = [
                         arrived.replace(hour=x % 24, minute=m, second=0, microsecond=0)
                         for x in hours

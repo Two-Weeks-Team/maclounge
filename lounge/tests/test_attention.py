@@ -211,6 +211,17 @@ def test_urgent_window_bounds_and_time_zones():
     assert left("15:10 마감") == 1800
     assert left("오후 3시 회의입니다", tz="America/New_York") is None
     assert left("2시간 뒤 마감입니다") is None
+    assert left("1시간 15분 뒤 회의 시작입니다") is None
+    assert left("1시간 반 뒤 마감입니다") is None
+    assert left("25분 후 마감입니다") == 1500
+    assert left("오전 12시 회의입니다") is None  # midnight, not noon
+    noon = at - timedelta(hours=2, minutes=55)  # 11:45 in Seoul
+    assert left("오후 12시 회의입니다") is None  # arrived 14:40, so noon is past
+    early = dict(
+        ts=noon.isoformat(), subject="", payload=dict(text="오후 12시 회의입니다")
+    )
+    assert urgent(early, noon) == 900
+    assert urgent(dict(early, payload=dict(text="오전 12시 회의입니다")), noon) is None
     assert left("오늘 오후 3시 발표는 없던 일로 합니다") is None
 
 

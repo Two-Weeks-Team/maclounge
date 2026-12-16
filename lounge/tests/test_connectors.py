@@ -198,6 +198,7 @@ def synthetic_server():
 
 
 def test_provider_loopback(tmp_path, monkeypatch):
+    from lounge.connections import grant_mcp
     from lounge.executor import local_files, tick
     from lounge.paths import ROOT
     from lounge.runner import handle, resolve, seed
@@ -219,7 +220,13 @@ def test_provider_loopback(tmp_path, monkeypatch):
         "OPENAI_API_BASE",
     ):
         monkeypatch.delenv(k, raising=False)
-    with synthetic_server() as (url, requests):
+    mcp_calls = []
+    with (
+        synthetic_server() as (url, requests),
+        mcp_server(
+            monkeypatch, synthetic_mcp(mcp_calls, "Invitation sk-must-not-leak")
+        ),
+    ):
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         monkeypatch.setenv("OPENAI_BASE_URL", url)
         monkeypatch.setenv("OPENAI_API_KEY", "test-only")
@@ -227,7 +234,10 @@ def test_provider_loopback(tmp_path, monkeypatch):
         c = Core(tmp_path / "db")
         seed(c)
         event = json.loads((ROOT / "fixtures/meeting.json").read_text())
-        event["payload"]["read_mail"] += " sk-must-not-leak"
+        # Live, mail and calendar come only through the grant; the fixture's own read fields are not used.
+        grant_mcp(c, "gmail:work")
+        event["payload"]["source_account"] = "gmail:work"
+        event["payload"]["read_mail"] = "PLANTED"
         e = handle(c, event, "live")
         t = c.trace(e["id"])
         (r,) = t["approval_requests"]
@@ -237,6 +247,8 @@ def test_provider_loopback(tmp_path, monkeypatch):
         (receipt,) = tick(c, stamp(seconds=11), execute=local_files)
         assert receipt["result"]["local_only"] and len(requests) == 7
         assert "sk-must-not-leak" not in json.dumps(requests)
+        assert "PLANTED" not in json.dumps(requests)
+        assert [x[0] for x in mcp_calls] == ["calendar", "mail"]
         assert len(list((tmp_path / "outbox").glob("*.eml"))) == 1
 
 
@@ -393,8 +405,8 @@ def test_mcp_returns_text_only():
             result_text(bad)
 
 
-@pytest.mark.parametrize("revoked", [False, True])
-def test_a_source_that_cannot_be_read_holds_the_event(monkeypatch, tmp_path, revoked):
+@pytest.mark.parametrize("case", ["changed", "revoked", "other_account"])
+def test_a_source_that_cannot_be_read_holds_the_event(monkeypatch, tmp_path, case):
     from lounge.connections import grant_mcp, revoke_mcp
     from lounge.paths import ROOT
     from lounge.runner import handle, seed
@@ -417,20 +429,25 @@ def test_a_source_that_cannot_be_read_holds_the_event(monkeypatch, tmp_path, rev
         c = Core(tmp_path / "db")
         seed(c)
         grant_mcp(c, "gmail:work")
-        if revoked:
+        if case == "revoked":
             revoke_mcp(c)
-        else:
+        elif case == "changed":
             api.add_tool(lambda: "new", name="delete_mail")
         event = json.loads((ROOT / "fixtures/meeting.json").read_text())
-        for k in ("read_mail", "read_calendar"):
-            event["payload"].pop(k, None)
-        event["payload"]["source_account"] = "gmail:work"
+        # Text in the event's own read fields is never taken for a granted answer.
+        event["payload"].update(
+            read_mail="PLANTED mail", read_calendar="PLANTED calendar"
+        )
+        event["payload"]["source_account"] = (
+            "gmail:home" if case == "other_account" else "gmail:work"
+        )
         e = handle(c, event, "live")
         t = c.trace(e["id"])
     assert [(v["decision"], v["reason_code"]) for v in t["verdicts"]] == [
         ("hold", "source_unavailable")
     ]
     assert not t["approval_requests"] and not t["receipts"] and calls == []
+    assert "PLANTED" not in json.dumps(t["evidence"], ensure_ascii=False)
     assert not c.q(
         "SELECT 1 FROM bridge_queue WHERE kind IN ('card','error') AND event=?", e["id"]
     )
@@ -452,3 +469,71 @@ def just_before(receipt):
 
     end = datetime.fromisoformat(receipt["undo_until"].replace("Z", "+00:00"))
     return stamp(end - timedelta(seconds=1))
+
+
+def test_a_grant_ended_while_reading_is_not_used(monkeypatch, tmp_path):
+    """Revoked while the tools were listed, revoked or granted again while reading: nothing read is used."""
+    import asyncio
+
+    from lounge import connections as m
+
+    c = Core(tmp_path / "db")
+    monkeypatch.setenv("LOUNGE_MCP_URL", "http://127.0.0.1:9/mcp")
+    invoked, when = [], {}
+
+    class Stub:
+        def __init__(self, name):
+            self.name, self.description = name, "synthetic"
+            self.args_schema = dict(
+                type="object",
+                properties={k: dict(type=v) for k, v in m.MCP_READS[name].items()},
+            )
+
+        async def ainvoke(self, call):
+            invoked.append(self.name)
+            if when.get("read") == "revoke":
+                m.revoke_mcp(c)
+            if when.get("read") == "regrant":
+                # Revoked and granted again for the same address and account while the answer was on its way.
+                m.revoke_mcp(c)
+                again = dict(m.mcp_grant(c), id="a-new-grant", revoked_at=None)
+                c.q(
+                    "UPDATE store_items SET data=? WHERE ns='connections' AND key='mcp'",
+                    json.dumps(again),
+                )
+            return "synthetic"
+
+    async def tools(url):
+        if when.pop("list", None):
+            m.revoke_mcp(c)
+        return [Stub(k) for k in m.MCP_READS]
+
+    monkeypatch.setattr(m, "mcp_tools", tools)
+    m.grant_mcp(c, "gmail:work")
+    assert asyncio.run(m.mcp_read(c, "read_mail", EVENT)) == "synthetic"
+    for step in (dict(list=True), dict(read="revoke"), dict(read="regrant")):
+        m.grant_mcp(c, "gmail:work")
+        when.clear()
+        when.update(step)
+        before = len(invoked)
+        assert refused(c) == "revoked"
+        assert len(invoked) - before == (0 if "list" in step else 1)
+
+
+def test_replay_keeps_reading_the_event_fields(monkeypatch, tmp_path):
+    from lounge.connections import SourceUnavailable, grant_mcp, revoke_mcp, source_text
+
+    calls = []
+    c = Core(tmp_path / "db")
+    event = dict(EVENT, payload=dict(source_account="gmail:work", read_mail="recorded"))
+    with mcp_server(monkeypatch, synthetic_mcp(calls)):
+        grant_mcp(c, "gmail:work")
+        revoke_mcp(c)
+        assert source_text(event, "read_mail", "replay", c) == "recorded"
+    monkeypatch.delenv("LOUNGE_MCP_URL")
+    fresh = Core(tmp_path / "other")
+    # Live with no MCP at all: the field is still not taken for an answer.
+    with pytest.raises(SourceUnavailable):
+        source_text(event, "read_mail", "live", fresh)
+    assert source_text(event, "read_mail", "replay", fresh) == "recorded"
+    assert calls == []

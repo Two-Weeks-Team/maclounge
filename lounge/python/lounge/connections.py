@@ -261,6 +261,7 @@ def grant_mcp(c, account):
         "server lacks the expected read tools",
     )
     grant = dict(
+        id=revisions._c.uid(),
         url=url,
         account=account,
         fingerprint=fingerprint(tools),
@@ -310,6 +311,14 @@ async def mcp_read(c, name, event):
         raise SourceUnavailable("not granted")
     if grant["revoked_at"]:
         raise SourceUnavailable("revoked")
+
+    def still_granted():
+        # The very grant this read started under: a revoke, or a new grant for the same address and account,
+        # ends it. Nothing read under it is used afterwards.
+        now = mcp_grant(c)
+        if not now or now["revoked_at"] or now.get("id") != grant.get("id"):
+            raise SourceUnavailable("revoked")
+
     try:
         url = mcp_url()
     except ValueError as exc:
@@ -329,6 +338,7 @@ async def mcp_read(c, name, event):
     try:
         async with asyncio.timeout(MCP_TIMEOUT_S):
             tools = await mcp_tools(url)
+            still_granted()
             if fingerprint(tools) != grant["fingerprint"]:
                 raise SourceUnavailable("tool list changed")
             (tool,) = [t for t in tools if t.name == name]
@@ -344,6 +354,7 @@ async def mcp_read(c, name, event):
         Exception
     ) as exc:  # connection refused, a broken session or a tool error alike
         raise SourceUnavailable(type(exc).__name__) from exc
+    still_granted()
     if getattr(answer, "status", "success") == "error":
         raise SourceUnavailable("tool error")
     return scrub(result_text(getattr(answer, "content", answer))[:20000])[0]
@@ -351,16 +362,15 @@ async def mcp_read(c, name, event):
 
 def source_text(event, name, mode, c=None):
     payload = event["payload"]
+    # Live mail and calendar text comes only through the user's MCP grant. The event's own read_mail or
+    # read_calendar field is a recorded fixture that only replay may use; live, it is never taken for an answer.
+    if mode == "live" and name in MCP_READS:
+        if c is None:
+            raise SourceUnavailable("not granted")
+        return asyncio.run(mcp_read(c, name, event))
     if name in payload:
         return str(payload[name])
     if mode == "live":
-        # Once a server is configured or was granted, mail and calendar are read only through the grant.
-        if name in MCP_READS and (
-            os.getenv("LOUNGE_MCP_URL") or (c is not None and mcp_grant(c))
-        ):
-            if c is None:
-                raise SourceUnavailable("not granted")
-            return asyncio.run(mcp_read(c, name, event))
         if (
             name == "read_source"
             and event["kind"] == "user_share"
