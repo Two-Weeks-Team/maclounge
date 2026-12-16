@@ -183,9 +183,11 @@ def linux_grants(work, readable):
         grants[str(loader.resolve())] = FS["read"] | FS["execute"]
     for dev in ("/dev/null", "/dev/urandom"):
         grants[dev] = FS["read"] | FS["write"]
-    grants[str(work)] = sum(
+    # Everything but running a file or making a device, renaming and truncating included (SQLite's journal).
+    others = sum(
         v for k, v in FS.items() if k not in ("execute", "make_char", "make_block")
     )
+    grants[str(work)] = others | (1 << 13) | (1 << 14)
     return grants
 
 
