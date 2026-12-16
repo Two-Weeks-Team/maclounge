@@ -239,6 +239,40 @@ def resolve(c, r, choice, **kw):
     return result
 
 
+def amend(c, request_id, edited_args, device="cli", at=None):
+    """The user changed the wording of an approved draft before it ran. The approval and its scheduled run end at
+    once: the run is cancelled, so the old approval can never run, even resent or after a restart. The new wording
+    becomes a new request with its own digest, which runs only if it is approved in turn."""
+    with c.tx():
+        r = c.get("approval_requests", request_id)
+        d = c.wait_decision(request_id)
+        require(d and d["type"] == "approve", "not approved")
+        (rec,) = c.data("SELECT data FROM receipts WHERE request_id=?", request_id)
+        require(rec["state"] == "pending_undo", "already running")
+        c.cancel(request_id, at=at)
+        new = c.request_approval(
+            dict(
+                verdict_id=r["verdict_id"],
+                tool=r["tool"],
+                args=edited_args,
+                evidence_ids=r["evidence_ids"],
+            )
+        )
+        v = c.get("verdicts", r["verdict_id"])
+        c.record_signal(
+            dict(
+                kind="edit",
+                ref_id=request_id,
+                event_id=v["event_id"],
+                flow_id=v.get("flow_id"),
+                version=v.get("version"),
+                node_id=v.get("node_id"),
+                detail=dict(tool=r["tool"], replacement=new["id"], device=device),
+            )
+        )
+        return new
+
+
 def resume(c, r):
     v = c.get("verdicts", r["verdict_id"])
     e = c.get("events", v["event_id"])

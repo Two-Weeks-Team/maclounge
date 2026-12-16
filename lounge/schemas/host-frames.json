@@ -7,6 +7,7 @@
     "proposal_decision",
     "correct",
     "cancel",
+    "amend",
     "ignored",
     "action_result",
     "phone_confirm",
@@ -20,6 +21,7 @@
     "proposal_decision",
     "correct",
     "cancel",
+    "amend",
     "phone_confirm",
     "room_paste",
     "room_stop"

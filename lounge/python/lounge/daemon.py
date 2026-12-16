@@ -22,6 +22,17 @@ def incoming(c, f):
         c.ingest(b)
     elif kind == "approval_decision":
         c.decide(b)
+    elif kind == "amend":
+        from .runner import amend
+
+        # The host's own clock decides whether the change came before the run.
+        amend(
+            c,
+            b["request_id"],
+            b["args"],
+            b.get("device", "mac"),
+            at=f.get("received_at"),
+        )
     elif kind == "cancel":
         c.cancel(
             c.get("receipts", b["receipt_id"])["request_id"], at=f.get("received_at")

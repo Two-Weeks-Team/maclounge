@@ -29,7 +29,8 @@ public struct HostRefusals: Equatable, Sendable {
   /// Requests that act on the ledger. The Mac stamps them with the host generation it is talking to, and a host
   /// serving another generation refuses them. The same list as `generation_bound` in lounge/schemas/host-frames.json.
   public static let generationBound: Set<String> = [
-    "approval_decision", "proposal_decision", "correct", "cancel", "phone_confirm", "room_paste", "room_stop",
+    "approval_decision", "proposal_decision", "correct", "cancel", "amend", "phone_confirm", "room_paste",
+    "room_stop",
   ]
 
   /// Takes the acknowledged frame out of the queue, and keeps it here when the host refused it. An ack without ok
@@ -90,6 +91,7 @@ public struct HostRefusals: Equatable, Sendable {
     case "phone_confirm": "iPhone 확인"
     case "approval_decision", "proposal_decision": "결정"
     case "cancel": "취소"
+    case "amend": "문구 수정"
     case "correct": "정정"
     case "event": "공유한 내용"
     default: "요청"
