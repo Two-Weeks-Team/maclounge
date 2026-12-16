@@ -20,11 +20,11 @@ SCENES = FIXTURE["scenes"]
 CASSETTE = ROOT / "fixtures/cassette.jsonl"
 
 
-def ledger(home, profile=None):
+def ledger(home, profile=None, backend=None):
     home.mkdir(parents=True)
     if profile:
         (home / "AGENTS.md").write_text(profile)
-    c = Core(home / "lounge.db")
+    c = Core(home / "lounge.db", *([backend] if backend else []))
     seed(c)
     return c
 

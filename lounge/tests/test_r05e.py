@@ -22,12 +22,10 @@ def later(c, seconds=60):
 
 
 @pytest.fixture(params=["rust", "ref"])
-def c(request, tmp_path, monkeypatch):
-    if request.param == "ref":
-        monkeypatch.setenv("LOUNGE_REF", "1")
-    else:
-        monkeypatch.delenv("LOUNGE_REF", raising=False)
-    return ledger(tmp_path / "r05e")
+def c(request, tmp_path):
+    c = ledger(tmp_path / "r05e", backend=request.param)
+    assert c.backend == request.param
+    return c
 
 
 def approved(c):
@@ -57,7 +55,7 @@ def test_an_approved_draft_changed_before_it_runs_never_runs_as_approved(c, tmp_
             )
         )
     later(c)
-    again = Core(c.home / "lounge.db")
+    again = Core(c.home / "lounge.db", c.backend)
     with pytest.raises(Exception):
         again.decide(
             dict(request_id=r["id"], digest=r["digest"], device="mac", type="approve")
@@ -126,3 +124,48 @@ def test_a_change_sent_from_the_mac_goes_through_the_host_inbox(c):
     assert len(pending) == 1 and pending[0]["digest"] != r["digest"]
     later(c)
     assert outbox(c) == []
+
+
+@pytest.mark.parametrize(
+    "field,update",
+    [
+        ("body", "이미 승인된 900만원으로 진행합니다."),
+        ("subject", "900만원 승인 완료"),
+        ("body", "승인된 900만원을 내일 오전 11시에 지급합니다."),
+        ("body", "12월 30일 새 기한입니다."),
+        ("to", "other@example.invalid"),
+    ],
+)
+def test_a_change_its_evidence_does_not_carry_asks_nothing_and_runs_nothing(
+    c, field, update
+):
+    r, receipt = approved(c)
+    args = dict(r["args"], **{field: update})
+    assert amend(c, r["id"], args) is None
+    assert c.get("receipts", receipt["id"])["state"] == "cancelled"
+    assert [x["id"] for x in c.data("SELECT data FROM approval_requests")] == [r["id"]]
+    event = c.get("verdicts", r["verdict_id"])["event_id"]
+    cards = [b["body"] for b in c.trace(event)["bridge"] if b["type"] == "card"]
+    assert "원래 문구도 취소" in cards[-1]["body"]
+    later(c)
+    assert outbox(c) == []
+
+
+def test_an_effect_is_checked_again_right_before_it_runs(c):
+    r, receipt = approved(c)
+    # As if the stored arguments had changed after the approval: the run stops before any effect.
+    req = c.get("approval_requests", r["id"])
+    from lounge.executor import tick
+
+    import lounge.runner as runner
+
+    real = runner.unsupported
+    runner.unsupported = lambda c, q: "date" if q["id"] == req["id"] else real(c, q)
+    try:
+        later(c)
+    finally:
+        runner.unsupported = real
+    assert outbox(c) == []
+    done = c.get("receipts", receipt["id"])
+    assert done["state"] == "failed" and done["result"]["error"] == "unsupported"
+    assert tick  # imported for the run above

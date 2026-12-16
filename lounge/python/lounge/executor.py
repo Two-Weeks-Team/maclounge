@@ -82,7 +82,16 @@ def tick(c, now=None, execute=mock):
     # A run approved on the phone waits here for the phone's confirmation; claim_executable never takes it before.
     gate(c, now)
     closed = []
+    from .runner import unsupported
+
     for req, r in c.claim_executable(now):
+        why = unsupported(c, req)
+        if why:
+            # Checked again right before the effect: nothing runs that its evidence no longer carries.
+            closed.append(
+                c.finish(r["id"], False, dict(error="unsupported", reason=why))
+            )
+            continue
         try:
             result = execute(c, req, r)
         except Unknown as exc:

@@ -77,9 +77,14 @@ def drive(c, e, flow, mode, state):
             "repeat action",
         )
         try:
-            c.request_approval(
-                dict(tool=a["name"], args=args, evidence_ids=ids, verdict_id=v["id"])
+            asked = dict(
+                tool=a["name"], args=args, evidence_ids=ids, verdict_id=v["id"]
             )
+            why = unsupported(c, asked)
+            if why and why not in ("arguments",):
+                # The card is held by the same check an edit and the moment before an effect make.
+                raise ValueError("date" if why not in ("recipient",) else why)
+            c.request_approval(asked)
         except ValueError as exc:
             if str(exc) not in ("recipient", "date"):
                 raise
@@ -239,10 +244,37 @@ def resolve(c, r, choice, **kw):
     return result
 
 
+def unsupported(c, request):
+    """Why the arguments of an action are not what its evidence carries, or None. The same check a card, an edit and
+    the moment before an effect each make: the fields, the recipient and dates the sources name, and every date,
+    amount, time and approval the text states found in the cited sender's own sentences."""
+    from cottage.core import check_args
+
+    from . import retrieval
+
+    v = c.get("verdicts", request["verdict_id"])
+    try:
+        check_args(request["tool"], request["args"])
+        c.ground(
+            v["event_id"], request["tool"], request["args"], request["evidence_ids"]
+        )
+    except ValueError as exc:
+        return str(exc) or "arguments"
+    # Structured fields (recipient, start, end) are the source check above; the prose is read for what it states.
+    text = "\n".join(
+        str(v)
+        for k, v in request["args"].items()
+        if k in ("subject", "body", "title", "description")
+    )
+    missing = retrieval.supported(c, v["event_id"], request["evidence_ids"], text)
+    return ", ".join(m[0] for m in missing) or None
+
+
 def amend(c, request_id, edited_args, device="cli", at=None):
     """The user changed the wording of an approved draft before it ran. The approval and its scheduled run end at
-    once: the run is cancelled, so the old approval can never run, even resent or after a restart. The new wording
-    becomes a new request with its own digest, which runs only if it is approved in turn."""
+    once: the run is cancelled, so the old approval can never run, even resent or after a restart. Wording its
+    evidence carries becomes a new request with its own digest, which runs only if it is approved in turn; other
+    wording makes no request, and a card says the change was refused and the old run cancelled."""
     with c.tx():
         r = c.get("approval_requests", request_id)
         d = c.wait_decision(request_id)
@@ -250,6 +282,22 @@ def amend(c, request_id, edited_args, device="cli", at=None):
         (rec,) = c.data("SELECT data FROM receipts WHERE request_id=?", request_id)
         require(rec["state"] == "pending_undo", "already running")
         c.cancel(request_id, at=at)
+        v = c.get("verdicts", r["verdict_id"])
+        why = unsupported(c, dict(r, args=edited_args))
+        if why:
+            c.enqueue_bridge(
+                "card",
+                dict(
+                    id=uid(),
+                    receipt_id=rec["id"],
+                    title="수정한 문구를 보내지 않습니다",
+                    body="근거에 없는 내용이 있어 새 승인 요청을 만들지 않았습니다 ("
+                    + why
+                    + "). 예약했던 원래 문구도 취소했습니다. 다시 쓰려면 새로 승인하세요.",
+                ),
+                v["event_id"],
+            )
+            return None
         new = c.request_approval(
             dict(
                 verdict_id=r["verdict_id"],
@@ -258,7 +306,6 @@ def amend(c, request_id, edited_args, device="cli", at=None):
                 evidence_ids=r["evidence_ids"],
             )
         )
-        v = c.get("verdicts", r["verdict_id"])
         c.record_signal(
             dict(
                 kind="edit",
