@@ -19,8 +19,10 @@ run() {
  kill "$pid" 2>/dev/null || true
  return 1
 }
-run npm test
+failed=0
+run npm test || failed=1
 for solo in tests/*.solo.spec.ts;do
  test -e "$solo" || continue
- LOUNGE_SOLO=1 run npx playwright test "$solo"
+ LOUNGE_SOLO=1 run npx playwright test "$solo" || failed=1
 done
+exit $failed

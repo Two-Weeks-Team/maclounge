@@ -128,6 +128,8 @@ export const LiveFrame = z.discriminatedUnion("type", [
     "version",
     z.looseObject({ flow_id: id, version: z.number().int().positive() }),
   ),
+  // A flow proposal was decided somewhere (another window, the phone): approved, edited or rejected.
+  frame("decided", z.looseObject({ proposal_id: id })),
 ]);
 
 export type Checked<T> =

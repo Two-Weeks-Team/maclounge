@@ -168,7 +168,11 @@ def app_for(c):
                 return
             for row in c.next_bridge(cursor):
                 cursor = row["seq"]
-                if row["type"] in ("version", "proposal", "node_run"):
+                # "decided" also tells of approval requests; only a decided flow proposal goes to the canvas.
+                if row["type"] in ("version", "proposal", "node_run") or (
+                    row["type"] == "decided"
+                    and (row.get("body") or {}).get("proposal_id")
+                ):
                     await ws.send_json(row)
 
     @app.get("/canvas/{path:path}")

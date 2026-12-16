@@ -368,6 +368,14 @@ function App() {
             api("/proposals", "GET", undefined, z.array(C.Proposal))
               .then(setProposals)
               .catch(fail);
+          if (type === "decided") {
+            api("/proposals", "GET", undefined, z.array(C.Proposal))
+              .then(setProposals)
+              .catch(fail);
+            // Decided elsewhere while open here: it is read again and closes, so its buttons cannot be pressed.
+            if (now.proposal?.id === body.proposal_id)
+              refresh(body.proposal_id);
+          }
           if (type === "version" && now.proposal?.flow_id === body.flow_id)
             // The flow changed under an open proposal: its buttons lock until it is read again.
             refresh(now.proposal.id);
