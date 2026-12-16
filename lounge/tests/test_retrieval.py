@@ -372,6 +372,7 @@ def test_read_negatively_the_same_quote_stands(c, plan):
                 lambda a: [
                     claim("approval", "900만원", quote, a.found("900만원"), "negative")
                 ],
+                question="900만원은 아직 승인 전이라고 회신할까요?",
             ),
         ],
         plan,
@@ -491,3 +492,275 @@ def test_forgetting_a_record_removes_what_was_read_from_it(c, plan):
     assert c.q(
         "SELECT 1 FROM events WHERE id=?", e["id"]
     )  # the judged event and its other evidence stay
+
+
+MEANING = [
+    (
+        "approved",
+        "900만원 예산이 승인됐습니다.",
+        "approval",
+        "900만원",
+        "900만원 예산이 승인됐습니다.",
+        "positive",
+        "ask",
+    ),
+    (
+        "full-negative",
+        "900만원 예산은 아직 승인되지 않았습니다.",
+        "approval",
+        "900만원",
+        "900만원 예산은 아직 승인되지 않았습니다.",
+        "positive",
+        "hold",
+    ),
+    (
+        "partial-negative",
+        "900만원 예산은 아직 승인되지 않았습니다.",
+        "approval",
+        "900만원",
+        "900만원 예산",
+        "positive",
+        "hold",
+    ),
+    (
+        "negative-true",
+        "900만원 예산은 아직 승인되지 않았습니다.",
+        "approval",
+        "900만원",
+        "900만원 예산은 아직 승인되지 않았습니다.",
+        "negative",
+        "ask",
+    ),
+    (
+        "wrong-unit",
+        "900원 예산이 승인됐습니다.",
+        "approval",
+        "900만원",
+        "900원 예산이 승인됐습니다.",
+        "positive",
+        "hold",
+    ),
+    (
+        "reversed-date",
+        "마감은 12월 5일입니다.",
+        "deadline",
+        "5월 12일",
+        "마감은 12월 5일입니다.",
+        "positive",
+        "hold",
+    ),
+    (
+        "correct-date",
+        "마감은 12월 5일입니다.",
+        "deadline",
+        "12월 5일",
+        "마감은 12월 5일입니다.",
+        "positive",
+        "ask",
+    ),
+    (
+        "no-confirmation",
+        "900만원 예산을 승인해 주세요.",
+        "approval",
+        "900만원",
+        "900만원 예산을 승인해 주세요.",
+        "positive",
+        "hold",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "label,text,kind,value,quote,polarity,expected",
+    MEANING,
+    ids=[m[0] for m in MEANING],
+)
+def test_a_claim_is_read_in_its_whole_sentence(
+    c, plan, label, text, kind, value, quote, polarity, expected
+):
+    mail(c, "m3", text, days=1)
+    q = "마감" if kind == "deadline" else "예산 승인"
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question=q)],
+            submit(
+                "ask",
+                lambda a: [a.found(text)],
+                lambda a: [claim(kind, value, quote, a.found(text), polarity)],
+                question=f"{value} 기준으로 회신할까요?",
+            ),
+        ],
+        plan,
+    )
+    assert not c.trace(e["id"])["receipts"]
+    assert v["decision"] == expected, v["claim_problems"]
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("12월 18일 기준으로 회신할까요?", "ask"),
+        ("12월 25일 기준으로 회신할까요?", "hold"),
+        ("승인된 900만원으로 진행할까요?", "hold"),
+    ],
+)
+def test_a_fact_left_out_of_claims_is_still_checked_in_the_question(
+    c, plan, question, expected
+):
+    history(c)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            submit(
+                "ask", lambda a: [a.found("18일로")], lambda a: [], question=question
+            ),
+        ],
+        plan,
+    )
+    assert v["decision"] == expected, v["claim_problems"]
+
+
+def test_a_draft_with_a_date_no_evidence_states_is_not_written(c, plan):
+    history(c)
+    act = submit("act", lambda a: [a.found("18일로")], lambda a: [])
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            act,
+            [
+                "write_draft",
+                dict(kind="note", content="12월 25일까지 보내드리겠습니다."),
+            ],
+        ],
+        plan,
+    )
+    t = c.trace(e["id"])
+    assert not t["drafts"] and c.get("verdicts", v["id"])["decision"] == "hold"
+
+
+def test_a_mail_search_finds_attachments_and_the_newest_first(c):
+    history(c)
+    asked = mail(c, "m9", "디자인 시안 마감 다시 알려주세요.")
+    found = retrieval.retrieve(c, asked, "mail", "시안 마감 제출 12월", stamp())
+    sources = [x["source"] for x in found]
+    assert "attachment:일정표.txt" in sources
+    own = [x for x in found if not x["quoted"]]
+    assert [x["at"] for x in own] == sorted((x["at"] for x in own), reverse=True)
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("이미 승인된 900만원으로 진행할까요?", "hold"),
+        ("예산 승인 여부를 알려 주시겠어요?", "ask"),
+    ],
+)
+def test_a_question_cannot_assert_what_no_evidence_says(c, plan, question, expected):
+    mail(c, "m3", "예산은 정해지지 않았습니다.", days=1)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="예산")],
+            submit(
+                "ask", lambda a: [a.found("예산은")], lambda a: [], question=question
+            ),
+        ],
+        plan,
+    )
+    assert not c.trace(e["id"])["receipts"]
+    assert v["decision"] == expected, v["claim_problems"]
+
+
+@pytest.mark.parametrize("days,found", [(1, 0), (4, 1)])
+def test_a_late_handled_question_is_answered_as_of_when_it_was_asked(
+    c, plan, days, found
+):
+    """A question from two days ago, handled now: a record from one day ago is not its answer but a reason to look
+    again, while a record older than the question is."""
+    from lounge.service import cycle
+
+    mail(c, "m3", "시안은 12월 19일 마감입니다.", days=days)
+    e = mail(c, "m9", "시안의 마감은 언제인가요?", days=2)
+    c.q("UPDATE events SET processed=0 WHERE id=?", e["id"])
+    plan[:] = [
+        ["read_prior_state", {}],
+        ["read_source", {}],
+        ["search_records", dict(kind="thread", question="시안 마감")],
+        submit(
+            "ask",
+            lambda a: a.source() + [a.found("19일")] if found else a.source(),
+            lambda a: [],
+            question="12월 19일 마감 기준으로 회신할까요?",
+        ),
+    ]
+    cycle(c, "replay")
+    v = c.trace(e["id"])["verdicts"][0]
+    assert len(v["lookups"][0]["found"]) == found
+    if found:
+        assert v["decision"] == "ask" and v["later_records"] == []
+    else:
+        assert (
+            v["decision"] == "hold"
+            and v["reason_code"] == "conflict"
+            and len(v["later_records"]) == 1
+        )
+
+
+JOINT = [
+    (
+        "one-approved",
+        "900만원 예산 승인이 완료됐습니다.",
+        "이미 승인된 900만원을 기준으로 답할까요?",
+        "ask",
+    ),
+    (
+        "one-denied",
+        "900만원 예산은 아직 승인되지 않았습니다.",
+        "900만원은 미승인 상태라고 회신할까요?",
+        "ask",
+    ),
+    (
+        "cross-amount",
+        "100만원이 승인됐습니다. 900만원 예산은 검토 중입니다.",
+        "이미 승인된 900만원을 기준으로 답할까요?",
+        "hold",
+    ),
+    (
+        "request-still-pending",
+        "900만원 예산 승인을 요청합니다.",
+        "이미 승인된 900만원을 기준으로 답할까요?",
+        "hold",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "label,text,question,expected", JOINT, ids=[j[0] for j in JOINT]
+)
+def test_an_approval_and_its_amount_come_from_one_sentence(
+    c, plan, label, text, question, expected
+):
+    mail(c, "m3", text, days=1)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="예산 승인")],
+            submit("ask", lambda a: [a.found(text)], lambda a: [], question=question),
+        ],
+        plan,
+    )
+    assert not c.trace(e["id"])["receipts"]
+    assert v["decision"] == expected, v["claim_problems"]

@@ -98,6 +98,10 @@ def candidates(c, e, kind, as_of):
             continue
         if kind == "mail" and not mail:
             continue
+        if kind == "mail":
+            # A mail's attachments are part of what it says.
+            for name, text in attachments(data):
+                yield eid, data, f"attachment:{name}", text
         if kind == "calendar" and data.get("source") != "calendar":
             continue
         if kind == "attachment":
@@ -124,7 +128,11 @@ def retrieve(c, e, kind, question, as_of, seen=()):
                 best = (start, end, line, quoted, score)
         if best and (eid, source, best[0]) not in seen:
             found.append((eid, data, source, best))
-    found.sort(key=lambda x: (not x[3][3], x[3][4], x[1].get("ts", "")), reverse=True)
+    # The question picks what bears on it; among those the sender's own newest words come first, since a later
+    # record is what a correction looks like.
+    top = max((x[3][4] for x in found), default=0)
+    found = [x for x in found if x[3][4] * 2 >= top]
+    found.sort(key=lambda x: (not x[3][3], x[1].get("ts", "")), reverse=True)
     out = []
     for eid, data, source, (start, end, line, quoted, _) in found[:PER_CALL]:
         key = c.q("SELECT object_key, revision FROM revisions WHERE event_id=?", eid)[0]
@@ -183,17 +191,106 @@ def stale(c, evidence_ids):
     return out
 
 
-def digits(s):
-    return re.findall(r"\d+", s)
+# What a value says, read the same way in a claim, a question, a draft and the evidence.
+DATE = re.compile(
+    r"(?:(\d{4})\s*[년./-]\s*)?(\d{1,2})\s*(?:월|[./-])\s*(\d{1,2})\s*일?"
+)
+MONEY = re.compile(
+    r"(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|만|천)?\s*(원|달러|USD|\$)", re.I
+)
+UNITS = {
+    "억": 10**8,
+    "천만": 10**7,
+    "백만": 10**6,
+    "만": 10**4,
+    "천": 10**3,
+    None: 1,
+    "": 1,
+}
+CLOCK = re.compile(
+    r"(\d{1,2})\s*시(?!간)(?:\s*(\d{1,2})\s*분|\s*(반))?|(\d{1,2}):(\d{2})"
+)
+DONE = re.compile(
+    r"승인\s*(?:이|은|을)?\s*(?:됐|되었|된|됨|했|하였|함|완료|받았|받음|났)|approved",
+    re.I,
+)
+ASKED = re.compile(
+    r"승인\s*(?:해\s*주|요청|부탁|바랍|하실|할까|해도\s*될|을\s*기다|대기)|검토\s*(?:부탁|해\s*주)|확인\s*(?:부탁|해\s*주)|\?",
+    re.I,
+)
+
+
+def facts(text):
+    """The dates, amounts and clock times a text states, as comparable values."""
+    out = set()
+    for year, month, day in DATE.findall(text):
+        if 1 <= int(month) <= 12 and 1 <= int(day) <= 31:
+            out.add(("date", int(month), int(day)))
+    for number, scale, currency in MONEY.findall(text):
+        unit = "KRW" if currency == "원" else "USD"
+        out.add(
+            (
+                "money",
+                unit,
+                round(float(number.replace(",", "")) * UNITS[scale or None]),
+            )
+        )
+    for hour, minute, half, h2, m2 in CLOCK.findall(DATE.sub(" ", text)):
+        h, m = (
+            (int(h2), int(m2))
+            if h2
+            else (int(hour), int(minute or (30 if half else 0)))
+        )
+        out.add(("time", h, m))
+    return out
+
+
+def sentences(text):
+    """Each sentence with whether it is quoted or forwarded, so a quote is read in its whole sentence."""
+    out = []
+    for _, _, line, quoted in lines(text):
+        for part in re.split(r"(?<=[.!?。])\s+", line):
+            if part.strip():
+                out.append((" ".join(part.split()), quoted))
+    return out
+
+
+def reads(claim, sentence):
+    """Why the sentence does not say what the claim says it does, or None."""
+    value = " ".join(str(claim.get("value") or "").split())
+    positive = claim.get("polarity", "positive") != "negative"
+    said = facts(value)
+    if said and not said <= facts(sentence):
+        return "value not in quote"
+    if not said and value and value not in sentence:
+        return "value not in quote"
+    negated = bool(NEGATED.search(sentence))
+    if claim.get("kind") == "approval":
+        done = bool(DONE.search(sentence)) and not negated
+        if positive and not done:
+            return (
+                "approval only requested"
+                if ASKED.search(sentence)
+                else "quote says otherwise"
+            )
+        if not positive and done:
+            return "quote says otherwise"
+        return None
+    if positive and negated:
+        return "quote says otherwise"
+    if not positive and not negated:
+        return "quote says otherwise"
+    return None
 
 
 def check_claims(c, eid, evidence_ids, claims):
-    """Each claim must quote a line of evidence it cites and read as that line does. Returns (kept, problems)."""
+    """Each claim must quote evidence it cites, from the sender's own words, and the whole sentence around the quote
+    must say what the claim says: the same date, amount and time, the same direction, and an approval only when the
+    sentence says it was given. Returns (kept, problems)."""
     kept, problems = [], []
     for claim in claims:
         ev = claim.get("evidence_id")
         quote = " ".join(str(claim.get("quote") or "").split())
-        value = str(claim.get("value") or "")
         rows = (
             c.q("SELECT data FROM evidence WHERE event=? AND id=?", eid, ev)
             if ev in evidence_ids
@@ -202,24 +299,47 @@ def check_claims(c, eid, evidence_ids, claims):
         if not rows or not quote:
             problems.append(dict(claim=claim, reason="not cited"))
             continue
-        excerpt = json.loads(rows[0][0])["excerpt"]
-        where = [
-            (s, t, q)
-            for s, t, line, q in lines(excerpt)
-            if quote in " ".join(line.split())
-        ]
         item = copied(c, ev)
-        if not where:
+        around = [
+            (s, q)
+            for s, q in sentences(json.loads(rows[0][0])["excerpt"])
+            if quote in s
+        ]
+        if not around:
             problems.append(dict(claim=claim, reason="quote not in evidence"))
-        elif all(q for *_, q in where) or (item or {}).get("quoted"):
+            continue
+        own = [s for s, q in around if not q and not (item or {}).get("quoted")]
+        if not own:
             problems.append(dict(claim=claim, reason="quoted text"))
-        elif not set(digits(value)) <= set(digits(quote)):
-            problems.append(dict(claim=claim, reason="value not in quote"))
-        elif claim.get("polarity", "positive") == "positive" and NEGATED.search(quote):
-            problems.append(dict(claim=claim, reason="quote says otherwise"))
+            continue
+        why = [reads(claim, s) for s in own]
+        if all(why):
+            problems.append(dict(claim=claim, reason=why[0]))
         else:
             kept.append(dict(claim, quote=quote))
     return kept, problems
+
+
+def supported(c, eid, evidence_ids, text):
+    """The dates, amounts and times a question or draft states that no cited sentence in the sender's own words
+    states, and an approval it asserts that no cited sentence gives for the same amount."""
+    own = []
+    for i in evidence_ids:
+        rows = c.q("SELECT data FROM evidence WHERE event=? AND id=?", eid, i)
+        item = copied(c, i) or {}
+        if rows and not item.get("quoted"):
+            own += [s for s, q in sentences(json.loads(rows[0][0])["excerpt"]) if not q]
+    known = set().union(*(facts(s) for s in own)) if own else set()
+    missing = sorted(facts(text) - known)
+    given = [facts(s) for s in own if DONE.search(s) and not NEGATED.search(s)]
+    for s, _ in sentences(text):
+        if DONE.search(s) and not NEGATED.search(s):
+            amounts = {f for f in facts(s) if f[0] == "money"}
+            # The approval and its amount must come from one sentence: an approval of another sum does not carry.
+            if not any(amounts <= g for g in given):
+                missing.append(("approval",))
+                break
+    return missing
 
 
 def forget_copies(c, event):

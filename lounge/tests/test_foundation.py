@@ -159,4 +159,65 @@ def test_a_run_reads_one_skill_and_each_file_once(tmp_path):
     assert read("/skills/reading-triage/references/criteria.md") == ("success", "본문")
     assert read("/skills/day-report/SKILL.md")[0] == "error"
     assert read("/skills/reading-triage/SKILL.md") == ("error", "이미 읽은 파일입니다")
-    assert read("/tmp/mail.txt") == ("error", "스킬 파일만 읽을 수 있습니다")
+    status, why = read("/tmp/mail.txt")
+    assert status == "error" and why.startswith("스킬 파일만 읽을 수 있습니다")
+    assert "followup-email" in why  # the refusal names what can be read
+
+
+def test_a_skill_named_loosely_is_read_from_its_file(tmp_path):
+    """A small model often writes only a skill's name or folder; that is the same file, and nothing else is."""
+    c = Core(tmp_path / "db")
+    seed(c)
+    _, e = c.ingest(dict(source="paste", kind="user_share", subject="x"))
+    g = Guard(c, e["id"], "run", "judge", [])
+    opened = []
+
+    class Call:
+        def __init__(self, path):
+            self.tool_call = dict(id=path, name="read_file", args=dict(file_path=path))
+            self.state = {}
+
+        def override(self, tool_call):
+            done = Call(tool_call["args"]["file_path"])
+            done.tool_call = tool_call
+            return done
+
+    def read(path):
+        out = g.wrap_tool_call(
+            Call(path),
+            lambda r: (
+                opened.append(r.tool_call["args"]["file_path"])
+                or ToolMessage(content="본문", tool_call_id=r.tool_call["id"])
+            ),
+        )
+        return out.status
+
+    assert read("followup-email") == "success"
+    assert read("skills/followup-email/references/tone.md") == "success"
+    assert read("/skills/followup-email/") == "error"  # already read
+    assert read("../followup-email/SKILL.md") == "error"
+    assert opened == [
+        "/skills/followup-email/SKILL.md",
+        "/skills/followup-email/references/tone.md",
+    ]
+
+
+def test_the_same_read_twice_is_answered_without_running(tmp_path):
+    c = Core(tmp_path / "db")
+    seed(c)
+    _, e = c.ingest(dict(source="paste", kind="user_share", subject="x"))
+    g = Guard(c, e["id"], "run", "judge", ["read_prior_state"])
+    ran = []
+
+    class Call:
+        def __init__(self):
+            self.tool_call = dict(id=str(len(ran)), name="read_prior_state", args={})
+            self.state = {}
+
+    def call():
+        return g.wrap_tool_call(
+            Call(),
+            lambda r: ran.append(1) or ToolMessage(content="상태", tool_call_id="x"),
+        ).status
+
+    assert [call(), call(), call()] == ["success", "error", "error"] and len(ran) == 1
