@@ -238,7 +238,7 @@ struct DashboardView: View {
                 if link.canInviteCat { link.inviteCat(reduceMotion: reduceMotion) }
             }
         }
-        .frame(minWidth: 44, minHeight: 44)
+        .frame(width: 44, height: 44)
     }
 
     private var pairing: some View {
@@ -734,7 +734,8 @@ private struct ManagementMenu: UIViewRepresentable {
     func makeUIView(context: Context) -> UIButton {
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: "ellipsis")
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
+        configuration.contentInsets = .zero
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
         let button = UIButton(configuration: configuration)
         let coordinator = context.coordinator
         button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { completion in
@@ -743,8 +744,16 @@ private struct ManagementMenu: UIViewRepresentable {
         button.showsMenuAsPrimaryAction = true
         button.accessibilityLabel = "MacLounge Menu"
         button.accessibilityIdentifier = "managementMenu"
-        button.setContentHuggingPriority(.required, for: .horizontal)
+        for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] {
+            button.setContentHuggingPriority(.required, for: axis)
+            button.setContentCompressionResistancePriority(.required, for: axis)
+        }
         return button
+    }
+
+    // The same 44 point square the SwiftUI label had, whatever height the header row offers.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        CGSize(width: 44, height: 44)
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
