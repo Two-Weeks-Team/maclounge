@@ -11,8 +11,8 @@ struct PhoneAgentView: View {
         Form {
             if let card = link.loungeCard, link.status == .live {
                 Section("라운지 · " + card.title) {
-                    ForEach(card.fields.keys.sorted(), id: \.self) { key in
-                        Text(verbatim: key + " · " + (card.fields[key] ?? ""))
+                    ForEach(LoungeLabels.sorted(card.fields.keys), id: \.self) { key in
+                        Text(verbatim: LoungeLabels.name(key) + " · " + (card.fields[key] ?? ""))
                     }
                     if card.phoneChoices.contains("approve") {
                         Button("승인") { link.loungeReply = LoungeReply(card: card, choice: "approve") }
@@ -24,8 +24,8 @@ struct PhoneAgentView: View {
                     }
                     if card.phoneChoices.contains("amend"), let wording = card.wording {
                         // The approved wording, changeable while the run waits: a change cancels it and asks again.
-                        ForEach(wording.keys.filter { $0 != "to" }.sorted(), id: \.self) { key in
-                            TextField(key, text: Binding(get: { edits[key] ?? wording[key] ?? "" }, set: { edits[key] = $0 }),
+                        ForEach(LoungeLabels.sorted(wording.keys.filter { $0 != "to" }), id: \.self) { key in
+                            TextField(LoungeLabels.name(key), text: Binding(get: { edits[key] ?? wording[key] ?? "" }, set: { edits[key] = $0 }),
                                       axis: .vertical)
                                 .accessibilityIdentifier("lounge-wording-\(key)")
                         }
@@ -43,7 +43,7 @@ struct PhoneAgentView: View {
                     if card.phoneChoices.contains("choose"), let people = card.candidates {
                         // Who the drafted reply is for: only the place in this list goes to the Mac.
                         ForEach(Array(people.enumerated()), id: \.offset) { pick, person in
-                            Button("\(person)에게 보낼 초안으로 승인 요청") {
+                            Button("\(person)에게 보내도록 승인 요청") {
                                 link.loungeReply = LoungeReply(card: card, choice: "choose", pick: pick)
                             }
                             .accessibilityIdentifier("lounge-recipient-\(pick)")

@@ -361,7 +361,7 @@ def check_claims(c, eid, evidence_ids, claims):
             and k.get("kind") == old.get("kind")
             and k.get("polarity", "positive") != "negative"
             and not k.get("superseded_by")
-            and subject(str(k.get("quote"))) & subject(str(old.get("quote")))
+            and corrects(str(k.get("quote")), str(old.get("quote")))
             and facts(str(k.get("value"))) != facts(str(old.get("value")))
             and at(k.get("evidence_id")) > at(old.get("evidence_id"))
         ]
@@ -418,6 +418,28 @@ def subject(text):
         if len(w) >= 2:
             out.add(w.lower())
     return out
+
+
+CHANGED = re.compile(
+    r"바뀌|바꾸|변경|연기|미뤄|미루|당겨|당기|앞당|정정|수정|조정|대신"
+)
+# Words that say what kind of date a sentence gives, not which work it is about.
+SORT_WORDS = {"마감", "기한", "제출", "일정", "날짜", "제출일", "마감일", "기일"}
+
+
+def same_work(one, other):
+    """Whether two sentences are about the same piece of work: the words naming the work, apart from the kind of date,
+    are the same or one sentence's are part of the other's. 디자인 시안 마감 and 디자인 견적서 제출 share a word but
+    are two pieces of work."""
+    a, b = subject(one) - SORT_WORDS, subject(other) - SORT_WORDS
+    return bool(a and b and (a <= b or b <= a))
+
+
+def corrects(newer, older):
+    """Whether the newer sentence replaces what the older one said: about the very same work, or about part of it and
+    saying that something changed. When it is not clear, neither value is taken as replaced."""
+    a, b = subject(newer) - SORT_WORDS, subject(older) - SORT_WORDS
+    return same_work(newer, older) and (a == b or bool(CHANGED.search(newer)))
 
 
 def superseded(claims):
@@ -511,8 +533,7 @@ def unread_newer(c, e, pairs, as_of):
         sorts = {f[0] for f in said}
         item = copied(c, ev) or {}
         since = item.get("at") or ""
-        about = subject(str(quote))
-        if not sorts or not since or not about:
+        if not sorts or not since or not subject(str(quote)) - SORT_WORDS:
             continue
         for kind in ("thread", "attachment"):
             for eid, data, source, text in candidates(c, e, kind, as_of):
@@ -520,7 +541,7 @@ def unread_newer(c, e, pairs, as_of):
                     continue
                 for _, _, line, quoted in lines(text):
                     other = {f for f in facts(line) if f[0] in sorts} - said
-                    if other and not quoted and about & subject(line):
+                    if other and not quoted and same_work(str(quote), line):
                         out.add(eid)
     return sorted(out)
 

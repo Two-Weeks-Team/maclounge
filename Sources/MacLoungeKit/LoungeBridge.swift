@@ -176,6 +176,38 @@ public struct LoungeConfirm: Codable, Equatable, Sendable {
   }
 }
 
+/// What a card's fields are called on screen. The keys stay as the host sent them; only the label is shown.
+public enum LoungeLabels {
+  static let order = [
+    "question", "one_line", "to", "subject", "title", "start", "end", "body", "description", "초안", "근거",
+    "rationale", "expires_at", "undo_until",
+  ]
+  public static func name(_ key: String) -> String {
+    switch key {
+    case "to": "받는 사람"
+    case "subject", "title": "제목"
+    case "body": "본문"
+    case "description": "설명"
+    case "start": "시작"
+    case "end": "끝"
+    case "question": "질문"
+    case "rationale": "이유"
+    case "one_line": "요약"
+    case "expires_at": "승인 기한"
+    case "undo_until": "되돌릴 수 있는 시각"
+    case "canvas_path": "비교 화면"
+    default: key
+    }
+  }
+  /// Keys in the order a person reads a mail or an event: who, what, then the text and why.
+  public static func sorted(_ keys: some Sequence<String>) -> [String] {
+    keys.sorted { a, b in
+      let (i, j) = (order.firstIndex(of: a) ?? order.count, order.firstIndex(of: b) ?? order.count)
+      return i == j ? a < b : i < j
+    }
+  }
+}
+
 public struct LoungeReply: Codable, Equatable, Sendable {
   public let id, digest, choice: String
   /// The generation of the card the phone showed. An earlier phone app sends none.

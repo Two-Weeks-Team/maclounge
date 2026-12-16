@@ -81,6 +81,12 @@ extension LoungeBridgeTests {
     XCTAssertEqual(try JSONDecoder().decode(LoungeCard.self, from: JSONEncoder().encode(receipt)).wording?["body"], "b")
   }
 
+  func testCardFieldsReadInKoreanInTheOrderOfAMail() {
+    XCTAssertEqual(LoungeLabels.sorted(["body", "to", "subject", "expires_at"]), ["to", "subject", "body", "expires_at"])
+    XCTAssertEqual(["to", "subject", "body"].map(LoungeLabels.name), ["받는 사람", "제목", "본문"])
+    XCTAssertEqual(LoungeLabels.name("근거"), "근거")
+  }
+
   func testARecipientCardOffersAPickOnlyAmongSeveral() throws {
     let several = LoungeCard(id: "v", kind: "card", title: "t", candidates: ["a@x.invalid", "b@x.invalid"])
     XCTAssertEqual(several.phoneChoices, ["choose"])

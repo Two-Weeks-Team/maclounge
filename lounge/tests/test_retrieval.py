@@ -1263,3 +1263,39 @@ def test_a_proposal_given_as_a_duplicate_with_nothing_handled_is_not_one(c, plan
     )
     # Nothing earlier was handled for this item: the proposal stands, under the reason it actually has.
     assert v["decision"] == "ask" and v["reason_code"] == "eligible_due_soon"
+
+
+def test_another_works_date_in_the_same_thread_does_not_replace_the_first(c, plan):
+    mail(c, "m1", "디자인 시안 마감은 12월 17일입니다.", days=3)
+    mail(c, "m2", "디자인 견적서 제출은 12월 18일입니다.", days=1)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            submit(
+                "ask",
+                lambda a: [a.found("견적서"), a.found("시안 마감은")],
+                lambda a: [
+                    claim(
+                        "deadline",
+                        "12월 17일",
+                        "디자인 시안 마감은 12월 17일입니다.",
+                        a.found("시안 마감은"),
+                    ),
+                    claim(
+                        "deadline",
+                        "12월 18일",
+                        "디자인 견적서 제출은 12월 18일입니다.",
+                        a.found("견적서"),
+                    ),
+                ],
+                question="디자인 시안은 12월 17일까지 보낼까요?",
+            ),
+        ],
+        plan,
+    )
+    # Two pieces of work that share a word: neither date replaces the other.
+    assert v["decision"] == "ask", v["claim_problems"]
+    assert all(x["polarity"] == "positive" for x in v["claims"])

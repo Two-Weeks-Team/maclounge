@@ -80,17 +80,17 @@ struct ApprovalView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       Text(verbatim: card.title).font(.headline)
-      ForEach(card.fields.keys.sorted(), id: \.self) { key in
+      ForEach(LoungeLabels.sorted(card.fields.keys), id: \.self) { key in
         if card.kind == "approval_request" && key != "expires_at" && card.title != "run_mac_action"
         {
           TextField(
-            key,
+            LoungeLabels.name(key),
             text: Binding(
               get: { fields[key] ?? card.fields[key] ?? "" }, set: { fields[key] = $0 }),
             axis: .vertical
           ).textFieldStyle(.roundedBorder)
         } else {
-          Text(verbatim: key + " · " + (card.fields[key] ?? ""))
+          Text(verbatim: LoungeLabels.name(key) + " · " + (card.fields[key] ?? ""))
         }
       }
       if card.kind == "approval_request" || card.kind == "proposal" {
@@ -114,9 +114,9 @@ struct ApprovalView: View {
       } else if card.kind == "receipt" {
         if let wording = card.wording {
           // The approved wording, still changeable while the run waits. A change cancels the run and asks again.
-          ForEach(wording.keys.filter { $0 != "to" }.sorted(), id: \.self) { key in
+          ForEach(LoungeLabels.sorted(wording.keys.filter { $0 != "to" }), id: \.self) { key in
             TextField(
-              key, text: Binding(get: { fields[key] ?? wording[key] ?? "" }, set: { fields[key] = $0 }),
+              LoungeLabels.name(key), text: Binding(get: { fields[key] ?? wording[key] ?? "" }, set: { fields[key] = $0 }),
               axis: .vertical
             ).textFieldStyle(.roundedBorder).accessibilityIdentifier("loungeWording-\(key)")
           }
@@ -139,10 +139,13 @@ struct ApprovalView: View {
       } else if let people = card.candidates {
         // Who the drafted reply is for. Picking one asks for approval of that reply; nothing is sent yet.
         ForEach(Array(people.enumerated()), id: \.offset) { pick, person in
-          Button("\(person)에게 보낼 초안으로 승인 요청") { client.choose(card, pick) }
+          Button("\(person)에게 보내도록 승인 요청") { client.choose(card, pick) }
             .accessibilityIdentifier("loungeRecipient\(pick)")
         }
-        Button("이건 아니에요") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
+        // Stops this reply: the card closes and a later pick asks for nothing. It also tells the lounge such
+        // proposals were not wanted.
+        Button("이 회신은 보내지 않기") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
+          .accessibilityIdentifier("loungeRecipientNone")
       } else {
         Button("이건 아니에요") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
       }

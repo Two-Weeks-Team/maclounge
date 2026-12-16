@@ -1530,3 +1530,27 @@ def test_a_recipient_card_with_no_one_to_pick_offers_no_list(
         if b["type"] == "card" and b["body"].get("reason") == "recipient"
     ]
     assert "candidates" not in card and "확인하지 못했어요" in card["question"]
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_pick_arriving_after_the_draft_was_set_aside_asks_for_nothing(
+    monkeypatch, tmp_path, backend
+):
+    from lounge.daemon import incoming
+
+    c, e = followup_run(
+        monkeypatch, tmp_path, backend, ["a@example.invalid", "b@example.invalid"], None
+    )
+    (v,) = c.trace(e["id"])["verdicts"]
+    incoming(c, dict(type="correct", body=dict(verdict_id=v["id"], decision="silent")))
+    # The card closes on both devices once the user sets it aside.
+    assert c.q(
+        "SELECT 1 FROM bridge_queue WHERE kind='decided' AND json_extract(body_json,'$.id')=?",
+        v["id"],
+    )
+    with pytest.raises(Exception):
+        incoming(
+            c, dict(type="choose_recipient", body=dict(verdict_id=v["id"], index=1))
+        )
+    t = c.trace(e["id"])
+    assert not t["approval_requests"] and not t["receipts"]

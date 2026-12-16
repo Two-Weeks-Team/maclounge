@@ -26,6 +26,9 @@ def correct(c, id, decision, note=""):
                 detail=dict(decision=decision, hash=sha(note)),
             )
         )
+        if decision in ("silent", "hold"):
+            # The user set this item aside: its card closes on both devices, and a reply drafted for it is not sent.
+            c.enqueue_bridge("decided", dict(id=id, verdict_id=id), event)
         return c.add(
             "preferences",
             event,

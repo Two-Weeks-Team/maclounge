@@ -221,6 +221,16 @@ def choose_recipient(c, verdict_id, index, device="mac"):
         not any(r["verdict_id"] == v["id"] for r in trace["approval_requests"]),
         "already asked",
     )
+    # The user already set the item aside ("이 초안은 보내지 않기"): a pick arriving after that asks for nothing.
+    require(
+        not any(
+            s["kind"] == "correction"
+            and s["ref_id"] == v["id"]
+            and (s.get("detail") or {}).get("decision") in ("silent", "hold")
+            for s in trace["signals"]
+        ),
+        "set aside",
+    )
     drafts = [
         d
         for d in trace["drafts"]
