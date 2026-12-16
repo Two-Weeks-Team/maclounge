@@ -112,12 +112,27 @@ struct ApprovalView: View {
           }
         }
       } else if card.kind == "receipt" {
+        if let wording = card.wording {
+          // The approved wording, still changeable while the run waits. A change cancels the run and asks again.
+          ForEach(wording.keys.filter { $0 != "to" }.sorted(), id: \.self) { key in
+            TextField(
+              key, text: Binding(get: { fields[key] ?? wording[key] ?? "" }, set: { fields[key] = $0 }),
+              axis: .vertical
+            ).textFieldStyle(.roundedBorder).accessibilityIdentifier("loungeWording-\(key)")
+          }
+        }
         TimelineView(.periodic(from: .now, by: 1)) { time in
           let formatter = ISO8601DateFormatter()
           let _ = formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
           if let end = formatter.date(from: card.fields["undo_until"] ?? ""), end > time.date {
-            Button("되돌리기 · \(Int(ceil(end.timeIntervalSince(time.date))))초") {
-              client.decide(card, "cancel")
+            HStack {
+              Button("되돌리기 · \(Int(ceil(end.timeIntervalSince(time.date))))초") {
+                client.decide(card, "cancel")
+              }
+              if card.wording != nil, !fields.isEmpty {
+                Button("문구 수정 · 원래 예약 취소 후 새로 승인 받기") { client.amend(card, fields) }
+                  .accessibilityIdentifier("loungeAmend")
+              }
             }
           }
         }

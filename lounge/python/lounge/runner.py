@@ -140,6 +140,13 @@ BLOCKED = dict(
 )
 
 
+REFUSED_EDIT = dict(
+    date="고친 문구에 원문에 없는 날짜·금액·시각이 있어 새 승인 요청을 만들지 않았어요. 예약했던 원래 문구도 취소되어 보내지 않아요.",
+    person="고친 문구에 원문에 없는 담당자가 있어 새 승인 요청을 만들지 않았어요. 예약했던 원래 문구도 취소되어 보내지 않아요.",
+    recipient="고친 받는 사람이 원문과 맞지 않아 새 승인 요청을 만들지 않았어요. 예약했던 원래 문구도 취소되어 보내지 않아요.",
+)
+
+
 def blocked_part(why):
     """Which part of a proposal its sources do not carry: who receives it, who is in charge, or a date, amount or
     time it states."""
@@ -458,6 +465,8 @@ def amend(c, request_id, edited_args, device="cli", at=None):
                     id=uid(),
                     receipt_id=rec["id"],
                     title="수정한 문구를 보내지 않습니다",
+                    # The devices show the question line: what happened to the old run is said there too.
+                    question=REFUSED_EDIT[blocked_part(why)],
                     body="근거에 없는 내용이 있어 새 승인 요청을 만들지 않았습니다 ("
                     + why
                     + "). 예약했던 원래 문구도 취소했습니다. 다시 쓰려면 새로 승인하세요.",

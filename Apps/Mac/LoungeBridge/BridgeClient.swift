@@ -14,6 +14,8 @@ final class BridgeClient: ObservableObject {
   }
   static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
   @Published var cards: [LoungeCard] = []
+  /// The wording of each approval request shown, by request: a receipt in its undo window offers it for a change.
+  private var wordings = [String: [String: String]]()
   @Published var state = "sleep"
   /// Lounge tasks for Keep Awake, by event.
   private(set) var tasks = LoungeTasks()
@@ -74,8 +76,13 @@ final class BridgeClient: ObservableObject {
     }
   }
   var phoneCard: LoungeCard? {
-    guard let card = cards.last, let data = try? JSONEncoder().encode(card), data.count <= 1700
-    else { return nil }
+    guard var card = cards.last else { return nil }
+    if card.wording != nil, (try? JSONEncoder().encode(card))?.count ?? .max > 1700 {
+      // Wording too long for the phone link: the phone still gets the receipt and its undo, and the change is made
+      // on the Mac.
+      card.wording = nil
+    }
+    guard let data = try? JSONEncoder().encode(card), data.count <= 1700 else { return nil }
     return card
   }
   init(home: URL) {
@@ -274,6 +281,11 @@ final class BridgeClient: ObservableObject {
     guard let card = phoneCard, reply.answers(card), pendingPhone != card.id
     else { return }
     guard card.phoneChoices.contains(reply.choice) else { return }
+    if reply.choice == "amend" {
+      guard let edited = reply.edited, amend(card, edited, device: "iphone") else { return }
+      pendingPhone = card.id
+      return
+    }
     if reply.choice == "choose" {
       guard let pick = reply.pick, choose(card, pick, device: "iphone") else { return }
       pendingPhone = card.id
@@ -281,6 +293,19 @@ final class BridgeClient: ObservableObject {
     }
     pendingPhone = card.id
     decide(card, reply.choice, device: "iphone")
+  }
+
+  /// The user changed the wording of an approved request inside its undo window. The host cancels the scheduled run
+  /// at once, so the old wording never goes out, and asks for approval of the new wording if its sources carry it.
+  @discardableResult
+  func amend(_ card: LoungeCard, _ edited: [String: String], device: String = "mac") -> Bool {
+    guard let request = card.request, let wording = card.wording else { return false }
+    let args = wording.merging(edited.filter { wording[$0.key] != nil }) { _, new in new }
+    guard args != wording, let frame = send(
+      "amend", ["request_id": request, "args": args, "device": device], answering: card.generation)
+    else { return false }
+    decided.record(frame: frame, card: card.id)
+    return true
   }
 
   /// The user picked who a drafted reply goes to. Only the place in the card's list travels; the host reads the
@@ -398,6 +423,12 @@ final class BridgeClient: ObservableObject {
       if var card = LoungeCard.receipt(
         id: rid, state: b["state"] as? String, reason: reason, undoUntil: b["undo_until"] as? String)
       {
+        if b["state"] as? String == "pending_undo", let request = b["request_id"] as? String,
+          let wording = wordings[request]
+        {
+          card.request = request
+          card.wording = wording
+        }
         card.generation = generation
         cards.append(card)
       }
@@ -405,6 +436,7 @@ final class BridgeClient: ObservableObject {
     }
     guard ["approval_request", "proposal", "card"].contains(kind) else { return }
     var fields = b["preview"] as? [String: String] ?? [:]
+    if kind == "approval_request", let preview = b["preview"] as? [String: String] { wordings[id] = preview }
     for key in ["one_line", "question", "rationale", "canvas_path", "expires_at"] {
       fields[key] = b[key] as? String
     }

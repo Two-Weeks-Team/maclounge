@@ -69,6 +69,18 @@ extension LoungeBridgeTests {
     XCTAssertEqual(card("card").phoneChoices, [])
   }
 
+  func testAReceiptInItsUndoWindowOffersAChangeOnlyWithItsWording() throws {
+    var receipt = try XCTUnwrap(LoungeCard.receipt(id: "r", state: "pending_undo", undoUntil: "2026-12-16T00:00:10.000Z"))
+    XCTAssertEqual(receipt.phoneChoices, ["cancel"])
+    receipt.request = "q"
+    receipt.wording = ["to": "a@x.invalid", "subject": "s", "body": "b"]
+    XCTAssertEqual(receipt.phoneChoices, ["cancel", "amend"])
+    let reply = LoungeReply(card: receipt, choice: "amend", edited: ["body": "c"])
+    let back = try JSONDecoder().decode(LoungeReply.self, from: JSONEncoder().encode(reply))
+    XCTAssertEqual(back.edited, ["body": "c"])
+    XCTAssertEqual(try JSONDecoder().decode(LoungeCard.self, from: JSONEncoder().encode(receipt)).wording?["body"], "b")
+  }
+
   func testARecipientCardOffersAPickOnlyAmongSeveral() throws {
     let several = LoungeCard(id: "v", kind: "card", title: "t", candidates: ["a@x.invalid", "b@x.invalid"])
     XCTAssertEqual(several.phoneChoices, ["choose"])

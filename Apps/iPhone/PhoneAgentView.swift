@@ -5,6 +5,7 @@ struct PhoneAgentView: View {
     @ObservedObject var link: PhoneLink
     @State private var prompt = ""
     @FocusState private var typing: Bool
+    @State private var edits = [String: String]()
 
     var body: some View {
         Form {
@@ -20,6 +21,20 @@ struct PhoneAgentView: View {
                     if card.phoneChoices.contains("reject") {
                         Button("거절", role: .destructive) { link.loungeReply = LoungeReply(card: card, choice: "reject") }
                             .accessibilityIdentifier("lounge-reject")
+                    }
+                    if card.phoneChoices.contains("amend"), let wording = card.wording {
+                        // The approved wording, changeable while the run waits: a change cancels it and asks again.
+                        ForEach(wording.keys.filter { $0 != "to" }.sorted(), id: \.self) { key in
+                            TextField(key, text: Binding(get: { edits[key] ?? wording[key] ?? "" }, set: { edits[key] = $0 }),
+                                      axis: .vertical)
+                                .accessibilityIdentifier("lounge-wording-\(key)")
+                        }
+                        if !edits.isEmpty {
+                            Button("문구 수정 · 원래 예약 취소 후 새로 승인 받기") {
+                                link.loungeReply = LoungeReply(card: card, choice: "amend", edited: edits)
+                            }
+                            .accessibilityIdentifier("lounge-amend")
+                        }
                     }
                     if card.phoneChoices.contains("cancel") {
                         Button("되돌리기") { link.loungeReply = LoungeReply(card: card, choice: "cancel") }

@@ -79,6 +79,10 @@ public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
   /// The people a drafted reply may go to, as the event lists them, when the host asks who it is for. The user picks
   /// one by its place in this list; an empty or missing list offers no pick.
   public var candidates: [String]?
+  /// For a receipt still inside its undo window: the approved request, and the wording it carries, so the user can
+  /// change the wording. A change cancels the run and asks for approval of the new wording.
+  public var request: String?
+  public var wording: [String: String]?
   public init(
     id: String, kind: String, title: String, digest: String = "", fields: [String: String] = [:],
     candidates: [String]? = nil
@@ -125,6 +129,7 @@ extension LoungeCard {
   public var phoneChoices: [String] {
     switch kind {
     case "approval_request": return ["approve", "reject"]
+    case "receipt" where request != nil && wording != nil: return ["cancel", "amend"]
     case "receipt": return ["cancel"]
     case "card" where (candidates?.count ?? 0) > 1: return ["choose"]
     default: return []
@@ -177,12 +182,15 @@ public struct LoungeReply: Codable, Equatable, Sendable {
   public let generation: String?
   /// For "choose": the place, in the card's candidates, of the person picked.
   public let pick: Int?
-  public init(card: LoungeCard, choice: String, pick: Int? = nil) {
+  /// For "amend": the changed wording.
+  public let edited: [String: String]?
+  public init(card: LoungeCard, choice: String, pick: Int? = nil, edited: [String: String]? = nil) {
     id = card.id
     digest = card.digest
     generation = card.generation
     self.choice = choice
     self.pick = pick
+    self.edited = edited
   }
 
   /// Whether this reply answers the card the Mac shows now, not an earlier card with the same request.

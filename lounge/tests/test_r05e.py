@@ -148,6 +148,8 @@ def test_a_change_its_evidence_does_not_carry_asks_nothing_and_runs_nothing(
     event = c.get("verdicts", r["verdict_id"])["event_id"]
     cards = [b["body"] for b in c.trace(event)["bridge"] if b["type"] == "card"]
     assert "원래 문구도 취소" in cards[-1]["body"]
+    # What the Mac and the iPhone show of the card says the old run was cancelled too.
+    assert "원래 문구도 취소" in cards[-1]["question"]
     later(c)
     assert outbox(c) == []
 
