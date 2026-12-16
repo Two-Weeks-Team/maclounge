@@ -50,6 +50,13 @@ def test_offline(backend):
                 if path.exists():
                     break
                 time.sleep(0.05)
+            # The umask keeps the socket owner-only from the moment it is bound; the host then narrows it to 0600,
+            # which can land just after the socket appears.
+            assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+            for _ in range(100):
+                if stat.S_IMODE(path.stat().st_mode) == 0o600:
+                    break
+                time.sleep(0.01)
             assert stat.S_IMODE(path.stat().st_mode) == 0o600
             for _ in range(2):
                 with socket.socket(socket.AF_UNIX) as client:
