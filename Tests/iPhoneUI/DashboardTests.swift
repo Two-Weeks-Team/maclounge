@@ -2416,6 +2416,13 @@ extension DashboardTests {
             XCTAssertTrue(confirm.waitForExistence(timeout: 3))
             confirm.tap()
             XCTAssertTrue(wait { mac.tasks.contains { $0.action == .stop } }, "the stop reached the Mac")
+            // An older host refuses the stop: the phone says so and how to send it again from the Mac, then clears.
+            mac.refused = "Mac의 라운지 호스트가 요청 1건을 받지 않았어요."
+            let refused = app.descendants(matching: .any)["roomRefused"].firstMatch
+            XCTAssertTrue(wait { reveal(refused, in: app) }, "the refusal shows on the phone")
+            XCTAssertTrue(refused.label.contains("받지 않았어요"), refused.label)
+            mac.refused = nil
+            XCTAssertTrue(wait { !refused.exists }, "sent again from the Mac, the notice goes")
             // The answer the user carried back arrives, labelled as such.
             mac.change {
                 $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 4, author: "Claude", text: "초안입니다",
@@ -2493,7 +2500,7 @@ extension DashboardTests {
         timer.setEventHandler { [self] in
             guard failure.withLock({ $0 }) == nil else { return }
             let update = MacPoll(metrics: loungeMetrics, receipt: nil, roomCapabilities: [RoomSync.capability],
-                                 room: mac.next())
+                                 room: mac.next(), loungeRefused: mac.refused)
             do {
                 mac.receive(try poll(update, key: key).room)
                 missed.withLock { $0 = 0 }
@@ -2522,6 +2529,13 @@ private final class RoomMac: @unchecked Sendable {
     private let lock = NSLock()
     private var outbox = RoomOutbox(sessionID: "ui-rooms")
     private var posts: [RoomFrame] = []
+    private var refusedNotice: String?
+
+    /// What the Mac says about requests its lounge host refused, as MacLink sends it with every poll.
+    var refused: String? {
+        get { lock.withLock { refusedNotice } }
+        set { lock.withLock { refusedNotice = newValue } }
+    }
 
     func change(_ apply: (inout RoomOutbox) -> Void) { lock.withLock { apply(&outbox) } }
     func next() -> RoomFrame? { lock.withLock { outbox.next() } }

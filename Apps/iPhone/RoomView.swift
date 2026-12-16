@@ -8,6 +8,9 @@ struct RoomsSection: View {
     var body: some View {
         if link.status == .live, !link.rooms.rooms.isEmpty {
             Section("단톡방") {
+                if let refused = link.loungeRefused {
+                    RefusedNotice(text: refused)
+                }
                 ForEach(link.rooms.rooms) { room in
                     NavigationLink {
                         RoomScreen(link: link, roomID: room.id)
@@ -23,6 +26,17 @@ struct RoomsSection: View {
                 }
             }
         }
+    }
+}
+
+/// Requests the Mac's lounge host refused, and how to send them again from the Mac. One element for VoiceOver.
+private struct RefusedNotice: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle")
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("roomRefused")
     }
 }
 
@@ -55,6 +69,10 @@ struct RoomScreen: View {
                     } footer: {
                         Text("전달문을 복사해 앱에 직접 전달하고, 받은 답을 붙여 넣어 돌려주세요. 붙여 넣은 답은 이 과제의 판본에만 반영돼요.")
                     }
+                }
+                // Next to what the user just did, since a refused stop or message never shows in the room.
+                if let refused = link.loungeRefused {
+                    Section { RefusedNotice(text: refused) }
                 }
                 Section {
                     ForEach(room.info?.goals ?? []) { item in

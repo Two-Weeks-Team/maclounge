@@ -8,6 +8,24 @@ public struct HostRefusals: Equatable, Sendable {
 
   public init(frames: [Data] = []) { self.frames = frames }
 
+  /// Refused requests read back from disk. One still in the queue too was being moved when the app stopped; it stays
+  /// in the queue only, is sent again, and comes back here if the host still refuses it.
+  public init(frames: [Data], queued: [Data]) {
+    let waiting = Set(queued.compactMap(Self.id))
+    var seen = Set<String>()
+    self.frames = frames.filter { frame in
+      guard let id = Self.id(frame), !waiting.contains(id) else { return false }
+      return seen.insert(id).inserted
+    }
+  }
+
+  /// What the phone shows while something is refused: the phone cannot send it again, the Mac can.
+  public var phoneNotice: String? {
+    guard !frames.isEmpty else { return nil }
+    return "Mac의 라운지 호스트가 요청 \(frames.count)건을 받지 않았어요. 방에 보이지 않는 메시지나 중단은 처리되지 않았어요. "
+      + "Mac에서 Lounge 호스트를 최신 버전으로 다시 시작한 뒤 라운지 창의 ‘다시 보내기’를 누르세요."
+  }
+
   /// Takes the acknowledged frame out of the queue, and keeps it here when the host refused it. An ack without ok
   /// comes from a host that took everything it acknowledged.
   public mutating func ack(_ ref: String, ok: Bool?, queue: inout [Data]) {

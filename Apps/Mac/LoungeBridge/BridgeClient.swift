@@ -68,7 +68,7 @@ final class BridgeClient: ObservableObject {
       spool = data.split(separator: 10).map { Data($0) + Data([10]) }
     }
     if let data = try? Data(contentsOf: refusedFile) {
-      refusals = HostRefusals(frames: data.split(separator: 10).map { Data($0) + Data([10]) })
+      refusals = HostRefusals(frames: data.split(separator: 10).map { Data($0) + Data([10]) }, queued: spool)
     }
     // A spool written before decisions were kept on disk still says which card each frame decides.
     for frame in spool {
@@ -171,9 +171,12 @@ final class BridgeClient: ObservableObject {
   private func write(_ data: Data) {
     socket?.send(content: data, completion: .contentProcessed { _ in })
   }
-  private func save() {
+  /// Writes the queue and the refused requests. The file a request moves into is written first, so a stop between the
+  /// two writes leaves it in both, never in neither, and loading keeps it once.
+  private func save(refusing: Bool = false) {
+    let files = [(spool, file), (refusals.frames, refusedFile)]
     do {
-      for (data, url) in [(spool, file), (refusals.frames, refusedFile)] {
+      for (data, url) in refusing ? files.reversed() : files {
         try Data(data.joined()).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
       }
@@ -251,7 +254,7 @@ final class BridgeClient: ObservableObject {
     cursor = max(cursor, f["seq"] as? Int ?? 0)
     if kind == "ack", let ref = b["ref"] as? String {
       refusals.ack(ref, ok: b["ok"] as? Bool, queue: &spool)
-      save()
+      save(refusing: true)
       return
     }
     if kind == "error" {

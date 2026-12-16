@@ -314,7 +314,9 @@ final class MacLink: ObservableObject {
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
                               keepAwake: keepAwake.phoneStatus, roomCapabilities: [RoomSync.capability],
                               room: roomFrame,
-                              loungeConfirm: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneConfirm : nil }).fittingRoom()
+                              loungeConfirm: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneConfirm : nil },
+                              loungeRefused: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.refusals.phoneNotice : nil })
+            .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {

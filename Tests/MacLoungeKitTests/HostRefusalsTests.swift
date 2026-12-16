@@ -45,4 +45,27 @@ final class HostRefusalsTests: XCTestCase {
     XCTAssertTrue(refusals.retry().isEmpty, "a second press sends nothing")
     XCTAssertNil(refusals.notice)
   }
+
+  func testARequestStoppedBetweenTheTwoFilesIsKeptOnceAndSentAgain() {
+    // The refused file is written first, so a stop before the queue is written leaves the request in both.
+    let queued = [frame("a", "room_post"), frame("c", "event")]
+    let refusals = HostRefusals(frames: [frame("a", "room_post"), frame("b", "room_stop"), frame("b", "room_stop")],
+                                queued: queued)
+    XCTAssertEqual(refusals.frames.map { HostRefusals.id($0) }, ["b"], "a stays in the queue only, b once")
+    XCTAssertEqual(
+      refusals.phoneNotice,
+      "Mac의 라운지 호스트가 요청 1건을 받지 않았어요. 방에 보이지 않는 메시지나 중단은 처리되지 않았어요. "
+        + "Mac에서 Lounge 호스트를 최신 버전으로 다시 시작한 뒤 라운지 창의 ‘다시 보내기’를 누르세요.")
+    XCTAssertNil(HostRefusals().phoneNotice)
+  }
+
+  func testThePhoneHearsOfARefusalAndAnEarlierMacSaysNothing() throws {
+    let metrics = Metrics(cpuPercent: 1, memoryUsed: 1, memoryTotal: 2, diskFree: nil)
+    let poll = try JSONDecoder().decode(
+      MacPoll.self, from: JSONEncoder().encode(MacPoll(metrics: metrics, receipt: nil, loungeRefused: "안내")))
+    XCTAssertEqual(poll.loungeRefused, "안내")
+    let earlier = try JSONDecoder().decode(
+      MacPoll.self, from: JSONEncoder().encode(MacPoll(metrics: metrics, receipt: nil)))
+    XCTAssertNil(earlier.loungeRefused)
+  }
 }
