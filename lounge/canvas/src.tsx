@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ReactFlow,
@@ -14,7 +14,14 @@ import "./style.css";
 
 const key = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
-const api = async (path, method = "GET", body?) => {
+// Every answer is checked before it is used: a host error keeps its code, and a malformed answer is refused, so the
+// screen keeps what it showed before.
+const api = async (
+  path,
+  method = "GET",
+  body?,
+  schema: z.ZodType = z.unknown(),
+) => {
   const response = await fetch(path, {
     method,
     headers: {
@@ -23,11 +30,24 @@ const api = async (path, method = "GET", body?) => {
     },
     body: JSON.stringify(body),
   });
-  const data = await response.json();
-  if (!response.ok) throw data;
-  return data;
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    throw { code: "응답 형식 오류" };
+  }
+  if (!response.ok) {
+    const e = check(C.ApiError, data);
+    throw e.ok ? e.value : { code: "응답 형식 오류" };
+  }
+  const r = check(schema, data);
+  if (!r.ok) throw { code: "응답 " + r.code };
+  return r.value as any;
 };
 import { evaluate } from "./expression";
+import { z } from "zod";
+import * as C from "./contracts";
+import { check, paramValue, parseText, stale } from "./contracts";
 function Preview({ condition }) {
   const [result, setResult] = useState("");
   useEffect(() => {
@@ -253,17 +273,38 @@ function App() {
     [runs, live] = useState({}),
     [events, list] = useState([]),
     [patch, edit] = useState(""),
-    [kind, choose] = useState("card");
+    [kind, choose] = useState("card"),
+    [locked, lock] = useState(false);
+  // What the socket handler needs to see now, not what was on screen when it was set up.
+  const shown = useRef<any>({}),
+    dropped = useRef(0);
+  shown.current = { spec, proposal };
+  async function refresh(id) {
+    lock(true);
+    try {
+      const p = await api("/proposals/" + id, "GET", undefined, C.Proposal);
+      await load(p.flow_id);
+      compare(p);
+      edit(JSON.stringify(p.patch, null, 2));
+    } catch (e) {
+      fail(e);
+    }
+  }
   async function load(flow) {
     const prefix = "/flows/" + flow;
     const [f, p, v, h, ev] = await Promise.all([
-      api("/flows"),
-      api("/proposals"),
-      api(prefix + "/versions"),
-      api(prefix + "/heat"),
-      api(prefix + "/events"),
+      api("/flows", "GET", undefined, z.array(C.Flow)),
+      api("/proposals", "GET", undefined, z.array(C.Proposal)),
+      api(prefix + "/versions", "GET", undefined, z.array(C.Version).min(1)),
+      api(prefix + "/heat", "GET", undefined, C.Heat),
+      api(prefix + "/events", "GET", undefined, z.array(C.EventItem)),
     ]);
-    const s = await api(prefix + "/versions/" + v.at(-1).version);
+    const s = await api(
+      prefix + "/versions/" + v.at(-1).version,
+      "GET",
+      undefined,
+      C.Spec,
+    );
     setFlows(f);
     setProposals(p);
     setVersions(v.reverse());
@@ -278,27 +319,51 @@ function App() {
   }
   async function view(p) {
     await load(p.flow_id);
+    lock(false);
     compare(p);
     edit(JSON.stringify(p.patch, null, 2));
     mark(null);
   }
   useEffect(() => {
     let socket;
-    api("/schemas")
+    api("/schemas", "GET", undefined, C.Schemas)
       .then(async (s) => {
         setSchema(s);
         await load("meeting");
         if (location.pathname.includes("/proposals/"))
-          view(await api("/proposals/" + location.pathname.split("/").pop()));
+          view(
+            await api(
+              "/proposals/" + location.pathname.split("/").pop(),
+              "GET",
+              undefined,
+              C.Proposal,
+            ),
+          );
         socket = new WebSocket("ws://" + location.host + "/live");
         socket.onmessage = (e) => {
-          let { type, body } = JSON.parse(e.data);
+          // A frame that is not JSON, or not one of the kinds below, is dropped without touching the screen.
+          const f = parseText(C.LiveFrame, String(e.data));
+          if (!f.ok) {
+            dropped.current += 1;
+            document.body.dataset.dropped = String(dropped.current);
+            return;
+          }
+          const { type, body } = f.value;
+          const now = shown.current;
           if (type === "node_run")
             live((r) => ({
               ...r,
               [body.flow_id]: { ...r[body.flow_id], [body.node_id]: body },
             }));
-          if (type === "proposal") api("/proposals").then(setProposals);
+          if (type === "proposal")
+            api("/proposals", "GET", undefined, z.array(C.Proposal))
+              .then(setProposals)
+              .catch(fail);
+          if (type === "version" && now.proposal?.flow_id === body.flow_id)
+            // The flow changed under an open proposal: its buttons lock until it is read again.
+            refresh(now.proposal.id);
+          else if (type === "version" && now.spec?.id === body.flow_id)
+            load(body.flow_id).catch(fail);
         };
       })
       .catch(fail);
@@ -315,19 +380,36 @@ function App() {
       fail(e);
     }
   };
-  const decide = (choice) => {
+  const active = flows.find((f) => f.id === proposal?.flow_id)?.active_version;
+  const outdated = !!proposal && (locked || stale(proposal, active));
+  const decide = async (choice) => {
+    if (outdated)
+      return fail({ code: "이전 판본 기준 제안이라 결정할 수 없습니다" });
+    let edited = null;
+    if (choice === "edit") {
+      const p = parseText(C.Patch, patch);
+      if (!p.ok) return fail({ code: "패치 " + p.code });
+      if (
+        p.value.flow_id !== proposal.flow_id ||
+        p.value.base_version !== proposal.patch.base_version ||
+        p.value.base_hash !== proposal.patch.base_hash
+      )
+        return fail({ code: "패치의 기준 판본이 제안과 다릅니다" });
+      edited = p.value;
+    }
     try {
-      update(
+      await api(
         "/proposals/" + proposal.id + "/decision",
         "POST",
-        {
-          decision: choice,
-          patch: choice === "edit" ? JSON.parse(patch) : null,
-        },
-        proposal.flow_id,
+        { decision: choice, patch: edited },
+        C.Decided,
       );
-    } catch {
-      fail({ code: "JSON 형식 오류" });
+      await load(proposal.flow_id);
+    } catch (e) {
+      fail(e);
+      // Decided elsewhere or made from an older version: read it again rather than act on what is shown.
+      if (e?.code === "stale" || e?.code === "expired or settled")
+        refresh(proposal.id);
     }
   };
   function add(k) {
@@ -355,14 +437,18 @@ function App() {
           <button
             key={f.id}
             className={spec.id === f.id && !proposal ? "chosen" : ""}
-            onClick={() => load(f.id)}
+            onClick={() => load(f.id).catch(fail)}
           >
             {f.name}
           </button>
         ))}
         <h4>변경 제안 · {proposals.length}</h4>
         {proposals.map((p) => (
-          <button className="idea" key={p.id} onClick={() => view(p)}>
+          <button
+            className="idea"
+            key={p.id}
+            onClick={() => view(p).catch(fail)}
+          >
             {p.title}
           </button>
         ))}
@@ -396,11 +482,23 @@ function App() {
           <>
             <header>
               <h2>{proposal.title}</h2>
-              <button onClick={() => decide("reject")}>거절</button>
-              <button className="primary" onClick={() => decide("approve")}>
+              <button disabled={outdated} onClick={() => decide("reject")}>
+                거절
+              </button>
+              <button
+                className="primary"
+                disabled={outdated}
+                onClick={() => decide("approve")}
+              >
                 승인
               </button>
             </header>
+            {outdated && (
+              <p role="status" className="stale">
+                이 제안은 지금 판본과 다르거나 이미 결정됐습니다. 새로 불러온
+                내용을 확인하세요.
+              </p>
+            )}
             <p>{proposal.rationale}</p>
             <div className="pair">
               {["before", "after"].map((side, i) => (
@@ -436,7 +534,9 @@ function App() {
                 value={patch}
                 onChange={(e) => edit(e.target.value)}
               />
-              <button onClick={() => decide("edit")}>수정 후 승인</button>
+              <button disabled={outdated} onClick={() => decide("edit")}>
+                수정 후 승인
+              </button>
             </details>
           </>
         ) : (
@@ -459,12 +559,14 @@ function App() {
               </button>
               <button
                 className="primary"
-                onClick={() =>
+                onClick={() => {
+                  const s = check(C.Spec, spec);
+                  if (!s.ok) return fail({ code: s.code });
                   update(base, "PUT", {
                     ...spec,
                     base_version: versions[0].version,
-                  })
-                }
+                  });
+                }}
               >
                 저장
               </button>
@@ -503,25 +605,21 @@ function App() {
                             : JSON.stringify(node.params[k])
                         }
                         onChange={(e) => {
-                          try {
-                            const text = e.target.value;
-                            const value =
-                              d.type === "string" ? text : JSON.parse(text);
-                            set({
-                              ...spec,
-                              nodes: spec.nodes.map((n) =>
-                                n.id === node.id
-                                  ? {
-                                      ...n,
-                                      params: { ...n.params, [k]: value },
-                                    }
-                                  : n,
-                              ),
-                            });
-                            fail({});
-                          } catch {
-                            fail({ code: "JSON 형식 오류", node_id: node.id });
-                          }
+                          const v = paramValue(d, e.target.value);
+                          if (!v.ok)
+                            return fail({ code: v.code, node_id: node.id });
+                          set({
+                            ...spec,
+                            nodes: spec.nodes.map((n) =>
+                              n.id === node.id
+                                ? {
+                                    ...n,
+                                    params: { ...n.params, [k]: v.value },
+                                  }
+                                : n,
+                            ),
+                          });
+                          fail({});
                         }}
                       />
                       {k === "if" && <Preview condition={node.params[k]} />}

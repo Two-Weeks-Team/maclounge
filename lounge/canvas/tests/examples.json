@@ -1,0 +1,1681 @@
+{
+ "errors": {
+  "missing": [
+   422,
+   {
+    "code": "missing graph_proposals",
+    "node_id": ""
+   }
+  ],
+  "stale": [
+   409,
+   {
+    "code": "stale",
+    "node_id": ""
+   }
+  ]
+ },
+ "ok": {
+  "events": [
+   {
+    "id": "01a27e1e-f087-70f3-bc0a-17844457e4be",
+    "subject": "시안 검토 9"
+   },
+   {
+    "id": "01a27e1e-eff3-76fc-b383-8efa0961cc44",
+    "subject": "시안 검토 8"
+   },
+   {
+    "id": "01a27e1e-ef6b-7714-9bbd-b0800ba43fff",
+    "subject": "시안 검토 7"
+   },
+   {
+    "id": "01a27e1e-ee9b-7353-b1c2-c76ccf33f770",
+    "subject": "시안 검토 6"
+   },
+   {
+    "id": "01a27e1e-ecb4-7cec-adb9-7d05b9799262",
+    "subject": "시안 검토 5"
+   },
+   {
+    "id": "01a27e1e-eb0b-73c0-b781-e97d870dadb8",
+    "subject": "시안 검토 4"
+   },
+   {
+    "id": "01a27e1e-e9f7-7c84-9d7a-d08473266d3d",
+    "subject": "시안 검토 3"
+   },
+   {
+    "id": "01a27e1e-e970-7ebe-99b8-0313e980256e",
+    "subject": "시안 검토 2"
+   },
+   {
+    "id": "01a27e1e-e8b3-74de-a89e-9f1d7f0465d2",
+    "subject": "시안 검토 1"
+   },
+   {
+    "id": "01a27e1e-e7ee-7314-baad-dafe7438bb3e",
+    "subject": "시안 검토"
+   }
+  ],
+  "flows": [
+   {
+    "active_version": 1,
+    "id": "focus",
+    "name": "집중과 하루 보고",
+    "trigger": {
+     "event_kinds": [
+      "focus_summary",
+      "day_report"
+     ]
+    }
+   },
+   {
+    "active_version": 1,
+    "id": "meeting",
+    "name": "회의 앞뒤",
+    "trigger": {
+     "event_kinds": [
+      "calendar.upcoming",
+      "calendar.ended"
+     ]
+    }
+   },
+   {
+    "active_version": 1,
+    "id": "reading",
+    "name": "읽을거리",
+    "trigger": {
+     "event_kinds": [
+      "page_dwell",
+      "user_share",
+      "posting",
+      "mail_received"
+     ]
+    }
+   }
+  ],
+  "heat": {
+   "brief": {
+    "corrections": 0,
+    "ignored": 0,
+    "rejections": 0,
+    "runs": 1
+   },
+   "brief_card": {
+    "corrections": 0,
+    "ignored": 0,
+    "rejections": 0,
+    "runs": 1
+   },
+   "notes": {
+    "corrections": 0,
+    "ignored": 0,
+    "rejections": 3,
+    "runs": 13
+   },
+   "ok": {
+    "corrections": 0,
+    "ignored": 0,
+    "rejections": 0,
+    "runs": 4
+   },
+   "send": {
+    "corrections": 0,
+    "ignored": 0,
+    "rejections": 0,
+    "runs": 1
+   },
+   "t": {
+    "corrections": 0,
+    "ignored": 0,
+    "rejections": 0,
+    "runs": 10
+   },
+   "when": {
+    "corrections": 0,
+    "ignored": 0,
+    "rejections": 0,
+    "runs": 10
+   }
+  },
+  "proposal": {
+   "after": {
+    "edges": [
+     {
+      "from": "t",
+      "to": "when"
+     },
+     {
+      "from": "brief",
+      "to": "brief_card"
+     },
+     {
+      "from": "notes",
+      "to": "ok"
+     },
+     {
+      "from": "ok",
+      "to": "send"
+     },
+     {
+      "from": "memo",
+      "to": "note_only"
+     }
+    ],
+    "id": "meeting",
+    "name": "회의 앞뒤",
+    "nodes": [
+     {
+      "id": "t",
+      "params": {},
+      "pos": [
+       0,
+       0
+      ],
+      "type": "trigger"
+     },
+     {
+      "id": "when",
+      "params": {
+       "cases": [
+        {
+         "if": "event.kind == 'calendar.upcoming'",
+         "to": "brief"
+        },
+        {
+         "else": "small"
+        }
+       ]
+      },
+      "pos": [
+       225,
+       0
+      ],
+      "type": "branch"
+     },
+     {
+      "id": "brief",
+      "params": {
+       "actions": [],
+       "mode": "brief",
+       "skill": "meeting-brief",
+       "tools": [
+        "read_calendar",
+        "read_mail"
+       ]
+      },
+      "pos": [
+       450,
+       0
+      ],
+      "type": "agent"
+     },
+     {
+      "id": "brief_card",
+      "params": {
+       "template": "brief"
+      },
+      "pos": [
+       675,
+       0
+      ],
+      "type": "card"
+     },
+     {
+      "id": "notes",
+      "params": {
+       "actions": [
+        "send_email"
+       ],
+       "mode": "followup",
+       "skill": "followup-email",
+       "tools": [
+        "read_calendar",
+        "read_mail"
+       ]
+      },
+      "pos": [
+       450,
+       155
+      ],
+      "type": "agent"
+     },
+     {
+      "id": "ok",
+      "params": {
+       "actions": [
+        "send_email"
+       ],
+       "allowed_decisions": [
+        "approve",
+        "edit",
+        "reject"
+       ]
+      },
+      "pos": [
+       675,
+       155
+      ],
+      "type": "approval"
+     },
+     {
+      "id": "send",
+      "params": {
+       "tool": "send_email"
+      },
+      "pos": [
+       900,
+       155
+      ],
+      "type": "action"
+     },
+     {
+      "id": "small",
+      "params": {
+       "cases": [
+        {
+         "if": "internal_attendees <= 2 and external_attendees == 0 and commitment == ''",
+         "to": "memo"
+        },
+        {
+         "else": "notes"
+        }
+       ]
+      },
+      "pos": [
+       260,
+       155
+      ],
+      "type": "branch"
+     },
+     {
+      "id": "memo",
+      "params": {
+       "template": "meeting_note"
+      },
+      "pos": [
+       470,
+       300
+      ],
+      "type": "draft"
+     },
+     {
+      "id": "note_only",
+      "params": {
+       "template": "meeting_note"
+      },
+      "pos": [
+       680,
+       300
+      ],
+      "type": "card"
+     }
+    ],
+    "policy": {
+     "locked_nodes": [
+      "ok",
+      "send"
+     ],
+     "max_steps": 40
+    },
+    "spec": "lounge.graph/v1",
+    "state": {},
+    "trigger": {
+     "event_kinds": [
+      "calendar.upcoming",
+      "calendar.ended"
+     ]
+    }
+   },
+   "before": {
+    "edges": [
+     {
+      "from": "t",
+      "to": "when"
+     },
+     {
+      "from": "brief",
+      "to": "brief_card"
+     },
+     {
+      "from": "notes",
+      "to": "ok"
+     },
+     {
+      "from": "ok",
+      "to": "send"
+     }
+    ],
+    "id": "meeting",
+    "name": "회의 앞뒤",
+    "nodes": [
+     {
+      "id": "t",
+      "params": {},
+      "pos": [
+       0,
+       0
+      ],
+      "type": "trigger"
+     },
+     {
+      "id": "when",
+      "params": {
+       "cases": [
+        {
+         "if": "event.kind == 'calendar.upcoming'",
+         "to": "brief"
+        },
+        {
+         "else": "notes"
+        }
+       ]
+      },
+      "pos": [
+       225,
+       0
+      ],
+      "type": "branch"
+     },
+     {
+      "id": "brief",
+      "params": {
+       "actions": [],
+       "mode": "brief",
+       "skill": "meeting-brief",
+       "tools": [
+        "read_calendar",
+        "read_mail"
+       ]
+      },
+      "pos": [
+       450,
+       0
+      ],
+      "type": "agent"
+     },
+     {
+      "id": "brief_card",
+      "params": {
+       "template": "brief"
+      },
+      "pos": [
+       675,
+       0
+      ],
+      "type": "card"
+     },
+     {
+      "id": "notes",
+      "params": {
+       "actions": [
+        "send_email"
+       ],
+       "mode": "followup",
+       "skill": "followup-email",
+       "tools": [
+        "read_calendar",
+        "read_mail"
+       ]
+      },
+      "pos": [
+       450,
+       155
+      ],
+      "type": "agent"
+     },
+     {
+      "id": "ok",
+      "params": {
+       "actions": [
+        "send_email"
+       ],
+       "allowed_decisions": [
+        "approve",
+        "edit",
+        "reject"
+       ]
+      },
+      "pos": [
+       675,
+       155
+      ],
+      "type": "approval"
+     },
+     {
+      "id": "send",
+      "params": {
+       "tool": "send_email"
+      },
+      "pos": [
+       900,
+       155
+      ],
+      "type": "action"
+     }
+    ],
+    "policy": {
+     "locked_nodes": [
+      "ok",
+      "send"
+     ],
+     "max_steps": 40
+    },
+    "spec": "lounge.graph/v1",
+    "state": {},
+    "trigger": {
+     "event_kinds": [
+      "calendar.upcoming",
+      "calendar.ended"
+     ]
+    }
+   },
+   "created_at": "2026-12-16T09:11:48.250Z",
+   "evidence_ids": [
+    "01a27e1e-ea4f-7373-b11d-f8ec2f3f4b34",
+    "01a27e1e-ea60-7656-8a77-5acf7bb7af21",
+    "01a27e1e-ea73-757a-ad4d-55dffb4155ee",
+    "01a27e1e-ebce-7179-b7b9-f2c8c2830200",
+    "01a27e1e-ebe8-7565-a8bd-e0c204c67f45",
+    "01a27e1e-ebfc-70b8-a66c-7e38bf7a6982",
+    "01a27e1e-ed35-77e9-b4b8-208f483cabd4",
+    "01a27e1e-ed60-75a7-a41e-4af24e653fac",
+    "01a27e1e-ed83-72cd-9def-7807446596bc"
+   ],
+   "flow_id": "meeting",
+   "id": "01a27e1f-451a-79c7-9702-581b811b392f",
+   "langsmith_compare_url": null,
+   "patch": {
+    "base_hash": "a4ec922c6057476219b44005e328d58a3cd79239e6509494ec1fdef758efabae",
+    "base_version": 1,
+    "flow_id": "meeting",
+    "ops": [
+     {
+      "node": {
+       "id": "small",
+       "params": {
+        "cases": [
+         {
+          "if": "internal_attendees <= 2 and external_attendees == 0 and commitment == ''",
+          "to": "memo"
+         },
+         {
+          "else": "notes"
+         }
+        ]
+       },
+       "pos": [
+        260,
+        155
+       ],
+       "type": "branch"
+      },
+      "op": "add_node"
+     },
+     {
+      "node": {
+       "id": "memo",
+       "params": {
+        "template": "meeting_note"
+       },
+       "pos": [
+        470,
+        300
+       ],
+       "type": "draft"
+      },
+      "op": "add_node"
+     },
+     {
+      "node": {
+       "id": "note_only",
+       "params": {
+        "template": "meeting_note"
+       },
+       "pos": [
+        680,
+        300
+       ],
+       "type": "card"
+      },
+      "op": "add_node"
+     },
+     {
+      "from": "memo",
+      "op": "add_edge",
+      "to": "note_only"
+     },
+     {
+      "from": "when",
+      "new_to": "small",
+      "op": "replace_edge",
+      "to": "notes"
+     }
+    ],
+    "spec": "lounge.graph.patch/v1"
+   },
+   "patch_hash": "2ed265d544c2ca469ad76aaf67d98eaa16fd301b647eda7a55b7f0238910d20e",
+   "rationale": "후속 메일을 3번 거절했습니다. 지난 2주 초안 9개 중 7개가 메모로 바뀝니다. 고객 약속이 있는 회의 0건은 그대로 준비하고, 사라지는 약속은 0건입니다.",
+   "run_id": "01a27e1f-4518-7b83-8d9a-62a48d49f7ad",
+   "signal_ids": [
+    "01a27e1e-eaab-75f7-9201-7da3d5a944e3",
+    "01a27e1e-ec40-743d-b36d-c41e17d973ce",
+    "01a27e1e-ede6-736d-920a-9370f3eca639"
+   ],
+   "simulation": {
+    "changed": [
+     {
+      "after": "note",
+      "before": "email",
+      "event_id": "01a27e1e-e9f7-7c84-9d7a-d08473266d3d",
+      "new_path": [
+       "t",
+       "when",
+       "small",
+       "memo",
+       "note_only"
+      ],
+      "old_path": [
+       "t",
+       "when",
+       "notes"
+      ]
+     },
+     {
+      "after": "note",
+      "before": "email",
+      "event_id": "01a27e1e-eb0b-73c0-b781-e97d870dadb8",
+      "new_path": [
+       "t",
+       "when",
+       "small",
+       "memo",
+       "note_only"
+      ],
+      "old_path": [
+       "t",
+       "when",
+       "notes"
+      ]
+     },
+     {
+      "after": "note",
+      "before": "email",
+      "event_id": "01a27e1e-ecb4-7cec-adb9-7d05b9799262",
+      "new_path": [
+       "t",
+       "when",
+       "small",
+       "memo",
+       "note_only"
+      ],
+      "old_path": [
+       "t",
+       "when",
+       "notes"
+      ]
+     },
+     {
+      "after": "note",
+      "before": "email",
+      "event_id": "01a27e1e-ee9b-7353-b1c2-c76ccf33f770",
+      "new_path": [
+       "t",
+       "when",
+       "small",
+       "memo",
+       "note_only"
+      ],
+      "old_path": [
+       "t",
+       "when",
+       "notes"
+      ]
+     },
+     {
+      "after": "note",
+      "before": "email",
+      "event_id": "01a27e1e-ef6b-7714-9bbd-b0800ba43fff",
+      "new_path": [
+       "t",
+       "when",
+       "small",
+       "memo",
+       "note_only"
+      ],
+      "old_path": [
+       "t",
+       "when",
+       "notes"
+      ]
+     },
+     {
+      "after": "note",
+      "before": "email",
+      "event_id": "01a27e1e-eff3-76fc-b383-8efa0961cc44",
+      "new_path": [
+       "t",
+       "when",
+       "small",
+       "memo",
+       "note_only"
+      ],
+      "old_path": [
+       "t",
+       "when",
+       "notes"
+      ]
+     },
+     {
+      "after": "note",
+      "before": "email",
+      "event_id": "01a27e1e-f087-70f3-bc0a-17844457e4be",
+      "new_path": [
+       "t",
+       "when",
+       "small",
+       "memo",
+       "note_only"
+      ],
+      "old_path": [
+       "t",
+       "when",
+       "notes"
+      ]
+     }
+    ],
+    "commitments_kept": [],
+    "commitments_lost": [],
+    "drafts": 9,
+    "events": 10,
+    "metrics_after": {
+     "rejection": 0
+    },
+    "metrics_before": {
+     "rejection": 3
+    },
+    "quality_dev_after": 1.0,
+    "quality_dev_before": 1.0,
+    "quality_dev_count": 10,
+    "window_days": 14
+   },
+   "status": "pending",
+   "title": "사내 두 명 이하 회의는 메모만 남길까요?",
+   "tools": [
+    "read_signals",
+    "read_graph",
+    "read_node_runs",
+    "simulate",
+    "submit_proposal"
+   ]
+  },
+  "proposals": [
+   {
+    "after": {
+     "edges": [
+      {
+       "from": "t",
+       "to": "when"
+      },
+      {
+       "from": "brief",
+       "to": "brief_card"
+      },
+      {
+       "from": "notes",
+       "to": "ok"
+      },
+      {
+       "from": "ok",
+       "to": "send"
+      },
+      {
+       "from": "memo",
+       "to": "note_only"
+      }
+     ],
+     "id": "meeting",
+     "name": "회의 앞뒤",
+     "nodes": [
+      {
+       "id": "t",
+       "params": {},
+       "pos": [
+        0,
+        0
+       ],
+       "type": "trigger"
+      },
+      {
+       "id": "when",
+       "params": {
+        "cases": [
+         {
+          "if": "event.kind == 'calendar.upcoming'",
+          "to": "brief"
+         },
+         {
+          "else": "small"
+         }
+        ]
+       },
+       "pos": [
+        225,
+        0
+       ],
+       "type": "branch"
+      },
+      {
+       "id": "brief",
+       "params": {
+        "actions": [],
+        "mode": "brief",
+        "skill": "meeting-brief",
+        "tools": [
+         "read_calendar",
+         "read_mail"
+        ]
+       },
+       "pos": [
+        450,
+        0
+       ],
+       "type": "agent"
+      },
+      {
+       "id": "brief_card",
+       "params": {
+        "template": "brief"
+       },
+       "pos": [
+        675,
+        0
+       ],
+       "type": "card"
+      },
+      {
+       "id": "notes",
+       "params": {
+        "actions": [
+         "send_email"
+        ],
+        "mode": "followup",
+        "skill": "followup-email",
+        "tools": [
+         "read_calendar",
+         "read_mail"
+        ]
+       },
+       "pos": [
+        450,
+        155
+       ],
+       "type": "agent"
+      },
+      {
+       "id": "ok",
+       "params": {
+        "actions": [
+         "send_email"
+        ],
+        "allowed_decisions": [
+         "approve",
+         "edit",
+         "reject"
+        ]
+       },
+       "pos": [
+        675,
+        155
+       ],
+       "type": "approval"
+      },
+      {
+       "id": "send",
+       "params": {
+        "tool": "send_email"
+       },
+       "pos": [
+        900,
+        155
+       ],
+       "type": "action"
+      },
+      {
+       "id": "small",
+       "params": {
+        "cases": [
+         {
+          "if": "internal_attendees <= 2 and external_attendees == 0 and commitment == ''",
+          "to": "memo"
+         },
+         {
+          "else": "notes"
+         }
+        ]
+       },
+       "pos": [
+        260,
+        155
+       ],
+       "type": "branch"
+      },
+      {
+       "id": "memo",
+       "params": {
+        "template": "meeting_note"
+       },
+       "pos": [
+        470,
+        300
+       ],
+       "type": "draft"
+      },
+      {
+       "id": "note_only",
+       "params": {
+        "template": "meeting_note"
+       },
+       "pos": [
+        680,
+        300
+       ],
+       "type": "card"
+      }
+     ],
+     "policy": {
+      "locked_nodes": [
+       "ok",
+       "send"
+      ],
+      "max_steps": 40
+     },
+     "spec": "lounge.graph/v1",
+     "state": {},
+     "trigger": {
+      "event_kinds": [
+       "calendar.upcoming",
+       "calendar.ended"
+      ]
+     }
+    },
+    "before": {
+     "edges": [
+      {
+       "from": "t",
+       "to": "when"
+      },
+      {
+       "from": "brief",
+       "to": "brief_card"
+      },
+      {
+       "from": "notes",
+       "to": "ok"
+      },
+      {
+       "from": "ok",
+       "to": "send"
+      }
+     ],
+     "id": "meeting",
+     "name": "회의 앞뒤",
+     "nodes": [
+      {
+       "id": "t",
+       "params": {},
+       "pos": [
+        0,
+        0
+       ],
+       "type": "trigger"
+      },
+      {
+       "id": "when",
+       "params": {
+        "cases": [
+         {
+          "if": "event.kind == 'calendar.upcoming'",
+          "to": "brief"
+         },
+         {
+          "else": "notes"
+         }
+        ]
+       },
+       "pos": [
+        225,
+        0
+       ],
+       "type": "branch"
+      },
+      {
+       "id": "brief",
+       "params": {
+        "actions": [],
+        "mode": "brief",
+        "skill": "meeting-brief",
+        "tools": [
+         "read_calendar",
+         "read_mail"
+        ]
+       },
+       "pos": [
+        450,
+        0
+       ],
+       "type": "agent"
+      },
+      {
+       "id": "brief_card",
+       "params": {
+        "template": "brief"
+       },
+       "pos": [
+        675,
+        0
+       ],
+       "type": "card"
+      },
+      {
+       "id": "notes",
+       "params": {
+        "actions": [
+         "send_email"
+        ],
+        "mode": "followup",
+        "skill": "followup-email",
+        "tools": [
+         "read_calendar",
+         "read_mail"
+        ]
+       },
+       "pos": [
+        450,
+        155
+       ],
+       "type": "agent"
+      },
+      {
+       "id": "ok",
+       "params": {
+        "actions": [
+         "send_email"
+        ],
+        "allowed_decisions": [
+         "approve",
+         "edit",
+         "reject"
+        ]
+       },
+       "pos": [
+        675,
+        155
+       ],
+       "type": "approval"
+      },
+      {
+       "id": "send",
+       "params": {
+        "tool": "send_email"
+       },
+       "pos": [
+        900,
+        155
+       ],
+       "type": "action"
+      }
+     ],
+     "policy": {
+      "locked_nodes": [
+       "ok",
+       "send"
+      ],
+      "max_steps": 40
+     },
+     "spec": "lounge.graph/v1",
+     "state": {},
+     "trigger": {
+      "event_kinds": [
+       "calendar.upcoming",
+       "calendar.ended"
+      ]
+     }
+    },
+    "created_at": "2026-12-16T09:11:48.250Z",
+    "evidence_ids": [
+     "01a27e1e-ea4f-7373-b11d-f8ec2f3f4b34",
+     "01a27e1e-ea60-7656-8a77-5acf7bb7af21",
+     "01a27e1e-ea73-757a-ad4d-55dffb4155ee",
+     "01a27e1e-ebce-7179-b7b9-f2c8c2830200",
+     "01a27e1e-ebe8-7565-a8bd-e0c204c67f45",
+     "01a27e1e-ebfc-70b8-a66c-7e38bf7a6982",
+     "01a27e1e-ed35-77e9-b4b8-208f483cabd4",
+     "01a27e1e-ed60-75a7-a41e-4af24e653fac",
+     "01a27e1e-ed83-72cd-9def-7807446596bc"
+    ],
+    "flow_id": "meeting",
+    "id": "01a27e1f-451a-79c7-9702-581b811b392f",
+    "langsmith_compare_url": null,
+    "patch": {
+     "base_hash": "a4ec922c6057476219b44005e328d58a3cd79239e6509494ec1fdef758efabae",
+     "base_version": 1,
+     "flow_id": "meeting",
+     "ops": [
+      {
+       "node": {
+        "id": "small",
+        "params": {
+         "cases": [
+          {
+           "if": "internal_attendees <= 2 and external_attendees == 0 and commitment == ''",
+           "to": "memo"
+          },
+          {
+           "else": "notes"
+          }
+         ]
+        },
+        "pos": [
+         260,
+         155
+        ],
+        "type": "branch"
+       },
+       "op": "add_node"
+      },
+      {
+       "node": {
+        "id": "memo",
+        "params": {
+         "template": "meeting_note"
+        },
+        "pos": [
+         470,
+         300
+        ],
+        "type": "draft"
+       },
+       "op": "add_node"
+      },
+      {
+       "node": {
+        "id": "note_only",
+        "params": {
+         "template": "meeting_note"
+        },
+        "pos": [
+         680,
+         300
+        ],
+        "type": "card"
+       },
+       "op": "add_node"
+      },
+      {
+       "from": "memo",
+       "op": "add_edge",
+       "to": "note_only"
+      },
+      {
+       "from": "when",
+       "new_to": "small",
+       "op": "replace_edge",
+       "to": "notes"
+      }
+     ],
+     "spec": "lounge.graph.patch/v1"
+    },
+    "patch_hash": "2ed265d544c2ca469ad76aaf67d98eaa16fd301b647eda7a55b7f0238910d20e",
+    "rationale": "후속 메일을 3번 거절했습니다. 지난 2주 초안 9개 중 7개가 메모로 바뀝니다. 고객 약속이 있는 회의 0건은 그대로 준비하고, 사라지는 약속은 0건입니다.",
+    "run_id": "01a27e1f-4518-7b83-8d9a-62a48d49f7ad",
+    "signal_ids": [
+     "01a27e1e-eaab-75f7-9201-7da3d5a944e3",
+     "01a27e1e-ec40-743d-b36d-c41e17d973ce",
+     "01a27e1e-ede6-736d-920a-9370f3eca639"
+    ],
+    "simulation": {
+     "changed": [
+      {
+       "after": "note",
+       "before": "email",
+       "event_id": "01a27e1e-e9f7-7c84-9d7a-d08473266d3d",
+       "new_path": [
+        "t",
+        "when",
+        "small",
+        "memo",
+        "note_only"
+       ],
+       "old_path": [
+        "t",
+        "when",
+        "notes"
+       ]
+      },
+      {
+       "after": "note",
+       "before": "email",
+       "event_id": "01a27e1e-eb0b-73c0-b781-e97d870dadb8",
+       "new_path": [
+        "t",
+        "when",
+        "small",
+        "memo",
+        "note_only"
+       ],
+       "old_path": [
+        "t",
+        "when",
+        "notes"
+       ]
+      },
+      {
+       "after": "note",
+       "before": "email",
+       "event_id": "01a27e1e-ecb4-7cec-adb9-7d05b9799262",
+       "new_path": [
+        "t",
+        "when",
+        "small",
+        "memo",
+        "note_only"
+       ],
+       "old_path": [
+        "t",
+        "when",
+        "notes"
+       ]
+      },
+      {
+       "after": "note",
+       "before": "email",
+       "event_id": "01a27e1e-ee9b-7353-b1c2-c76ccf33f770",
+       "new_path": [
+        "t",
+        "when",
+        "small",
+        "memo",
+        "note_only"
+       ],
+       "old_path": [
+        "t",
+        "when",
+        "notes"
+       ]
+      },
+      {
+       "after": "note",
+       "before": "email",
+       "event_id": "01a27e1e-ef6b-7714-9bbd-b0800ba43fff",
+       "new_path": [
+        "t",
+        "when",
+        "small",
+        "memo",
+        "note_only"
+       ],
+       "old_path": [
+        "t",
+        "when",
+        "notes"
+       ]
+      },
+      {
+       "after": "note",
+       "before": "email",
+       "event_id": "01a27e1e-eff3-76fc-b383-8efa0961cc44",
+       "new_path": [
+        "t",
+        "when",
+        "small",
+        "memo",
+        "note_only"
+       ],
+       "old_path": [
+        "t",
+        "when",
+        "notes"
+       ]
+      },
+      {
+       "after": "note",
+       "before": "email",
+       "event_id": "01a27e1e-f087-70f3-bc0a-17844457e4be",
+       "new_path": [
+        "t",
+        "when",
+        "small",
+        "memo",
+        "note_only"
+       ],
+       "old_path": [
+        "t",
+        "when",
+        "notes"
+       ]
+      }
+     ],
+     "commitments_kept": [],
+     "commitments_lost": [],
+     "drafts": 9,
+     "events": 10,
+     "metrics_after": {
+      "rejection": 0
+     },
+     "metrics_before": {
+      "rejection": 3
+     },
+     "quality_dev_after": 1.0,
+     "quality_dev_before": 1.0,
+     "quality_dev_count": 10,
+     "window_days": 14
+    },
+    "status": "pending",
+    "title": "사내 두 명 이하 회의는 메모만 남길까요?",
+    "tools": [
+     "read_signals",
+     "read_graph",
+     "read_node_runs",
+     "simulate",
+     "submit_proposal"
+    ]
+   }
+  ],
+  "schemas": {
+   "action": {
+    "additionalProperties": false,
+    "properties": {
+     "tool": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "tool"
+    ],
+    "type": "object"
+   },
+   "agent": {
+    "additionalProperties": false,
+    "properties": {
+     "actions": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "mode": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "model": {
+      "pattern": "^[a-z][a-z0-9_]*:[A-Za-z0-9_./:-]+$",
+      "type": "string"
+     },
+     "note": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "skill": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "subagents": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "tools": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "mode",
+     "skill",
+     "tools",
+     "actions"
+    ],
+    "type": "object"
+   },
+   "approval": {
+    "additionalProperties": false,
+    "properties": {
+     "actions": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "allowed_decisions": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "expires": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "actions",
+     "allowed_decisions"
+    ],
+    "type": "object"
+   },
+   "attention": {
+    "additionalProperties": false,
+    "properties": {
+     "min_dwell_s": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "repeat_window": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "min_dwell_s"
+    ],
+    "type": "object"
+   },
+   "branch": {
+    "additionalProperties": false,
+    "properties": {
+     "cases": {
+      "items": {
+       "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "cases"
+    ],
+    "type": "object"
+   },
+   "card": {
+    "additionalProperties": false,
+    "properties": {
+     "priority": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "template": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "template"
+    ],
+    "type": "object"
+   },
+   "dedupe": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "window": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "window"
+    ],
+    "type": "object"
+   },
+   "draft": {
+    "additionalProperties": false,
+    "properties": {
+     "template": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "template"
+    ],
+    "type": "object"
+   },
+   "filter": {
+    "additionalProperties": false,
+    "properties": {
+     "if": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "if"
+    ],
+    "type": "object"
+   },
+   "read": {
+    "additionalProperties": false,
+    "properties": {
+     "args": {
+      "type": "object"
+     },
+     "tool": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "tool"
+    ],
+    "type": "object"
+   },
+   "rhythm": {
+    "additionalProperties": false,
+    "properties": {
+     "cron": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "tz": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "cron",
+     "tz"
+    ],
+    "type": "object"
+   },
+   "trigger": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "wait": {
+    "additionalProperties": false,
+    "properties": {
+     "timeout": {
+      "minLength": 1,
+      "type": "string"
+     },
+     "until": {
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "until"
+    ],
+    "type": "object"
+   }
+  },
+  "spec": {
+   "edges": [
+    {
+     "from": "t",
+     "to": "when"
+    },
+    {
+     "from": "brief",
+     "to": "brief_card"
+    },
+    {
+     "from": "notes",
+     "to": "ok"
+    },
+    {
+     "from": "ok",
+     "to": "send"
+    }
+   ],
+   "id": "meeting",
+   "name": "회의 앞뒤",
+   "nodes": [
+    {
+     "id": "t",
+     "params": {},
+     "pos": [
+      0,
+      0
+     ],
+     "type": "trigger"
+    },
+    {
+     "id": "when",
+     "params": {
+      "cases": [
+       {
+        "if": "event.kind == 'calendar.upcoming'",
+        "to": "brief"
+       },
+       {
+        "else": "notes"
+       }
+      ]
+     },
+     "pos": [
+      225,
+      0
+     ],
+     "type": "branch"
+    },
+    {
+     "id": "brief",
+     "params": {
+      "actions": [],
+      "mode": "brief",
+      "skill": "meeting-brief",
+      "tools": [
+       "read_calendar",
+       "read_mail"
+      ]
+     },
+     "pos": [
+      450,
+      0
+     ],
+     "type": "agent"
+    },
+    {
+     "id": "brief_card",
+     "params": {
+      "template": "brief"
+     },
+     "pos": [
+      675,
+      0
+     ],
+     "type": "card"
+    },
+    {
+     "id": "notes",
+     "params": {
+      "actions": [
+       "send_email"
+      ],
+      "mode": "followup",
+      "skill": "followup-email",
+      "tools": [
+       "read_calendar",
+       "read_mail"
+      ]
+     },
+     "pos": [
+      450,
+      155
+     ],
+     "type": "agent"
+    },
+    {
+     "id": "ok",
+     "params": {
+      "actions": [
+       "send_email"
+      ],
+      "allowed_decisions": [
+       "approve",
+       "edit",
+       "reject"
+      ]
+     },
+     "pos": [
+      675,
+      155
+     ],
+     "type": "approval"
+    },
+    {
+     "id": "send",
+     "params": {
+      "tool": "send_email"
+     },
+     "pos": [
+      900,
+      155
+     ],
+     "type": "action"
+    }
+   ],
+   "policy": {
+    "locked_nodes": [
+     "ok",
+     "send"
+    ],
+    "max_steps": 40
+   },
+   "spec": "lounge.graph/v1",
+   "state": {},
+   "trigger": {
+    "event_kinds": [
+     "calendar.upcoming",
+     "calendar.ended"
+    ]
+   }
+  },
+  "versions": [
+   {
+    "active": true,
+    "author": "seed",
+    "created_at": "2026-12-16T09:11:22.240Z",
+    "flow_id": "meeting",
+    "parent": null,
+    "proposal_id": null,
+    "reason": "",
+    "spec_hash": "a4ec922c6057476219b44005e328d58a3cd79239e6509494ec1fdef758efabae",
+    "version": 1
+   }
+  ]
+ }
+}

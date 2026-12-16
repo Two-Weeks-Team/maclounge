@@ -167,3 +167,12 @@ small {
 summary {
   color: #156450;
 }
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.stale {
+  color: #8a4b00;
+  font-weight: 600;
+}

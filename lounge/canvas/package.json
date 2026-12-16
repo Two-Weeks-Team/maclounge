@@ -6,16 +6,17 @@
     "test": "playwright test"
   },
   "dependencies": {
+    "@xyflow/react": "^12",
     "react": "^19",
     "react-dom": "^19",
-    "@xyflow/react": "^12"
+    "zod": "4.3.6"
   },
   "devDependencies": {
     "@playwright/test": "^1.54",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "prettier": "^3",
     "typescript": "^5.9",
-    "vite": "^7",
-    "prettier": "^3"
+    "vite": "^7"
   }
 }
