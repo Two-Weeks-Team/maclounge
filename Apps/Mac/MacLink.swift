@@ -44,6 +44,11 @@ final class MacLink: ObservableObject {
     let focus = FocusStatus()
     let agent = MacAgent()
     let keepAwake = KeepAwakeController()
+    /// The Keep Awake offer the cat has raised, by task.
+    private var raisedOffer: String?
+    /// The offer the menu bar shows: only once the cat has said it, so never while the user is focused, typing or
+    /// locked, and gone once it is answered or its task ends.
+    @Published private(set) var keepAwakeNotice: String?
     @Published private(set) var storageNotice: StorageNotice?
     /// The room saved on this Mac, and whether the registered iPhone confirmed it.
     @Published private(set) var loungeRoom: LoungeRoom?
@@ -143,6 +148,20 @@ final class MacLink: ObservableObject {
         return tasks
     }
 
+    /// Hands a new Keep Awake offer to the cat, and takes back one that was answered or whose task ended.
+    private func raiseKeepAwakeOffer() {
+        let open = keepAwake.offer.open?.key
+        guard open != raisedOffer else { return }
+        if let raised = raisedOffer { BridgeClient.started?.withdrawOffer(task: raised) }
+        if let open, let text = keepAwake.offer.text(title: keepAwakeTitle(open)) {
+            BridgeClient.started?.offerKeepAwake(task: open, text: text)
+        }
+        raisedOffer = open
+        let said = BridgeClient.started?.standingOffers.first { $0 == open }
+        let notice = said.flatMap { keepAwake.offer.text(title: keepAwakeTitle($0)) }
+        if notice != keepAwakeNotice { keepAwakeNotice = notice }
+    }
+
     /// A name for each task the user can pick in Keep Awake.
     func keepAwakeTitle(_ key: String) -> String {
         if key.hasPrefix("agent:") { return agent.question.isEmpty ? "Mac Agent request" : "Mac Agent: \(agent.question)" }
@@ -154,6 +173,7 @@ final class MacLink: ObservableObject {
         while !Task.isCancelled {
             if !pairing { await poll() }
             keepAwake.update(tasks: keepAwakeTasks, estimates: BridgeClient.started?.tasks.estimates ?? [:])
+            raiseKeepAwakeOffer()
             if let command = visits.tick(now: ProcessInfo.processInfo.systemUptime, lastReply: lastSeen) {
                 apply([command])
             }

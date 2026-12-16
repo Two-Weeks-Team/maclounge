@@ -103,11 +103,12 @@ enum KeepAwakeChoice: String, CaseIterable, Identifiable {
 
 /// The menu bar line and a way to stop, shown only while the option is on.
 struct KeepAwakeMenuItems: View {
+    @ObservedObject var link: MacLink
     @ObservedObject var keepAwake: KeepAwakeController
 
     var body: some View {
         // The cat asks once for a long lounge task. Either answer closes the offer.
-        if let offer = keepAwake.offer.text {
+        if let key = keepAwake.offer.open?.key, let offer = keepAwake.offer.text(title: link.keepAwakeTitle(key)) {
             Text(offer)
             Button("작업하는 동안 깨워 두기") { keepAwake.acceptOffer() }
             Button("괜찮아요") { keepAwake.declineOffer() }

@@ -46,6 +46,10 @@ final class BridgeClient: ObservableObject {
   /// The card each decision frame was sent for, kept across restarts, so a refusal from the ledger reaches that card.
   private var decided: LoungeDecisions
   private var attention = Attention()
+  /// What VoiceOver says for each offer the cat raised.
+  private var offerTexts: [String: String] = [:]
+  /// The last thing the cat asked VoiceOver to say.
+  private(set) var lastAnnouncement: String?
   private var cursor = 0
   private let directory: URL
   private var file: URL { directory.appending(path: "spool.ndjson") }
@@ -115,13 +119,33 @@ final class BridgeClient: ObservableObject {
     attention = decision.attention
     if decision.transition { state = attention.shown ?? "sleep" }
     if !decision.announce.isEmpty {
+      // An offer alone is read out in full; anything else is counted, offers included.
+      let offers = decision.announce.compactMap { offerTexts[$0] }
+      let text =
+        offers.count == decision.announce.count && offers.count == 1
+        ? offers[0] : "라운지에서 확인할 일 \(decision.announce.count)건이 있어요"
+      lastAnnouncement = text
       NSAccessibility.post(
         element: NSApp as Any, notification: .announcementRequested,
-        userInfo: [
-          .announcement: "라운지에서 확인할 일 \(decision.announce.count)건이 있어요",
-          .priority: NSAccessibilityPriorityLevel.high.rawValue,
-        ])
+        userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
+  }
+
+  /// The cat raises a Keep Awake offer the way it raises lounge news: held while the user is busy or the screen is
+  /// locked, said once, and never for a task whose offer was answered or that ended.
+  func offerKeepAwake(task: String, text: String) {
+    let key = KeepAwakeOffer.item(task) + "/offer"
+    offerTexts[key] = text
+    attend(.state("bring", key: key))
+  }
+
+  func withdrawOffer(task: String) {
+    attend(.withdraw(KeepAwakeOffer.item(task)))
+  }
+
+  /// The tasks whose Keep Awake offer the cat has said and nobody has answered yet.
+  var standingOffers: [String] {
+    attention.standing(KeepAwakeOffer.item("")).map { String($0.dropFirst(KeepAwakeOffer.item("").count)) }
   }
   private func connect() {
     let connection = NWConnection(

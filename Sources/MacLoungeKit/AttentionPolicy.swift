@@ -10,9 +10,21 @@ public struct Attention: Equatable, Sendable {
   /// Items that asked for attention while the user was busy, by key, with the state they asked for.
   public private(set) var held: [String: String] = [:]
   private var announced: Set<String> = []
+  /// The item whose state is on screen.
+  private var shownItem: String?
+  /// Items taken back after they were said: they no longer stand.
+  private var withdrawn: Set<String> = []
   public init() {}
 
   var quiet: Bool { focused || acting || locked }
+
+  /// Items starting with `prefix` that were said to the user and not taken back since: what still waits on them.
+  /// An item held while the user was busy is not here until it is said.
+  public func standing(_ prefix: String) -> [String] {
+    Set(announced.map(Self.item(of:))).subtracting(withdrawn).filter { $0.hasPrefix(prefix) }.sorted()
+  }
+
+  static func item(of key: String) -> String { key.split(separator: "/").dropLast().joined(separator: "/") }
   static let interrupting: Set<String> = ["wait", "bring"]
 }
 
@@ -23,6 +35,9 @@ public enum AttentionInput: Equatable, Sendable {
   /// The user works with the keyboard or the pointer. The cat waits like it does for focus.
   case acting(Bool)
   case locked(Bool)
+  /// The item no longer needs the user, as when an offer is answered or its task ended: whatever it held is dropped,
+  /// and the cat leaves its state if it was showing this item. Other items are untouched.
+  case withdraw(String)
 }
 
 public struct AttentionDecision: Equatable, Sendable {
@@ -47,6 +62,7 @@ extension Attention {
         break
       }
       next.shown = state == "sleep" ? nil : state
+      next.shownItem = next.shown == nil ? nil : item
       if interrupting.contains(state), !next.announced.contains(key) {
         keys = [key]
       }
@@ -56,14 +72,23 @@ extension Attention {
       next.acting = on
     case .locked(let on):
       next.locked = on
+    case .withdraw(let item):
+      next.withdrawn.insert(item)
+      next.held = next.held.filter { $0.key.split(separator: "/").dropLast().joined(separator: "/") != item }
+      if next.shownItem == item {
+        next.shown = nil
+        next.shownItem = nil
+      }
     }
     if previous.quiet, !next.quiet, !next.held.isEmpty {
       // One summary when focus ends, for whatever still needs the user.
       next.shown = next.held.values.contains("wait") ? "wait" : "bring"
+      next.shownItem = nil
       keys = next.held.keys.sorted().filter { !next.announced.contains($0) }
       next.held = [:]
     }
     next.announced.formUnion(keys)
+    for key in keys { next.withdrawn.remove(Self.item(of: key)) }
     return AttentionDecision(attention: next, transition: next.shown != previous.shown, announce: keys)
   }
 }

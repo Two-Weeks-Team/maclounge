@@ -91,7 +91,7 @@ private struct MacMenu: View {
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
         if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
-        KeepAwakeMenuItems(keepAwake: link.keepAwake)
+        KeepAwakeMenuItems(link: link, keepAwake: link.keepAwake)
         Button("라운지에 보내기…") { LoungeWindow.show() }.keyboardShortcut("l", modifiers: [.command,.shift])
         Button("흐름…") { FlowWindow.show() }
         Button("Mac Agent…") { AgentWindow.show(link.agent) }
@@ -113,8 +113,13 @@ private struct MacMenuLabel: View {
     @ObservedObject var link: MacLink
 
     var body: some View {
-        Image(nsImage: icon)
-            .accessibilityLabel("MacLounge, \(link.menuTitle)")
+        HStack(spacing: 2) {
+            Image(nsImage: icon)
+            // A Keep Awake offer the cat has said shows here too, so it is seen before the menu is opened.
+            if link.keepAwakeNotice != nil { Image(systemName: "moon.zzz.fill") }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(link.keepAwakeNotice.map { "MacLounge, \($0)" } ?? "MacLounge, \(link.menuTitle)")
     }
 
     private var icon: NSImage {

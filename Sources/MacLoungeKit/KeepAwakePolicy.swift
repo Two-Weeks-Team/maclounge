@@ -215,9 +215,18 @@ public struct KeepAwakeOffer: Equatable, Sendable {
         a.open?.key == b.open?.key && a.open?.minutes == b.open?.minutes && a.asked == b.asked
     }
 
-    public var text: String? {
-        open.map { "이 작업은 \($0.minutes)분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?" }
+    public var text: String? { text(title: nil) }
+
+    /// The offer naming its task, so two running tasks are never confused.
+    public func text(title: String?) -> String? {
+        open.map { offer in
+            let subject = title.map { "‘\($0)’ 작업은" } ?? "이 작업은"
+            return "\(subject) \(offer.minutes)분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?"
+        }
     }
+
+    /// The attention item the cat raises for this offer.
+    public static func item(_ key: String) -> String { "keep-awake:\(key)" }
 
     /// A task began or reported again. Returns true when an offer opens now.
     public mutating func consider(key: String, estimate: TimeInterval?, mode: KeepAwakeMode) -> Bool {

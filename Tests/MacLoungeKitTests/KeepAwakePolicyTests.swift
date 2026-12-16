@@ -183,4 +183,12 @@ final class KeepAwakePolicyTests: XCTestCase {
         tasks.catState("sleep", event: "e1")
         XCTAssertTrue(tasks.estimates.isEmpty)
     }
+
+    func testTheOfferNamesItsTaskWhenAskedTo() {
+        var offer = KeepAwakeOffer()
+        XCTAssertTrue(offer.consider(key: "lounge:a", estimate: 40 * 60, mode: .off))
+        XCTAssertEqual(
+            offer.text(title: "시안 회신 · since 14:03"),
+            "‘시안 회신 · since 14:03’ 작업은 40분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?")
+    }
 }

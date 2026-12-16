@@ -80,4 +80,44 @@ final class AttentionPolicyTests: XCTestCase {
     XCTAssertEqual(after.announcements, [["due/1/wait"]])
     XCTAssertEqual(after.0.shown, "wait")
   }
+
+  func testAKeepAwakeOfferWaitsOutFocusTypingAndLockAndIsSaidOnce() {
+    let offer = KeepAwakeOffer.item("lounge:e1") + "/offer"
+    for busy in [AttentionInput.focus(true), .acting(true), .locked(true)] {
+      let free: AttentionInput =
+        switch busy {
+        case .focus: .focus(false)
+        case .acting: .acting(false)
+        default: .locked(false)
+        }
+      let (attention, _, announcements) = run([busy, .state("bring", key: offer), .state("bring", key: offer), free])
+      XCTAssertEqual(announcements, [[offer]], "held while busy, said once after")
+      XCTAssertEqual(attention.shown, "bring")
+      let (_, _, again) = run(Array(repeating: .state("bring", key: offer), count: 50), from: attention)
+      XCTAssertTrue(again.isEmpty, "never said twice for the same task")
+    }
+  }
+
+  func testAnOfferWhoseTaskEndedWhileHeldIsNeverSaidAndAnswerLeavesOtherItems() {
+    let offer = KeepAwakeOffer.item("lounge:e1")
+    let (held, _, said) = run([.focus(true), .state("bring", key: offer + "/offer"), .withdraw(offer), .focus(false)])
+    XCTAssertTrue(said.isEmpty, "the task ended before the user was free")
+    XCTAssertNil(held.shown)
+    // Shown and then answered: the cat leaves the offer, but a decision that waits keeps the cat waiting.
+    let (shown, _, _) = run([.state("bring", key: offer + "/offer")])
+    XCTAssertEqual(run([.withdraw(offer)], from: shown).0.shown, nil)
+    let (waiting, _, _) = run([.state("bring", key: offer + "/offer"), .state("wait", key: "goal/1/wait")])
+    XCTAssertEqual(run([.withdraw(offer)], from: waiting).0.shown, "wait")
+  }
+
+  func testAnOfferStandsOnlyOnceSaidAndUntilTakenBack() {
+    let a = KeepAwakeOffer.item("lounge:a"), b = KeepAwakeOffer.item("lounge:b")
+    let (held, _, _) = run([.focus(true), .state("bring", key: a + "/offer")])
+    XCTAssertEqual(held.standing("keep-awake:"), [], "nothing to show while it is held")
+    let (both, _, _) = run([.focus(false), .state("bring", key: b + "/offer")], from: held)
+    XCTAssertEqual(both.standing("keep-awake:"), [a, b], "two tasks, each its own offer")
+    let (one, _, _) = run([.withdraw(a)], from: both)
+    XCTAssertEqual(one.standing("keep-awake:"), [b])
+    XCTAssertEqual(one.standing("goal"), [])
+  }
 }
