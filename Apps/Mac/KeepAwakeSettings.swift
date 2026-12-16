@@ -106,6 +106,12 @@ struct KeepAwakeMenuItems: View {
     @ObservedObject var keepAwake: KeepAwakeController
 
     var body: some View {
+        // The cat asks once for a long lounge task. Either answer closes the offer.
+        if let offer = keepAwake.offer.text {
+            Text(offer)
+            Button("작업하는 동안 깨워 두기") { keepAwake.acceptOffer() }
+            Button("괜찮아요") { keepAwake.declineOffer() }
+        }
         if let status = keepAwake.status {
             Text(status)
             if keepAwake.state.mode != .off {

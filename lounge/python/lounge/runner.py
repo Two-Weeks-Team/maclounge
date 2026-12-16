@@ -1,3 +1,4 @@
+import statistics
 import json
 from datetime import datetime
 import re
@@ -93,10 +94,30 @@ def drive(c, e, flow, mode, state):
     return result
 
 
+def estimate(c, flow, runs=20):
+    """Minutes this flow took in its recent runs, the median of at least three. None without that history: the cat
+    never offers on a guess."""
+    totals = [
+        ms
+        for (ms,) in c.q(
+            "SELECT sum(json_extract(data,'$.ms')) FROM node_runs WHERE json_extract(data,'$.flow_id')=?"
+            " GROUP BY json_extract(data,'$.run_id') ORDER BY max(json_extract(data,'$.left_at')) DESC LIMIT ?",
+            flow,
+            runs,
+        )
+    ]
+    if len(totals) < 3:
+        return None
+    return round(statistics.median(totals) / 60000, 1)
+
+
 def process(c, e, mode):
     try:
         for flow in flows_for(c, e):
-            c.enqueue_bridge("cat_state", dict(state="work"), e["id"])
+            work = dict(state="work")
+            if (minutes := estimate(c, flow)) is not None:
+                work["estimate_minutes"] = minutes
+            c.enqueue_bridge("cat_state", work, e["id"])
             drive(
                 c,
                 e,

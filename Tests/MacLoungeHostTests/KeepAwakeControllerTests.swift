@@ -130,4 +130,33 @@ final class KeepAwakeControllerTests: XCTestCase {
             return Assertion(pid: pid, name: String(m.output[2].substring ?? ""), type: String(m.output[3].substring ?? ""))
         }
     }
+
+    func testTheCatOffersOnceForALongTaskAndYesHoldsOnlyThatTask() {
+        let keep = controller()
+        keep.update(tasks: ["lounge:a": .running], estimates: ["lounge:a": 40 * 60], onBattery: false)
+        XCTAssertEqual(keep.offer.text, "이 작업은 40분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?")
+        XCTAssertTrue(starts.isEmpty, "An offer starts nothing.")
+        keep.acceptOffer()
+        XCTAssertNil(keep.offer.open)
+        XCTAssertEqual(keep.state.mode, .task("lounge:a"))
+        XCTAssertEqual(starts, [nil])
+        keep.update(tasks: [:], onBattery: false)
+        XCTAssertTrue(holds[0].ended, "The hold ends with the task.")
+        XCTAssertNil(keep.offer.open)
+    }
+
+    func testNoClosesTheOfferForGoodAndAnEndedTaskTakesItsOfferAway() {
+        let keep = controller()
+        keep.update(tasks: ["lounge:a": .running], estimates: ["lounge:a": 30 * 60], onBattery: false)
+        keep.declineOffer()
+        keep.update(tasks: ["lounge:a": .running], estimates: ["lounge:a": 30 * 60], onBattery: false)
+        XCTAssertNil(keep.offer.open, "Not asked again after no.")
+        keep.update(tasks: ["lounge:b": .running], estimates: ["lounge:b": 30 * 60], onBattery: false)
+        XCTAssertNotNil(keep.offer.open)
+        keep.update(tasks: [:], onBattery: false)
+        XCTAssertNil(keep.offer.open, "The task ended before the user answered.")
+        keep.update(tasks: ["lounge:c": .running], onBattery: false)
+        XCTAssertNil(keep.offer.open, "No estimate, no offer.")
+        XCTAssertTrue(starts.isEmpty)
+    }
 }

@@ -153,7 +153,7 @@ final class MacLink: ObservableObject {
     func run() async {
         while !Task.isCancelled {
             if !pairing { await poll() }
-            keepAwake.update(tasks: keepAwakeTasks)
+            keepAwake.update(tasks: keepAwakeTasks, estimates: BridgeClient.started?.tasks.estimates ?? [:])
             if let command = visits.tick(now: ProcessInfo.processInfo.systemUptime, lastReply: lastSeen) {
                 apply([command])
             }

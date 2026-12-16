@@ -158,4 +158,29 @@ final class KeepAwakePolicyTests: XCTestCase {
         XCTAssertNil(lounge.title("lounge:A", calendar: calendar))
         XCTAssertEqual(lounge.title("lounge:C", calendar: calendar), "고객 제안 회의 · since 09:00")
     }
+
+    func testTheCatOffersOnceOnlyForALongTaskWithAnEstimateWhileKeepAwakeIsOff() {
+        var offer = KeepAwakeOffer()
+        XCTAssertFalse(offer.consider(key: "lounge:a", estimate: nil, mode: .off), "no estimate, no offer")
+        XCTAssertFalse(offer.consider(key: "lounge:a", estimate: 5 * 60, mode: .off), "short task")
+        XCTAssertFalse(offer.consider(key: "lounge:a", estimate: 40 * 60, mode: .untilStopped), "already on")
+        XCTAssertTrue(offer.consider(key: "lounge:a", estimate: 40 * 60, mode: .off))
+        XCTAssertEqual(offer.text, "이 작업은 40분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?")
+        XCTAssertFalse(offer.consider(key: "lounge:b", estimate: 60 * 60, mode: .off), "one offer at a time")
+        offer.close("lounge:a")
+        for _ in 0..<100 { XCTAssertFalse(offer.consider(key: "lounge:a", estimate: 40 * 60, mode: .off)) }
+        XCTAssertNil(offer.text, "a task is offered once")
+        XCTAssertTrue(offer.consider(key: "lounge:b", estimate: 60 * 60, mode: .off))
+    }
+
+    func testATaskKeepsTheHostsEstimateOnlyWhileItRuns() {
+        var tasks = LoungeTasks()
+        tasks.catState("work", event: "e1", title: "시안 회신", estimateMinutes: 40)
+        tasks.catState("work", event: "e2", title: "짧은 일")
+        XCTAssertEqual(tasks.estimates, [LoungeTasks.key("e1"): 2400])
+        tasks.catState("wait", event: "e1")
+        XCTAssertEqual(tasks.estimates[LoungeTasks.key("e1")], 2400, "a pause keeps it")
+        tasks.catState("sleep", event: "e1")
+        XCTAssertTrue(tasks.estimates.isEmpty)
+    }
 }

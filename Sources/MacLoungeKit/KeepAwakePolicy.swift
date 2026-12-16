@@ -155,12 +155,16 @@ public struct LoungeTasks: Equatable, Sendable {
     public private(set) var tasks: [String: KeepAwakeTask] = [:]
     private var titles: [String: String] = [:]
     private var started: [String: Date] = [:]
+    /// How long the host expects each task to take, from that flow's past runs. Absent without that history.
+    public private(set) var estimates: [String: TimeInterval] = [:]
 
     public init() {}
 
     public static func key(_ event: String) -> String { "lounge:\(event)" }
 
-    public mutating func catState(_ state: String, event: String?, title: String? = nil, at now: Date = Date()) {
+    public mutating func catState(
+        _ state: String, event: String?, title: String? = nil, estimateMinutes: Double? = nil, at now: Date = Date()
+    ) {
         guard let event else { return }
         let key = Self.key(event)
         switch state {
@@ -168,10 +172,12 @@ public struct LoungeTasks: Equatable, Sendable {
             tasks[key] = state == "work" ? .running : .paused
             if let title, !title.isEmpty { titles[key] = String(title.prefix(40)) }
             if started[key] == nil { started[key] = now }
+            if let estimateMinutes, estimateMinutes > 0 { estimates[key] = estimateMinutes * 60 }
         default:
             tasks[key] = nil
             titles[key] = nil
             started[key] = nil
+            estimates[key] = nil
         }
     }
 
@@ -192,5 +198,37 @@ public struct LoungeTasks: Equatable, Sendable {
         guard let since = started[key] else { return name }
         let time = calendar.dateComponents([.hour, .minute], from: since)
         return String(format: "%@ · since %02d:%02d", name, time.hour ?? 0, time.minute ?? 0)
+    }
+}
+
+/// The cat's one offer to keep the Mac awake for a long lounge task. Only with an estimate the host gave from past
+/// runs, only while Keep Awake is off, and once per task: an answer, or the task ending, closes it for good.
+public struct KeepAwakeOffer: Equatable, Sendable {
+    /// Shorter tasks finish before idle sleep would matter.
+    public static let threshold: TimeInterval = 10 * 60
+    public private(set) var open: (key: String, minutes: Int)?
+    private var asked: Set<String> = []
+
+    public init() {}
+
+    public static func == (a: KeepAwakeOffer, b: KeepAwakeOffer) -> Bool {
+        a.open?.key == b.open?.key && a.open?.minutes == b.open?.minutes && a.asked == b.asked
+    }
+
+    public var text: String? {
+        open.map { "이 작업은 \($0.minutes)분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?" }
+    }
+
+    /// A task began or reported again. Returns true when an offer opens now.
+    public mutating func consider(key: String, estimate: TimeInterval?, mode: KeepAwakeMode) -> Bool {
+        guard open == nil, mode == .off, let estimate, estimate >= Self.threshold, !asked.contains(key) else { return false }
+        asked.insert(key)
+        open = (key, Int((estimate / 60).rounded()))
+        return true
+    }
+
+    /// The user answered, Keep Awake was turned on another way, or the task ended.
+    public mutating func close(_ key: String? = nil) {
+        if key == nil || open?.key == key { open = nil }
     }
 }

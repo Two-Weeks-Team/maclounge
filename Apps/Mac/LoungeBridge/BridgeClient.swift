@@ -271,7 +271,9 @@ final class BridgeClient: ObservableObject {
     if kind == "cat_state" {
       let next = b["state"] as? String ?? "sleep"
       let item = b["key"] as? String ?? b["verdict_id"] as? String ?? "lounge"
-      tasks.catState(next, event: b["event"] as? String, title: b["title"] as? String)
+      tasks.catState(
+        next, event: b["event"] as? String, title: b["title"] as? String,
+        estimateMinutes: (b["estimate_minutes"] as? NSNumber)?.doubleValue)
       attend(.state(next, key: "\(item)/\(next)", urgent: b["urgent"] as? Bool ?? false))
       return
     }

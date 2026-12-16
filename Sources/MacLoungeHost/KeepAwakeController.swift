@@ -20,6 +20,8 @@ public final class KeepAwakeController: ObservableObject {
 
     @Published public private(set) var state = KeepAwakeState()
     @Published public private(set) var hold: KeepAwakeHold?
+    /// The cat's one offer to keep the Mac awake for a long task, while it is open.
+    @Published public private(set) var offer = KeepAwakeOffer()
     private let start: Start
     private let onBattery: @MainActor () -> Bool
     private var expiry: Timer?
@@ -41,13 +43,31 @@ public final class KeepAwakeController: ObservableObject {
     }
 
     /// Called from the link's loop with the tasks running now.
-    public func update(tasks: [String: KeepAwakeTask], onBattery: Bool? = nil, now: Date = Date()) {
+    public func update(tasks: [String: KeepAwakeTask], estimates: [String: TimeInterval] = [:], onBattery: Bool? = nil,
+                       now: Date = Date()) {
+        var nextOffer = offer
+        if let open = nextOffer.open?.key, tasks[open] == nil || state.mode != .off { nextOffer.close(open) }
+        for key in tasks.keys.sorted() where tasks[key] == .running {
+            _ = nextOffer.consider(key: key, estimate: estimates[key], mode: state.mode)
+        }
+        if nextOffer != offer { offer = nextOffer }
         var next = KeepAwakePolicy.reduce(state, .tasks(tasks))
         next = KeepAwakePolicy.reduce(next, .power(onBattery: onBattery ?? self.onBattery()))
         next = KeepAwakePolicy.reduce(next, .tick(now))
         if next != state { state = next }
         apply(at: now)
     }
+
+    /// Yes to the offer: Keep Awake for that task only, on power adapter unless the user chooses battery later.
+    public func acceptOffer(now: Date = Date()) {
+        guard let key = offer.open?.key else { return }
+        offer.close(key)
+        send(.choose(.task(key)), now: now)
+        send(.agree, now: now)
+    }
+
+    /// No to the offer. It is not asked again for that task.
+    public func declineOffer() { offer.close() }
 
     private func apply(at now: Date) {
         let wanted = KeepAwakePolicy.holds(state, at: now)
