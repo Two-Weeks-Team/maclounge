@@ -73,6 +73,9 @@ public struct DwellCollector {
 public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
   public let id, kind, title, digest: String
   public let fields: [String: String]
+  /// The host generation the card came from. A decision on it carries this one, so a card shown before the ledger
+  /// was moved or restored can never act on the new one, even when the new ledger asks the same thing again.
+  public var generation: String?
   public init(
     id: String, kind: String, title: String, digest: String = "", fields: [String: String] = [:]
   ) {
@@ -164,10 +167,18 @@ public struct LoungeConfirm: Codable, Equatable, Sendable {
 
 public struct LoungeReply: Codable, Equatable, Sendable {
   public let id, digest, choice: String
+  /// The generation of the card the phone showed. An earlier phone app sends none.
+  public let generation: String?
   public init(card: LoungeCard, choice: String) {
     id = card.id
     digest = card.digest
+    generation = card.generation
     self.choice = choice
+  }
+
+  /// Whether this reply answers the card the Mac shows now, not an earlier card with the same request.
+  public func answers(_ card: LoungeCard) -> Bool {
+    id == card.id && digest == card.digest && generation == card.generation
   }
 }
 
@@ -294,6 +305,14 @@ public struct LoungeDecisions {
     if saved.refused.count > Self.limit { saved.refused.removeFirst(saved.refused.count - Self.limit) }
     save()
     return card
+  }
+
+  /// A frame refused because it was decided against an earlier ledger. The card it named is not marked refused: the
+  /// new ledger may ask the same thing again, and that card must keep its choices.
+  public mutating func drop(_ frame: String) {
+    let before = saved.pairs.count
+    saved.pairs.removeAll { $0[0] == frame }
+    if saved.pairs.count != before { save() }
   }
 
   /// The ledger settled this card, so no later refusal can be about a decision on it.

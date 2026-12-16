@@ -22,7 +22,7 @@ fn send(s: &mut UnixStream, kind: &str, body: &Value, seq: i64) -> Result<()> {
 }
 fn handle(mut stream: UnixStream, path: &Path) -> Result<()> {
     let c = Core::open(path)?;
-    let current = generation(path.parent().unwrap_or(Path::new(".")))?;
+    let store = path.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut input = BufReader::new(stream.try_clone()?);
     stream.set_read_timeout(Some(Duration::from_millis(200)))?;
     let mut buf = Vec::new();
@@ -51,6 +51,8 @@ fn handle(mut stream: UnixStream, path: &Path) -> Result<()> {
                 ensure!(key.len() == 36 && f["v"] == 1 && f["body"].is_object());
                 let kind = f["type"].as_str().unwrap_or("");
                 // The same lists the Python host reads, so both take exactly the same frames.
+                // Read for every frame: a generation can change while this connection stays open.
+                let current = generation(&store)?;
                 let mut reason = admit(kind, &f["body"], &current);
                 if reason == Some("old_generation")
                     && !c

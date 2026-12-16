@@ -219,4 +219,24 @@ extension LoungeBridgeTests {
       PhoneStatus.self, from: JSONEncoder().encode(PhoneStatus(action: nil, loungeConfirmed: "n")))
     XCTAssertEqual(status.loungeConfirmed, "n")
   }
+
+  func testAPhoneReplyAnswersOnlyTheCardOfItsOwnGeneration() {
+    var earlier = LoungeCard(id: "r1", kind: "approval_request", title: "회신", digest: "d1")
+    earlier.generation = "A"
+    var again = earlier
+    again.generation = "B"
+    let reply = LoungeReply(card: earlier, choice: "approve")
+    XCTAssertTrue(reply.answers(earlier))
+    XCTAssertFalse(reply.answers(again), "the new ledger asked the same thing again; this reply was for the earlier card")
+    let decoded = try? JSONDecoder().decode(LoungeReply.self, from: JSONEncoder().encode(reply))
+    XCTAssertEqual(decoded?.generation, "A")
+  }
+
+  func testAFrameRefusedForAnEarlierLedgerLeavesItsCardUsable() {
+    var decisions = LoungeDecisions(file: nil)
+    decisions.record(frame: "f1", card: "r1")
+    decisions.drop("f1")
+    XCTAssertNil(decisions.card(for: "f1"))
+    XCTAssertFalse(decisions.isRefused("r1"), "the new ledger may ask again, and that card keeps its choices")
+  }
 }

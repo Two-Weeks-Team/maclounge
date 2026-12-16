@@ -39,6 +39,8 @@ final class BridgeClient: ObservableObject {
   @Published private(set) var refusals = HostRefusals()
   /// The generation of the ledger the host serves, from its hello_ack. Requests that act on the ledger carry it.
   private var generation: String?
+  /// The generation the phone confirmation now waiting was asked in.
+  private var confirmGeneration: String?
   private var buffer = Data()
   private var pendingPhone: String?
   /// The card each decision frame was sent for, kept across restarts, so a refusal from the ledger reaches that card.
@@ -193,7 +195,9 @@ final class BridgeClient: ObservableObject {
     if connected { again.forEach(write) }
   }
   @discardableResult
-  func send(_ type: String, _ body: [String: Any], queue: Bool = true) -> String? {
+  /// Sends one frame. A request that acts on the ledger carries `answering`, the generation of what it answers, or the
+  /// current one.
+  func send(_ type: String, _ body: [String: Any], queue: Bool = true, answering: String? = nil) -> String? {
     func redact(_ input: Any) -> Any {
       if let text = input as? String { return LoungePrivacy.scrub(text) }
       if let values = input as? [String: Any] { return values.mapValues(redact) }
@@ -208,7 +212,7 @@ final class BridgeClient: ObservableObject {
       "body": type == "event"
         ? redact(body)
         : body.merging(
-          generation.map { HostRefusals.generationBound.contains(type) ? ["generation": $0] : [:] } ?? [:]
+          (answering ?? generation).map { HostRefusals.generationBound.contains(type) ? ["generation": $0] : [:] } ?? [:]
         ) { mine, _ in mine },
     ]
     guard var data = try? JSONSerialization.data(withJSONObject: frame), data.count < 120000 else {
@@ -228,8 +232,7 @@ final class BridgeClient: ObservableObject {
     return String(id)
   }
   func phone(_ reply: LoungeReply) {
-    guard let card = phoneCard, reply.id == card.id, reply.digest == card.digest,
-      pendingPhone != card.id
+    guard let card = phoneCard, reply.answers(card), pendingPhone != card.id
     else { return }
     guard card.phoneChoices.contains(reply.choice) else { return }
     pendingPhone = card.id
@@ -243,15 +246,16 @@ final class BridgeClient: ObservableObject {
     defer { if let frame { decided.record(frame: frame, card: card.id) } }
     switch card.kind {
     case "proposal":
-      frame = send("proposal_decision", ["proposal_id": card.id, "type": choice, "reason": reason])
-    case "receipt": frame = send("cancel", ["receipt_id": card.id])
+      frame = send(
+        "proposal_decision", ["proposal_id": card.id, "type": choice, "reason": reason], answering: card.generation)
+    case "receipt": frame = send("cancel", ["receipt_id": card.id], answering: card.generation)
     case "approval_request":
       var body: [String: Any] = [
         "request_id": card.id, "digest": card.digest, "device": device, "type": choice,
         "message": reason,
       ]
       if let edited { body["edited_args"] = edited }
-      frame = send("approval_decision", body)
+      frame = send("approval_decision", body, answering: card.generation)
     default: break
     }
   }
@@ -261,18 +265,18 @@ final class BridgeClient: ObservableObject {
     if kind == "ack", let ref = b["ref"] as? String {
       let stale = refusals.ack(ref, ok: b["ok"] as? Bool, reason: b["reason"] as? String, queue: &spool)
       save(refusing: true)
-      if stale {
-        error = HostRefusals.staleNotice
-        if let id = decided.take(ref) {
-          cards.removeAll { $0.id == id }
-          cards.append(.refused(id: id))
-          if pendingPhone == id { pendingPhone = nil }
-        }
-      }
+      if stale { refusedAsStale(ref) }
       return
     }
     if kind == "hello_ack" {
-      generation = b["generation"] as? String
+      let next = b["generation"] as? String
+      let earlier = generation
+      generation = next
+      if let next, let earlier, next != earlier { generationChanged() }
+      return
+    }
+    if kind == "error", b["error"] as? String == "old_generation" {
+      if let ref = b["ref"] as? String { refusedAsStale(ref) }
       return
     }
     if kind == "error" {
@@ -319,9 +323,10 @@ final class BridgeClient: ObservableObject {
     if kind == "receipt", let rid = b["id"] as? String {
       cards.removeAll { $0.id == rid || $0.id == id }
       let reason = (b["result"] as? [String: Any])?["reason"] as? String
-      if let card = LoungeCard.receipt(
+      if var card = LoungeCard.receipt(
         id: rid, state: b["state"] as? String, reason: reason, undoUntil: b["undo_until"] as? String)
       {
+        card.generation = generation
         cards.append(card)
       }
       return
@@ -341,10 +346,35 @@ final class BridgeClient: ObservableObject {
       cards.append(.refused(id: id))
       return
     }
-    cards.append(
-      LoungeCard(
-        id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,
-        digest: b["digest"] as? String ?? "", fields: fields))
+    var card = LoungeCard(
+      id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,
+      digest: b["digest"] as? String ?? "", fields: fields)
+    card.generation = generation
+    cards.append(card)
+  }
+
+  /// The host refused a decision made against an earlier ledger. Nothing ran. The card it named is not marked refused,
+  /// since the new ledger may ask again; asking the host who it is now brings its generation, and with it the cards it
+  /// still asks about.
+  private func refusedAsStale(_ ref: String) {
+    error = HostRefusals.staleNotice
+    if let id = decided.card(for: ref), pendingPhone == id { pendingPhone = nil }
+    decided.drop(ref)
+    send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": cursor], queue: false)
+  }
+
+  /// The host now serves another ledger, moved or restored. Every card from the earlier one leaves the screen and the
+  /// phone, an unanswered phone confirmation is dropped, and the host replays what the new ledger still asks, as new
+  /// cards. A decision on an earlier card that is already on its way carries the earlier generation and is refused.
+  private func generationChanged() {
+    let gone = cards.filter { $0.generation != generation }.map(\.id)
+    cards.removeAll { $0.generation != generation }
+    if let pending = pendingPhone, gone.contains(pending) { pendingPhone = nil }
+    phoneConfirm = nil
+    phoneConfirmDeadline = nil
+    if !gone.isEmpty, error != HostRefusals.staleNotice { error = HostRefusals.replacedNotice }
+    cursor = 0
+    send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": 0], queue: false)
   }
 
   // MARK: Rooms
@@ -444,6 +474,7 @@ final class BridgeClient: ObservableObject {
     }
     phoneConfirm = confirm
     phoneConfirmDeadline = deadline
+    confirmGeneration = generation
   }
 
   /// What the phone answered with its status.
@@ -466,7 +497,9 @@ final class BridgeClient: ObservableObject {
   private func answerPhone(_ confirm: LoungeConfirm, ok: Bool, reason: String) {
     phoneConfirm = nil
     phoneConfirmDeadline = nil
-    send("phone_confirm", ["receipt_id": confirm.receiptID, "nonce": confirm.nonce, "ok": ok, "reason": reason])
+    send(
+      "phone_confirm", ["receipt_id": confirm.receiptID, "nonce": confirm.nonce, "ok": ok, "reason": reason],
+      answering: confirmGeneration)
   }
 
   private static func date(_ text: String) -> Date? {

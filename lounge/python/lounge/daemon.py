@@ -8,7 +8,7 @@ from pathlib import Path
 from cottage.core import HOME, Core, canonical, require, stamp, uid
 
 from .controls import correct
-from .host_transport import admit, claim, endpoint, generation
+from .host_transport import BOUND, admit, claim, endpoint, generation
 
 
 def incoming(c, f):
@@ -69,8 +69,19 @@ def room_frame(c, id, data):
     c.q("UPDATE inbox SET data='' WHERE id=?", id)
 
 
+def stale_frame(data, current):
+    """A request decided against an earlier ledger, still waiting in the inbox when the generation changed."""
+    try:
+        f = json.loads(data)
+        stamped = f["body"].get("generation")
+        return f["type"] in BOUND and stamped is not None and stamped != current
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def drain(c):
     handled = False
+    current = generation(Path(c.file).parent)
     for id, data in c.q(
         "SELECT id,data FROM inbox WHERE data!='' ORDER BY rowid LIMIT 100"
     ):
@@ -79,6 +90,13 @@ def drain(c):
             kind = json.loads(data).get("type")
         except (ValueError, AttributeError):
             kind = None  # Refused below, the same way as before.
+        if stale_frame(data, current):
+            with c.tx():
+                # Taken before the generation changed: refused here, never run, and the Mac is told which one.
+                if c.q("SELECT id FROM inbox WHERE id=? AND data!=''", id):
+                    c.enqueue_bridge("error", dict(ref=id, error="old_generation"))
+                    c.q("UPDATE inbox SET data='' WHERE id=?", id)
+            continue
         if kind in ROOM_FRAMES:
             room_frame(c, id, data)
             continue
@@ -99,7 +117,6 @@ def drain(c):
 
 
 async def client(c, reader, writer):
-    current = generation(Path(c.file).parent)
 
     def send(kind, body, seq=0):
         writer.write(
@@ -122,6 +139,8 @@ async def client(c, reader, writer):
                 require(
                     f["v"] == 1 and len(f["id"]) == 36 and isinstance(f["body"], dict)
                 )
+                # Read for every frame: a generation can change while this connection stays open.
+                current = generation(Path(c.file).parent)
                 ok, reason = admit(f, current)
                 if reason == "old_generation" and c.q(
                     "SELECT 1 FROM inbox WHERE id=?", f["id"]
