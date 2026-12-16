@@ -55,7 +55,8 @@
           "read_prior_state"
         ],
         "actions": [
-          "create_event"
+          "create_event",
+          "send_email"
         ]
       },
       "pos": [
@@ -68,7 +69,8 @@
       "type": "approval",
       "params": {
         "actions": [
-          "create_event"
+          "create_event",
+          "send_email"
         ],
         "allowed_decisions": [
           "approve",

@@ -1299,3 +1299,71 @@ def test_another_works_date_in_the_same_thread_does_not_replace_the_first(c, pla
     # Two pieces of work that share a word: neither date replaces the other.
     assert v["decision"] == "ask", v["claim_problems"]
     assert all(x["polarity"] == "positive" for x in v["claims"])
+
+
+def test_the_answer_also_pinned_to_the_question_is_left_out_not_failed(c, plan):
+    mail(c, "m1", "디자인 시안 마감은 12월 20일입니다.", days=3)
+    mail(c, "m2", "디자인 견적서 제출은 12월 24일입니다.", days=1)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            submit(
+                "ask",
+                lambda a: [a.found("시안 마감은"), a.found("견적서"), *a.source()],
+                lambda a: [
+                    claim(
+                        "deadline",
+                        "12월 20일",
+                        "디자인 시안 마감이 언제인지",
+                        a.source()[0],
+                    ),
+                    claim(
+                        "deadline",
+                        "12월 20일",
+                        "디자인 시안 마감은 12월 20일입니다.",
+                        a.found("시안 마감은"),
+                    ),
+                ],
+                question="디자인 시안은 12월 20일 마감으로 회신할까요?",
+            ),
+        ],
+        plan,
+    )
+    assert v["decision"] == "ask", v["claim_problems"]
+    assert [x["value"] for x in v["claims"]] == ["12월 20일"]
+
+
+def test_a_value_pinned_only_to_the_question_still_fails(c, plan):
+    mail(c, "m1", "디자인 시안 마감은 12월 20일입니다.", days=3)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            submit(
+                "ask",
+                lambda a: [a.found("시안 마감은"), *a.source()],
+                lambda a: [
+                    claim(
+                        "deadline",
+                        "12월 21일",
+                        "디자인 시안 마감이 언제인지",
+                        a.source()[0],
+                    ),
+                    claim(
+                        "deadline",
+                        "12월 20일",
+                        "디자인 시안 마감은 12월 20일입니다.",
+                        a.found("시안 마감은"),
+                    ),
+                ],
+                question="디자인 시안은 12월 21일 마감으로 회신할까요?",
+            ),
+        ],
+        plan,
+    )
+    assert v["decision"] == "hold"

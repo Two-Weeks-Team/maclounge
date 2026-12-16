@@ -339,7 +339,7 @@ def check_claims(c, eid, evidence_ids, claims):
             k
             for k in kept
             if k.get("kind") == old.get("kind")
-            and subject(str(k.get("quote"))) & subject(str(old.get("quote")))
+            and same_work(str(k.get("quote")), str(old.get("quote")))
             and k.get("polarity", "positive") != "negative"
             and facts(str(k.get("value"))) != facts(str(old.get("value")))
             and at(k.get("evidence_id")) > at(old.get("evidence_id"))
@@ -369,6 +369,26 @@ def check_claims(c, eid, evidence_ids, claims):
             kept[kept.index(old)] = dict(
                 old, polarity="negative", superseded_by=newer[0]["evidence_id"]
             )
+    # A value also pinned to a sentence that states no value of its kind, such as the question it answers ("마감은
+    # 언제인가요?"), when another kept claim already grounds that very value in a record: the extra quote adds
+    # nothing and claims nothing else, so it is left out rather than failing the verdict.
+    for p in list(problems):
+        claim = p["claim"]
+        said = facts(str(claim.get("value") or ""))
+        sorts = {f[0] for f in said}
+        if (
+            p["reason"] == "value not in quote"
+            and said
+            and not {f for f in facts(str(claim.get("quote") or "")) if f[0] in sorts}
+            and any(
+                k.get("kind") == claim.get("kind")
+                and k.get("polarity", "positive") == claim.get("polarity", "positive")
+                and not k.get("superseded_by")
+                and said <= facts(str(k.get("value") or ""))
+                for k in kept
+            )
+        ):
+            problems.remove(p)
     return kept, problems
 
 
@@ -433,6 +453,29 @@ def same_work(one, other):
     are two pieces of work."""
     a, b = subject(one) - SORT_WORDS, subject(other) - SORT_WORDS
     return bool(a and b and (a <= b or b <= a))
+
+
+# Words of a question that ask rather than name the work: 언제, 다시 알려 주세요, 무엇인가요.
+ASKING_WORDS = re.compile(
+    r"^(?:언제|다시|알려|무엇|어떻게|얼마|어디|누가|혹시)|(?:요|까|나)\??$"
+)
+
+
+def answers(question, claims):
+    """The values of the current claims about the work the question names, as sets of facts: what a reply to the
+    question has to say. Empty when the question names no work or no claim is about it."""
+    work = {w for w in subject(question) - SORT_WORDS if not ASKING_WORDS.search(w)}
+    if not work:
+        return []
+    out = []
+    for k in claims:
+        if k.get("polarity", "positive") == "negative" or k.get("superseded_by"):
+            continue
+        theirs = subject(str(k.get("quote") or "")) - SORT_WORDS
+        said = facts(str(k.get("value") or ""))
+        if said and theirs and (work <= theirs or theirs <= work):
+            out.append(said)
+    return out
 
 
 def corrects(newer, older):

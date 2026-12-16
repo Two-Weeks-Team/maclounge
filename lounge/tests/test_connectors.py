@@ -1554,3 +1554,83 @@ def test_a_pick_arriving_after_the_draft_was_set_aside_asks_for_nothing(
         )
     t = c.trace(e["id"])
     assert not t["approval_requests"] and not t["receipts"]
+
+
+@pytest.mark.parametrize(
+    "draft, asked, problems",
+    [
+        (
+            "문의하신 디자인 시안 마감은 12월 20일입니다.",
+            "디자인 시안 마감은 언제인가요?",
+            [],
+        ),
+        (
+            "디자인 견적서 제출은 12월 24일입니다.",
+            "디자인 시안 마감은 언제인가요?",
+            ["원문이 물은 업무의 값으로 답하지 않음"],
+        ),
+        (
+            "방문자 명단 제출 기한은 12월 23일입니다.",
+            "방문자 명단 제출 기한을 다시 알려 주세요.",
+            [],
+        ),
+        (
+            "2026-12-23로 변경합니다.",
+            "방문자 명단 제출 기한을 다시 알려 주세요.",
+            ["날짜를 근거 문장과 같은 형식(12월 23일)으로 쓰지 않음"],
+        ),
+        (
+            "물은 업무의 이름과 날짜를 함께 쓴다. 12월 20일",
+            "",
+            ["받는 사람에게 쓰는 존댓말 문장이 아님"],
+        ),
+        (
+            "[작성자 이름]님, 디자인 시안 마감은 12월 20일입니다.",
+            "",
+            ["채우지 않은 자리표시"],
+        ),
+        (
+            "요청은 act로 처리됩니다. 디자인 시안 마감은 12월 20일입니다.",
+            "",
+            ["라운지 내부 판단 용어"],
+        ),
+        (
+            "# 후속 메일 초안\n디자인 시안 마감은 12월 20일입니다.",
+            "",
+            ["제목 기호·구분선 같은 메모 형식"],
+        ),
+    ],
+)
+def test_a_drafted_mail_answers_what_was_asked_in_words_for_the_reader(
+    draft, asked, problems
+):
+    from lounge.agent import mail_wording
+
+    claims = [
+        dict(
+            kind="deadline",
+            value="12월 20일",
+            quote="디자인 시안 마감은 12월 20일입니다.",
+        ),
+        dict(
+            kind="deadline",
+            value="12월 24일",
+            quote="디자인 견적서 제출은 12월 24일입니다.",
+        ),
+        dict(
+            kind="deadline",
+            value="12월 23일",
+            quote="방문자 명단 제출 기한을 12월 23일로 변경합니다.",
+        ),
+        dict(
+            kind="deadline",
+            value="12월 19일",
+            quote="방문자 명단을 12월 19일까지 드리겠습니다.",
+            polarity="negative",
+        ),
+    ]
+    assert [
+        p
+        for p in mail_wording(draft, claims, asked)
+        if p != "판정이 근거로 든 최신 날짜가 빠짐"
+    ] == problems

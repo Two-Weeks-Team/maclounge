@@ -144,16 +144,100 @@ PLAIN = {"mail": "메일", "attachment": "첨부", "calendar": "일정", "thread
 
 
 def recipients_line(e, actions):
-    """Who a proposed mail may go to, as the event itself lists them: its attendees' addresses, nothing from a document
-    or another field. Given only to a node that may propose a mail; the approval and the recipient check stay."""
+    """Who a proposed mail may go to, as the event itself lists them: its attendees' addresses, or for a mail the
+    address it came from, nothing from a document or another field. Given only to a node that may propose a mail; the
+    approval and the recipient check stay."""
     if "send_email" not in actions:
         return ""
+    payload = e.get("payload") or {}
+    listed = list(payload.get("attendees") or [])
+    if e.get("source") == "mail":
+        listed.append(payload.get("from"))
     found = [
         a
-        for a in (e.get("payload") or {}).get("attendees") or []
+        for a in listed
         if isinstance(a, str) and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", a)
     ]
     return "\n허용된 받는 사람: " + (", ".join(dict.fromkeys(found)) or "없음")
+
+
+# A mail that asks for something to be told: 알려 주세요, 언제인가요, 궁금합니다.
+ASKED_FOR = re.compile(r"알려|언제|궁금|문의|확인 부탁|여쭙")
+# A sentence that ends the way a note or an instruction does (쓴다, 한다, 않는다), not the way a mail to a person does.
+NOTE_END = re.compile(r"([가-힣])다\s*[.]?$")
+
+
+def note_end(sentence):
+    """Whether a sentence ends in the plain written form (고른다, 쓴다, 않는다, 이다), as a note or an instruction does,
+    not the polite form a mail to a person uses (드립니다, 고릅니다)."""
+    m = NOTE_END.search(sentence)
+    if not m:
+        return False
+    ch = m.group(1)
+    return (
+        ch in "는이" or (ord(ch) - 0xAC00) % 28 == 4
+    )  # a syllable ending in ㄴ: 른, 쓴, 한, 된
+
+
+# A slot left for someone to fill in: [작성자 이름], {name}, OOO.
+PLACEHOLDER = re.compile(r"\[[^\]\n]{1,20}\]|\{[^}\n]{1,20}\}|[O○]{2,}")
+# The lounge's own words for its decisions, which mean nothing to the person a mail goes to.
+INTERNAL = re.compile(
+    r"(?<![A-Za-z])(?:act|ask|hold|silent)(?![A-Za-z])|판정|근거 id|evidence", re.I
+)
+# A mail line that is markup, not text for a person: a heading, a rule, a file excerpt marker.
+MARKUP = re.compile(r"^\s*(?:#|---|@@)", re.M)
+
+
+def copied_procedure(content):
+    """Whether the draft repeats a line of a deployed skill: the procedure is how to work, not what to tell anyone."""
+    said = {" ".join(x.split()) for x in content.splitlines() if len(x.strip()) >= 12}
+    for path in skills.PACKAGED.glob("*/**/*.md"):
+        for line in path.read_text().splitlines():
+            line = " ".join(re.sub(r"^\s*(?:[-*]|\d+\.)\s*", "", line).split())
+            if len(line) >= 12 and any(line in s for s in said):
+                return True
+    return False
+
+
+# A date written as digits and dashes: the sources write 12월 23일, and a reader cannot tell 12-16-16 apart.
+DASHED = re.compile(r"(?<!\d)\d{1,4}-\d{1,2}-\d{1,2}(?!\d)")
+
+
+def mail_wording(content, claims, asked=""):
+    """Why a drafted mail is not yet one to send to a person, as a list of short reasons: it is written as a note or an
+    instruction, it writes dates in a form the sources do not, it leaves out every current date the verdict stands
+    on, or it does not give the value of the work the original mail asked about."""
+    out = []
+    lines = [x for x in retrieval.sentences(content) if not x[1]]
+    if any(note_end(text) for text, _ in lines):
+        out.append("받는 사람에게 쓰는 존댓말 문장이 아님")
+    if MARKUP.search(content):
+        out.append("제목 기호·구분선 같은 메모 형식")
+    if PLACEHOLDER.search(content):
+        out.append("채우지 않은 자리표시")
+    if INTERNAL.search(content):
+        out.append("라운지 내부 판단 용어")
+    if copied_procedure(content):
+        out.append("스킬 절차 문장을 옮김")
+    if DASHED.search(content):
+        out.append("날짜를 근거 문장과 같은 형식(12월 23일)으로 쓰지 않음")
+    dates = [
+        retrieval.facts(str(x.get("value")))
+        for x in claims
+        if x.get("polarity") != "negative" and not x.get("superseded_by")
+    ]
+    dates = [d for d in dates if any(f[0] == "date" for f in d)]
+    if dates and not any(d & retrieval.facts(content) for d in dates):
+        out.append("판정이 근거로 든 최신 날짜가 빠짐")
+    wanted = (
+        retrieval.answers(asked, claims)
+        if "?" in asked or ASKED_FOR.search(asked)
+        else []
+    )
+    if wanted and not any(d <= retrieval.facts(content) for d in wanted):
+        out.append("원문이 물은 업무의 값으로 답하지 않음")
+    return out
 
 
 NONE_VALUE = re.compile(
@@ -684,6 +768,9 @@ def build_agent(c, state, p, mode):
         evidence_ids = [refs.get(x, x) for x in evidence_ids]
         # The card shows the rationale and the question as written: a short name there reads as where and when.
         rationale, question = plain(rationale), question and plain(question)
+        if decision == "act":
+            # A verdict that acts asks the user nothing: a question left on it would show on the card as one to answer.
+            question = None
         claims = [
             dict(x, evidence_id=refs.get(x.get("evidence_id"), x.get("evidence_id")))
             for x in claims or []
@@ -877,6 +964,15 @@ def build_agent(c, state, p, mode):
             if retrieval.superseded(v.get("claims") or []) & retrieval.facts(content)
         ]
         missing += retrieval.owners_unsupported(c, eid, v["evidence_ids"], content)
+        if kind == "email":
+            missing += [
+                (why,)
+                for why in mail_wording(
+                    content,
+                    v.get("claims") or [],
+                    str((e.get("payload") or {}).get("text") or ""),
+                )
+            ]
         if retrieval.unread_newer(
             c,
             e,

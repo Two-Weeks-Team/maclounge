@@ -157,13 +157,12 @@ def blocked_part(why):
 
 
 def attendees(e):
-    return list(
-        dict.fromkeys(
-            str(a).lower()
-            for a in (e.get("payload") or {}).get("attendees") or []
-            if "@" in str(a)
-        )
-    )
+    """Who a reply may go to: the event's attendees, or for a mail the address it came from."""
+    payload = e.get("payload") or {}
+    listed = list(payload.get("attendees") or [])
+    if e.get("source") == "mail":
+        listed.append(payload.get("from"))
+    return list(dict.fromkeys(str(a).lower() for a in listed if a and "@" in str(a)))
 
 
 def ask_recipient(c, e, v):
