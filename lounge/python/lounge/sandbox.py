@@ -352,6 +352,11 @@ def resident_mb(pid):
     return int(found) / 1024 if found.isdigit() else 0
 
 
+def peak_mb(usage):
+    """ru_maxrss is in bytes on macOS and in KiB on Linux."""
+    return usage.ru_maxrss / (1024 * 1024 if sys.platform == "darwin" else 1024)
+
+
 def watch(job_process, kind, started):
     """Wait for a job within the wall clock. macOS does not enforce an address space limit, so there the parent
     reads the job's resident memory every fifth of a second and stops it above the limit."""
@@ -363,7 +368,13 @@ def watch(job_process, kind, started):
     for t in readers:
         t.start()
     reason = None
-    while job_process.poll() is None:
+    usage = None
+    while True:
+        # wait4 reports the job's own peak memory when it ends: a job too short for a sample is still measured.
+        pid, status, usage = os.wait4(job_process.pid, os.WNOHANG)
+        if pid:
+            job_process.returncode = os.waitstatus_to_exitcode(status)
+            break
         if time.monotonic() - started > LIMITS["wall_seconds"]:
             reason = "isolated job timed out"
         elif (
@@ -383,6 +394,11 @@ def watch(job_process, kind, started):
         t.join(5)
     if reason:
         raise RuntimeError(reason)
+    if usage is not None and peak_mb(usage) > LIMITS["memory_mb"]:
+        # It ended between two samples, over its limit: what it returned is not used.
+        raise RuntimeError(
+            "isolated job went over its memory limit; its result is not used"
+        )
     return subprocess.CompletedProcess(
         job_process.args,
         job_process.returncode,
