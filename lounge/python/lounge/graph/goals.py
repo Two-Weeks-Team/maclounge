@@ -60,13 +60,15 @@ def when(text):
 
 def current_request(c, event):
     """The request of this revision still open to a decision. One per goal: a revised one is never waited on."""
-    t = c.trace(event)
     closed = {
         d["id"]
-        for d in t["approval_decisions"]
+        for d in c.data("SELECT data FROM approval_decisions WHERE event=?", event)
         if d["type"] in ("needs_review", "edit")
     }
-    open_ = [r for r in t["approval_requests"] if r["id"] not in closed]
+    asked = c.data(
+        "SELECT data FROM approval_requests WHERE event=? ORDER BY rowid", event
+    )
+    open_ = [r for r in asked if r["id"] not in closed]
     return open_[-1] if open_ else None
 
 
@@ -299,15 +301,16 @@ def graph(c):
     return c.goal_graph
 
 
-def signal(c, s, wanted, now):
-    """What changed in the ledger for the step a goal waits on, or None to leave it asleep."""
+def signal(c, s, wanted, now, asked=True):
+    """What changed in the ledger for the step a goal waits on, or None to leave it asleep. asked=False says no
+    request was added since the goal last looked, so a goal waiting for one need not look for it again."""
     h = head(c, s["object_key"])
     if h and h["revision"] != wanted.get("revision"):
         return dict(kind="revision")
     if wanted["wait"] == "decision" and (d := decision(c, wanted["request"])):
         if d["type"] == "edit":
             return dict(kind="decision", request=wanted["request"])
-    if wanted["wait"] == "request" and current_request(c, s["event_id"]):
+    if wanted["wait"] == "request" and asked and current_request(c, s["event_id"]):
         return dict(kind="request")
     if wanted["wait"] == "decision":
         if decision(c, wanted["request"]):
@@ -358,9 +361,10 @@ def followed(c):
     return out
 
 
-# Per ledger: the goals already started, each finished goal with the head revision it finished at, and each waiting
-# goal with what it waits on, kept while its checkpoint stays the same. A host runs a cycle every half second; without
-# these, every cycle would read every goal's checkpoint again.
+# Per ledger: each finished goal with the head revision and checkpoint it finished at, and each waiting goal with what
+# it waits on, kept while its checkpoint stays the same. A host runs a cycle every half second; without these, every
+# cycle would read every goal's checkpoint again. Both are checked against the checkpoints themselves, so a goal
+# another process removed, such as by forgetting its commitment, starts again when the commitment comes back.
 SEEN = {}
 
 
@@ -375,38 +379,47 @@ def marks(c):
 def advance(c, now=None):
     """Starts a goal for every open commitment and moves each goal on by what the ledger shows. Safe to repeat."""
     now = now or stamp()
-    started, finished, asleep = SEEN.setdefault((str(c.file), id(c)), (set(), {}, {}))
+    finished, asleep = SEEN.setdefault((str(c.file), id(c)), ({}, {}))
     heads = {
         (owner, key): rev
         for owner, key, rev in c.q("SELECT owner,object_key,revision FROM object_heads")
     }
+    seen = marks(c)
+    began = False
     for owner, key in c.q(
         "SELECT owner,object_key FROM object_heads WHERE status='open'"
     ):
-        if (owner, key) not in started:
-            start(c, key, owner=owner)
-            started.add((owner, key))
+        # Started means a checkpoint exists, whoever made it and whatever this process saw before.
+        if thread(owner, PERSONAL, key) not in seen:
+            began |= start(c, key, owner=owner)
+    if began:
+        seen = marks(c)
+    # Requests are only ever added, so a goal waiting for one looks again only after one was.
+    (requests,) = c.q("SELECT coalesce(max(rowid),0) FROM approval_requests")[0]
     moved = []
-    seen = marks(c)
     for owner, room, key in followed(c):
         goal = (owner, room, key)
-        if goal in finished and finished[goal] == heads.get((owner, key)):
-            continue
         mark = seen.get(thread(owner, room, key))
         if mark is None:
             continue  # Not started: no checkpoint to read.
+        if finished.get(goal) == (heads.get((owner, key)), mark):
+            continue
         held = asleep.pop(goal, None)
-        if held and held[0] == mark and signal(c, held[1], held[2], now) is None:
+        if (
+            held
+            and held[0] == mark
+            and signal(c, held[1], held[2], now, asked=held[3] != requests) is None
+        ):
             # Still waiting, and the ledger shows nothing new for it: the deadline, a new revision, a decision,
             # a request or a result are all checked without reading the checkpoint again.
-            asleep[goal] = held
+            asleep[goal] = (*held[:3], requests)
             continue
         cfg = config(dict(owner=owner, room=room, goal=key))
         st = graph(c).get_state(cfg)
         if not st.values:
             continue
         if not st.next:
-            finished[goal] = heads.get((owner, key))
+            finished[goal] = (heads.get((owner, key)), mark)
             # A finished goal opens again only when a newer revision arrives.
             h = head(c, key)
             if (
@@ -428,7 +441,7 @@ def advance(c, now=None):
             graph(c).invoke(Command(resume=value), cfg)
             moved.append(key)
         else:
-            asleep[goal] = (mark, st.values, waits[0])
+            asleep[goal] = (mark, st.values, waits[0], requests)
     return moved
 
 

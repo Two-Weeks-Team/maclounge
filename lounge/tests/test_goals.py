@@ -251,3 +251,69 @@ def test_a_goal_another_process_moved_is_read_again(c):
     assert goal(other)["outcome"] == "rejected"
     assert advance(c) == [] and goal(c)["outcome"] == "rejected"
     assert not files(c)
+
+
+def test_a_goal_forgotten_by_another_process_starts_again_when_its_promise_returns(c):
+    """The host's memory of started goals is checked against the checkpoints: 'lounge forget' runs in its own
+    process, and a promise that comes back after it starts its goal again without a host restart."""
+    import os
+    import subprocess
+    import sys
+
+    from lounge.graph.goals import PERSONAL, thread
+
+    event = handle(c, SCENES["promise_17"], "replay")["id"]
+    advance(c)
+    (key,) = c.q("SELECT object_key FROM object_heads")[0]
+
+    def started():
+        return c.q(
+            "SELECT count(*) FROM checkpoints WHERE thread=?",
+            thread("local", PERSONAL, key),
+        )[0][0]
+
+    assert started()
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from cottage.core import Core; from lounge.controls import forget;"
+            " forget(Core(sys.argv[1], sys.argv[2]), sys.argv[3])",
+            str(c.path),
+            c.backend,
+            event,
+        ],
+        env=dict(os.environ, LOUNGE_HOME=str(c.home)),
+        check=True,
+        timeout=120,
+    )
+    assert not started()
+    handle(c, SCENES["promise_18"], "replay")
+    advance(c)
+    assert started()
+    assert goal(c)["waiting"] == ["decision"]
+
+
+def test_a_goal_waiting_for_a_request_reads_the_ledger_only_when_one_is_added(
+    c, monkeypatch
+):
+    from lounge.graph import goals
+
+    handle(c, SCENES["unclear"], "replay")
+    advance(c)
+    advance(c)
+    assert goal(c)["waiting"] == ["request"]
+    looked = []
+    real = goals.current_request
+    monkeypatch.setattr(
+        goals, "current_request", lambda c, e: looked.append(e) or real(c, e)
+    )
+    for _ in range(3):
+        advance(c)
+    assert looked == [], "nothing was asked, so nothing is read again"
+    handle(c, SCENES["customer"], "replay")
+    advance(c)
+    assert looked, "a new request anywhere is looked at once"
+    looked.clear()
+    advance(c)
+    assert looked == []
