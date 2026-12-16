@@ -2383,10 +2383,12 @@ extension DashboardTests {
             app.launch()
             let room = app.buttons["cpuBowl"]
             let classic = ["statusApple", "metric-CPU", "metric-Memory Used / Total"].map { app.descendants(matching: .any)[$0] }
+            let registration = [app.buttons["pairingButton"], app.staticTexts["Register Your Mac"]]
             let start = Date.now
             var sawRoom = false
             while Date.now.timeIntervalSince(start) < 4 {
                 XCTAssertFalse(classic.contains { $0.exists }, "\(name): the split dashboard showed")
+                XCTAssertFalse(registration.contains { $0.exists }, "\(name): the registration screen showed")
                 sawRoom = sawRoom || room.exists
                 Thread.sleep(forTimeInterval: 0.1)
             }
@@ -2414,7 +2416,8 @@ extension DashboardTests {
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
-        XCTAssertTrue(room.exists && app.buttons["managementMenu"].isHittable)
+        // The menu settles once the rotation's animation ends.
+        XCTAssertTrue(wait { room.exists && app.buttons["managementMenu"].isHittable }, "the room and its menu in landscape")
         XCTAssertFalse(app.descendants(matching: .any)["metric-CPU"].exists, "No split dashboard card")
         let cat = app.buttons["loungeCat"]
         reveal(cat, in: app)

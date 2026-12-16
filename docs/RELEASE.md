@@ -147,13 +147,11 @@ Test the optional Mac utility separately so that installing its runtime cannot a
 
 ### Check live readings
 
-On a tall iPhone at the default text size, check the living room after pairing. Change the Mac appearance and confirm the room follows it. Verify that the food and water levels fall as CPU and memory usage rise. Tap the TV metric title to switch graphs and verify that the time range persists. With disk sharing enabled, tap the free space reading to open the storage page.
+Check the living room after pairing, in portrait and landscape and at the largest text size. Relaunch with the Mac disconnected and confirm the room, not the registration screen, appears first, in the look the Mac last sent. Change the Mac appearance and confirm the room follows it. Verify that the food and water levels fall as CPU and memory usage rise. Record the TV switching between CPU and memory history every five seconds; the bowl readings and **Memory Pressure** stay visible throughout. Tap the TV title, choose **Keep CPU**, relaunch and confirm the choice holds; choose **Automatic** to resume. With disk sharing enabled, tap the drive to open the storage page.
 
-Choose **Classic Dashboard** from the **…** menu. Record the **CPU Usage** and **Memory Usage** cards switching every five seconds. Each card's title, reading, and graph should switch together. **Memory Pressure** stays visible on both cards. The other metric's current reading stays above the disk row, including memory used and total while the CPU card is active.
+Check **10 min**, **30 min**, and **1 hr**. Confirm that the range carries over between CPU and memory. Leave the app briefly and return to verify that the rotation resumes. Confirm gaps in the history after interruptions and **Updates Paused** when readings stop.
 
-Check **10 min**, **30 min**, and **1 hr**. Confirm that the range carries over between the two cards. Leave the app briefly and return to verify that the rotation resumes from CPU. Confirm gaps in the history after interruptions and **Updates Paused** when readings stop.
-
-Enable **Show Disk Space on iPhone** and compare the single **Disk Free / Total** row against the Mac's home volume. Turn sharing off and verify that the row disappears after the next update. Restore the tester's initial setting.
+Enable **Show Disk Space on iPhone** and compare the drive's **Disk Free** reading (free / total) against the Mac's home volume. Turn sharing off and verify that the drive's reading disappears after the next update. Restore the tester's initial setting.
 
 On the Mac, capture the time, an interval CPU reading in percent, and the current memory pressure flags alongside the iPhone observations. The second `top` CPU report covers one sampling interval. Compare `100 − idle` with the iPhone's whole-percent reading from the corresponding interval. The macOS pressure flags use 1 for normal, 2 for warning, and 4 for critical.
 

@@ -8,9 +8,13 @@ import UIKit
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
     @Published private(set) var darkAppearance: Bool?
-    /// The room's light or dark look as the Mac last sent it, kept across launches so a registered iPhone opens on
-    /// the same room before the Mac answers. nil until a Mac that shares its appearance has answered once.
-    @Published private(set) var roomDark: Bool? = UserDefaults.standard.object(forKey: "loungeDarkAppearance") as? Bool
+    /// The room's light or dark look as this registration's Mac last sent it, kept across launches so a registered
+    /// iPhone opens on the same room before the Mac answers. nil until that Mac has sent its appearance once.
+    @Published private(set) var roomDark: Bool?
+    /// Whether the saved registration has been read. Until then the home screen shows neither the room nor the
+    /// registration screen.
+    @Published private(set) var registrationKnown = false
+    private let savedLook = SavedRoomLook()
     /// The Mac's Keep Awake line, present only while it is on there.
     @Published private(set) var keepAwake: KeepAwakeStatus?
     /// The choice the user asked to stop. Sent with every reply while the Mac still reports that choice.
@@ -278,20 +282,37 @@ final class PhoneLink: ObservableObject {
         return .applicationSupport("CatVisit.json")
     }
 
+    init() {
+        // Read the registration before the first frame, so a registered iPhone never shows the registration screen.
+        // If the keychain cannot be read yet, the home screen waits for the read at activation.
+        do {
+            let stored = try store.load()
+            key = stored
+            isPaired = stored != nil
+            roomDark = savedLook.look(for: stored)
+            registrationKnown = true
+        } catch {}
+    }
+
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }
         foreground = active
         if active {
             do {
                 let storedKey = try store.load()
-                if storedKey != key { resetReadings() }
+                if storedKey != key {
+                    resetReadings()
+                    roomDark = savedLook.look(for: storedKey)
+                }
                 key = storedKey
                 isPaired = key != nil
+                registrationKnown = true
                 storageAvailable = true
                 registrationError = nil
                 retryRoomCleanup()
             } catch {
                 storageAvailable = false
+                registrationKnown = true
                 registrationError = "MacLounge could not read the saved registration."
             }
             showLounge()
@@ -375,7 +396,7 @@ final class PhoneLink: ObservableObject {
             resetReadings()
             visitFile.keep(nil)
             roomDark = nil
-            UserDefaults.standard.removeObject(forKey: "loungeDarkAppearance")
+            savedLook.forget()
             seenSuggestions.forget()
             retryRoomCleanup()
             showLounge()
@@ -639,8 +660,10 @@ final class PhoneLink: ObservableObject {
                 return .rejected
             }
             key = offeredKey
+            roomDark = savedLook.look(for: offeredKey)
             registrationError = nil
             isPaired = true
+            registrationKnown = true
             pairingCode = nil
             challenge = nil
             startListener(on: .wifi)
@@ -691,7 +714,7 @@ final class PhoneLink: ObservableObject {
             if darkAppearance != poll.darkAppearance { darkAppearance = poll.darkAppearance }
             if let dark = poll.darkAppearance, roomDark != dark {
                 roomDark = dark
-                UserDefaults.standard.set(dark, forKey: "loungeDarkAppearance")
+                savedLook.keep(dark, for: key)
             }
             if keepAwake != poll.keepAwake { keepAwake = poll.keepAwake }
             // Once the Mac reports a different choice or none, an earlier stop is done or out of date.

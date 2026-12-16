@@ -317,7 +317,7 @@ struct LivingRoomView<Header: View>: View {
 
     private var visitText: String? {
         switch link.visit.stage {
-        case .home: LoungeScene.notice(for: link.visit.outcome)
+        case .home: VisitNotice.text(for: link.visit.outcome)
         case .leaving: "Heading to your Mac…"
         case .away: link.visit.acknowledged ? "Visiting your Mac" : "Heading to your Mac…"
         case .recalling, .coming: "Coming home…"

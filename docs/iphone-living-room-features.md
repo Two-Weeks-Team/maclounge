@@ -6,8 +6,11 @@ the UI test that checks it in `Tests/iPhoneUI/DashboardTests.swift`. Every test 
 dashboard to the living room without dropping what it checked; the "What changed in the test" column says how.
 
 Evidence: iOS 18.5 simulator (iPhone 16), mock Mac on the loopback port. Full run `.local32/ui/t06-3-all.{log,xcresult,mov}`:
-32 of 34 passed; the 2 failures were tests still reading the earlier graph labels, fixed and passed in
-`.local32/ui/t06-3-fix.{log,xcresult,mov}`. Command:
+32 of 34 passed. The 2 failures were `testLivingRoomUsesMacAppearanceAndRealReadings` and
+`testTheRoomKeepsTheMacsLookWithoutTheMacAndInLandscape`: both still asserted the earlier screen, through the graph
+buttons, the `metricsHistory` label and value, and a `livingRoom` value without the theme ("Dark" instead of
+"Dark, Terracotta"). They were rewritten for the living room and passed in `.local32/ui/t06-3-fix.{log,xcresult,mov}`.
+The final runs of one candidate on iOS 18.5 and 26.5 are listed at the end. Command:
 `xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -destination id=<sim> -only-testing:MacLoungePhoneUITests/DashboardTests/<test> test`.
 Not run here: a real iPhone, iOS 26.5, VoiceOver by hand.
 
@@ -19,6 +22,8 @@ Not run here: a real iPhone, iOS 26.5, VoiceOver by hand.
 | Cat day: cushion rest, box, yarn play, visit and return | One cat: rests on the cushion, eats and drinks at the bowls, sits in the box, plays at the ball, naps, watches the TV and the window, all where the Mac put things | — | `testReduceMotionKeepsTheRoutineAsStillPosesOnTheSameClock`, `testTwoTapsBringTheCatToTheBallThenBackToTheCushion`, `testReduceMotionKeepsPlayWhenOnlyTheCushionAndBoxSwap`; unit: `testTheRoutineUsesEachItemWhereTheMacPutIt`, `testATripToTheBallStartsAnywhereAndEndsOnTheCushion` | Timing comes from the routine instead of random seeds; the bowls are now part of the day |
 | Petting, yarn ball tap, Reduce Motion | Same: a tap or stroke purrs; one ball tap turns the head, a second within 4 s brings the cat to play; Reduce Motion shows still poses on the same clock | — | `testTappingTheYarnBallMakesTheCatOnTheCushionLookAtIt`, `testLivingRoomTouchDiskAndVisit` | Cat label is "Cat"; value "<theme>, <activity>" |
 | Registration code and steps | Registration screen (unchanged) | `pairingButton`, `pairingCode` | every test through `registerTestMac` | — |
+| Launch of a registered iPhone | The registration is read before the first frame; while it cannot be read yet, a plain background shows, neither the room nor the registration screen | keychain registration | `testRegisteredPhoneShowsOnlyTheLivingRoomBeforeTheMacAnswers` | Also checks the registration screen never shows (polled every 0.1 s from launch; frames before XCUITest's first look are not observed) |
+| The look the Mac last sent | Kept for that registration only: a new registration, a removed one or another Mac starts from the iPhone's own look | `loungeDarkAppearance` with a one-way tag of the registration | unit: `SavedRoomLookTests` (3) | New |
 | Connection status, Connection Help, last update while paused | Room header: `linkStatus`, `connectionHelp`, `lastReading`. A page over the room hides the header from VoiceOver | — | `testPairRefreshActionReceiptStaleAndForegroundRecovery` | Same steps |
 | Mac action feedback | Room header `actionFeedback`, also while updates are paused | — | `testPendingActionKeepsMacActionsUnavailableUntilItsReceipt`, `testFittingDashboardKeepsControlsInPlaceAfterGutterDrags` | Fixed controls are the bowl, status, menu and cat |
 | Keep Awake line and Stop | Room header `keepAwakeStatus` (one element), `keepAwakeStop` | — | `testKeepAwakeShowsOnThePhoneAndStopsFromIt` | Was failing: the id sat on the cup image and the text |
@@ -31,8 +36,10 @@ Not run here: a real iPhone, iOS 26.5, VoiceOver by hand.
 | Rooms, approvals, recipient choice, wording edits | Mac Agent page. Why sending stopped now sits right above the send button, so it stays in view with the keyboard up | — | `testRoomSendsAboutTheChosenPromiseAndShowsTaskStates`, `testLoungeReviewOnPairedPhone` | Was failing at the keyboard check |
 | Largest text, landscape, short screens | Header and captions sit above the room at full size; the room keeps its proportions and scrolls | — | `testRegisteredPhoneShowsOnlyTheLivingRoomBeforeTheMacAnswers`, `testTheRoomKeepsTheMacsLookWithoutTheMacAndInLandscape`, `testLandscapeKeepsTheLoungeFloorAndCatVisible` | — |
 
-## Still to do in T06
+## Removed
 
-- Remove the split dashboard's remaining code and assets (`MetricsCard`, the home use of `LoungeScene`, the
-  "Classic Dashboard" strings) and update the README and release notes.
-- Run the whole suite on iOS 26.5 and record it.
+- The split dashboard (`MetricsCard`, `DashboardMetricRow`), its automatic switch and the Living Room / Classic
+  Dashboard menu rows. The `classicDashboard` setting is removed at launch.
+- The home-screen `LoungeScene` view: the living room's cat replaces it. Its shared parts stay in `LoungeHome.swift`
+  (visit timings, the Reduce Motion setting, the announcement, the visit notices and the Decorate Lounge page).
+- "Classic Dashboard" in the Mac editor, the README and the release checks.

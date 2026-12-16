@@ -56,8 +56,11 @@ struct DashboardView: View {
                 .ignoresSafeArea()
                 .preferredColorScheme(dark ? .dark : .light)
                 .accessibilityHidden(page != nil)
+            } else if link.registrationKnown {
+                registration.preferredColorScheme(.light)
             } else {
-                dashboard.preferredColorScheme(.light)
+                // The saved registration is not read yet: neither the room nor the registration screen.
+                Color(uiColor: .systemBackground).ignoresSafeArea()
             }
         }
         .onChange(of: link.catCue) { _, cue in
@@ -122,7 +125,7 @@ struct DashboardView: View {
     }
 
     /// Registration: the one screen an iPhone without a registered Mac shows.
-    private var dashboard: some View {
+    private var registration: some View {
         ScrollView {
             VStack(spacing: 0) {
                 header.padding(.bottom, 12)
@@ -378,11 +381,6 @@ struct DashboardView: View {
         }
     }
 
-    private var cpu: String {
-        guard let value = link.metrics?.cpuPercent else { return "—" }
-        return (min(100, max(0, value)) / 100).formatted(.percent.precision(.fractionLength(0)))
-    }
-
     private var memory: String {
         guard let metrics = link.metrics, let used = metrics.memoryUsed else { return "—" }
         return "\(capacity(used)) / \(capacity(metrics.memoryTotal))"
@@ -470,77 +468,6 @@ private struct MacSettingsView: View {
         } message: {
             Text("To connect again, you’ll need a USB data cable and a new registration code. If updates paused, try Connection Help first.")
         }
-    }
-}
-
-struct DashboardMetricRow: View {
-    let title: String
-    let value: String
-    var accessibilityTitle: String? = nil
-    var textStyle: Font.TextStyle = .callout
-    var valueStyle: Font.TextStyle? = nil
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .title2) private var primaryRowHeight: CGFloat = 28
-
-    private var keepsPrimaryValueOnOneLine: Bool {
-        valueStyle != nil && dynamicTypeSize <= .large
-    }
-
-    var body: some View {
-        Group {
-            if keepsPrimaryValueOnOneLine {
-                inline
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    inline
-                    VStack(alignment: .leading, spacing: 2) {
-                        let parts = value.components(separatedBy: " / ")
-                        if dynamicTypeSize.isAccessibilitySize, parts.count == 2 {
-                            // The slash can occupy a line by itself at large sizes.
-                            // Keep one spoken reading, but label each visible amount.
-                            Text((accessibilityTitle ?? title) == "Disk Free / Total" ? "Disk Free" : "Memory Used")
-                                .foregroundStyle(DeviceFinish.screenInk)
-                            amount(parts[0]).fixedSize(horizontal: false, vertical: true)
-                            Text("Total").foregroundStyle(DeviceFinish.screenInk)
-                            amount(parts[1]).fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Text(title).foregroundStyle(DeviceFinish.screenInk)
-                            number.fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-        }
-        .font(.system(textStyle))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityTitle ?? title)
-        .accessibilityAddTraits(.isStaticText)
-        .accessibilityValue(value)
-        .accessibilityIdentifier("metric-\(accessibilityTitle ?? title)")
-    }
-
-    private var inline: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).foregroundStyle(DeviceFinish.screenInk).fixedSize()
-            Spacer(minLength: 10)
-            number
-                .lineLimit(1)
-                .minimumScaleFactor(keepsPrimaryValueOnOneLine ? 0.78 : 1)
-                .fixedSize(horizontal: !keepsPrimaryValueOnOneLine, vertical: false)
-        }
-        .frame(minHeight: keepsPrimaryValueOnOneLine ? primaryRowHeight : nil)
-    }
-
-    private var number: some View {
-        amount(value)
-    }
-
-    private func amount(_ value: String) -> some View {
-        // Keep each formatted quantity together when used and total wrap onto two lines.
-        let quantities = value.components(separatedBy: " / ")
-        return Text(quantities.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: " / "))
-            .font(.system(valueStyle ?? textStyle, design: valueStyle == nil ? .monospaced : .default).weight(.semibold))
-            .monospacedDigit()
     }
 }
 
