@@ -75,6 +75,22 @@ def mock(c, req, receipt):
     return dict(mock=True, file=name, **plan)
 
 
+def flow_stopped(c, req):
+    """Whether the flow run that proposed this request failed: a step of the run ended in an error, or resuming it
+    after the decision failed. A run whose flow has not been resumed yet is not this."""
+    v = c.get("verdicts", req["verdict_id"])
+    failed = v.get("run_id") and c.q(
+        "SELECT 1 FROM node_runs WHERE event=? AND json_extract(data,'$.run_id')=? AND json_extract(data,'$.outcome')='error' LIMIT 1",
+        v["event_id"],
+        v["run_id"],
+    )
+    stopped = c.q(
+        "SELECT 1 FROM signals WHERE json_extract(data,'$.kind')='resume_failed' AND json_extract(data,'$.ref_id')=? LIMIT 1",
+        req["id"],
+    )
+    return bool(failed or stopped)
+
+
 def tick(c, now=None, execute=mock):
     from .phone_confirm import gate
 
@@ -85,6 +101,21 @@ def tick(c, now=None, execute=mock):
     from .runner import unsupported
 
     for req, r in c.claim_executable(now):
+        if flow_stopped(c, req):
+            # The flow that asked for this run failed after the approval (in this release or an earlier one): the run
+            # waited on a step that never accepted it, so it does not start now.
+            closed.append(c.finish(r["id"], False, dict(error="flow_stopped")))
+            c.enqueue_bridge(
+                "card",
+                dict(
+                    id=r["id"],
+                    receipt_id=r["id"],
+                    title="승인한 일을 실행하지 않습니다",
+                    question="처리 흐름이 승인 뒤에 멈춰 실행하지 않았어요. 다시 하려면 새로 승인해 주세요.",
+                ),
+                c.get("verdicts", req["verdict_id"])["event_id"],
+            )
+            continue
         why = unsupported(c, req)
         if why:
             # Checked again right before the effect: nothing runs that its evidence no longer carries.

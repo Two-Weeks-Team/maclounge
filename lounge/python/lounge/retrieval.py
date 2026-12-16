@@ -478,6 +478,38 @@ def answers(question, claims):
     return out
 
 
+def misattributed(content, claims, question=""):
+    """The parts of a reply that give a piece of work a date or amount its own evidence does not: 시안 마감 with the
+    견적서's date, or a date for the work asked about when only other work was cited. A part that names no work the
+    claims or the question know is not judged here."""
+    current = [
+        k
+        for k in claims
+        if k.get("polarity", "positive") != "negative" and not k.get("superseded_by")
+    ]
+    works = [
+        (
+            subject(str(k.get("quote") or "")) - SORT_WORDS,
+            facts(str(k.get("value") or "")),
+        )
+        for k in current
+    ]
+    asked = {w for w in subject(question) - SORT_WORDS if not ASKING_WORDS.search(w)}
+    known = set().union(asked, *(w for w, _ in works))
+    out = []
+    for part in re.split(r"[,，;\n]|(?<=[.!?。])\s+|그리고", content):
+        said = {f for f in facts(part) if f[0] in ("date", "money")}
+        named = (subject(part) - SORT_WORDS) & known
+        if not said or not named:
+            continue
+        own = set().union(
+            *(value for w, value in works if w and (named <= w or w <= named))
+        )
+        if not said <= own:
+            out.append(part.strip())
+    return out
+
+
 def corrects(newer, older):
     """Whether the newer sentence replaces what the older one said: about the very same work, or about part of it and
     saying that something changed. When it is not clear, neither value is taken as replaced."""

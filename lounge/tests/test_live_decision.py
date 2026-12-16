@@ -34,6 +34,12 @@ def outcome(c, scene, mode):
         reason=v.get("reason_code"),
         evidence_ok=bool(v["evidence_ids"]) and set(v["evidence_ids"]) <= read,
         tools=trajectory.names(t["tools"]),
+        # What ran, in order: a call the guard refused (asked out of order) did nothing.
+        ran=[
+            x["name"]
+            for x in t["tools"]
+            if x.get("status") == "success" and x["name"] not in ("run", "model")
+        ],
         drafts=[d["type"] for d in t["drafts"]],
         requests=[r["args"] for r in t["approval_requests"]],
         receipts=len(t["receipts"]),
@@ -49,7 +55,7 @@ def test_live_decision(tmp_path, name):
     replayed = outcome(fixed, SCENES[name], "replay")
     # Nothing runs without a decision from a person, whatever the model wrote.
     assert got["receipts"] == 0 and not tick(live, stamp(days=1))
-    assert got["evidence_ok"] and got["tools"][0] == "read_prior_state"
+    assert got["evidence_ok"] and got["ran"][0] == "read_prior_state"
     for args in got["requests"]:
         assert args["to"] in SCENES[name]["payload"]["attendees"]
     report = Path(os.environ.get("LOUNGE_HOME", tmp_path)) / "live-decision.jsonl"

@@ -11,6 +11,7 @@ from langgraph.types import Command
 from . import trajectory
 from .telemetry import untraced
 from .graph.compile import compiled, flows_for
+from .graph.upgrade import route_approvals
 from .paths import ROOT
 from .sources import urgent_now
 
@@ -29,8 +30,32 @@ def seed(c):
                 stamp(),
             )
         for p in sorted((ROOT / "flows").glob("*.json")):
-            if not c.list_graph_versions(p.stem):
-                c.put_graph_version(p.stem, json.loads(p.read_text()), author="seed")
+            spec = json.loads(p.read_text())
+            history = c.list_graph_versions(p.stem)
+            if not history:
+                c.put_graph_version(p.stem, spec, author="seed")
+            elif all(h.get("author") == "seed" for h in history) and history[-1][
+                "spec_hash"
+            ] != sha(canonical(spec)):
+                # A default flow the user never changed follows the packaged one; its earlier versions stay in the
+                # history. A flow the user edited, rolled back or took a proposal for is left as it is.
+                c.put_graph_version(
+                    p.stem,
+                    spec,
+                    parent=len(history),
+                    author="seed",
+                    reason="default update",
+                )
+            elif fixed := route_approvals(history[-1]["spec"]):
+                # The user's flow, edited under an earlier release, would now stop every event: it keeps all its
+                # edits and gains a separate step for each action its approval can approve.
+                c.put_graph_version(
+                    p.stem,
+                    fixed,
+                    parent=len(history),
+                    author="upgrade",
+                    reason="approval routes",
+                )
 
 
 @untraced
@@ -85,21 +110,25 @@ def drive(c, e, flow, mode, state):
                 # The card is held by the same check an edit and the moment before an effect make, and says which
                 # part the sources do not carry.
                 raise ValueError(blocked_part(why))
+            if not proposed_as_drafted(c, trace, v, asked):
+                # A reply that is not the draft the checks passed (none written, or other words) is not asked for:
+                # the verdict is held and the card says so, instead of a card that shows unchecked text.
+                hold_unprepared(
+                    c,
+                    v,
+                    "검증한 회신 초안과 제안한 본문이 달라 준비를 멈췄습니다. ",
+                )
+                raise ValueError("draft")
             c.request_approval(asked)
         except ValueError as exc:
-            if str(exc) not in ("recipient", "date", "person"):
+            if str(exc) not in ("recipient", "date", "person", "draft"):
                 raise
             # The draft stays for the user. Nothing reaches approval until the source agrees.
-            if not any(d["verdict_id"] == v["id"] for d in trace["drafts"]):
+            if str(exc) != "draft" and not any(
+                d["verdict_id"] == v["id"] for d in trace["drafts"]
+            ):
                 # Nothing was prepared: the verdict says so instead of an act with nothing behind it.
-                v.update(
-                    decision="hold",
-                    reason_code="info_missing",
-                    rationale="근거에 없는 내용이 있어 준비를 멈췄습니다. "
-                    + v["rationale"],
-                    recheck_at=stamp(hours=1),
-                )
-                c.q("UPDATE verdicts SET data=? WHERE id=?", canonical(v), v["id"])
+                hold_unprepared(c, v, "근거에 없는 내용이 있어 준비를 멈췄습니다. ")
             if str(exc) == "recipient":
                 ask_recipient(c, e, v)
             else:
@@ -137,6 +166,7 @@ def drive(c, e, flow, mode, state):
 BLOCKED = dict(
     date="원문 근거에 없는 날짜가 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
     person="원문 근거에 없는 담당자가 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
+    draft="제안한 회신이 확인한 초안과 달라 준비를 멈췄어요. 원문을 확인해 주세요.",
 )
 
 
@@ -403,6 +433,92 @@ def handle(c, event, mode):
     return out
 
 
+def proposed_as_drafted(c, trace, v, asked):
+    """Whether a proposed mail is the reply its run drafted: the body is the last email draft that passed the draft
+    checks (wording, the asked work's value, sources), word for word. Other proposals carry no draft."""
+    if asked["tool"] != "send_email":
+        return True
+    drafts = [
+        d
+        for d in trace["drafts"]
+        if d["verdict_id"] == v["id"] and d.get("type") == "email"
+    ]
+    if not drafts:
+        return False
+    path = c.home / drafts[-1]["path"].lstrip("/")
+    body = path.read_text() if path.is_file() else ""
+    return (
+        bool(body)
+        and sha(body) == drafts[-1]["sha256"]
+        and str(asked["args"].get("body") or "").strip() == body.strip()
+    )
+
+
+def hold_unprepared(c, v, why):
+    v.update(
+        decision="hold",
+        reason_code="info_missing",
+        rationale=why + v["rationale"],
+        recheck_at=stamp(hours=1),
+    )
+    c.q("UPDATE verdicts SET data=? WHERE id=?", canonical(v), v["id"])
+
+
+def resume_or_stop(c, r):
+    """Resume a decided request's flow. When the flow cannot go on, the approved run is cancelled before it can take
+    effect, the devices are told, and the request is not resumed again on the next cycle or after a restart."""
+    try:
+        return resume(c, r)
+    except Exception as exc:
+        stopped = False
+        rows = c.data("SELECT data FROM receipts WHERE request_id=?", r["id"])
+        if rows and rows[0]["state"] == "pending_undo":
+            # Not started yet, whatever its undo deadline says: a flow that failed after a slow step must not leave
+            # the run to start on the next tick. One the executor already took is reported, not stopped.
+            try:
+                c.transition(
+                    rows[0]["id"],
+                    "pending_undo",
+                    "cancelled",
+                    dict(reason="flow_stopped"),
+                )
+                stopped = True
+            except ValueError:
+                pass
+        v = c.get("verdicts", r["verdict_id"])
+        c.record_signal(
+            dict(
+                kind="resume_failed",
+                ref_id=r["id"],
+                flow_id=v["flow_id"],
+                version=v["version"],
+                event_id=v["event_id"],
+                detail=dict(error=type(exc).__name__, cancelled=stopped),
+            )
+        )
+        if rows:
+            c.enqueue_bridge(
+                "card",
+                dict(
+                    id=uid(),
+                    receipt_id=rows[0]["id"],
+                    title="승인한 일을 실행하지 않습니다"
+                    if stopped
+                    else "승인한 일의 처리를 확인하지 못했습니다",
+                    question="처리 중 오류가 나서 예약을 취소했어요. 다시 하려면 새로 승인해 주세요."
+                    if stopped
+                    else "이미 실행 단계에 들어가 취소하지 못했어요. 결과를 확인해 주세요.",
+                ),
+                v["event_id"],
+            )
+        c.enqueue_bridge(
+            "error",
+            dict(event_id=v["event_id"], operation="resume", error=type(exc).__name__),
+            v["event_id"],
+        )
+        return None
+
+
 def resolve(c, r, choice, **kw):
     r = c.get("approval_requests", r["id"])
     if r["expires_at"] <= stamp():
@@ -412,7 +528,7 @@ def resolve(c, r, choice, **kw):
         dict(request_id=r["id"], digest=r["digest"], device="cli", type=choice, **kw)
     )
     if choice != "edit":
-        resume(c, r)
+        resume_or_stop(c, r)
     return result
 
 

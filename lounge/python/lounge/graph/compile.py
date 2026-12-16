@@ -193,7 +193,14 @@ def step(c, n, s, mode, config):
         if requests:
             d = c.wait_decision(requests[-1]["id"])
             require(d and d["type"] in p["allowed_decisions"])
-            s = dict(s, approval=d, decision=d["type"], stop=d["type"] != "approve")
+            # Which proposal was decided: a flow that may propose several actions routes to the one approved.
+            s = dict(
+                s,
+                approval=d,
+                approved_tool=requests[-1]["tool"],
+                decision=d["type"],
+                stop=d["type"] != "approve",
+            )
     elif ty == "action":
         if d := s.get("approval"):
             require(

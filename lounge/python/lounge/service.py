@@ -12,7 +12,7 @@ from .daemon import drain
 from .executor import local_files, lookup, mock, recipient, tick
 from .graph.goals import advance
 from .graph.improve import improve
-from .runner import drive, process, resolve, resume
+from .runner import drive, process, resolve, resume_or_stop
 from .sources import focus, report, urgent_now
 
 
@@ -64,9 +64,9 @@ def cycle(c, mode):
     ):
         resolve(c, r, "reject", message="expired")
     for r in c.data(
-        "SELECT a.data FROM approval_requests a JOIN approval_decisions d ON a.id=d.id JOIN verdicts v ON v.id=json_extract(a.data,'$.verdict_id') WHERE json_extract(d.data,'$.type') NOT IN ('edit','needs_review') AND json_extract(a.data,'$.legacy_v1') IS NULL AND NOT EXISTS (SELECT 1 FROM node_runs n WHERE n.event=a.event AND json_extract(n.data,'$.run_id')=json_extract(v.data,'$.run_id') AND json_extract(n.data,'$.node_id')=json_extract(v.data,'$.node_id') AND json_extract(n.data,'$.outcome')='ok')"
+        "SELECT a.data FROM approval_requests a JOIN approval_decisions d ON a.id=d.id JOIN verdicts v ON v.id=json_extract(a.data,'$.verdict_id') WHERE json_extract(d.data,'$.type') NOT IN ('edit','needs_review') AND json_extract(a.data,'$.legacy_v1') IS NULL AND NOT EXISTS (SELECT 1 FROM signals s WHERE json_extract(s.data,'$.kind')='resume_failed' AND json_extract(s.data,'$.ref_id')=a.id) AND NOT EXISTS (SELECT 1 FROM node_runs n WHERE n.event=a.event AND json_extract(n.data,'$.run_id')=json_extract(v.data,'$.run_id') AND json_extract(n.data,'$.node_id')=json_extract(v.data,'$.node_id') AND json_extract(n.data,'$.outcome')='ok')"
     ):
-        resume(c, r)
+        resume_or_stop(c, r)
     tick(c, execute=delivery(mode)[0])
     # Long-term goals read what the flows and the executor left and move on; they run no effect themselves.
     advance(c)

@@ -120,7 +120,13 @@ def judge(monkeypatch):
             evidence_ids=["$source"],
             question="지금 검토할까요?",
         )
-        return ReplayChatModel(calls=[["read_source", {}], ["submit_verdict", verdict]])
+        return ReplayChatModel(
+            calls=[
+                ["read_prior_state", {}],
+                ["read_source", {}],
+                ["submit_verdict", verdict],
+            ]
+        )
 
     monkeypatch.setattr(agent, "live_model", model)
     return built

@@ -204,6 +204,30 @@ def copied_procedure(content):
 DASHED = re.compile(r"(?<!\d)\d{1,4}-\d{1,2}-\d{1,2}(?!\d)")
 
 
+# A sentence that asks the reader for something: a question mark or a polite request to tell or confirm.
+ASKING_BACK = re.compile(
+    r"\?|알려\s*주|확인해\s*주|말씀해\s*주|회신\s*부탁|확인\s*부탁"
+)
+
+
+def asks_back(content, asked):
+    """Whether a reply to a question asks the sender the same question: a sentence asking the reader about the very
+    work the original mail asked about. Asking about something else is a real follow-up and is left alone."""
+    if not ("?" in asked or ASKED_FOR.search(asked)):
+        return False
+    work = {
+        w
+        for w in retrieval.subject(asked) - retrieval.SORT_WORDS
+        if not retrieval.ASKING_WORDS.search(w)
+    }
+    for text, _ in retrieval.sentences(content):
+        if ASKING_BACK.search(text) and work & (
+            retrieval.subject(text) - retrieval.SORT_WORDS
+        ):
+            return True
+    return False
+
+
 def mail_wording(content, claims, asked=""):
     """Why a drafted mail is not yet one to send to a person, as a list of short reasons: it is written as a note or an
     instruction, it writes dates in a form the sources do not, it leaves out every current date the verdict stands
@@ -222,6 +246,10 @@ def mail_wording(content, claims, asked=""):
         out.append("스킬 절차 문장을 옮김")
     if DASHED.search(content):
         out.append("날짜를 근거 문장과 같은 형식(12월 23일)으로 쓰지 않음")
+    if retrieval.misattributed(content, claims, asked):
+        out.append("다른 업무의 날짜·값을 이 업무의 것으로 씀")
+    if asks_back(content, asked):
+        out.append("원문이 물은 것을 상대에게 되물음")
     dates = [
         retrieval.facts(str(x.get("value")))
         for x in claims
@@ -249,6 +277,9 @@ NONE_VALUE = re.compile(
 DUE_BY = re.compile(
     r"보내|보낼|전달|제출|공유|회신|답장|완료|마치기로|끝내기로|하기로|드리기로|마감|기한|납기|due|deliver|send|submit"
 )
+
+# Tools that read the item's own sources.
+SOURCE_TOOLS = ("read_source", "read_mail", "read_calendar")
 
 # Tools whose answer does not change within a run.
 REPEATABLE_NOT = ("read_prior_state", "read_source", "read_mail", "read_calendar")
@@ -287,6 +318,21 @@ class Guard(AgentMiddleware):
         self.skill = skill if skill in skills.manifest() else None
         self.read = set()
         self.asked = set()  # read-only calls already answered, by name and arguments
+        # A run that may read its earlier handling reads it before anything else: what was already decided and why
+        # comes before the sources and the procedure, so a later step never acts on a judgment that was replaced.
+        # Calls this run already answered, as when it resumes after an approval.
+        done = {
+            r["name"]
+            for r in trajectory.rows(c, e, run)
+            if r.get("phase") == "return" and r.get("status") == "success"
+        }
+        self.prior_first = "read_prior_state" in self.allowed and (
+            "read_prior_state" not in done
+        )
+        # The verdict compares the sources themselves: one of this run's source tools is read before it.
+        self.unsourced = bool(self.allowed & set(SOURCE_TOOLS)) and not (
+            done & set(SOURCE_TOOLS)
+        )
         self.names = sorted(
             skills.manifest()
         )  # the packaged skills; what is read is still verified
@@ -341,7 +387,9 @@ class Guard(AgentMiddleware):
         trajectory.answer(
             self.c, self.e, self.run, self.node, call["id"], call["name"], "denied", why
         )
-        return ToolMessage(content=why, status="error", tool_call_id=call["id"])
+        return ToolMessage(
+            content=why, status="error", tool_call_id=call["id"], name=call["name"]
+        )
 
     def wrap_tool_call(self, request, handler):
         call = request.tool_call
@@ -363,6 +411,20 @@ class Guard(AgentMiddleware):
             )
         if call["name"] not in self.allowed:
             return self.refuse(call, "허용되지 않은 도구입니다")
+        if self.prior_first:
+            if call["name"] != "read_prior_state":
+                return self.refuse(
+                    call, "먼저 read_prior_state로 이 일의 앞선 판정을 읽으세요"
+                )
+            self.prior_first = False
+        if call["name"] in SOURCE_TOOLS:
+            self.unsourced = False
+        if call["name"] == "submit_verdict" and self.unsourced:
+            return self.refuse(
+                call,
+                "판정 전에 원문을 읽으세요: "
+                + ", ".join(t for t in SOURCE_TOOLS if t in self.allowed),
+            )
         if call["name"] in REPEATABLE_NOT:
             # Asking the same thing twice returns the same answer: a small model that loops is told to move on.
             key = (call["name"], canonical(call.get("args") or {}))

@@ -230,6 +230,15 @@ def test_values_without_their_form_never_enter_the_record(c):
         lambda r: None,
     )
 
+    # The verdict comes after its source, as the run's order requires.
+    g.wrap_tool_call(
+        Request("read_source"),
+        lambda r: ToolMessage(
+            content=canonical(dict(id=MARK, evidence_id=MARK)),
+            tool_call_id="call-read_source",
+        ),
+    )
+
     def invalid(request):
         raise ValueError("invalid reference")
 
@@ -241,13 +250,6 @@ def test_values_without_their_form_never_enter_the_record(c):
             ),
             invalid,
         )
-    g.wrap_tool_call(
-        Request("read_source"),
-        lambda r: ToolMessage(
-            content=canonical(dict(id=MARK, evidence_id=MARK)),
-            tool_call_id="call-read_source",
-        ),
-    )
     edited = Request("write_draft", dict(kind="note"))
     edited.state = {
         "hitl_edited_tool_calls": {

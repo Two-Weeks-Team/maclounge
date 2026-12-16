@@ -13,7 +13,8 @@ test("persist a connected node, inspect seven changes, apply and restore", async
   await expect(page.getByText("활성 v2")).toBeVisible();
   await page.reload();
   await page.getByRole("button", { name: "읽을거리", exact: true }).click();
-  await expect(page.locator('[data-id="card_8"]')).toBeVisible();
+  // The reading flow has eight steps, one for each action its approval can approve, so the new card is the ninth.
+  await expect(page.locator('[data-id="card_9"]')).toBeVisible();
   await page
     .getByText("사내 두 명 이하 회의는 메모만 남길까요?")
     .first()

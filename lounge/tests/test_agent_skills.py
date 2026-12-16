@@ -162,14 +162,17 @@ def scripted(monkeypatch):
 
     def lookup(e, profile, mode):
         name = MODES[mode]
-        calls = []
+        calls = [["read_prior_state", {}]]
         if "점심" not in json.dumps(e["payload"], ensure_ascii=False):
             calls += [
                 ["read_file", {"file_path": f"/skills/{name}/SKILL.md"}],
                 ["read_file", {"file_path": f"/skills/{name}/{REFERENCE[name]}"}],
             ]
         if e["payload"].get("forged_skill"):
-            calls = [["read_file", {"file_path": "/skills/evil/SKILL.md"}]]
+            calls = [
+                ["read_prior_state", {}],
+                ["read_file", {"file_path": "/skills/evil/SKILL.md"}],
+            ]
         calls += [
             [SOURCE[mode], {}],
             [

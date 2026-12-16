@@ -95,6 +95,17 @@
       ]
     },
     {
+      "id": "send",
+      "type": "action",
+      "params": {
+        "tool": "send_email"
+      },
+      "pos": [
+        1125,
+        120
+      ]
+    },
+    {
       "id": "show",
       "type": "card",
       "params": {
@@ -125,17 +136,28 @@
     },
     {
       "from": "ok",
-      "to": "calendar"
+      "to": "calendar",
+      "when": "approved_tool == 'create_event'"
+    },
+    {
+      "from": "ok",
+      "to": "send",
+      "when": "approved_tool == 'send_email'"
     },
     {
       "from": "calendar",
+      "to": "show"
+    },
+    {
+      "from": "send",
       "to": "show"
     }
   ],
   "policy": {
     "locked_nodes": [
       "ok",
-      "calendar"
+      "calendar",
+      "send"
     ],
     "max_steps": 40
   }

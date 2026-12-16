@@ -313,7 +313,8 @@ def test_a_draft_asked_before_the_verdict_is_answered_not_fatal(tmp_path):
     refused = [
         r
         for r in t["tools"]
-        if r.get("name") == "write_draft" and r.get("status") == "error"
+        # Refused by the run's order (prior state first) or by the draft check (verdict first).
+        if r.get("name") == "write_draft" and r.get("status") in ("error", "denied")
     ]
     assert refused
 

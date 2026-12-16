@@ -344,7 +344,7 @@ def test_host_cycle_never_resumes_upgraded_requests(tmp_path, monkeypatch, backe
     db.close()
     c = Core(legacy, backend)
     resumed, driven = [], []
-    monkeypatch.setattr(service, "resume", lambda c, r: resumed.append(r["id"]))
+    monkeypatch.setattr(service, "resume_or_stop", lambda c, r: resumed.append(r["id"]))
     monkeypatch.setattr(service, "drive", lambda *a: driven.append(a))
     for _ in range(3):
         service.cycle(c, "replay")
