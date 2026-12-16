@@ -96,7 +96,8 @@ func schema(_ s: [String: Any], name: String) -> DynamicGenerationSchema {
             // The small model sometimes writes its decision as text. It is asked once, in the same session, to use
             // the tool the agent needs; what it then does is what the agent records.
             if let must = input["require"] as? String, !called.contains(must), tools.contains(where: { $0.name == must }) {
-                reply = try await session.respond(to: "판단을 글로 쓰지 말고 \(must) 도구를 호출해 제출하세요.")
+                let nudge = input["nudge"] as? String ?? "판단을 글로 쓰지 말고 \(must) 도구를 호출해 제출하세요."
+                reply = try await session.respond(to: nudge)
             }
             emit(["type": "final", "content": reply.content])
         } catch {
