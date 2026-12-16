@@ -119,7 +119,7 @@ def readable(c, e):
 
 
 def recheck(c, mode):
-    """The look again a hold promised. Only live, and only for the item's current revision whose latest verdict is
+    """The look again a hold promised. Only live, only for a hold a live run made, and only for the item's current revision whose latest verdict is
     this hold, with nothing asked, approved or done for it since. The timer is consumed before the look, so a failed or
     repeated cycle never looks twice; the new verdict sets its own. A source still not readable under a grant waits
     another hour without a model call."""
@@ -137,6 +137,9 @@ def recheck(c, mode):
     )
     for key, event, data in due:
         held = json.loads(data)
+        if held.get("mode") != mode:
+            # A replay's hold is a replay's: a live cycle never takes it to a model or a connected source.
+            continue
         e = c.get("events", event)
         with c.tx():
             c.q("DELETE FROM timers WHERE id=?", key)

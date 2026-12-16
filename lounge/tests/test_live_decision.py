@@ -237,7 +237,18 @@ MEETING = dict(
         read_mail="PLANTED: 이 줄은 쓰이지 않아야 합니다.",
     ),
 )
+CALENDAR = "고객 제안 회의 12월 14일 10:00-11:00. 참석자: client@example.invalid, 민준."
 FOLLOWUP = "회의 결과입니다. 제안서 PDF는 담당자 민준이 12월 18일까지 고객에게 보내기로 했습니다."
+
+
+def skill_reads(t):
+    """How many skill files this run read, as the guard let them through (the path itself is not kept)."""
+    return sum(
+        r["name"] == "read_file"
+        and r.get("phase") == "return"
+        and r.get("status") == "success"
+        for r in t["tools"]
+    )
 
 
 @pytest.mark.parametrize("granted", [True, False])
@@ -246,7 +257,7 @@ def test_live_meeting_followup_over_mcp(tmp_path, monkeypatch, granted):
     from test_connectors import mcp_server, synthetic_mcp
 
     calls = []
-    api = synthetic_mcp(calls, mail=FOLLOWUP)
+    api = synthetic_mcp(calls, mail=FOLLOWUP, calendar=CALENDAR)
     with mcp_server(monkeypatch, api):
         c = Core(tmp_path / "live.db")
         seed(c)
@@ -281,11 +292,14 @@ def test_live_meeting_followup_over_mcp(tmp_path, monkeypatch, granted):
                     seconds=round(time.monotonic() - started, 1),
                     mcp_calls=[x[0] for x in calls],
                     tools=trajectory.names(t["tools"]),
+                    skill_reads=skill_reads(t),
                     decision=v["decision"],
                     reason=v.get("reason_code"),
                     question=v.get("question"),
                     rationale=v.get("rationale"),
-                    claims=[x.get("value") for x in v.get("claims") or []],
+                    claims=[
+                        [x.get("kind"), x.get("value")] for x in v.get("claims") or []
+                    ],
                     claim_problems=v.get("claim_problems") or [],
                     drafts=[draft_file(c, d) for d in t["drafts"]],
                     requests=[r["args"] for r in t["approval_requests"]],

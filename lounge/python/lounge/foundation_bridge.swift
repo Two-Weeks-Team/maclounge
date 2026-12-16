@@ -2,7 +2,7 @@
 //
 // In: {"instructions": "...", "prompt": "...", "tools": [{"name", "description", "parameters": <JSON schema>}]}.
 // Out: {"type": "call", "name", "args"} when the model asks for a tool, then the next line in must be
-// {"type": "result", "content": "..."}; {"type": "final", "content"} or {"type": "error", "message"} at the end.
+// {"type": "result", "content": "...", "ok": false when the agent refused it}; {"type": "final", "content"} or {"type": "error", "message"} at the end.
 // Tools run in the Python agent, with its permissions, budget and records; this process only relays.
 import Foundation
 import FoundationModels
@@ -26,13 +26,14 @@ struct Relayed: Tool {
         // One tool at a time: the agent answers calls in the order they were asked.
         relay.lock()
         defer { relay.unlock() }
-        called.insert(name)
         let args = (try? JSONSerialization.jsonObject(with: Data(arguments.jsonString.utf8))) ?? [:]
         emit(["type": "call", "name": name, "args": args])
         guard let line = readLine(),
               let reply = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
               reply["type"] as? String == "result"
         else { throw CocoaError(.fileReadUnknown) }
+        // A refused call (a made-up path, a tool outside the run) is not a read: its reminder still comes.
+        if reply["ok"] as? Bool ?? true { called.insert(name) }
         return reply["content"] as? String ?? ""
     }
 }
@@ -101,8 +102,8 @@ func schema(_ s: [String: Any], name: String) -> DynamicGenerationSchema {
             }
             // Reading: each of the event's source tools the model has not called yet is named once; whether what it
             // reads then matters is still the model's call.
-            for name in input["read_each"] as? [String] ?? [] where !called.contains(name) {
-                reply = try await session.respond(to: "아직 \(name)로 읽지 않았다. \(name)를 호출해 읽는다.")
+            for item in input["read_each"] as? [[String]] ?? [] where item.count == 2 && !called.contains(item[0]) {
+                reply = try await session.respond(to: item[1])
             }
             emit(["type": "final", "content": reply.content])
         } catch {

@@ -64,7 +64,8 @@ def test_a_tool_call_comes_back_to_the_agent_and_its_answer_goes_on(fake):
     sent, reply = [json.loads(x) for x in fake.read_text().splitlines()]
     assert sent["instructions"] == "규칙" and sent["prompt"] == "사건"
     assert [t["name"] for t in sent["tools"]] == ["lookup"] and sent["require"] is None
-    assert reply == dict(type="result", content="결과")
+    # The helper is told whether the agent let the call through: a refused one does not count as read.
+    assert reply == dict(type="result", content="결과", ok=True)
 
 
 def test_a_full_context_ends_the_run_without_a_decision(fake):
@@ -149,6 +150,10 @@ def test_a_run_reads_one_skill_and_each_file_once(tmp_path):
             self.tool_call = dict(id=path, name="read_file", args=dict(file_path=path))
             self.state = {}
 
+        def override(self, tool_call):
+            self.tool_call = tool_call
+            return self
+
     def read(path):
         out = g.wrap_tool_call(
             Call(path), lambda r: ToolMessage(content="본문", tool_call_id=path)
@@ -161,7 +166,11 @@ def test_a_run_reads_one_skill_and_each_file_once(tmp_path):
     assert read("/skills/reading-triage/SKILL.md") == ("error", "이미 읽은 파일입니다")
     status, why = read("/tmp/mail.txt")
     assert status == "error" and why.startswith("스킬 파일만 읽을 수 있습니다")
-    assert "followup-email" in why  # the refusal names what can be read
+    # The refusal names what can be read: once the run has its skill, that skill's own file.
+    assert "/skills/reading-triage/SKILL.md" in why
+    # A SKILL.md under a made-up folder is this run's own skill file, read once like any other.
+    assert read("/tmp/skills/SKILL.md") == ("error", "이미 읽은 파일입니다")
+    assert read("/tmp/notes.md")[0] == "error"
 
 
 def test_a_skill_named_loosely_is_read_from_its_file(tmp_path):
@@ -461,3 +470,71 @@ def test_each_line_the_model_may_copy_is_one_sentence_the_check_reads():
             s for s, _ in sentences(text)
         ]
         assert ["(인용)" in line for line in shown] == [q for _, q in sentences(text)]
+
+
+def test_the_skill_read_is_given_as_steps_not_evidence_and_its_path_is_named():
+    from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+
+    from lounge import foundation
+    from lounge.foundation import procedure, read_so_far
+
+    body = "# 후속 메일 초안\n3. write_draft로 초안을 쓰고, 보내기는 send_email 제안으로만 남긴다."
+    rows = [
+        AIMessage(
+            content="",
+            tool_calls=[dict(id="1", name="read_file", args={"file_path": "/tmp/x"})],
+        ),
+        ToolMessage(
+            name="read_file",
+            tool_call_id="1",
+            status="error",
+            content="스킬 파일만 읽을 수 있습니다",
+        ),
+        AIMessage(content="", tool_calls=[dict(id="2", name="read_file", args={})]),
+        ToolMessage(name="read_file", tool_call_id="2", content=body),
+    ]
+    # The steps reach the decision and the draft once read, apart from the lines the claims are checked against.
+    assert "send_email 제안" in procedure(rows) and "근거 아님" in procedure(rows)
+    assert "send_email" not in read_so_far(rows)
+    assert procedure(rows[:2]) == ""
+
+    sent = {}
+
+    class Proc:
+        def __init__(self):
+            self.stdin = self
+
+        def write(self, s):
+            sent.update(json.loads(s))
+
+        def flush(self):
+            pass
+
+    model = foundation.FoundationChatModel(
+        tools=[
+            dict(name=n, description="", parameters={"type": "object"})
+            for n in (
+                "read_prior_state",
+                "read_file",
+                "read_mail",
+                "read_calendar",
+                "submit_verdict",
+            )
+        ]
+    )
+    orig = (foundation.available, foundation.helper, foundation.subprocess.Popen)
+    try:
+        foundation.available = lambda: None
+        foundation.helper = lambda: "helper"
+        foundation.subprocess.Popen = lambda *a, **k: Proc()
+        model._start(
+            [SystemMessage(content="이 노드의 스킬: /skills/followup-email/SKILL.md")]
+        )
+    finally:
+        foundation.available, foundation.helper, foundation.subprocess.Popen = orig
+    reminders = dict(sent["read_each"])
+    # Each source of the event and the node's skill, by its exact path, are named once if the model stops before.
+    assert set(reminders) == {"read_file", "read_mail", "read_calendar"}
+    assert "/skills/followup-email/SKILL.md" in reminders["read_file"]
+    (reader,) = [t for t in sent["tools"] if t["name"] == "read_file"]
+    assert "/skills/followup-email/SKILL.md" in reader["description"]

@@ -248,13 +248,28 @@ class Guard(AgentMiddleware):
         if call["name"] == "read_file":
             # A run reads the one skill it chose, each file once: the other procedures are not its task, and a small
             # model's context cannot hold them all.
-            path = skill_path((call.get("args") or {}).get("file_path"), self.names)
+            raw = (call.get("args") or {}).get("file_path")
+            path = skill_path(raw, self.names)
             m = skills.READ_PATH.fullmatch(path) if path else None
+            if (
+                not m
+                and self.skill
+                and isinstance(raw, str)
+                and raw.rstrip().endswith("/SKILL.md")
+            ):
+                # A SKILL.md under a made-up folder: the only skill this run may read is its node's.
+                path = f"/skills/{self.skill}/SKILL.md"
+                m = skills.READ_PATH.fullmatch(path)
             if not m:
                 return self.refuse(
                     call,
-                    "스킬 파일만 읽을 수 있습니다. 예: /skills/<이름>/SKILL.md, 이름: "
-                    + ", ".join(self.names)
+                    "스킬 파일만 읽을 수 있습니다. "
+                    + (
+                        f"이 실행의 스킬: /skills/{self.skill}/SKILL.md"
+                        if self.skill
+                        else "예: /skills/<이름>/SKILL.md, 이름: "
+                        + ", ".join(self.names)
+                    )
                     + ". 근거는 읽지 말고 evidence_id를 submit_verdict에 그대로 쓰세요.",
                 )
             if path != call["args"].get("file_path"):
@@ -494,19 +509,33 @@ def build_agent(c, state, p, mode):
                 key,
             )
             what = access_notice(name, "")["source"]
-            if last and json.loads(last[0][0]).get("state") != "ok":
-                c.enqueue_bridge("access", dict(source=what, key=key, state="ok"), eid)
-            # A notice sent before notices carried a key is known on the devices by its source alone. Only this same
-            # event, read now, answers it; another event's or account's stays.
-            legacy = c.q(
-                "SELECT body_json FROM bridge_queue WHERE kind='access' AND event=?"
-                " AND json_extract(body_json,'$.key') IS NULL AND json_extract(body_json,'$.source')=?"
-                " ORDER BY seq DESC LIMIT 1",
-                eid,
+            keyed_open = bool(last) and json.loads(last[0][0]).get("state") != "ok"
+            # A notice sent before notices carried a key is known on the devices by its source alone, so one line can
+            # stand for several events and accounts. A read answers this event's part; the line goes once every event
+            # it stood for has been read. A part answered while others are open is kept as a keyed ok, which the
+            # devices ignore (no notice has that key) and this count reads.
+            notice, answered = {}, {}
+            for seq, ev, body in c.q(
+                "SELECT seq,event,body_json FROM bridge_queue WHERE kind='access'"
+                " AND json_extract(body_json,'$.source')=? ORDER BY seq",
                 what,
-            )
-            if legacy and json.loads(legacy[0][0]).get("state") != "ok":
+            ):
+                b = json.loads(body)
+                if "key" not in b:
+                    notice[ev] = (seq, b.get("state"))
+                elif b.get("state") == "ok":
+                    answered[ev] = seq
+            open_ = {
+                ev
+                for ev, (seq, state) in notice.items()
+                if state != "ok" and answered.get(ev, -1) < seq
+            }
+            if eid in open_ and open_ != {eid}:
+                keyed_open = True  # this event's part is answered with a keyed ok; the line stays for the others
+            elif eid in open_:
                 c.enqueue_bridge("access", dict(source=what, state="ok"), eid)
+            if keyed_open:
+                c.enqueue_bridge("access", dict(source=what, key=key, state="ok"), eid)
         ev = c.add_evidence(
             dict(event_id=eid, source_ref=e.get("url") or name, excerpt=text)
         )
@@ -622,6 +651,22 @@ def build_agent(c, state, p, mode):
         if current():
             # A second verdict is answered, not fatal: the first one stands.
             raise ToolException("판정은 이미 제출됐습니다. 첫 판정이 유지됩니다.")
+        if e["kind"].startswith("calendar."):
+            # The meeting's own date and time, as its calendar entry gives them, is when it met, not what is due. Such
+            # a claim is set aside, never counted as a deadline; the rest of the verdict is checked as it is.
+            claims = [
+                x
+                for x in claims
+                if not (
+                    x.get("kind") == "deadline"
+                    and c.q(
+                        "SELECT 1 FROM evidence WHERE event=? AND id=?"
+                        " AND json_extract(data,'$.source_ref')='read_calendar'",
+                        eid,
+                        x.get("evidence_id"),
+                    )
+                )
+            ]
         with c.tx():
             require(not current(), "already judged")
             # A claim names the evidence it quotes: that is citing it. It still has to be evidence this run read.

@@ -286,7 +286,9 @@ def mcp_server(monkeypatch, api):
         stop()
 
 
-def synthetic_mcp(calls, mail="Invitation from demo@example.invalid"):
+def synthetic_mcp(
+    calls, mail="Invitation from demo@example.invalid", calendar="Review"
+):
     from mcp.server.fastmcp import FastMCP
 
     api = FastMCP("synthetic", stateless_http=True, json_response=True)
@@ -305,7 +307,7 @@ def synthetic_mcp(calls, mail="Invitation from demo@example.invalid"):
     @api.tool()
     def read_calendar(start: str, end: str):
         calls.append(("calendar", start, end))
-        return "Review"
+        return calendar
 
     @api.tool()
     def send_email():
@@ -807,6 +809,189 @@ def test_a_notice_from_before_keys_is_cleared_only_by_its_own_event(
         "SELECT event,body_json FROM bridge_queue WHERE kind='access' ORDER BY seq"
     )
     oks = [(ev, json.loads(b)) for ev, b in rows if json.loads(b)["state"] == "ok"]
-    # The same event, read now, answers its own old notice; the other account's waits on its own grant.
-    assert [ev for ev, b in oks if "key" not in b] == [mine["id"]]
-    assert all(ev != other["id"] for ev, _ in oks)
+    # One old line stands for both accounts on the devices: the work read does not clear it while home's is open.
+    assert not [b for _, b in oks if "key" not in b]
+    shown = {}
+    for _, b in rows:  # the Mac's reducer: by key, else by source
+        b = json.loads(b)
+        k = b.get("key") or b["source"]
+        shown.pop(k, None) if b["state"] == "ok" else shown.__setitem__(
+            k, b.get("message")
+        )
+    assert list(shown) == ["메일"]
+    # Home is granted and read in turn: now every event the old line stood for is read, and the line goes.
+    with mcp_server(monkeypatch, synthetic_mcp([])):
+        grant_mcp(c, "gmail:home")
+        c.q("UPDATE timers SET due=? WHERE event=?", stamp(seconds=-90), other["id"])
+        recheck(c, "live")
+    shown = {}
+    for (b,) in c.q(
+        "SELECT body_json FROM bridge_queue WHERE kind='access' ORDER BY seq"
+    ):
+        b = json.loads(b)
+        k = b.get("key") or b["source"]
+        shown.pop(k, None) if b["state"] == "ok" else shown.__setitem__(
+            k, b.get("message")
+        )
+    assert shown == {}
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_an_old_notice_only_this_event_left_is_cleared_when_it_is_read(
+    monkeypatch, tmp_path, backend
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from lounge.service import recheck
+    from test_retrieval import Scripted
+
+    monkeypatch.setattr(
+        agent,
+        "live_model",
+        lambda *a: Scripted(steps=[["read_prior_state", {}], ["read_mail", {}]]),
+    )
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    with mcp_server(monkeypatch, synthetic_mcp([])):
+        e = handle(
+            c,
+            dict(scene, payload=dict(scene["payload"], source_account="gmail:work")),
+            "live",
+        )
+        c.q("DELETE FROM bridge_queue WHERE kind='access'")
+        c.enqueue_bridge(
+            "access",
+            dict(source="메일", state="not_connected", message="메일 권한"),
+            e["id"],
+        )
+        grant_mcp(c, "gmail:work")
+        c.q(
+            "UPDATE timers SET due=? WHERE json_extract(data,'$.decision')='hold'",
+            stamp(seconds=-90),
+        )
+        recheck(c, "live")
+    oks = [
+        json.loads(b)
+        for (b,) in c.q("SELECT body_json FROM bridge_queue WHERE kind='access'")
+    ]
+    assert {"source": "메일", "state": "ok"} in oks
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_replay_hold_is_never_looked_at_by_a_live_cycle(
+    monkeypatch, tmp_path, backend
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from lounge.service import cycle
+
+    models, calls = [], []
+    monkeypatch.setattr(agent, "live_model", lambda *a: models.append(1))
+    # The replay's recorded steps: it reads and holds for missing information.
+    hold = dict(
+        decision="hold",
+        reason_code="info_missing",
+        rationale="내용이 부족합니다.",
+        evidence_ids=["$source"],
+    )
+    monkeypatch.setattr(
+        agent,
+        "lookup",
+        lambda *a: [
+            ["read_prior_state", {}],
+            ["read_mail", {}],
+            ["submit_verdict", hold],
+        ],
+    )
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    with mcp_server(monkeypatch, synthetic_mcp(calls)):
+        e = handle(
+            c,
+            dict(scene, payload=dict(scene["payload"], source_account="gmail:work")),
+            "replay",
+        )
+        (v,) = c.trace(e["id"])["verdicts"]
+        assert (v["decision"], v["mode"]) == ("hold", "replay")
+        grant_mcp(c, "gmail:work")
+        c.q("UPDATE timers SET due=?", stamp(seconds=-90))
+        cycle(c, "live")
+    assert (
+        not models
+        and not calls
+        and not c.q("SELECT 1 FROM receipts WHERE event=?", e["id"])
+    )
+    # The replay's own look again stays a replay's.
+    assert c.q("SELECT 1 FROM timers WHERE event=?", e["id"])
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_the_meeting_time_is_not_taken_for_what_is_due(monkeypatch, tmp_path, backend):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    calendar = "고객 제안 회의 12월 14일 10:00-11:00. 참석자: client@example.invalid."
+    mail = "제안서 PDF는 담당자 민준이 12월 18일까지 고객에게 보내기로 했습니다."
+
+    def ids(a, name):
+        return [x["evidence_id"] for x in a.json(name)]
+
+    def verdict(*picked):
+        def args(a):
+            claims = [
+                dict(
+                    evidence_id=ids(a, n)[0],
+                    kind="deadline",
+                    value=v,
+                    quote=q,
+                    polarity="positive",
+                )
+                for n, v, q in picked
+            ]
+            return dict(
+                decision="ask",
+                reason_code="eligible_due_soon",
+                rationale="회의 후속",
+                question="12월 18일까지 보낼까요?",
+                evidence_ids=ids(a, "read_mail"),
+                claims=claims,
+            )
+
+        return args
+
+    meeting = (
+        "read_calendar",
+        "12월 14일 10:00-11:00",
+        "고객 제안 회의 12월 14일 10:00-11:00.",
+    )
+    due = ("read_mail", "12월 18일", mail)
+    steps = [
+        ["read_prior_state", {}],
+        ["read_calendar", {}],
+        ["read_mail", {}],
+        ["submit_verdict", verdict(meeting, due)],
+    ]
+    monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    with mcp_server(monkeypatch, synthetic_mcp([], mail=mail, calendar=calendar)):
+        grant_mcp(c, "gmail:work")
+        e = handle(
+            c,
+            dict(scene, payload=dict(scene["payload"], source_account="gmail:work")),
+            "live",
+        )
+    t = c.trace(e["id"])
+    (v,) = t["verdicts"]
+    # The meeting's own time is set aside; what is due, from the mail, is the deadline the verdict keeps.
+    assert v["decision"] == "ask" and [x["value"] for x in v["claims"]] == ["12월 18일"]
