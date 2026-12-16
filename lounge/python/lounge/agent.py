@@ -388,6 +388,11 @@ def build_agent(c, state, p, mode):
     def current():
         return next((v for v in c.trace(eid)["verdicts"] if v["run_id"] == run), None)
 
+    def access_key(name):
+        # Which notice a later read answers: the source and the account, the account only as a short hash.
+        account = str((e.get("payload") or {}).get("source_account") or "")
+        return name + ":" + sha(account)[:12]
+
     def held(name, reason):
         """A source that cannot be read as granted holds the event: no verdict on a guess, no card."""
         with c.tx():
@@ -419,6 +424,7 @@ def build_agent(c, state, p, mode):
                 dict(
                     verdict_id=current()["id"],
                     title=e["subject"],
+                    key=access_key(name),
                     **access_notice(name, reason),
                 ),
                 eid,
@@ -479,9 +485,28 @@ def build_agent(c, state, p, mode):
             held(name, str(exc))
             raise ToolException(f"원문을 읽지 못했습니다: {exc}") from exc
         if mode == "live" and name in ("read_mail", "read_calendar"):
-            # Read again under a grant: an earlier notice about this source is done with.
+            # Read again under a grant: this account's open notice about this source is done with. Another account's
+            # notice stays; it waits on its own permission.
+            key = access_key(name)
+            last = c.q(
+                "SELECT body_json FROM bridge_queue WHERE kind='access'"
+                " AND json_extract(body_json,'$.key')=? ORDER BY seq DESC LIMIT 1",
+                key,
+            )
             what = access_notice(name, "")["source"]
-            c.enqueue_bridge("access", dict(source=what, state="ok"), eid)
+            if last and json.loads(last[0][0]).get("state") != "ok":
+                c.enqueue_bridge("access", dict(source=what, key=key, state="ok"), eid)
+            # A notice sent before notices carried a key is known on the devices by its source alone. Only this same
+            # event, read now, answers it; another event's or account's stays.
+            legacy = c.q(
+                "SELECT body_json FROM bridge_queue WHERE kind='access' AND event=?"
+                " AND json_extract(body_json,'$.key') IS NULL AND json_extract(body_json,'$.source')=?"
+                " ORDER BY seq DESC LIMIT 1",
+                eid,
+                what,
+            )
+            if legacy and json.loads(legacy[0][0]).get("state") != "ok":
+                c.enqueue_bridge("access", dict(source=what, state="ok"), eid)
         ev = c.add_evidence(
             dict(event_id=eid, source_ref=e.get("url") or name, excerpt=text)
         )

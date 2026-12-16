@@ -99,6 +99,11 @@ func schema(_ s: [String: Any], name: String) -> DynamicGenerationSchema {
                 let nudge = input["nudge"] as? String ?? "판단을 글로 쓰지 말고 \(must) 도구를 호출해 제출하세요."
                 reply = try await session.respond(to: nudge)
             }
+            // Reading: each of the event's source tools the model has not called yet is named once; whether what it
+            // reads then matters is still the model's call.
+            for name in input["read_each"] as? [String] ?? [] where !called.contains(name) {
+                reply = try await session.respond(to: "아직 \(name)로 읽지 않았다. \(name)를 호출해 읽는다.")
+            }
             emit(["type": "final", "content": reply.content])
         } catch {
             emit(["type": "error", "message": String(describing: error)])

@@ -6,7 +6,7 @@ from threading import Thread
 
 import httpx
 import pytest
-from cottage.core import Core, stamp
+from cottage.core import Core, canonical, stamp
 
 
 def test_model_status(monkeypatch):
@@ -556,3 +556,257 @@ def test_a_source_not_read_tells_the_devices_what_it_waits_on(reason, state, ask
     assert n["source"] == "일정" and n["state"] == state
     # Permission is asked for only where permission is what is missing; the reason's own text is never shown.
     assert ("권한" in n["message"]) == asks and reason not in n["message"]
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_one_account_read_again_does_not_clear_another_accounts_notice(
+    monkeypatch, tmp_path, backend
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    steps = [["read_prior_state", {}], ["read_mail", {}]]
+    monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+
+    def mail(account, n):
+        handle(
+            c,
+            dict(
+                scene,
+                payload=dict(
+                    scene["payload"], source_account=account, external_id=f"n{n}"
+                ),
+            ),
+            "live",
+        )
+
+    def notices():
+        rows = [
+            json.loads(b)
+            for (b,) in c.q(
+                "SELECT body_json FROM bridge_queue WHERE kind='access' ORDER BY seq"
+            )
+        ]
+        open_ = {}
+        for x in rows:  # the Mac keeps one notice per key and drops it on "ok"
+            if x["state"] == "ok":
+                open_.pop(x["key"], None)
+            else:
+                open_[x["key"]] = x["message"]
+        return rows, open_
+
+    with mcp_server(monkeypatch, synthetic_mcp([])):
+        mail("gmail:home", 1)  # nothing granted: home waits on permission
+        mail("gmail:work", 2)  # nothing granted: work waits too
+        grant_mcp(c, "gmail:work")
+        mail("gmail:work", 3)  # work is read now
+    rows, open_ = notices()
+    assert [x["state"] for x in rows] == ["not_connected", "not_connected", "ok"]
+    # Only home's notice is left; the account itself is not in what the devices get.
+    assert len(open_) == 1 and "gmail" not in json.dumps(rows)
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_held_item_is_looked_at_again_once_its_source_can_be_read(
+    monkeypatch, tmp_path, backend
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from lounge.service import cycle, recheck
+    from test_retrieval import Scripted
+
+    looks = []
+
+    def model(*a):
+        looks.append(1)
+        return Scripted(steps=[["read_prior_state", {}], ["read_mail", {}]])
+
+    monkeypatch.setattr(agent, "live_model", model)
+    path = tmp_path / "db"
+    c = Core(path, backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    calls = []
+
+    def timers():
+        return c.q(
+            "SELECT id,due FROM timers WHERE json_extract(data,'$.decision')='hold'"
+        )
+
+    def come_due():
+        c.q(
+            "UPDATE timers SET due=? WHERE json_extract(data,'$.decision')='hold'",
+            stamp(seconds=-90),
+        )
+
+    def held():
+        return [v["reason_code"] for v in c.trace(e["id"])["verdicts"]]
+
+    with mcp_server(monkeypatch, synthetic_mcp(calls)):
+        e = handle(
+            c,
+            dict(scene, payload=dict(scene["payload"], source_account="gmail:work")),
+            "live",
+        )
+        assert (
+            held() == ["source_unavailable"] and len(looks) == 1 and len(timers()) == 1
+        )
+        # Still no grant: the time comes and goes without a model or a read, and the look waits another hour.
+        come_due()
+        cycle(c, "live")
+        assert len(looks) == 1 and not calls and held() == ["source_unavailable"]
+        assert len(timers()) == 1 and timers()[0][1] > stamp(minutes=50)
+        # Granted, and the time comes: one look, which reads the mail this time.
+        grant_mcp(c, "gmail:work")
+        come_due()
+        recheck(c, "replay")  # a replay cycle never looks again
+        assert len(looks) == 1
+        cycle(c, "live")
+        assert len(looks) == 2 and len(calls) == 1 and len(held()) == 2
+        # The new verdict set its own time; nothing is looked at twice, before or after a restart.
+        cycle(c, "live")
+        c = Core(path, backend)
+        cycle(c, "live")
+        assert len(looks) == 2 and len(calls) == 1
+        assert not c.trace(e["id"])["receipts"]
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_hold_already_answered_or_looked_at_enough_is_not_looked_at_again(
+    monkeypatch, tmp_path, backend
+):
+    from lounge import agent, service
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    looks = []
+
+    def model(*a):
+        looks.append(1)
+        return Scripted(steps=[["read_prior_state", {}]])
+
+    monkeypatch.setattr(agent, "live_model", model)
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    e = handle(c, SCENES["promise_17"], "live")
+    (v,) = c.trace(e["id"])["verdicts"]
+    assert v["decision"] == "hold" and len(looks) == 1
+
+    def come_due():
+        c.q(
+            "UPDATE timers SET due=? WHERE json_extract(data,'$.decision')='hold'",
+            stamp(seconds=-90),
+        )
+
+    # Looked at as often as allowed: each look holds again, and after the last the item waits for the user.
+    for _ in range(service.LOOKS + 2):
+        come_due()
+        service.recheck(c, "live")
+    assert len(looks) == 1 + service.LOOKS
+    assert not c.q("SELECT 1 FROM timers WHERE json_extract(data,'$.decision')='hold'")
+    # A hold whose item moved on (an approval asked for it) is never looked at again.
+    c2 = Core(tmp_path / "db2", backend)
+    seed(c2)
+    e2 = handle(c2, SCENES["promise_17"], "live")
+    (v2,) = c2.trace(e2["id"])["verdicts"]
+    c2.q("UPDATE timers SET due=? WHERE id=?", stamp(seconds=-90), v2["id"])
+    monkeypatch.setattr(
+        c2,
+        "trace",
+        lambda event, t=c2.trace: dict(t(event), approval_requests=[{"id": "x"}]),
+    )
+    service.recheck(c2, "live")
+    assert len(looks) == 2 + service.LOOKS and not c2.q("SELECT 1 FROM timers")
+    # A hold on an older revision is never looked at again; the newer one is judged on its own.
+    c3 = Core(tmp_path / "db3", backend)
+    seed(c3)
+    scene = SCENES["promise_17"]
+    old = handle(c3, scene, "live")
+    moved = scene["payload"]["read_mail"].replace("17일", "18일")
+    handle(
+        c3,
+        dict(scene, payload=dict(scene["payload"], source_version=2, read_mail=moved)),
+        "live",
+    )
+    assert len(c3.q("SELECT 1 FROM events")) == 2
+    before = len(looks)
+    # The ledger drops the older revision's timer; one left behind (an earlier store) is still never looked at.
+    assert not c3.q("SELECT 1 FROM timers WHERE event=?", old["id"])
+    (ov,) = c3.trace(old["id"])["verdicts"]
+    c3.q(
+        "INSERT INTO timers VALUES(?,?,?,?)",
+        ov["id"],
+        old["id"],
+        stamp(seconds=-90),
+        canonical(ov),
+    )
+    service.recheck(c3, "live")
+    assert len(looks) == before and not c3.q(
+        "SELECT 1 FROM timers WHERE event=?", old["id"]
+    )
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_notice_from_before_keys_is_cleared_only_by_its_own_event(
+    monkeypatch, tmp_path, backend
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from lounge.service import recheck
+    from test_retrieval import Scripted
+
+    monkeypatch.setattr(
+        agent,
+        "live_model",
+        lambda *a: Scripted(steps=[["read_prior_state", {}], ["read_mail", {}]]),
+    )
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+
+    def event(n, account):
+        return handle(
+            c,
+            dict(
+                scene,
+                payload=dict(
+                    scene["payload"], source_account=account, external_id=f"k{n}"
+                ),
+            ),
+            "live",
+        )
+
+    with mcp_server(monkeypatch, synthetic_mcp([])):
+        mine, other = event(1, "gmail:work"), event(2, "gmail:home")
+        # As an earlier version left them: no key, known on the devices by the source alone.
+        c.q("DELETE FROM bridge_queue WHERE kind='access'")
+        for e in (mine, other):
+            c.enqueue_bridge(
+                "access",
+                dict(source="메일", state="not_connected", message="메일 권한"),
+                e["id"],
+            )
+        grant_mcp(c, "gmail:work")
+        c.q(
+            "UPDATE timers SET due=? WHERE json_extract(data,'$.decision')='hold'",
+            stamp(seconds=-90),
+        )
+        recheck(c, "live")
+    rows = c.q(
+        "SELECT event,body_json FROM bridge_queue WHERE kind='access' ORDER BY seq"
+    )
+    oks = [(ev, json.loads(b)) for ev, b in rows if json.loads(b)["state"] == "ok"]
+    # The same event, read now, answers its own old notice; the other account's waits on its own grant.
+    assert [ev for ev, b in oks if "key" not in b] == [mine["id"]]
+    assert all(ev != other["id"] for ev, _ in oks)

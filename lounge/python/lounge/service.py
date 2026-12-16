@@ -57,6 +57,7 @@ def cycle(c, mode):
             pending["mode"],
             Command(resume=True),
         )
+    recheck(c, mode)
     for r in c.data(
         "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL AND json_extract(a.data,'$.expires_at')<=?",
         stamp(),
@@ -102,6 +103,67 @@ def cycle(c, mode):
 
 
 FOCUS_S = 1500
+
+# A held item is looked at again when its time comes, at most this many times in all; after that it waits for the user.
+RECHECK = ("source_unavailable", "info_missing")
+LOOKS = 3
+
+
+def readable(c, e):
+    """Whether a live read of this event's own mail and calendar could be granted now. Nothing is read to find out."""
+    from .connections import mcp_grant
+
+    grant = mcp_grant(c)
+    account = (e.get("payload") or {}).get("source_account")
+    return bool(grant) and not grant["revoked_at"] and grant["account"] == account
+
+
+def recheck(c, mode):
+    """The look again a hold promised. Only live, and only for the item's current revision whose latest verdict is
+    this hold, with nothing asked, approved or done for it since. The timer is consumed before the look, so a failed or
+    repeated cycle never looks twice; the new verdict sets its own. A source still not readable under a grant waits
+    another hour without a model call."""
+    if mode != "live":
+        return
+    import json
+
+    from cottage import revisions
+
+    due = c.q(
+        "SELECT id,event,data FROM timers WHERE due<=? AND json_extract(data,'$.decision')='hold'"
+        " AND json_extract(data,'$.reason_code') IN (?,?) ORDER BY due",
+        stamp(),
+        *RECHECK,
+    )
+    for key, event, data in due:
+        held = json.loads(data)
+        e = c.get("events", event)
+        with c.tx():
+            c.q("DELETE FROM timers WHERE id=?", key)
+            if not e or not revisions.current(c, event):
+                continue
+            t = c.trace(event)
+            if (
+                not t["verdicts"]
+                or t["verdicts"][-1]["id"] != key
+                or t["approval_requests"]
+                or t["receipts"]
+                or sum(v["decision"] == "hold" for v in t["verdicts"]) > LOOKS
+            ):
+                continue
+            if held["reason_code"] == "source_unavailable" and not readable(c, e):
+                c.q(
+                    "INSERT INTO timers VALUES(?,?,?,?)",
+                    key,
+                    event,
+                    stamp(hours=1),
+                    data,
+                )
+                continue
+        try:
+            process(c, e, mode)
+        except Exception as error:
+            print("recheck failed", event, type(error).__name__, file=sys.stderr)
 
 
 def attend(c):

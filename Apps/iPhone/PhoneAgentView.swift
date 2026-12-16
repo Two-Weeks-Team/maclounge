@@ -32,7 +32,8 @@ struct PhoneAgentView: View {
             }
             if link.status == .live, !link.loungeAccess.isEmpty {
                 Section("라운지 · 읽지 못한 자료") {
-                    ForEach(link.loungeAccess, id: \.self) { Text(verbatim: $0).foregroundStyle(.secondary) }
+                    // The same words can come for two items; each line is its own row.
+                    ForEach(Array(link.loungeAccess.enumerated()), id: \.offset) { Text(verbatim: $0.element).foregroundStyle(.secondary) }
                 }
                 .accessibilityIdentifier("loungeAccess")
             }

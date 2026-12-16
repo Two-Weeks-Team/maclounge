@@ -32,11 +32,17 @@ final class BridgeClient: ObservableObject {
   private var phoneConfirmDeadline: Date?
   @Published var connected = false
   @Published var error = ""
-  /// A source the host could not read for a held item, by source name: what it waits on, in the host's words. Not a
-  /// card: there is nothing to approve and nothing failed.
+  /// A source the host could not read for a held item, by source and account: what it waits on, in the host's words.
+  /// Not a card: there is nothing to approve and nothing failed.
   @Published private(set) var access: [String: String] = [:]
   /// The same notices for the phone, in a stable order, while the user shares the lounge with it.
-  var phoneAccess: [String]? { access.isEmpty ? nil : access.keys.sorted().compactMap { access[$0] } }
+  /// What the panel and the phone show: one line per distinct notice (two accounts waiting on the same thing read the
+  /// same, as the account is never named), in a stable order.
+  var accessLines: [String] {
+    var seen = Set<String>()
+    return access.keys.sorted().compactMap { access[$0] }.filter { seen.insert($0).inserted }
+  }
+  var phoneAccess: [String]? { access.isEmpty ? nil : accessLines }
   lazy var collector = AXCollector()
   private var socket: NWConnection?
   private var spool = [Data]()
@@ -354,9 +360,10 @@ final class BridgeClient: ObservableObject {
       return
     }
     if kind == "access" {
-      guard let source = b["source"] as? String else { return }
-      // "ok": the source was read again under a grant, and its notice goes.
-      access[source] = b["state"] as? String == "ok" ? nil : b["message"] as? String
+      // One notice per source and account (the host sends the account only as a hash). "ok": that account's source
+      // was read again under a grant, and its notice goes; another account's stays.
+      guard let key = (b["key"] ?? b["source"]) as? String else { return }
+      access[key] = b["state"] as? String == "ok" ? nil : b["message"] as? String
       return
     }
     let id = (b["request_id"] ?? b["proposal_id"] ?? b["id"] ?? b["verdict_id"]) as? String
