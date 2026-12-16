@@ -127,7 +127,9 @@ fn admit(kind: &str, body: &Value, current: &str) -> Option<&'static str> {
         return Some("unknown_type");
     }
     match body["generation"].as_str() {
-        Some(stamped) if stamped != current && frames("generation_bound").iter().any(|k| k == kind) => {
+        Some(stamped)
+            if stamped != current && frames("generation_bound").iter().any(|k| k == kind) =>
+        {
             Some("old_generation")
         }
         _ => None,
