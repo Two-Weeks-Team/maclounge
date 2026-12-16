@@ -286,7 +286,7 @@ SOURCE_TOOLS = ("read_source", "read_mail", "read_calendar")
 CANCELLED = re.compile(r"취소|철회|하지 않기로|지 않기로|없던 일로|안 하기로")
 CORRECTED = re.compile(r"정정|변경|수정|바뀌|바꾸")
 # A follow-up that says the work will not be done.
-NEGATED = re.compile(r"지 않|않겠|않기로|안 (?:보내|드리|하)|못 ")
+NEGATED = re.compile(r"지 않|않겠|않기로|않습|(?:^|\s)(?:안|못)\s")
 # Days named by when they fall rather than by date. "오늘" is left out: a follow-up says what was discussed today.
 RELATIVE = ("내일", "모레", "글피", "다음 주", "다음주")
 # Endings of a verb or a whole clause, and words that name no part of the work itself.
@@ -336,32 +336,51 @@ NOT_WORK = {
 ROLE = re.compile(r"(께서|이|가|은|는|을|를|도)$")
 
 
-def work_terms(sentence):
-    """The words naming who does the work and what it is: each word marked by a particle as the one who does it or
-    the thing sent, shared or handed in ("서윤 담당자가", "교정표를", "제안서 PDF는"), with the words written right
-    before it as one name. Dates, verbs, the addressee, honorifics, words like 담당자 and unmarked words around the
-    work (a greeting, an invitation title) are left out; dates are compared on their own."""
+PERSON_HEAD = re.compile(r"^(담당자|담당|님)")
+# Endings of a verb written before a noun to describe it.
+MODIFIER = re.compile(r"(린|한|된|던|낸|진|할|될|운)$")
+
+
+def work_roles(sentence):
+    """Who does the work and what it is, as two sets of words: each word marked by a particle ("서윤 담당자가",
+    "교정표를", "제안서 PDF는"), with the words written right before it as one name. A name before 담당자 or 님 is a
+    person whatever its particle; others are the person when marked 이/가/께서, the thing otherwise. Dates, verbs,
+    the addressee, honorifics, words like 담당자 and unmarked words around the work (a greeting, an invitation title)
+    are left out; dates are compared on their own."""
     tokens = [
         (m.group(), m.start(), m.end())
         for m in re.finditer(r"[0-9A-Za-z가-힣]+", sentence)
     ]
-    marked = set()
+    role = {}
     for k in range(len(tokens) - 1, -1, -1):
-        token, start, _ = tokens[k]
+        token = tokens[k][0]
+        if DUE_BY.search(token) and re.search(r"(은|는|을|를|도|이|가)$", token):
+            role[k] = (
+                "verbal"  # the work said as a noun ("계약서 제출도"): the word before it is the thing
+            )
+            continue
         if (
             DUE_BY.search(token)
             or CLAUSE_END.search(token)
             or re.search(r"(에게|께|한테)$", token)
         ):
             continue  # the verb, or the addressee: who the mail goes to, not part of the work
-        if (
-            ROLE.search(token)
-            or re.fullmatch(r"님(이|은|께서|도)?", token)
-            or (k + 1 in marked and sentence[tokens[k][2] : tokens[k + 1][1]].isspace())
-        ):
-            marked.add(k)
-    out = set()
-    for k in sorted(marked):
+        if PERSON_HEAD.search(token) or re.search(r"(께서|이|가)$", token):
+            role[k] = "person"
+        elif re.search(r"(은|는|을|를|도)$", token):
+            role[k] = "thing"
+        elif PARTICLE.search(token) and len(token) > 2:
+            continue  # its own particle ("27일까지"): not part of the name after it
+        elif len(token) > 2 and MODIFIER.search(token):
+            continue  # a verb describing the name after it ("약속드린 제안서"), not part of it
+        elif k + 1 in role and sentence[tokens[k][2] : tokens[k + 1][1]].isspace():
+            role[k] = (
+                "thing" if role[k + 1] == "verbal" else role[k + 1]
+            )  # one name with the word after it
+    people, things = set(), set()
+    for k in sorted(role):
+        if role[k] == "verbal":
+            continue
         token = tokens[k][0]
         word = re.sub(
             r"님(이|은|께서|도|과|와)?$", "", token
@@ -375,6 +394,32 @@ def work_terms(sentence):
         if re.fullmatch(r"[0-9]+(년|월|일|시|분)?", word):
             continue
         if len(word) > 1 and word not in NOT_WORK and not CANCELLED.search(word):
+            (people if role[k] == "person" else things).add(word)
+    return people, things
+
+
+def work_terms(sentence):
+    """Who does the work and what it is, as one set of words."""
+    people, things = work_roles(sentence)
+    return people | things
+
+
+def plain_words(text):
+    """Every word of a text but verbs, clause endings, dates, honorifics and words like 담당자, without its particle."""
+    out = set()
+    for token in re.findall(r"[0-9A-Za-z가-힣]+", text):
+        if (
+            DUE_BY.search(token)
+            or CLAUSE_END.search(token)
+            or re.fullmatch(r"님\S*", token)
+        ):
+            continue
+        word = PARTICLE.sub("", token) if len(token) > 2 else token
+        if (
+            len(word) > 1
+            and word not in NOT_WORK
+            and not re.fullmatch(r"[0-9]+(년|월|일|시|분)?", word)
+        ):
             out.add(word)
     return out
 
@@ -401,32 +446,45 @@ def when(text):
 
 
 def agreed_work(read):
-    """What the meeting agreed and still stands, from the records read for it, oldest first: each item's words, dates
-    and relative days, and whether a correction or a cancellation could not be tied to one item. A later sentence
-    about the same work replaces an earlier one; one that takes it back removes it; a correction that names only a
-    new date applies to the one item it can mean."""
+    """What the meeting agreed and still stands, from the records read for it, oldest first: each item's person,
+    thing, dates and relative days, and whether a correction or a cancellation could not be tied to one item. One
+    item is one thing to do: a later sentence about the same thing replaces it (a correction, whoever does it now),
+    while the same person can hold several. A sentence that takes work back removes the item it names, by its thing
+    or else by its person; a correction that names only a new date applies to the one item it can mean."""
     items, unclear, correcting = [], False, False
     for text in read:
         for clause in clauses(text):
-            terms = work_terms(clause)
+            people, things = work_roles(clause)
+            terms = people | things
             dates, days = when(clause)
             if CANCELLED.search(clause):
-                # "교정표 전달은 취소됐습니다": the work may be named without a particle here.
-                terms = terms | {
-                    w
-                    for w in re.findall(r"[0-9A-Za-z가-힣]+", clause)
-                    if len(w) > 1 and w not in NOT_WORK
-                }
-                if any(i["terms"] & terms for i in items):
-                    items = [i for i in items if not (i["terms"] & terms)]
-                elif len(items) == 1:
-                    items = []
+                named = terms | plain_words(clause)
+                hit = [i for i in items if i["things"] & named] or [
+                    i for i in items if i["people"] & named
+                ]
+                if not hit and len(items) == 1:
+                    hit = items
+                if len(hit) == 1 or (hit and all(i["things"] & named for i in hit)):
+                    items = [i for i in items if i not in hit]
                 else:
                     unclear = True
                 continue
             if DUE_BY.search(clause) and terms:
-                items = [i for i in items if not (i["terms"] & terms)]
-                items.append(dict(terms=terms, dates=dates, days=days))
+                same = (
+                    (lambda i: i["things"] & things)
+                    if things
+                    else (lambda i: i["terms"] & terms)
+                )
+                items = [i for i in items if not same(i)]
+                items.append(
+                    dict(
+                        terms=terms,
+                        people=people,
+                        things=things,
+                        dates=dates,
+                        days=days,
+                    )
+                )
             elif (
                 not terms
                 and (dates or days)
@@ -443,27 +501,31 @@ def agreed_work(read):
 def meeting_work(content, read):
     """Why a follow-up mail after a meeting does not yet carry what the meeting agreed, as short reasons. `read` is
     the text of each record read for the meeting, oldest first. Each piece of work the mail states is matched to one
-    agreed item: who does it and what it is, by that item's current date and day, and not said as undone. The mail
-    has to state at least one item that way and no piece of work against the records. A correction or cancellation
-    that cannot be tied to one item holds the mail."""
+    agreed item: who does it and what it is, by that item's current date and day, said as to be done and with
+    nothing the records do not say. The mail has to state at least one item that way and no piece of work against
+    or beyond the records. A correction or cancellation that cannot be tied to one item holds the mail."""
     items, unclear = agreed_work(read)
     if unclear:
         return ["정정·취소가 어느 일에 대한 것인지 분명하지 않음"]
     if not items:
         return ["회의에서 정한 일을 읽지 않았거나 그 일이 취소됨"]
+    said = " ".join(read)
     out, matched = [], False
     for clause in clauses(content):
-        if not DUE_BY.search(clause):
+        if not DUE_BY.search(clause) and not CANCELLED.search(clause):
             continue  # a greeting, or the meeting itself ("…회의를 마쳤습니다"): not a piece of work
+        if any(w not in said for w in work_terms(clause)):
+            out.append("기록에 없는 일·완료를 씀")
+            continue
         terms = work_terms(clause)
         mine = [i for i in items if i["terms"] <= terms]
         if not mine:
-            if any(i["terms"] & terms for i in items):
+            if terms or CANCELLED.search(clause):
                 out.append("회의에서 정한 일(담당·대상)을 근거대로 쓰지 않음")
             continue
         item = max(mine, key=lambda i: len(i["terms"]))
         dates, days = when(clause)
-        if NEGATED.search(clause):
+        if NEGATED.search(clause) or CANCELLED.search(clause):
             out.append("회의에서 정한 일을 하지 않는다고 씀")
         elif (
             dates - item["dates"]
