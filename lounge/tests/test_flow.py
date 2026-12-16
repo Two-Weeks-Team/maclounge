@@ -265,6 +265,29 @@ AGREED = "민준 님이 12월 18일까지 제안서를 고객에게 보내기로
             "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다. 감사합니다.",
             False,
         ),
+        # The promise turned into work already done, in its own sentence or after it.
+        (AGREED, "안녕하세요. 민준 님이 12월 18일까지 제안서를 보냈습니다.", False),
+        (
+            AGREED,
+            "안녕하세요. 민준 님이 12월 18일까지 제안서를 보내겠습니다. 이미 전달 완료했습니다.",
+            False,
+        ),
+        # Another piece of work's person or thing joined to this one, in either order.
+        (
+            AGREED + " 서연 님이 12월 22일까지 견적서를 보내기로 했습니다.",
+            "안녕하세요. 민준 님과 서연 님이 12월 18일까지 제안서를 보내 드리겠습니다.",
+            False,
+        ),
+        (
+            AGREED + " 서연 님이 12월 22일까지 견적서를 보내기로 했습니다.",
+            "안녕하세요. 민준 님이 12월 18일까지 제안서와 견적서를 보내 드리겠습니다.",
+            False,
+        ),
+        (
+            AGREED + " 서연 님이 12월 22일까지 견적서를 보내기로 했습니다.",
+            "안녕하세요. 민준 님이 12월 18일까지 견적서와 제안서를 보내 드리겠습니다.",
+            False,
+        ),
         # "That agreement is cancelled", with one agreement made.
         (
             AGREED + " 방금 합의는 취소합니다.",

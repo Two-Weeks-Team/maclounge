@@ -369,6 +369,10 @@ def work_roles(sentence):
             role[k] = "person"
         elif re.search(r"(은|는|을|를|도)$", token):
             role[k] = "thing"
+        elif re.search(r"(와|과)$", token) and len(token) > 2 and k + 1 in role:
+            role[k] = (
+                "thing" if role[k + 1] == "verbal" else role[k + 1]
+            )  # "교정표와 견적서를": both
         elif PARTICLE.search(token) and len(token) > 2:
             continue  # its own particle ("27일까지"): not part of the name after it
         elif len(token) > 2 and MODIFIER.search(token):
@@ -498,6 +502,25 @@ def agreed_work(read):
     return items, unclear
 
 
+def says_done(clause):
+    """Whether a sentence says work is already done rather than to be done: a verb of the work in the past tense
+    ("전달했습니다", "이미 전달 완료했습니다"), other than the promise itself ("…하기로 했습니다")."""
+    if "기로" in clause:
+        return False
+    tokens = re.findall(r"[0-9A-Za-z가-힣]+", clause)
+    for k, token in enumerate(tokens):
+        if not DUE_BY.search(token):
+            continue
+        for word in tokens[k : k + 2]:
+            # A syllable ending in ㅆ marks the past; 겠 is the future ("전달하겠습니다").
+            if any(
+                c != "겠" and "가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 == 20
+                for c in word
+            ):
+                return True
+    return False
+
+
 def meeting_work(content, read):
     """Why a follow-up mail after a meeting does not yet carry what the meeting agreed, as short reasons. `read` is
     the text of each record read for the meeting, oldest first. Each piece of work the mail states is matched to one
@@ -517,8 +540,15 @@ def meeting_work(content, read):
         if any(w not in said for w in work_terms(clause)):
             out.append("기록에 없는 일·완료를 씀")
             continue
+        if says_done(clause):
+            out.append("기록의 약속을 이미 끝난 일로 씀")
+            continue
         terms = work_terms(clause)
         mine = [i for i in items if i["terms"] <= terms]
+        if mine and not any(terms <= i["terms"] for i in mine):
+            # Every person and thing a sentence names belongs to the one piece of work it states.
+            out.append("다른 업무의 담당자·대상을 한 약속에 붙임")
+            continue
         if not mine:
             if terms or CANCELLED.search(clause):
                 out.append("회의에서 정한 일(담당·대상)을 근거대로 쓰지 않음")
