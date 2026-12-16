@@ -15,6 +15,19 @@ from .nodes import local_step
 from .spec import expr, routes, validate
 
 
+def evidence_label(c, a):
+    """What the user sees for a cited line: where and when it was written and how it begins, so two lines of the same
+    mail or two mails are told apart. The source reference alone (mail#0-27) is the same for both."""
+    from lounge import retrieval
+
+    item = retrieval.copied(c, a["id"]) or {}
+    where = (item.get("source") or a["source_ref"]).split("#")[0]
+    when = str(item.get("at") or "")[:10]
+    text = " ".join(str(a.get("excerpt") or "").split())
+    head = text[:24] + ("…" if len(text) > 24 else "")
+    return " · ".join(x for x in (where, when, head) if x)
+
+
 def close_calls(c, eid, run, node):
     """Calls a stopped run asked for and never got answered are recorded as cancelled, so its record is whole."""
     steps = [x for x in c.trace(eid)["tools"] if x.get("run_id") == run]
@@ -71,7 +84,7 @@ def card(c, s):
             one_line=v["rationale"],
             question=v.get("question"),
             evidence=[
-                dict(label=a["source_ref"], url=e.get("url"))
+                dict(label=evidence_label(c, a), url=e.get("url"))
                 for a in t["evidence"]
                 if a["id"] in v["evidence_ids"]
             ],
