@@ -160,3 +160,20 @@ def test_a_database_that_only_looks_like_a_copy_is_kept_and_shown(c, home):
     for path in home["copies"]:
         assert not path.exists()
     untouched(home)
+
+
+def test_forgetting_everything_takes_away_only_the_folders_it_emptied(c, tmp_path):
+    handle(c, SCENES["promise_17"], "replay")
+    b = tmp_path / "backups"
+    emptied = b / "retired-v1-20261201T000000-lounge.db-1"
+    kept = b / "retired-v1-20261202T000000-lounge.db-1"
+    copy_to(c, emptied / "lounge.db")
+    copy_to(c, kept / "lounge.db")
+    (kept / "notes.txt").write_text("사용자 파일")
+    mine = b / "retired-v1-20261203T000000-lounge.db-1"
+    mine.mkdir()  # Empty, but not emptied by forgetting: left as it was.
+    assert forget(c) == []
+    assert not emptied.exists()
+    assert (kept / "notes.txt").read_text() == "사용자 파일"
+    assert not (kept / "lounge.db").exists()
+    assert mine.is_dir()

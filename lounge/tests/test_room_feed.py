@@ -416,3 +416,96 @@ def test_forgetting_an_event_tells_the_mac_which_cards_go(c, room):
     assert not c.q(
         "SELECT 1 FROM bridge_queue WHERE instr(body_json,'synthetic-prior')>0 AND kind!='forgotten'"
     )
+
+
+def test_lines_written_against_an_older_revision_are_forgotten_with_it(c, room):
+    """A request sent before the promise changed, and the room's note about the change, are about that promise."""
+    from lounge.controls import FORGOTTEN, forget
+
+    other = follow_two(c, room)
+    (rev,) = c.q("SELECT revision FROM object_heads WHERE object_key=?", KEY)[0]
+    handle(c, SCENES["promise_18"], "replay")
+    frame(
+        c,
+        "room_post",
+        room_id=room,
+        client_message_id="late",
+        text="옛 판본 기준 비밀 메모",
+        goal=KEY,
+        revision=rev,
+    )
+    notes = [
+        b
+        for (b,) in c.q(
+            "SELECT body FROM messages WHERE client_message_id IN ('late','changed:late')"
+        )
+    ]
+    assert len(notes) == 2 and "비밀 메모" in notes[0]
+    for (event,) in c.q("SELECT event_id FROM revisions WHERE object_key=?", KEY):
+        forget(c, event)
+    assert set(bodies(c, KEY)) == {FORGOTTEN}
+    assert "고객 건 요약해 줘" in bodies(c, other)
+    queued = " ".join(b for (b,) in c.q("SELECT body_json FROM bridge_queue"))
+    assert "비밀 메모" not in queued and "약속이 바뀌어" not in queued
+
+
+def test_forgetting_everything_while_a_run_is_going_leaves_every_file(c, room):
+    """Forgetting everything is refused while anything runs, before a single file or row is removed."""
+    from lounge.controls import forget
+    from lounge.runner import resolve
+
+    follow_two(c, room)
+    first = c.q("SELECT event_id FROM revisions WHERE object_key=?", KEY)[0][0]
+    running = handle(c, SCENES["customer"], "replay")["id"]
+    draft = c.home / "drafts" / c.trace(first)["verdicts"][0]["id"] / "kept.txt"
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("초안")
+    resolve(c, c.trace(running)["approval_requests"][0], "approve")
+    assert len(c.claim_executable(stamp(seconds=12))) == 1
+    before = c.q("SELECT count(*) FROM events")[0][0]
+    with pytest.raises(ValueError, match="executing"):
+        forget(c)
+    assert draft.read_text() == "초안"
+    assert c.q("SELECT count(*) FROM events")[0][0] == before
+    assert c.q("SELECT count(*) FROM messages")[0][0] > 0
+
+
+@pytest.mark.parametrize("where", ["forgotten", "rooms_reset", "files"])
+def test_a_stop_while_forgetting_keeps_everything_or_tells_the_devices(
+    c, room, where, monkeypatch
+):
+    """Forgetting and telling the devices are one step: a stop part way leaves the commitment, its lines and its
+    files as they were, and forgetting again finishes it with the devices told."""
+    import shutil
+
+    from lounge import controls
+
+    follow_two(c, room)
+    (event,) = c.q("SELECT event_id FROM revisions WHERE object_key=?", KEY)[0]
+    draft = c.home / "drafts" / c.trace(event)["verdicts"][0]["id"] / "kept.txt"
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("초안")
+    if where == "files":
+        monkeypatch.setattr(
+            shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(OSError("stop"))
+        )
+    else:
+        queue = c.enqueue_bridge
+
+        def stop(kind, *args, **kw):
+            if kind == where:
+                raise RuntimeError("stop")
+            return queue(kind, *args, **kw)
+
+        monkeypatch.setattr(c, "enqueue_bridge", stop)
+    with pytest.raises((RuntimeError, OSError)):
+        controls.forget(c, event)
+    assert c.q("SELECT count(*) FROM events WHERE id=?", event)[0][0] == 1
+    assert "17일 초안 써 줘" in bodies(c, KEY)
+    assert not c.q("SELECT 1 FROM bridge_queue WHERE kind='forgotten'")
+    monkeypatch.undo()
+    controls.forget(c, event)
+    assert c.q("SELECT count(*) FROM events WHERE id=?", event)[0][0] == 0
+    assert not draft.exists()
+    kinds = {k for (k,) in c.q("SELECT kind FROM bridge_queue")}
+    assert {"forgotten", "rooms_reset"} <= kinds

@@ -207,7 +207,16 @@ def write(c, b):
     require(isinstance(revision, int) and not isinstance(revision, bool), "revision")
     current = rooms.ledger_revision(c, room_id, key)
     if revision != current:
-        rooms.post(c, room_id, "user", b["client_message_id"], text)
+        # Both lines are about this promise, so forgetting it forgets them too.
+        rooms.post(
+            c,
+            room_id,
+            "user",
+            b["client_message_id"],
+            text,
+            goal_id=key,
+            revision=revision,
+        )
         rooms.post(
             c,
             room_id,
@@ -215,6 +224,8 @@ def write(c, b):
             f"changed:{b['client_message_id']}",
             f"보낸 뒤 약속이 바뀌어 과제를 만들지 않았어요. {changes(c, key, revision, current)}."
             " 바뀐 내용을 확인하고 다시 골라 보내 주세요.",
+            goal_id=key,
+            revision=current,
         )
         return dict(assignments=[], waiting=[], changed=True)
     out = rooms.ask(

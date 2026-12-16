@@ -190,6 +190,8 @@ def forget_in_backups(home, event, ask=True):
             ["*"] if event is None or "*" in asked else sorted({*asked, event})
         )
     left = {}
+    # Folders this forget emptied of the copies it removed: only those are taken away once empty.
+    emptied = set()
     for name, events in sorted(pending.items()):
         path = candidates[name]
         try:
@@ -218,13 +220,17 @@ def forget_in_backups(home, event, ask=True):
                     path.with_name(path.name + "-shm"),
                 ):
                     f.unlink(missing_ok=True)
+                if path.parent != home / "backups":
+                    emptied.add(path.parent)
         except Exception as e:  # noqa: BLE001 - kept and tried again, never removed unchecked
             log.warning("ledger copy %s waits to be forgotten: %s", name, e)
             left[name] = events
     if event is None and ask:
         for d in sorted(
-            {p.parent for p in backup_candidates(home)} - {home / "backups"}
+            ({p.parent for p in backup_candidates(home)} | emptied) - {home / "backups"}
         ):
+            if not d.is_dir() or d.is_symlink():
+                continue
             for f in d.iterdir():
                 # A write-ahead log whose ledger is gone holds pages of it and nothing to restore.
                 if (
@@ -314,7 +320,15 @@ def forget(c, event=None):
     root = c.home
     with c.tx():
         events = [event] if event else [x for (x,) in c.q("SELECT id FROM events")]
+        traces = {eid: c.trace(eid) for eid in events}
+        # Every event is checked before anything is removed: a refusal leaves the ledger and every file as they were.
+        for t in traces.values():
+            require(
+                not any(r["state"] == "executing" for r in t["receipts"]), "executing"
+            )
         gone = dict(all=True) if event is None else shown(c, events)
+        # Files go last, once every row is gone and the devices are told, just before the commit.
+        files, folders = [], []
         if event:
             forget_in_rooms(
                 c,
@@ -327,23 +341,17 @@ def forget(c, event=None):
                 ],
             )
         for eid in events:
-            t = c.trace(eid)
-            require(
-                not any(r["state"] == "executing" for r in t["receipts"]), "executing"
-            )
-            for v in t["verdicts"]:
-                path = root / "drafts" / v["id"]
-                if path.is_dir():
-                    shutil.rmtree(path)
-            for r in t["receipts"]:
+            t = traces[eid]
+            folders += [root / "drafts" / v["id"] for v in t["verdicts"]]
+            files += [
+                root / folder / (r["idempotency_key"] + suffix)
+                for r in t["receipts"]
                 for folder, suffix in (
                     ("mock", ".json"),
                     ("outbox", ".eml"),
                     ("outbox", ".ics"),
-                ):
-                    (root / folder / (r["idempotency_key"] + suffix)).unlink(
-                        missing_ok=True
-                    )
+                )
+            ]
             for (thread,) in c.q(
                 "SELECT DISTINCT thread FROM checkpoints WHERE thread LIKE ?",
                 eid + ":%",
@@ -361,16 +369,21 @@ def forget(c, event=None):
                 c.q("DELETE FROM " + table)
             for table in ROOM_TABLES:
                 c.q("DELETE FROM " + table)
-            for name in ("smtp.jsonl", "extra.jsonl"):
-                (root / name).unlink(missing_ok=True)
-        if (root / "profile.md").exists():
-            profile(c)
-    # The Mac drops the cards, phone confirmations and task names of what was forgotten.
-    c.enqueue_bridge("forgotten", gone)
-    # The Mac and the phone drop what they hold of rooms, and take them again as the ledger has them now.
-    from .room_feed import resend
+            files += [root / name for name in ("smtp.jsonl", "extra.jsonl")]
+        # The Mac drops the cards, phone confirmations and task names of what was forgotten, and the Mac and the
+        # phone drop what they hold of rooms and take them again as the ledger has them now. Both are queued with the
+        # forgetting itself: a stop before the commit keeps everything, after it the devices are told.
+        c.enqueue_bridge("forgotten", gone)
+        from .room_feed import resend
 
-    resend(c)
+        resend(c)
+        for path in folders:
+            if path.is_dir():
+                shutil.rmtree(path)
+        for path in files:
+            path.unlink(missing_ok=True)
+    if (root / "profile.md").exists():
+        profile(c)
     waiting = forget_in_backups(root, event)
     # Goals the host already started are read again, so a commitment that comes back starts over.
     goals.SEEN.pop((str(c.file), id(c)), None)
