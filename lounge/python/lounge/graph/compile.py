@@ -4,7 +4,7 @@ from typing import Annotated
 
 from cottage.core import canonical, clean, require, stamp
 from cottage.persistence import CottageCheckpointSaver, CottageStore
-from langgraph.errors import GraphBubbleUp, GraphInterrupt
+from langgraph.errors import GraphBubbleUp, GraphInterrupt, GraphRecursionError
 from langgraph.graph import END, StateGraph
 from langgraph.types import interrupt
 
@@ -128,6 +128,9 @@ def step(c, n, s, mode, config):
             )
         except GraphBubbleUp:
             raise
+        except GraphRecursionError:
+            # Steps ran out before a verdict: the run is held like one that ended without one.
+            agent.close_run()
         except Exception:
             # A source that could not be read already holds this run; the model stopping after that changes nothing.
             if not any(

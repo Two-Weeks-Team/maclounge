@@ -221,3 +221,57 @@ def test_the_same_read_twice_is_answered_without_running(tmp_path):
         ).status
 
     assert [call(), call(), call()] == ["success", "error", "error"] and len(ran) == 1
+
+
+def test_a_node_that_names_its_skill_reads_only_that_one(tmp_path):
+    c = Core(tmp_path / "db")
+    seed(c)
+    _, e = c.ingest(dict(source="paste", kind="user_share", subject="x"))
+    g = Guard(c, e["id"], "run", "judge", [], skill="followup-email")
+
+    class Call:
+        def __init__(self, path):
+            self.tool_call = dict(id=path, name="read_file", args=dict(file_path=path))
+            self.state = {}
+
+    def read(path):
+        out = g.wrap_tool_call(
+            Call(path), lambda r: ToolMessage(content="본문", tool_call_id=path)
+        )
+        return out.status, out.content
+
+    status, why = read("/skills/meeting-brief/SKILL.md")
+    assert status == "error" and "followup-email" in why
+    assert read("/skills/followup-email/SKILL.md") == ("success", "본문")
+
+
+def test_a_run_that_runs_out_of_steps_is_held_not_failed(tmp_path, monkeypatch):
+    """A model that keeps calling read-only tools without a verdict ends held, the event processed."""
+    from langgraph.errors import GraphRecursionError
+
+    from lounge.graph import compile as comp
+
+    c = Core(tmp_path / "db")
+    seed(c)
+    real = comp.build_agent
+
+    def looping(*a, **kw):
+        agent = real(*a, **kw)
+
+        class Stuck:
+            def __init__(self):
+                self.close_run = agent.close_run
+
+            def invoke(self, *a, **kw):
+                raise GraphRecursionError("steps")
+
+        return Stuck()
+
+    monkeypatch.setattr(comp, "build_agent", looping)
+    from lounge.runner import handle
+    from lounge.scenes import SCENES
+
+    e = handle(c, SCENES["promise_17"], "replay")
+    (v,) = c.trace(e["id"])["verdicts"]
+    assert v["decision"] == "hold" and v["rationale"] == "판정 없음"
+    assert not c.trace(e["id"])["approval_requests"]

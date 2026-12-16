@@ -119,14 +119,15 @@ class Guard(AgentMiddleware):
     """Permission, budget and record for every model and tool call of a run. A call outside the run's tools is
     refused, a run past its budget stops calling the model and is held, and each call and answer is recorded."""
 
-    def __init__(self, c, e, run, node, allowed, limits=None):
+    def __init__(self, c, e, run, node, allowed, limits=None, skill=None):
         self.c = c
         self.e = e
         self.run = run
         self.node = node
         self.allowed = set(allowed) | set(READ_ONLY)
         self.limits = dict(LIMITS, **(limits or {}))
-        self.skill = None  # the one skill this run chose
+        # The one skill this run reads: the node's own when it names one, else the first the model opens.
+        self.skill = skill if skill in skills.manifest() else None
         self.read = set()
         self.asked = set()  # read-only calls already answered, by name and arguments
         self.names = sorted(
@@ -636,15 +637,15 @@ def build_agent(c, state, p, mode):
             )
         },
     )
-    return create_deep_agent(
+    agent = create_deep_agent(
         model=model,
         tools=tools,
         system_prompt=MAIN
         + "\n"
         + scrub(profile)[0]
-        + "\n노드 메모 "
+        + "\n이 노드의 스킬: /skills/"
         + p["skill"]
-        + " "
+        + "/SKILL.md\n노드 메모 "
         + scrub(p.get("note", ""))[0],
         middleware=[
             Guard(
@@ -657,6 +658,7 @@ def build_agent(c, state, p, mode):
                     for t in tools
                 ],
                 p.get("limits"),
+                p.get("skill"),
             ),
             EvidenceStamp(c, eid),
             ApprovalBinding(c, eid),
@@ -675,3 +677,7 @@ def build_agent(c, state, p, mode):
         },
         name="lounge." + p["node_id"],
     )
+    # A run that stops before its end (a model that keeps calling without getting anywhere) is still closed by the
+    # same gate: held, never failed and never left open.
+    agent.close_run = gate
+    return agent
