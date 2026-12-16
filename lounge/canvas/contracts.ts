@@ -26,6 +26,7 @@ export const Spec = z.looseObject({
   name: z.string(),
   nodes: z.array(Node),
   edges: z.array(Edge),
+  policy: z.looseObject({ locked_nodes: z.array(z.string()) }),
 });
 
 export const Flow = z.looseObject({
@@ -38,6 +39,8 @@ export const Version = z.looseObject({
   flow_id: id,
   version: z.number().int().positive(),
   spec_hash: hash,
+  author: z.string(),
+  created_at: z.string().min(10),
   active: z.boolean().optional(),
 });
 export const Heat = z.record(
@@ -177,4 +180,13 @@ export function stale(
   return (
     proposal.status !== "pending" || proposal.patch.base_version !== active
   );
+}
+
+/** Everything a flow's screen is drawn from must be about that flow; a stray version is refused before it is shown. */
+export function sameFlow(
+  flow: string,
+  versions: { flow_id: string }[],
+  spec: { id: string },
+) {
+  return versions.every((v) => v.flow_id === flow) && spec.id === flow;
 }

@@ -305,6 +305,8 @@ function App() {
       undefined,
       C.Spec,
     );
+    if (!C.sameFlow(flow, v, s))
+      throw { code: "다른 흐름의 판본이 섞여 있어 화면을 바꾸지 않았습니다" };
     setFlows(f);
     setProposals(p);
     setVersions(v.reverse());

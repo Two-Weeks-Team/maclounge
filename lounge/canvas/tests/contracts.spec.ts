@@ -221,3 +221,45 @@ test.describe("the canvas", () => {
     ]);
   });
 });
+
+// Answers that pass as JSON but miss what the screen draws, or belong to another flow, leave the screen as it was.
+for (const [variant, change] of [
+  ["a version without its date", (d) => (delete d[0].created_at, d)],
+  ["a version of another flow", (d) => ((d[0].flow_id = "unrelated-flow"), d)],
+  ["a version number as text", (d) => ((d[0].version = "1"), d)],
+] as const)
+  test("the screen stays when the host sends " + variant, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await open(page);
+    await expect(page.locator("aside [data-hash]").first()).toBeVisible();
+    const before = await page.locator("aside [data-hash]").count();
+    await page.route("**/flows/meeting/versions", async (r) =>
+      r.fulfill({ json: change(await (await r.fetch()).json()) }),
+    );
+    await page.getByRole("button", { name: "회의 앞뒤", exact: true }).click();
+    await expect(page.getByRole("alert")).toBeVisible();
+    expect(errors).toEqual([]);
+    expect(await page.locator("aside [data-hash]").count()).toBe(before);
+  });
+
+test("the screen stays when a flow comes without its policy", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await open(page);
+  await expect(page.locator("aside [data-hash]").first()).toBeVisible();
+  await page.route("**/flows/meeting/versions/*", async (r) => {
+    const s = await (await r.fetch()).json();
+    delete s.policy;
+    await r.fulfill({ json: s });
+  });
+  await page.getByRole("button", { name: "회의 앞뒤", exact: true }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(errors).toEqual([]);
+  await expect(
+    page.getByRole("heading", { name: "회의 앞뒤", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("aside [data-hash]").first()).toBeVisible();
+});
