@@ -1365,3 +1365,168 @@ def test_a_drafted_reply_with_several_attendees_and_no_proposal_asks_who_by_name
         asked[0]["candidates"] == ["a@example.invalid", "b@example.invalid"]
         and "누구에게" in asked[0]["question"]
     )
+
+
+@pytest.mark.parametrize(
+    "text, owner",
+    [
+        ("서윤 담당자 교정 일정 안내", set()),
+        ("서윤 담당자 번역 일정 안내", set()),
+        ("고객 담당자 교정 일정", set()),
+        ("담당자 민준이 보냅니다", {"민준"}),
+        ("민준 담당자가 보냅니다", {"민준"}),
+        ("담당자 은서가 12월 23일까지", {"은서"}),
+        ("편집 담당은 은서입니다", {"은서"}),
+        ("담당 민준 님께", {"민준"}),
+        ("담당자: 서윤 교정", {"서윤"}),
+    ],
+)
+def test_who_a_line_puts_in_charge_is_a_name_not_the_work(text, owner):
+    from lounge.retrieval import owners
+
+    assert owners(text) == owner
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+@pytest.mark.parametrize(
+    "subject, stops",
+    [("서윤 담당자 교정 일정 안내", None), ("담당자 지우가 교정 일정 안내", "person")],
+)
+def test_a_reply_about_proofreading_is_not_stopped_for_a_person(
+    monkeypatch, tmp_path, backend, subject, stops
+):
+    from lounge import agent
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle, seed
+    from lounge.scenes import SCENES
+    from test_retrieval import Scripted
+
+    mail = "서윤 담당자가 12월 18일까지 교정본을 보내기로 했습니다."
+
+    def ev(a):
+        return [a.json("read_mail")[0]["ref"]]
+
+    def submit(a):
+        return dict(
+            decision="act",
+            reason_code="eligible_due_soon",
+            rationale="회의 후속",
+            evidence_ids=ev(a),
+            claims=[
+                dict(
+                    evidence_id=ev(a)[0],
+                    kind="deadline",
+                    value="12월 18일",
+                    quote=mail,
+                    polarity="positive",
+                )
+            ],
+        )
+
+    def send(a):
+        return dict(
+            to="b@example.invalid",
+            subject=subject,
+            body="12월 18일까지 교정본을 보내드리겠습니다.",
+            evidence_ids=ev(a),
+        )
+
+    steps = [
+        ["read_prior_state", {}],
+        ["read_mail", {}],
+        ["submit_verdict", submit],
+        [
+            "write_draft",
+            dict(kind="email", content="12월 18일까지 교정본을 보내드리겠습니다."),
+        ],
+        ["send_email", send],
+    ]
+    monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    scene = SCENES["promise_17"]
+    payload = dict(
+        scene["payload"], source_account="gmail:work", attendees=["b@example.invalid"]
+    )
+    with mcp_server(monkeypatch, synthetic_mcp([], mail=mail)):
+        grant_mcp(c, "gmail:work")
+        e = handle(c, dict(scene, payload=payload), "live")
+    t = c.trace(e["id"])
+    cards = [
+        b["body"]
+        for b in t["bridge"]
+        if b["type"] == "card" and b["body"].get("reason")
+    ]
+    if stops:
+        # A wrong person in charge is still stopped, and the card says it is the person, not a date.
+        assert not t["approval_requests"] and [x["reason"] for x in cards] == ["person"]
+        assert "담당자" in cards[0]["question"]
+    else:
+        assert [r["args"]["subject"] for r in t["approval_requests"]] == [
+            subject
+        ] and not cards
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_the_user_picks_who_a_drafted_reply_goes_to_and_it_still_waits_for_approval(
+    monkeypatch, tmp_path, backend
+):
+    from lounge.daemon import incoming
+    from lounge.executor import tick
+    from lounge.runner import choose_recipient, resolve
+
+    people = ["a@example.invalid", "b@example.invalid"]
+    c, e = followup_run(monkeypatch, tmp_path, backend, people, None)
+    t = c.trace(e["id"])
+    (asked,) = [
+        b["body"]
+        for b in t["bridge"]
+        if b["type"] == "card" and b["body"].get("reason") == "recipient"
+    ]
+    assert asked["candidates"] == people and not t["approval_requests"]
+    with pytest.raises(Exception):
+        choose_recipient(c, asked["verdict_id"], 2)
+    # The device sends only the place in the list; the host reads the address from the event.
+    incoming(
+        c,
+        dict(
+            type="choose_recipient",
+            body=dict(verdict_id=asked["verdict_id"], index=1, device="iphone"),
+        ),
+    )
+    t = c.trace(e["id"])
+    (r,) = t["approval_requests"]
+    assert (
+        r["args"]["to"] == "b@example.invalid"
+        and r["args"]["body"] == "12월 18일까지 보내드리겠습니다."
+    )
+    # The card that asked is closed on both devices.
+    assert c.q(
+        "SELECT 1 FROM bridge_queue WHERE kind='decided' AND json_extract(body_json,'$.id')=?",
+        asked["verdict_id"],
+    )
+    assert not t["receipts"]
+    with pytest.raises(Exception):
+        choose_recipient(c, asked["verdict_id"], 0)
+    resolve(c, r, "approve")
+    tick(c, stamp(seconds=11))
+    # The user's pick is what runs, once, and is checked again before it does.
+    (rec,) = c.trace(e["id"])["receipts"]
+    assert rec["state"] == "done"
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_recipient_card_with_no_one_to_pick_offers_no_list(
+    monkeypatch, tmp_path, backend
+):
+    from lounge.runner import ask_recipient
+
+    c, e = followup_run(monkeypatch, tmp_path, backend, ["b@example.invalid"], None)
+    (v,) = c.trace(e["id"])["verdicts"]
+    ask_recipient(c, c.get("events", e["id"]), v)
+    (card,) = [
+        b["body"]
+        for b in c.trace(e["id"])["bridge"]
+        if b["type"] == "card" and b["body"].get("reason") == "recipient"
+    ]
+    assert "candidates" not in card and "확인하지 못했어요" in card["question"]

@@ -347,6 +347,28 @@ def check_claims(c, eid, evidence_ids, claims):
         if newer:
             problems.remove(p)
             kept.append(dict(old, superseded_by=newer[0]["evidence_id"]))
+    # The same correction cited with both values as standing: the older record's value is the one replaced, as if the
+    # claim had said so, and a question or draft stating it is refused as a replaced value.
+    for old in list(kept):
+        if old.get("polarity", "positive") == "negative" or old.get("superseded_by"):
+            continue
+        if old.get("kind") not in ("deadline", "date", "amount"):
+            continue
+        newer = [
+            k
+            for k in kept
+            if k is not old
+            and k.get("kind") == old.get("kind")
+            and k.get("polarity", "positive") != "negative"
+            and not k.get("superseded_by")
+            and subject(str(k.get("quote"))) & subject(str(old.get("quote")))
+            and facts(str(k.get("value"))) != facts(str(old.get("value")))
+            and at(k.get("evidence_id")) > at(old.get("evidence_id"))
+        ]
+        if newer:
+            kept[kept.index(old)] = dict(
+                old, polarity="negative", superseded_by=newer[0]["evidence_id"]
+            )
     return kept, problems
 
 
@@ -432,21 +454,38 @@ def stated_in(c, eid, evidence_ids, text):
 
 
 # Who a sentence puts in charge: "담당자 민준이", "담당 민준", "민준 담당자가". A question word is not a name.
-OWNER_AFTER = re.compile(r"담당(?:자)?\s*(?:는|은|이|가|:)?\s*([가-힣]{2,4})")
+OWNER_AFTER = re.compile(
+    r"담당(?:자)?(?:(는|은|이|가)\s+|\s*(:)\s*|\s+)([가-힣]{2,4}?)(?=님|씨|께서|이|가|은|는|입니다|이다|[^가-힣]|$)"
+)
 OWNER_BEFORE = re.compile(
     r"([가-힣]{2,4})\s*(?:님|씨)?\s*담당(?:자)?(?:가|는|이|로|인|입니다)"
 )
+VERB_END = re.compile(r"(니다|합니|됩니|요|다)$")
 ASKING = re.compile(r"^(누구|누가|어느|어떤|무엇|뭐)")
 
 
 def owners(text):
     out = set()
-    for pattern in (OWNER_AFTER, OWNER_BEFORE):
-        for m in pattern.finditer(text):
-            name = re.sub(r"(님|씨|께서|이|가|은|는)$", "", m.group(1))
-            if len(name) >= 2 and not ASKING.match(name):
-                out.add(name)
-    return out
+    for m in OWNER_AFTER.finditer(text):
+        particle, colon, name = m.groups()
+        after = text[m.end() :]
+        taken = re.match(r"(?:님|씨|께서|이|가|은|는|입니다|이다)", after)
+        if not particle and not colon and not taken:
+            # "서윤 담당자 교정 일정": a name already stands before the title, and the word after it is what the
+            # mail is about. With only a space between, a name after the title takes a particle or ends there.
+            if re.search(r"[가-힣]{2,4}\s*(?:님|씨)?\s*$", text[: m.start()]):
+                continue
+            if re.match(r"\s+[가-힣]", after) and not re.match(r"\s*(?:님|씨)", after):
+                continue
+        if VERB_END.search(name):
+            continue
+        out.add(name)
+    out |= {m.group(1) for m in OWNER_BEFORE.finditer(text)}
+    return {
+        name
+        for name in (re.sub(r"(님|씨|께서|이|가|은|는)$", "", n) for n in out)
+        if len(name) >= 2 and not ASKING.match(name)
+    }
 
 
 def owners_unsupported(c, eid, evidence_ids, text):

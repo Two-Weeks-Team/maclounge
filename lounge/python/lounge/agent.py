@@ -803,6 +803,25 @@ def build_agent(c, state, p, mode):
                 problems.append(dict(claim=None, reason="duplicate not shown"))
                 decision, reason_code = "hold", "info_missing"
                 rationale = "중복이라는 근거가 없어 다시 확인합니다. " + rationale
+            if decision in ("act", "ask") and reason_code == "duplicate":
+                # A proposal cannot rest on the item having been handled already: if the record shows it was, it is
+                # not done again and the item is held to look at; if it does not, the reason given was not the reason.
+                if handled:
+                    decision, question, recheck_at = "hold", None, None
+                    rationale = (
+                        "이미 처리한 같은 항목이라 다시 하지 않고 확인합니다. "
+                        + rationale
+                    )
+                else:
+                    reason_code = (
+                        "eligible_due_soon"
+                        if any(
+                            x.get("kind") == "deadline"
+                            and x.get("polarity") != "negative"
+                            for x in kept
+                        )
+                        else "other"
+                    )
             if decision in ("act", "ask") and (problems or old):
                 # Checked outside the model: a claim its evidence does not carry, or evidence a newer revision
                 # replaced, turns the proposal into a hold to look again.

@@ -111,6 +111,23 @@ def acted(messages):
     return False
 
 
+def draft_kind(messages):
+    """The kind of the last draft this run wrote, or None."""
+    names = {
+        call["id"]: call
+        for m in messages
+        for call in getattr(m, "tool_calls", None) or []
+    }
+    kinds = [
+        names[m.tool_call_id]["args"].get("kind")
+        for m in messages
+        if isinstance(m, ToolMessage)
+        and names.get(m.tool_call_id, {}).get("name") == "write_draft"
+        and m.status != "error"
+    ]
+    return kinds[-1] if kinds else None
+
+
 def drafted(messages):
     """The draft this run wrote, with the evidence ids its verdict cited: what a proposal is made from. Empty when no
     draft was written."""
@@ -358,10 +375,16 @@ class FoundationChatModel(BaseChatModel):
             return None
         return reads, [t for t in self.tools if t not in reads]
 
-    def action(self):
-        """The one outward action this node may propose, if any."""
+    def action(self, messages=None):
+        """The one outward action this node may propose for what was drafted: a mail for an email draft, an event for
+        an ics draft, nothing for a summary or a note, or when the node may not take that action."""
         names = [t["name"] for t in self.tools]
-        return next((a for a in ("send_email", "create_event") if a in names), None)
+        if messages is None:
+            return next((a for a in ("send_email", "create_event") if a in names), None)
+        wanted = {"email": "send_email", "ics": "create_event"}.get(
+            draft_kind(messages)
+        )
+        return wanted if wanted in names else None
 
     def _start(self, messages, decide=False, draft=False, propose=None):
         self.close()
@@ -513,7 +536,7 @@ class FoundationChatModel(BaseChatModel):
             self.session.get("phase") == "draft"
             and out["type"] == "final"
             and drafted(messages)
-            and (action := self.action())
+            and (action := self.action(messages))
             and action not in self.session.get("called", ())
         ):
             self._start(messages, propose=action)

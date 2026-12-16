@@ -25,6 +25,15 @@ struct PhoneAgentView: View {
                         Button("되돌리기") { link.loungeReply = LoungeReply(card: card, choice: "cancel") }
                             .accessibilityIdentifier("lounge-cancel")
                     }
+                    if card.phoneChoices.contains("choose"), let people = card.candidates {
+                        // Who the drafted reply is for: only the place in this list goes to the Mac.
+                        ForEach(Array(people.enumerated()), id: \.offset) { pick, person in
+                            Button("\(person)에게 보낼 초안으로 승인 요청") {
+                                link.loungeReply = LoungeReply(card: card, choice: "choose", pick: pick)
+                            }
+                            .accessibilityIdentifier("lounge-recipient-\(pick)")
+                        }
+                    }
                     if card.kind == "proposal" {
                         Text("흐름 변경은 Mac에서 비교한 뒤 결정하세요.").foregroundStyle(.secondary)
                     }

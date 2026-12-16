@@ -608,3 +608,36 @@ def test_the_proposal_step_gets_only_its_action_and_the_allowed_recipients():
         and "초안" in sent["prompt"]
     )
     assert "e2" in sent["prompt"]
+
+
+@pytest.mark.parametrize(
+    "tools, kind, expected",
+    [
+        (["send_email", "create_event"], "email", "send_email"),
+        (["send_email", "create_event"], "ics", "create_event"),
+        (["create_event"], "email", None),
+        (["send_email"], "summary", None),
+    ],
+)
+def test_what_is_proposed_follows_what_was_drafted(tools, kind, expected):
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from lounge import foundation
+
+    model = foundation.FoundationChatModel(
+        tools=[
+            dict(name=n, description="", parameters={"type": "object"})
+            for n in tools + ["write_draft"]
+        ]
+    )
+    rows = [
+        AIMessage(
+            content="",
+            tool_calls=[
+                dict(id="1", name="write_draft", args={"kind": kind, "content": "x"})
+            ],
+        ),
+        ToolMessage(tool_call_id="1", content="ok"),
+    ]
+    # A mail reply is never turned into a calendar event, and a summary is not sent.
+    assert model.action(rows) == expected

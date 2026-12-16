@@ -274,8 +274,25 @@ final class BridgeClient: ObservableObject {
     guard let card = phoneCard, reply.answers(card), pendingPhone != card.id
     else { return }
     guard card.phoneChoices.contains(reply.choice) else { return }
+    if reply.choice == "choose" {
+      guard let pick = reply.pick, choose(card, pick, device: "iphone") else { return }
+      pendingPhone = card.id
+      return
+    }
     pendingPhone = card.id
     decide(card, reply.choice, device: "iphone")
+  }
+
+  /// The user picked who a drafted reply goes to. Only the place in the card's list travels; the host reads the
+  /// address from the event and asks for approval of that reply separately.
+  @discardableResult
+  func choose(_ card: LoungeCard, _ pick: Int, device: String = "mac") -> Bool {
+    guard let people = card.candidates, people.indices.contains(pick) else { return false }
+    guard let frame = send(
+      "choose_recipient", ["verdict_id": card.id, "index": pick, "device": device], answering: card.generation)
+    else { return false }
+    decided.record(frame: frame, card: card.id)
+    return true
   }
   func decide(
     _ card: LoungeCard, _ choice: String, device: String = "mac", edited: [String: String]? = nil,
@@ -403,7 +420,7 @@ final class BridgeClient: ObservableObject {
     }
     var card = LoungeCard(
       id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,
-      digest: b["digest"] as? String ?? "", fields: fields)
+      digest: b["digest"] as? String ?? "", fields: fields, candidates: b["candidates"] as? [String])
     card.generation = generation
     cards.append(card)
   }

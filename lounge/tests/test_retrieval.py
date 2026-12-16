@@ -1188,3 +1188,78 @@ def test_a_short_name_this_run_never_gave_stands_for_nothing(c, plan):
     assert refused and all(
         x.get("status") == "error" for x in refused if x.get("phase") == "return"
     )
+
+
+@pytest.mark.parametrize(
+    "asked, expected",
+    [
+        ("12월 18일 기준으로 회신할까요?", "ask"),
+        ("12월 17일 기준으로 회신할까요?", "hold"),
+    ],
+)
+def test_both_values_of_a_correction_cited_as_standing_keep_only_the_newer(
+    c, plan, asked, expected
+):
+    history(c)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            submit(
+                "ask",
+                lambda a: [a.found("18일로"), a.found("17일까지")],
+                lambda a: [
+                    claim(
+                        "deadline",
+                        "12월 17일",
+                        "디자인 시안은 12월 17일까지 보내드리겠습니다.",
+                        a.found("17일까지"),
+                    ),
+                    claim(
+                        "deadline",
+                        "12월 18일",
+                        "디자인 시안 마감이 12월 18일로 바뀌었습니다.",
+                        a.found("18일로"),
+                    ),
+                ],
+                question=asked,
+            ),
+        ],
+        plan,
+    )
+    # The older record's value is the one the correction replaced: asking with it is refused, with the newer one not.
+    assert v["decision"] == expected
+    if expected == "ask":
+        old = next(x for x in v["claims"] if x["value"] == "12월 17일")
+        assert old["polarity"] == "negative" and old["superseded_by"]
+
+
+def test_a_proposal_given_as_a_duplicate_with_nothing_handled_is_not_one(c, plan):
+    history(c)
+    step = submit(
+        "ask",
+        lambda a: [a.found("18일로")],
+        lambda a: [
+            claim(
+                "deadline",
+                "12월 18일",
+                "디자인 시안 마감이 12월 18일로 바뀌었습니다.",
+                a.found("18일로"),
+            )
+        ],
+    )
+    args = step[1]
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            ["submit_verdict", lambda a: dict(args(a), reason_code="duplicate")],
+        ],
+        plan,
+    )
+    # Nothing earlier was handled for this item: the proposal stands, under the reason it actually has.
+    assert v["decision"] == "ask" and v["reason_code"] == "eligible_due_soon"

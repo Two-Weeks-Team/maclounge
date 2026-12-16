@@ -121,6 +121,13 @@ struct ApprovalView: View {
             }
           }
         }
+      } else if let people = card.candidates {
+        // Who the drafted reply is for. Picking one asks for approval of that reply; nothing is sent yet.
+        ForEach(Array(people.enumerated()), id: \.offset) { pick, person in
+          Button("\(person)에게 보낼 초안으로 승인 요청") { client.choose(card, pick) }
+            .accessibilityIdentifier("loungeRecipient\(pick)")
+        }
+        Button("이건 아니에요") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
       } else {
         Button("이건 아니에요") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
       }

@@ -8,6 +8,7 @@
     "correct",
     "cancel",
     "amend",
+    "choose_recipient",
     "ignored",
     "action_result",
     "phone_confirm",
@@ -22,6 +23,7 @@
     "correct",
     "cancel",
     "amend",
+    "choose_recipient",
     "phone_confirm",
     "room_paste",
     "room_stop"

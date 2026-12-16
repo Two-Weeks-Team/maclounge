@@ -69,6 +69,21 @@ extension LoungeBridgeTests {
     XCTAssertEqual(card("card").phoneChoices, [])
   }
 
+  func testARecipientCardOffersAPickOnlyAmongSeveral() throws {
+    let several = LoungeCard(id: "v", kind: "card", title: "t", candidates: ["a@x.invalid", "b@x.invalid"])
+    XCTAssertEqual(several.phoneChoices, ["choose"])
+    // No one, or one person, is not a choice: the card shows its question and no list.
+    XCTAssertNil(LoungeCard(id: "v", kind: "card", title: "t", candidates: []).candidates)
+    XCTAssertEqual(LoungeCard(id: "v", kind: "card", title: "t", candidates: ["a@x.invalid"]).phoneChoices, [])
+    // The phone sends back the place in the list, and an earlier card without candidates still decodes.
+    let reply = LoungeReply(card: several, choice: "choose", pick: 1)
+    XCTAssertEqual(try JSONDecoder().decode(LoungeReply.self, from: JSONEncoder().encode(reply)).pick, 1)
+    let old = try JSONDecoder().decode(
+      LoungeCard.self, from: Data(#"{"id":"v","kind":"card","title":"t","digest":"","fields":{}}"#.utf8))
+    XCTAssertNil(old.candidates)
+    XCTAssertEqual(LoungeDecisions.decision(in: Data(#"{"id":"f","type":"choose_recipient","body":{"verdict_id":"v","index":1}}"#.utf8))?.card, "v")
+  }
+
   func testStoppedRunsStayVisibleWithoutCancel() {
     let waiting = LoungeCard.receipt(id: "r", state: "pending_undo", undoUntil: "2026-12-16T00:00:10.000Z")
     XCTAssertEqual(waiting?.phoneChoices, ["cancel"])

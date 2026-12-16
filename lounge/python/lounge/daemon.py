@@ -33,6 +33,11 @@ def incoming(c, f):
             b.get("device", "mac"),
             at=f.get("received_at"),
         )
+    elif kind == "choose_recipient":
+        from .runner import choose_recipient
+
+        # The pick is the attendee's place in the event's own list; the host reads the address from there.
+        choose_recipient(c, b["verdict_id"], b["index"], b.get("device", "mac"))
     elif kind == "cancel":
         c.cancel(
             c.get("receipts", b["receipt_id"])["request_id"], at=f.get("received_at")

@@ -5,7 +5,7 @@ import re
 from cottage.core import canonical
 
 from cottage import revisions
-from cottage.core import require, stamp, uid
+from cottage.core import require, sha, stamp, uid
 from langgraph.types import Command
 
 from . import trajectory
@@ -82,11 +82,12 @@ def drive(c, e, flow, mode, state):
             )
             why = unsupported(c, asked)
             if why and why not in ("arguments",):
-                # The card is held by the same check an edit and the moment before an effect make.
-                raise ValueError("date" if why not in ("recipient",) else why)
+                # The card is held by the same check an edit and the moment before an effect make, and says which
+                # part the sources do not carry.
+                raise ValueError(blocked_part(why))
             c.request_approval(asked)
         except ValueError as exc:
-            if str(exc) not in ("recipient", "date"):
+            if str(exc) not in ("recipient", "date", "person"):
                 raise
             # The draft stays for the user. Nothing reaches approval until the source agrees.
             if not any(d["verdict_id"] == v["id"] for d in trace["drafts"]):
@@ -109,7 +110,7 @@ def drive(c, e, flow, mode, state):
                         verdict_id=v["id"],
                         decision="ask",
                         title=e["subject"],
-                        question="원문 근거에 없는 날짜가 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
+                        question=BLOCKED[str(exc)],
                         reason=str(exc),
                     ),
                     e["id"],
@@ -133,6 +134,21 @@ def drive(c, e, flow, mode, state):
     return result
 
 
+BLOCKED = dict(
+    date="원문 근거에 없는 날짜가 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
+    person="원문 근거에 없는 담당자가 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
+)
+
+
+def blocked_part(why):
+    """Which part of a proposal its sources do not carry: who receives it, who is in charge, or a date, amount or
+    time it states."""
+    parts = {p.strip() for p in why.split(",")}
+    if "recipient" in parts:
+        return "recipient"
+    return "person" if parts == {"person"} else "date"
+
+
 def attendees(e):
     return list(
         dict.fromkeys(
@@ -145,21 +161,103 @@ def attendees(e):
 
 def ask_recipient(c, e, v):
     """The card that asks who a drafted reply is for. It lists the event's own attendees on the user's screen; nothing
-    is sent and no approval waits until one is chosen."""
-    c.enqueue_bridge(
-        "card",
-        dict(
-            id=v["id"],
-            verdict_id=v["id"],
-            decision="ask",
-            title=e["subject"],
-            question="회신 초안을 썼어요. 누구에게 보낼까요? 후보: "
-            + ", ".join(attendees(e)),
-            candidates=attendees(e),
-            reason="recipient",
-        ),
-        e["id"],
+    is sent and no approval waits until one is chosen. With no attendee to choose from it says so, with no list."""
+    people = attendees(e)
+    card = dict(
+        id=v["id"],
+        verdict_id=v["id"],
+        decision="ask",
+        title=e["subject"],
+        reason="recipient",
     )
+    if len(people) > 1:
+        card.update(
+            question="회신 초안을 썼어요. 누구에게 보낼까요?", candidates=people
+        )
+    else:
+        card.update(
+            question="회신 초안을 썼지만 받는 사람을 원문에서 확인하지 못했어요. 원문을 확인해 주세요."
+        )
+    c.enqueue_bridge("card", card, e["id"])
+
+
+def chosen(c, v, to):
+    """Whether the user picked this address, by its place in the event's attendee list, for this verdict's reply."""
+    e = c.get("events", v["event_id"])
+    people = attendees(e)
+    for s in c.trace(e["id"])["signals"]:
+        i = (s.get("detail") or {}).get("index")
+        if (
+            s["kind"] == "recipient_chosen"
+            and s["ref_id"] == v["id"]
+            and isinstance(i, int)
+            and 0 <= i < len(people)
+            and people[i] == str(to).lower()
+        ):
+            return True
+    return False
+
+
+def choose_recipient(c, verdict_id, index, device="mac"):
+    """The user picked who a drafted reply goes to, from the card that asked. The pick is the attendee's place in the
+    event's own list, so no address travels from a device. What is asked for approval is the written draft to that
+    person, checked as any request is; it still waits for its own approval. Returns the request, or None with a card
+    that says why nothing was asked."""
+    v = c.get("verdicts", verdict_id)
+    require(v and v["decision"] == "act", "not an act")
+    e = c.get("events", v["event_id"])
+    people = attendees(e)
+    require(isinstance(index, int) and 0 <= index < len(people) > 1, "not a candidate")
+    trace = c.trace(e["id"])
+    require(revisions.current(c, e["id"]), "superseded")
+    require(
+        not any(r["verdict_id"] == v["id"] for r in trace["approval_requests"]),
+        "already asked",
+    )
+    drafts = [
+        d
+        for d in trace["drafts"]
+        if d["verdict_id"] == v["id"] and d.get("type") == "email"
+    ]
+    require(drafts, "no draft")
+    path = c.home / drafts[-1]["path"].lstrip("/")
+    body = path.read_text() if path.is_file() else ""
+    require(body and sha(body) == drafts[-1]["sha256"], "draft changed")
+    with c.tx():
+        c.record_signal(
+            dict(
+                kind="recipient_chosen",
+                ref_id=v["id"],
+                flow_id=v["flow_id"],
+                version=v["version"],
+                event_id=e["id"],
+                node_id=v.get("node_id"),
+                detail=dict(index=index, device=device),
+            )
+        )
+        asked = dict(
+            tool="send_email",
+            args=dict(to=people[index], subject=e["subject"], body=body),
+            evidence_ids=v["evidence_ids"],
+            verdict_id=v["id"],
+        )
+        why = unsupported(c, asked)
+        c.enqueue_bridge("decided", dict(id=v["id"], verdict_id=v["id"]), e["id"])
+        if why:
+            c.enqueue_bridge(
+                "card",
+                dict(
+                    id=v["id"],
+                    verdict_id=v["id"],
+                    decision="ask",
+                    title=e["subject"],
+                    question=BLOCKED.get(blocked_part(why), BLOCKED["date"]),
+                    reason=blocked_part(why),
+                ),
+                e["id"],
+            )
+            return None
+        return c.request_approval(asked)
 
 
 def estimate(c, flow, runs=20):
@@ -322,7 +420,7 @@ def unsupported(c, request):
         # One of several attendees: what is kept of the sources has their addresses removed, so nothing cited can say
         # which one is meant. The user says who; the model's pick is not taken.
         e = c.get("events", v["event_id"])
-        if len(attendees(e)) > 1:
+        if len(attendees(e)) > 1 and not chosen(c, v, request["args"].get("to")):
             return "recipient"
     # Structured fields (recipient, start, end) are the source check above; the prose is read for what it states.
     text = "\n".join(

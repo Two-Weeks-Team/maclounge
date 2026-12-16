@@ -76,14 +76,19 @@ public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
   /// The host generation the card came from. A decision on it carries this one, so a card shown before the ledger
   /// was moved or restored can never act on the new one, even when the new ledger asks the same thing again.
   public var generation: String?
+  /// The people a drafted reply may go to, as the event lists them, when the host asks who it is for. The user picks
+  /// one by its place in this list; an empty or missing list offers no pick.
+  public var candidates: [String]?
   public init(
-    id: String, kind: String, title: String, digest: String = "", fields: [String: String] = [:]
+    id: String, kind: String, title: String, digest: String = "", fields: [String: String] = [:],
+    candidates: [String]? = nil
   ) {
     self.id = id
     self.kind = kind
     self.title = title
     self.digest = digest
     self.fields = fields
+    self.candidates = candidates.flatMap { $0.count > 1 ? $0 : nil }
   }
 }
 extension LoungeCard {
@@ -121,6 +126,7 @@ extension LoungeCard {
     switch kind {
     case "approval_request": return ["approve", "reject"]
     case "receipt": return ["cancel"]
+    case "card" where (candidates?.count ?? 0) > 1: return ["choose"]
     default: return []
     }
   }
@@ -169,11 +175,14 @@ public struct LoungeReply: Codable, Equatable, Sendable {
   public let id, digest, choice: String
   /// The generation of the card the phone showed. An earlier phone app sends none.
   public let generation: String?
-  public init(card: LoungeCard, choice: String) {
+  /// For "choose": the place, in the card's candidates, of the person picked.
+  public let pick: Int?
+  public init(card: LoungeCard, choice: String, pick: Int? = nil) {
     id = card.id
     digest = card.digest
     generation = card.generation
     self.choice = choice
+    self.pick = pick
   }
 
   /// Whether this reply answers the card the Mac shows now, not an earlier card with the same request.
@@ -285,6 +294,7 @@ public struct LoungeDecisions {
     case "approval_decision": card = body["request_id"]
     case "cancel": card = body["receipt_id"]
     case "proposal_decision": card = body["proposal_id"]
+    case "choose_recipient": card = body["verdict_id"]
     default: card = nil
     }
     guard let card = card as? String else { return nil }
