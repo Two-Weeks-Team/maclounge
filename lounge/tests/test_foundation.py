@@ -367,3 +367,68 @@ def test_a_model_that_stops_answering_after_act_leaves_a_hold_not_an_act(
     t = c.trace(e["id"])
     assert [v["decision"] for v in t["verdicts"]] == ["hold"]
     assert c.q("SELECT processed FROM events WHERE id=?", e["id"])[0][0] == 1
+
+
+def test_the_decision_sees_what_tells_records_apart_and_what_could_not_be_read():
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from lounge.foundation import read_so_far
+
+    def seen(*answers):
+        rows = []
+        for n, (name, status, content) in enumerate(answers):
+            rows += [
+                AIMessage(content="", tool_calls=[dict(id=str(n), name=name, args={})]),
+                ToolMessage(
+                    name=name, tool_call_id=str(n), status=status, content=content
+                ),
+            ]
+        return read_so_far(rows)
+
+    item = dict(
+        ref="e2",
+        evidence_id="x",
+        at="2026-12-14T08:00:00Z",
+        text="시안은 15일 전달",
+        source="mail",
+    )
+
+    def found(**k):
+        return "search_records", "success", json.dumps(dict(items=[dict(item, **k)]))
+
+    assert seen(found()) != seen(found(at="2026-12-14T17:00:00Z"))
+    assert seen(found()) != seen(found(source="attachment"))
+
+    def prior(s):
+        return (
+            "read_prior_state",
+            "success",
+            json.dumps(
+                dict(
+                    ref="e1",
+                    evidence_id="p",
+                    history=[
+                        dict(
+                            same_item=False,
+                            verdicts=["act"],
+                            drafts=["email"],
+                            approvals=[s],
+                        )
+                    ],
+                )
+            ),
+        )
+
+    assert "실행 막힘" in seen(prior("blocked")) and "다른 판본" in seen(
+        prior("blocked")
+    )
+    assert seen(prior("blocked")) != seen(prior("done"))
+    denied = seen(("read_mail", "error", "원문을 읽지 못했습니다: not granted"))
+    assert "권한" in denied and "not granted" not in denied
+    assert "로컬 기록에서 찾은 것 없음" in seen(
+        ("search_records", "success", json.dumps(dict(items=[])))
+    )
+    # A refused skill path or a refused verdict is not a fact about the sources.
+    assert "읽지 못함" not in seen(
+        ("read_file", "error", "스킬 파일만 읽을 수 있습니다")
+    )
