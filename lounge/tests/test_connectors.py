@@ -537,3 +537,22 @@ def test_replay_keeps_reading_the_event_fields(monkeypatch, tmp_path):
         source_text(event, "read_mail", "live", fresh)
     assert source_text(event, "read_mail", "replay", fresh) == "recorded"
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "reason,state,asks",
+    [
+        ("not granted", "not_connected", True),
+        ("revoked", "revoked", True),
+        ("other account", "other_account", True),
+        ("timeout", "unavailable", False),
+        ("tool error", "unavailable", False),
+    ],
+)
+def test_a_source_not_read_tells_the_devices_what_it_waits_on(reason, state, asks):
+    from lounge.connections import access_notice
+
+    n = access_notice("read_calendar", reason)
+    assert n["source"] == "일정" and n["state"] == state
+    # Permission is asked for only where permission is what is missing; the reason's own text is never shown.
+    assert ("권한" in n["message"]) == asks and reason not in n["message"]

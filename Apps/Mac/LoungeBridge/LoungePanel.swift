@@ -44,6 +44,9 @@ struct LoungePanel: View {
         }.disabled(share.isEmpty)
       }
       if !client.error.isEmpty { Text(client.error).foregroundStyle(.red) }
+      ForEach(client.access.sorted(by: { $0.key < $1.key }), id: \.key) { _, message in
+        Text(message).font(.caption).foregroundStyle(.secondary)
+      }
       if let notice = client.refusals.notice {
         HStack(alignment: .firstTextBaseline) {
           Label(notice, systemImage: "exclamationmark.triangle")

@@ -113,11 +113,14 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let loungeConfirm: LoungeConfirm?
     /// Requests the Mac's lounge host refused, said for the phone, while the user shares the lounge. Earlier apps omit it.
     public let loungeRefused: String?
+    /// Sources the lounge host could not read for a held item and what each waits on, while the user shares the
+    /// lounge. Earlier apps omit it.
+    public let loungeAccess: [String]?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
                 keepAwake: KeepAwakeStatus? = nil, roomCapabilities: [String]? = nil, room: RoomFrame? = nil,
-                loungeConfirm: LoungeConfirm? = nil, loungeRefused: String? = nil) {
+                loungeConfirm: LoungeConfirm? = nil, loungeRefused: String? = nil, loungeAccess: [String]? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -131,6 +134,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.room = room
         self.loungeConfirm = loungeConfirm
         self.loungeRefused = loungeRefused
+        self.loungeAccess = loungeAccess
     }
 
     public init(from decoder: Decoder) throws {
@@ -139,6 +143,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
         loungeConfirm = try? container.decodeIfPresent(LoungeConfirm.self, forKey: .loungeConfirm)
         loungeRefused = try? container.decodeIfPresent(String.self, forKey: .loungeRefused)
+        loungeAccess = try? container.decodeIfPresent([String].self, forKey: .loungeAccess)
         loungeCard = try? container.decodeIfPresent(LoungeCard.self, forKey: .loungeCard)
         darkAppearance = try? container.decodeIfPresent(Bool.self, forKey: .darkAppearance)
         keepAwake = try? container.decodeIfPresent(KeepAwakeStatus.self, forKey: .keepAwake)
@@ -267,6 +272,6 @@ extension MacPoll {
         return MacPoll(metrics: metrics, receipt: receipt, visit: visit, storage: storage, lounge: lounge, agent: agent,
                        loungeCard: loungeCard, darkAppearance: darkAppearance, keepAwake: keepAwake,
                        roomCapabilities: roomCapabilities, room: nil, loungeConfirm: loungeConfirm,
-                       loungeRefused: loungeRefused)
+                       loungeRefused: loungeRefused, loungeAccess: loungeAccess)
     }
 }

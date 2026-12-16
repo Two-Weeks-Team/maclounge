@@ -1138,7 +1138,7 @@ def test_short_names_stand_for_exactly_the_evidence_this_run_read(c, plan):
         return dict(
             decision="ask",
             reason_code="conflict",
-            rationale="마감이 바뀌었습니다",
+            rationale=f"{ref}에 따르면 마감이 바뀌었습니다",
             evidence_ids=[ref],
             question="12월 18일 기준으로 회신할까요?",
             claims=[claim("deadline", "12월 18일", NEW, ref)],
@@ -1156,6 +1156,10 @@ def test_short_names_stand_for_exactly_the_evidence_this_run_read(c, plan):
     )
     assert v["decision"] == "ask" and v["claim_problems"] == []
     assert all(len(i) == 36 for i in v["evidence_ids"])
+    # What the card shows reads as where and when, not as the run's short names.
+    assert v["rationale"].startswith("12월 ") and "메일에 따르면" in v["rationale"], v[
+        "rationale"
+    ]
 
 
 def test_a_short_name_this_run_never_gave_stands_for_nothing(c, plan):

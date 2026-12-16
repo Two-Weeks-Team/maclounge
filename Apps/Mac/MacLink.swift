@@ -337,7 +337,8 @@ final class MacLink: ObservableObject {
                               keepAwake: keepAwake.phoneStatus, roomCapabilities: [RoomSync.capability],
                               room: roomFrame,
                               loungeConfirm: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneConfirm : nil },
-                              loungeRefused: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.refusals.phoneNotice : nil })
+                              loungeRefused: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.refusals.phoneNotice : nil },
+                              loungeAccess: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneAccess : nil })
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()

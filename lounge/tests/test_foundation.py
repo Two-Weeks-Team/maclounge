@@ -432,3 +432,32 @@ def test_the_decision_sees_what_tells_records_apart_and_what_could_not_be_read()
     assert "읽지 못함" not in seen(
         ("read_file", "error", "스킬 파일만 읽을 수 있습니다")
     )
+
+
+def test_each_line_the_model_may_copy_is_one_sentence_the_check_reads():
+    from lounge.foundation import lines_of
+    from lounge.retrieval import sentences
+
+    text = "변경 사항입니다. 도면은 12월 29일까지 전달합니다.\n> 예전 답장은 12월 20일이었습니다."
+    for name, answer in (
+        ("read_mail", dict(evidence_id="x", ref="e2", text=text)),
+        (
+            "search_records",
+            dict(
+                items=[
+                    dict(
+                        evidence_id="x",
+                        ref="e2",
+                        at="2026-12-14T08:00:00Z",
+                        source="mail",
+                        text=text,
+                    )
+                ]
+            ),
+        ),
+    ):
+        shown = lines_of(name, json.dumps(answer))
+        assert [line.split(": ", 1)[1] for line in shown] == [
+            s for s, _ in sentences(text)
+        ]
+        assert ["(인용)" in line for line in shown] == [q for _, q in sentences(text)]

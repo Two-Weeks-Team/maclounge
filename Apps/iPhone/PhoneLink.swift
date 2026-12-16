@@ -31,6 +31,8 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var copiedHandoff: (task: String, copied: Bool)?
     /// What the Mac's lounge host refused, and how to send it again from the Mac.
     @Published private(set) var loungeRefused: String?
+    /// What a held lounge item waits on, source by source, as the Mac says it. Not a card: nothing to answer.
+    @Published private(set) var loungeAccess: [String] = []
     private var askedHandoffs: Set<String> = []
     @Published private(set) var metricsHistory = MetricsHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
@@ -389,6 +391,7 @@ final class PhoneLink: ObservableObject {
         actionQueue = ActionQueue()
         loungeCard = nil
         loungeReply = nil
+        loungeAccess = []
         rooms = RoomInbox()
         macSendsRooms = false
         askedHandoffs = []
@@ -651,6 +654,7 @@ final class PhoneLink: ObservableObject {
             if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
+            if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
             // The confirmation repeats the user's own approval from this session. Nothing else answers it.
             loungeConfirmed = poll.loungeConfirm.flatMap { approvedInSession.contains($0.requestID) ? $0.nonce : nil }
             if let frame = poll.room {

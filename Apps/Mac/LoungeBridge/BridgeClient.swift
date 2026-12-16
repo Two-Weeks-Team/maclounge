@@ -32,6 +32,11 @@ final class BridgeClient: ObservableObject {
   private var phoneConfirmDeadline: Date?
   @Published var connected = false
   @Published var error = ""
+  /// A source the host could not read for a held item, by source name: what it waits on, in the host's words. Not a
+  /// card: there is nothing to approve and nothing failed.
+  @Published private(set) var access: [String: String] = [:]
+  /// The same notices for the phone, in a stable order, while the user shares the lounge with it.
+  var phoneAccess: [String]? { access.isEmpty ? nil : access.keys.sorted().compactMap { access[$0] } }
   lazy var collector = AXCollector()
   private var socket: NWConnection?
   private var spool = [Data]()
@@ -348,6 +353,12 @@ final class BridgeClient: ObservableObject {
       askPhone(b)
       return
     }
+    if kind == "access" {
+      guard let source = b["source"] as? String else { return }
+      // "ok": the source was read again under a grant, and its notice goes.
+      access[source] = b["state"] as? String == "ok" ? nil : b["message"] as? String
+      return
+    }
     let id = (b["request_id"] ?? b["proposal_id"] ?? b["id"] ?? b["verdict_id"]) as? String
     guard let id else { return }
     if kind == "decided" {
@@ -413,6 +424,7 @@ final class BridgeClient: ObservableObject {
     // Rooms of the earlier ledger go too. A new run of the outbox makes the phone start over as well, and the host
     // sends this ledger's rooms again from the start.
     resetRooms(generation ?? UUID().uuidString)
+    access = [:]
     cursor = 0
     send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": 0], queue: false)
   }

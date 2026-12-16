@@ -210,6 +210,38 @@ class SourceUnavailable(RuntimeError):
     """The source could not be read as granted. The event is held, never judged on a guess."""
 
 
+ACCESS = {
+    "not granted": "not_connected",
+    "revoked": "revoked",
+    "other account": "other_account",
+    "address changed": "address_changed",
+    "address not allowed": "address_changed",
+}
+WHAT = {"read_mail": "메일", "read_calendar": "일정", "read_source": "원문"}
+# The grant is given from the Mac's terminal today (README: lounge mcp grant); the notice names that, not a screen
+# the apps do not have.
+GRANT = "Mac 터미널에서 lounge mcp grant --account <계정>"
+SAYS = {
+    "not_connected": "{what} 읽기 권한이 없어 읽지 않았습니다. "
+    + GRANT
+    + "으로 권한을 주면 다시 확인합니다.",
+    "revoked": "{what} 읽기 권한이 철회되어 읽지 않았습니다. "
+    + GRANT
+    + "으로 다시 권한을 주면 확인합니다.",
+    "other_account": "권한을 준 계정과 다른 계정의 {what}이라 읽지 않았습니다. 이 계정의 {what} 읽기 권한이 따로 필요합니다.",
+    "address_changed": "{what} 연결 주소가 권한을 준 것과 달라 읽지 않았습니다. 연결을 다시 확인해 주세요.",
+    "unavailable": "{what}을 잠시 읽지 못했습니다. 1시간 뒤 다시 확인합니다.",
+}
+
+
+def access_notice(name, reason):
+    """What the user needs to know when a source was not read: which source, and whether it waits on their
+    permission or only on a later try. The reason's own text is not shown."""
+    state = ACCESS.get(reason, "unavailable")
+    what = WHAT.get(name, name)
+    return dict(source=what, state=state, message=SAYS[state].format(what=what))
+
+
 def mcp_url():
     url = os.environ.get("LOUNGE_MCP_URL", "")
     parts = urlsplit(url)

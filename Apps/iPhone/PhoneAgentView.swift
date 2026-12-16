@@ -30,6 +30,12 @@ struct PhoneAgentView: View {
                     }
                 }.disabled(link.loungeReply != nil)
             }
+            if link.status == .live, !link.loungeAccess.isEmpty {
+                Section("라운지 · 읽지 못한 자료") {
+                    ForEach(link.loungeAccess, id: \.self) { Text(verbatim: $0).foregroundStyle(.secondary) }
+                }
+                .accessibilityIdentifier("loungeAccess")
+            }
             RoomsSection(link: link)
             if link.status != .live {
                 Label("Reconnect to your Mac to ask a question.", systemImage: "cable.connector")

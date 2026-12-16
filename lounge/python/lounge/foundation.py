@@ -22,6 +22,8 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
+from .retrieval import sentences
+
 SOURCE = Path(__file__).with_name("foundation_bridge.swift")
 STEP_S = 180
 CONTEXT = re.compile(r"context (?:window|size)|maximum allowed is", re.I)
@@ -82,7 +84,7 @@ submit_verdict를 한 번 호출해 판정한다. evidence_ids에는 아래 줄�
 claims의 quote에는 읽은 기록의 문장 하나를 글자 그대로 옮기고, evidence_id는 그 줄의 id(e1 같은 짧은 이름), value는 그 문장 속 날짜·금액이다.
 evidence_ids에도 줄의 id를 그대로 쓴다. 같은 호출이 거절되면 같은 값으로 다시 부르지 않는다.
 polarity는 그 문장이 지금 유효한 값을 말하면 positive다. 가장 최근 기록의 값은 positive로 쓴다.
-더 최근 기록이 바꾼 이전 값만 negative로 쓴다. (인용) 표시 문장과 원문 질문은 근거로 쓰지 않는다.
+더 최근 기록이 바꾼 이전 값만 negative로 쓴다. rationale과 question은 사용자가 읽는 쉬운 한국어로 쓰고, positive·negative 같은 내부 말은 쓰지 않는다. (인용) 표시 문장과 원문 질문은 근거로 쓰지 않는다.
 할 일이 있으면 act, 사용자에게 확인할 것이 있으면 ask와 question, 근거가 모자라거나 충돌하면 hold, 중복이면 silent."""
 
 
@@ -160,12 +162,14 @@ def lines_of(name, content):
         return [name + ": " + content[:300]]
     items = data.get("items") if isinstance(data, dict) else None
     if isinstance(items, list):
+        # One line per sentence, the unit the claim check reads: a quote copied from a line is then one sentence.
         out = [
             f"- {when(i.get('at'))} {KINDS.get(i.get('source'), i.get('source') or '')}"
             f" id={i.get('ref') or i.get('evidence_id')}"
-            + (" (인용)" if i.get("quoted") else "")
-            + f": {i.get('text', '')}"
+            + (" (인용)" if i.get("quoted") or quoted else "")
+            + f": {s}"
             for i in items
+            for s, quoted in sentences(i.get("text", ""))
         ]
         # A local lookup that finds nothing is not a read of the connected mailbox or calendar.
         return out or [name + ": 로컬 기록에서 찾은 것 없음"]
@@ -177,8 +181,10 @@ def lines_of(name, content):
             if name == "read_source"
             else KINDS.get(name.removeprefix("read_"), name)
         )
+        ref = data.get("ref") or data["evidence_id"]
         return [
-            f"- {label} id={data.get('ref') or data['evidence_id']}: {data['text']}"
+            f"- {label} id={ref}" + (" (인용)" if quoted else "") + f": {s}"
+            for s, quoted in sentences(data["text"])
         ]
     if isinstance(data, dict) and data.get("evidence_id"):
         return [f"- {name} id={data.get('ref') or data['evidence_id']}"]

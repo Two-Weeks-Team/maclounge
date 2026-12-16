@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Literal, TypedDict
 
 from cottage import revisions
@@ -11,7 +12,7 @@ from langchain_core.tools import StructuredTool, ToolException
 from langgraph.errors import GraphBubbleUp
 
 from . import retrieval, skills, trajectory
-from .connections import SourceUnavailable, live_model, source_text
+from .connections import SourceUnavailable, access_notice, live_model, source_text
 from .paths import DATA
 from .replay import ReplayChatModel, lookup
 
@@ -122,6 +123,8 @@ def cleaned(content):
         }
     )
 
+
+PLAIN = {"mail": "메일", "attachment": "첨부", "calendar": "일정", "thread": "스레드"}
 
 # Tools whose answer does not change within a run.
 REPEATABLE_NOT = ("read_prior_state", "read_source", "read_mail", "read_calendar")
@@ -410,6 +413,16 @@ def build_agent(c, state, p, mode):
                     node_id=p["node_id"],
                 )
             )
+            # Not a card: nothing to approve and nothing failed. The devices say which source waits on what.
+            c.enqueue_bridge(
+                "access",
+                dict(
+                    verdict_id=current()["id"],
+                    title=e["subject"],
+                    **access_notice(name, reason),
+                ),
+                eid,
+            )
 
     def read_prior_state():
         """Read previous verdicts and completed actions for the current document or meeting."""
@@ -465,6 +478,10 @@ def build_agent(c, state, p, mode):
         except SourceUnavailable as exc:
             held(name, str(exc))
             raise ToolException(f"원문을 읽지 못했습니다: {exc}") from exc
+        if mode == "live" and name in ("read_mail", "read_calendar"):
+            # Read again under a grant: an earlier notice about this source is done with.
+            what = access_notice(name, "")["source"]
+            c.enqueue_bridge("access", dict(source=what, state="ok"), eid)
         ev = c.add_evidence(
             dict(event_id=eid, source_ref=e.get("url") or name, excerpt=text)
         )
@@ -478,6 +495,19 @@ def build_agent(c, state, p, mode):
         )
 
     looked = []  # this run's lookups, in order
+
+    def plain(text):
+        def named(m):
+            i = refs.get(m.group(0))
+            if not i:
+                return m.group(0)
+            item = retrieval.copied(c, i) or {}
+            at = str(item.get("at") or "")
+            when = f"{int(at[5:7])}월 {int(at[8:10])}일 " if len(at) >= 10 else ""
+            return when + PLAIN.get(item.get("source"), "원문")
+
+        return re.sub(r"(?<![A-Za-z0-9])e[0-9]+(?![0-9])", named, text or "")
+
     refs = {}  # short names for the evidence this run read, e1, e2 ...: a small model copies these, not 36-char ids
 
     def ref(evidence_id):
@@ -558,6 +588,8 @@ def build_agent(c, state, p, mode):
         # The short names this run gave its evidence stand for exactly those ids; any other value is left as written
         # and checked as it is.
         evidence_ids = [refs.get(x, x) for x in evidence_ids]
+        # The card shows the rationale and the question as written: a short name there reads as where and when.
+        rationale, question = plain(rationale), question and plain(question)
         claims = [
             dict(x, evidence_id=refs.get(x.get("evidence_id"), x.get("evidence_id")))
             for x in claims or []
