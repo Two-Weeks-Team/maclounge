@@ -277,13 +277,19 @@ function App() {
     [locked, lock] = useState(false);
   // What the socket handler needs to see now, not what was on screen when it was set up.
   const shown = useRef<any>({}),
-    dropped = useRef(0);
+    dropped = useRef(0),
+    // Each opening or decision takes a turn; a read that comes back after a newer one does not undo it.
+    turn = useRef(0);
   shown.current = { spec, proposal };
   async function refresh(id) {
+    const ticket = ++turn.current;
     lock(true);
     try {
       const p = await api("/proposals/" + id, "GET", undefined, C.Proposal);
+      if (turn.current !== ticket) return;
       await load(p.flow_id);
+      // Decided while it was being read: the flow is shown as it now is, the closed proposal is not reopened.
+      if (turn.current !== ticket || p.status !== "pending") return;
       compare(p);
       edit(JSON.stringify(p.patch, null, 2));
     } catch (e) {
@@ -320,6 +326,7 @@ function App() {
     live({});
   }
   async function view(p) {
+    ++turn.current;
     await load(p.flow_id);
     lock(false);
     compare(p);
@@ -399,6 +406,7 @@ function App() {
         return fail({ code: "패치의 기준 판본이 제안과 다릅니다" });
       edited = p.value;
     }
+    ++turn.current;
     try {
       await api(
         "/proposals/" + proposal.id + "/decision",
