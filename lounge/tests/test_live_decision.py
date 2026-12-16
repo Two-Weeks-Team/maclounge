@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
-from cottage.core import Core, canonical, stamp
+from cottage.core import Core, canonical, sha, stamp
 from lounge import trajectory
 from lounge.executor import tick
 from lounge.paths import ROOT
@@ -141,6 +141,18 @@ def lookup_case(c, name):
     return e
 
 
+def draft_file(c, d):
+    """The private draft as the user would open it, checked against the hash the ledger keeps."""
+    path = c.home / d["path"].lstrip("/")
+    text = path.read_text() if path.exists() else None
+    return dict(
+        type=d["type"],
+        path=d["path"],
+        sha_ok=text is not None and sha(text) == d["sha256"],
+        text=(text or "")[:300],
+    )
+
+
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_live_lookup(tmp_path, name):
     from lounge import retrieval
@@ -179,7 +191,16 @@ def test_live_lookup(tmp_path, name):
         claims=[x["value"] for x in claims],
         claim_problems=(v or {}).get("claim_problems", []),
         latest_cited=bool(want) and any(want in x["value"] for x in claims),
-        drafts=[(d["type"], str(d.get("content", ""))[:200]) for d in t["drafts"]],
+        drafts=[draft_file(c, d) for d in t["drafts"]],
+        cards=[
+            dict(
+                (k, f["body"].get(k))
+                for k in ("decision", "title", "question", "reason", "evidence")
+                if k in f["body"]
+            )
+            for f in c.next_bridge(0, 1000)
+            if f["type"] == "card"
+        ],
         submitted=[
             r.get("args")
             for r in t["tools"]

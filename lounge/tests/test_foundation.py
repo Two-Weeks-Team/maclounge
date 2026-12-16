@@ -307,3 +307,63 @@ def test_a_draft_asked_before_the_verdict_is_answered_not_fatal(tmp_path):
         if r.get("name") == "write_draft" and r.get("status") == "error"
     ]
     assert refused
+
+
+def test_a_run_stopped_by_its_step_limit_leaves_no_call_unanswered(
+    tmp_path, monkeypatch
+):
+    from lounge import agent as ag, trajectory
+    from lounge.service import cycle
+    from test_agent_skills import EVENTS
+    from test_retrieval import Scripted
+
+    c = Core(tmp_path / "db")
+    seed(c)
+    model = Scripted(
+        steps=[("read_prior_state", {})]
+        + [("read_file", dict(file_path="/skills/followup-email/SKILL.md"))] * 40
+    )
+    monkeypatch.setattr(ag, "live_model", lambda *a, **kw: model)
+    _, e = c.ingest(EVENTS["followup-email"])
+    cycle(c, "live")
+    t = c.trace(e["id"])
+    assert t["verdicts"][0]["decision"] == "hold" and not t["receipts"]
+    assert trajectory.problems(t["tools"]) == []
+
+
+def test_a_model_that_stops_answering_after_act_leaves_a_hold_not_an_act(
+    tmp_path, monkeypatch
+):
+    """The model goes silent after its verdict and before any draft: the event is held to look again, not failed
+    with an act that has nothing behind it."""
+    from lounge import agent as ag
+    from lounge.service import cycle
+    from test_agent_skills import EVENTS
+    from test_retrieval import Scripted
+
+    class Dies(Scripted):
+        def _generate(self, messages, *a, **kw):
+            if sum(isinstance(m, ToolMessage) for m in messages) >= len(self.steps):
+                raise RuntimeError("foundation model did not answer")
+            return super()._generate(messages, *a, **kw)
+
+    c = Core(tmp_path / "db")
+    seed(c)
+    steps = [
+        ("read_prior_state", {}),
+        (
+            "submit_verdict",
+            lambda a: dict(
+                decision="act",
+                reason_code="eligible_due_soon",
+                rationale="후속 메일",
+                evidence_ids=[a.json("read_prior_state")[0]["evidence_id"]],
+            ),
+        ),
+    ]
+    monkeypatch.setattr(ag, "live_model", lambda *a, **kw: Dies(steps=steps))
+    _, e = c.ingest(EVENTS["followup-email"])
+    cycle(c, "live")
+    t = c.trace(e["id"])
+    assert [v["decision"] for v in t["verdicts"]] == ["hold"]
+    assert c.q("SELECT processed FROM events WHERE id=?", e["id"])[0][0] == 1

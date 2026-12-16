@@ -131,7 +131,10 @@ def retrieve(c, e, kind, question, as_of, seen=()):
     # The question picks what bears on it; among those the sender's own newest words come first, since a later
     # record is what a correction looks like.
     top = max((x[3][4] for x in found), default=0)
-    found = [x for x in found if x[3][4] * 2 >= top]
+    best_at = max((x[1].get("ts", "") for x in found if x[3][4] == top), default="")
+    # A record newer than the best match stays even when it scores lower: an attachment or a short later note is
+    # how a date gets corrected.
+    found = [x for x in found if x[3][4] * 2 >= top or x[1].get("ts", "") > best_at]
     found.sort(key=lambda x: (not x[3][3], x[1].get("ts", "")), reverse=True)
     out = []
     for eid, data, source, (start, end, line, quoted, _) in found[:PER_CALL]:
@@ -336,6 +339,7 @@ def check_claims(c, eid, evidence_ids, claims):
             k
             for k in kept
             if k.get("kind") == old.get("kind")
+            and subject(str(k.get("quote"))) & subject(str(old.get("quote")))
             and k.get("polarity", "positive") != "negative"
             and facts(str(k.get("value"))) != facts(str(old.get("value")))
             and at(k.get("evidence_id")) > at(old.get("evidence_id"))
@@ -379,28 +383,101 @@ def forget_copies(c, event):
         c.q("DELETE FROM store_items WHERE ns=? AND key=?", NS, key)
 
 
-def unread_newer(c, e, kept, as_of):
-    """Records of this thread, newer than what a positive date or amount claim cites, whose own words state another
-    value of that kind about the same thing. A verdict built on the older value is held until they are read."""
+PARTICLE = re.compile(r"(은|는|이|가|을|를|의|에|로|으로|도|와|과|까지|부터|에서)$")
+
+
+def subject(text):
+    """The words a sentence is about, without its values and endings: 디자인 시안 마감이 → 디자인, 시안, 마감."""
     out = set()
-    for claim in kept:
-        if claim.get("polarity") == "negative" or claim.get("superseded_by"):
+    for w in re.findall(r"[가-힣A-Za-z]{2,}", text):
+        if w.endswith("니다") or w.endswith("어요") or w.endswith("세요"):
             continue
-        said = facts(str(claim.get("value") or ""))
-        sorts = {f[0] for f in said} - {"time"}
-        item = copied(c, claim.get("evidence_id")) or {}
-        since = item.get("at") or (e.get("ts") if not item else "")
-        if not sorts or not since:
+        w = PARTICLE.sub("", w)
+        if len(w) >= 2:
+            out.add(w.lower())
+    return out
+
+
+def superseded(claims):
+    """Values the verdict itself names as replaced: those of its negative date, amount or person claims that no positive
+    claim also states. A negative approval claim says the approval is not given, not that its amount was replaced."""
+
+    def values(negative):
+        out = set()
+        for x in claims:
+            if (
+                x.get("kind") != "approval"
+                and (x.get("polarity") == "negative") == negative
+            ):
+                out |= facts(str(x.get("value") or ""))
+        return out
+
+    return values(True) - values(False)
+
+
+def stated_in(c, eid, evidence_ids, text):
+    """Each date, amount or time the text states, with the cited own sentence that states it: (facts, sentence, id)."""
+    out = []
+    want = facts(text)
+    for i in evidence_ids:
+        rows = c.q("SELECT data FROM evidence WHERE event=? AND id=?", eid, i)
+        item = copied(c, i) or {}
+        if not rows or item.get("quoted"):
             continue
-        about = terms(str(claim.get("quote") or "")) - terms(
-            str(claim.get("value") or "")
-        )
+        for s, q in sentences(json.loads(rows[0][0])["excerpt"]):
+            hit = facts(s) & want
+            if hit and not q:
+                out.append((hit, s, i))
+    return out
+
+
+OWNER = re.compile(r"담당(?:자)?\s*(?:는|은|이|가|:)?\s*([가-힣]{2,4})")
+
+
+def owners_unsupported(c, eid, evidence_ids, text):
+    """A person the text names as the one in charge whom no cited own sentence names."""
+    own = ""
+    for i in evidence_ids:
+        rows = c.q("SELECT data FROM evidence WHERE event=? AND id=?", eid, i)
+        item = copied(c, i) or {}
+        if rows and not item.get("quoted"):
+            own += "\n".join(
+                s for s, q in sentences(json.loads(rows[0][0])["excerpt"]) if not q
+            )
+    out = []
+    for m in OWNER.finditer(text):
+        name = re.sub(r"(님|씨|께서|이|가|은|는)$", "", m.group(1))
+        if len(name) >= 2 and name not in own:
+            out.append(("person", name))
+    return out
+
+
+def unread_newer(c, e, pairs, as_of):
+    """Records of this thread, newer than the cited sentence a stated date, amount or time comes from, whose own words
+    state another value of that kind about the same subject. pairs are (facts, sentence, evidence_id); a claim
+    passes its value's facts and its quote. What was built on the older value is held until they are read."""
+    out = set()
+    for said, quote, ev in pairs:
+        sorts = {f[0] for f in said}
+        item = copied(c, ev) or {}
+        since = item.get("at") or ""
+        about = subject(str(quote))
+        if not sorts or not since or not about:
+            continue
         for kind in ("thread", "attachment"):
             for eid, data, source, text in candidates(c, e, kind, as_of):
                 if (data.get("ts") or "") <= since:
                     continue
                 for _, _, line, quoted in lines(text):
                     other = {f for f in facts(line) if f[0] in sorts} - said
-                    if other and not quoted and about & terms(line):
+                    if other and not quoted and about & subject(line):
                         out.add(eid)
     return sorted(out)
+
+
+def claim_pairs(kept):
+    return [
+        (facts(str(x.get("value") or "")), x.get("quote"), x.get("evidence_id"))
+        for x in kept
+        if x.get("polarity") != "negative" and not x.get("superseded_by")
+    ]

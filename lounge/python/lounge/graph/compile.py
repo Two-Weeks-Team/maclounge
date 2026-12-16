@@ -15,6 +15,24 @@ from .nodes import local_step
 from .spec import expr, routes, validate
 
 
+def close_calls(c, eid, run, node):
+    """Calls a stopped run asked for and never got answered are recorded as cancelled, so its record is whole."""
+    steps = [x for x in c.trace(eid)["tools"] if x.get("run_id") == run]
+    answered = {x.get("tool_call_id") for x in steps if x.get("phase") == "return"}
+    for x in steps:
+        if x.get("phase") == "call" and x.get("tool_call_id") not in answered:
+            trajectory.answer(
+                c,
+                eid,
+                run,
+                node,
+                x["tool_call_id"],
+                x["name"],
+                "cancelled",
+                "실행이 멈춰 답하지 않았습니다.",
+            )
+
+
 CUSTOMER = re.compile(r"고객|거래처|클라이언트|customer|client", re.I)
 DELIVER = re.compile(r"전달|보내|송부|공유|제출|드리|deliver|send|share", re.I)
 
@@ -129,11 +147,17 @@ def step(c, n, s, mode, config):
         except GraphBubbleUp:
             raise
         except GraphRecursionError:
-            # Steps ran out before a verdict: the run is held like one that ended without one.
+            # Steps ran out before a verdict: the run is held like one that ended without one, and the calls it
+            # left open are closed in its record.
+            close_calls(c, eid, s["run_id"], n["id"])
             agent.close_run()
-        except Exception:
+        except Exception as exc:
+            close_calls(c, eid, s["run_id"], n["id"])
+            # Whatever stopped the run, an act with nothing prepared behind it does not stay act.
+            agent.close_run()
             # A source that could not be read already holds this run; the model stopping after that changes nothing.
-            if not any(
+            # A model that stopped answering holds it too, to look again.
+            if not isinstance(exc, RuntimeError) and not any(
                 x["run_id"] == s["run_id"] and x["reason_code"] == "source_unavailable"
                 for x in c.trace(eid)["verdicts"]
             ):

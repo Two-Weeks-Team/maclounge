@@ -406,6 +406,7 @@ def build_agent(c, state, p, mode):
         ev = c.add_evidence(
             dict(event_id=eid, source_ref="prior", excerpt=canonical(prior))
         )
+        prior_found.extend(prior)
         return dict(evidence_id=ev["id"], history=prior)
 
     def reader(name):
@@ -434,6 +435,7 @@ def build_agent(c, state, p, mode):
         )
 
     looked = []  # this run's lookups, in order
+    prior_found = []  # earlier handling of this document or meeting that read_prior_state returned
     seen = set()
     newer = []  # records made after the question that bear on it
 
@@ -526,8 +528,26 @@ def build_agent(c, state, p, mode):
             if newer:
                 # Something was written after the question: the answer is checked again once it is read.
                 problems.append(dict(claim=None, reason="record after question"))
+            if decision in ("act", "ask"):
+                text = question or ""
+                replaced = retrieval.superseded(kept) & retrieval.facts(text)
+                if replaced:
+                    # The verdict itself says this value was replaced; the question cannot go on with it.
+                    problems.append(
+                        dict(claim=None, reason="question states replaced value")
+                    )
+                problems += [
+                    dict(claim=None, reason="question states " + m[0])
+                    for m in retrieval.owners_unsupported(c, eid, evidence_ids, text)
+                ]
             unread = (
-                retrieval.unread_newer(c, e, kept, e.get("ts") or stamp())
+                retrieval.unread_newer(
+                    c,
+                    e,
+                    retrieval.claim_pairs(kept)
+                    + retrieval.stated_in(c, eid, evidence_ids, question or ""),
+                    e.get("ts") or stamp(),
+                )
                 if decision in ("act", "ask")
                 else []
             )
@@ -536,6 +556,16 @@ def build_agent(c, state, p, mode):
                 problems.append(dict(claim=None, reason="newer record not cited"))
                 newer.extend(unread)
             rationale = scrub(rationale)[0]
+            if (
+                decision == "silent"
+                and reason_code == "duplicate"
+                and (problems or not (prior_found or kept))
+            ):
+                # A duplicate the record does not show (no earlier handling read, no claim that holds) is not one:
+                # a new request is held to look again instead of being closed.
+                problems.append(dict(claim=None, reason="duplicate not shown"))
+                decision, reason_code = "hold", "info_missing"
+                rationale = "중복이라는 근거가 없어 다시 확인합니다. " + rationale
             if decision in ("act", "ask") and (problems or old):
                 # Checked outside the model: a claim its evidence does not carry, or evidence a newer revision
                 # replaced, turns the proposal into a hold to look again.
@@ -585,6 +615,19 @@ def build_agent(c, state, p, mode):
                 "초안은 submit_verdict로 act를 낸 뒤에만 씁니다. 먼저 판정을 제출하세요."
             )
         missing = retrieval.supported(c, eid, v["evidence_ids"], content)
+        missing += [
+            ("replaced value",)
+            for _ in [1]
+            if retrieval.superseded(v.get("claims") or []) & retrieval.facts(content)
+        ]
+        missing += retrieval.owners_unsupported(c, eid, v["evidence_ids"], content)
+        if retrieval.unread_newer(
+            c,
+            e,
+            retrieval.stated_in(c, eid, v["evidence_ids"], content),
+            e.get("ts") or stamp(),
+        ):
+            missing.append(("newer record",))
         if missing:
             # Not written: the run ends without a draft and the gate holds it.
             raise ToolException(

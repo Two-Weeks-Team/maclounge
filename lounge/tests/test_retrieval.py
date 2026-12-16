@@ -881,3 +881,159 @@ def test_an_act_on_a_date_a_newer_attachment_changed_is_held(c, plan):
     )
     assert v["decision"] == "hold" and "newer record not cited" in v["claim_problems"]
     assert att["id"] in v["later_records"]
+
+
+OLD = "디자인 시안은 12월 17일까지 보내드리겠습니다."
+NEW = "디자인 시안 마감이 12월 18일로 바뀌었습니다."
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "replaced_in_question",
+        "no_claims_old_value",
+        "old_time",
+        "unnamed_owner",
+        "other_task",
+        "current",
+    ],
+)
+def test_what_a_question_states_follows_the_newest_record(c, plan, case):
+    """The question goes on with what the newest record of the same thing says, names only who the sources name, and
+    a date of another task does not replace a promise."""
+    old, new = OLD, NEW
+    if case == "other_task":
+        new = "사무실 이전 기한은 12월 18일입니다."
+    if case == "old_time":
+        old, new = (
+            "디자인 시안 제출은 12월 17일 10시입니다.",
+            "디자인 시안 제출은 12월 17일 15시로 변경됐습니다.",
+        )
+    mail(c, "m1", old, days=5)
+    mail(c, "m2", new, days=1)
+    question = {
+        "replaced_in_question": "마감은 12월 17일이라고 회신할까요?",
+        "no_claims_old_value": "마감은 12월 17일이라고 회신할까요?",
+        "old_time": "제출은 12월 17일 10시라고 회신할까요?",
+        "unnamed_owner": "담당자 민호가 12월 18일까지 보낸다고 회신할까요?",
+    }.get(case, "12월 18일 기준으로 회신할까요?")
+
+    def claims(a):
+        if case in ("no_claims_old_value", "old_time"):
+            return []
+        return [
+            claim("deadline", "12월 18일", new, a.found(new)),
+            claim("deadline", "12월 17일", old, a.found(old), "negative"),
+        ]
+
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            [
+                "search_records",
+                dict(kind="thread", question="디자인 시안 마감 기한 제출 이전"),
+            ],
+            submit(
+                "ask",
+                lambda a: (
+                    [a.found(old)]
+                    if case == "no_claims_old_value"
+                    else [a.found(new), a.found(old)]
+                ),
+                claims,
+                question=question,
+            ),
+        ],
+        plan,
+    )
+    assert v["decision"] == ("ask" if case == "current" else "hold"), v[
+        "claim_problems"
+    ]
+
+
+@pytest.mark.parametrize("day", ["17", "18"])
+def test_a_draft_cannot_use_the_value_its_verdict_calls_replaced(c, plan, day):
+    mail(c, "m1", OLD, days=5)
+    mail(c, "m2", NEW, days=1)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            submit(
+                "act",
+                lambda a: [a.found(NEW), a.found(OLD)],
+                lambda a: [
+                    claim("deadline", "12월 18일", NEW, a.found(NEW)),
+                    claim("deadline", "12월 17일", OLD, a.found(OLD), "negative"),
+                ],
+            ),
+            [
+                "write_draft",
+                dict(kind="email", content=f"디자인 시안 마감은 12월 {day}일입니다."),
+            ],
+        ],
+        plan,
+    )
+    t = c.trace(e["id"])
+    assert len(t["drafts"]) == (day == "18")
+    assert v["decision"] == ("act" if day == "18" else "hold")
+
+
+def test_a_duplicate_the_record_does_not_show_is_held_not_silenced(c, plan):
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            [
+                "submit_verdict",
+                lambda a: dict(
+                    decision="silent",
+                    reason_code="duplicate",
+                    evidence_ids=a.source(),
+                    rationale="이미 처리한 것 같습니다",
+                    claims=[
+                        claim(
+                            "deadline",
+                            "12월 30일",
+                            "12월 30일에 보냈습니다.",
+                            a.source()[0],
+                        )
+                    ],
+                ),
+            ],
+        ],
+        plan,
+    )
+    t = c.trace(e["id"])
+    assert v["decision"] == "hold" and v["recheck_at"] and not t["silence_receipts"]
+
+
+def test_a_newer_attachment_is_found_by_a_mail_lookup(c):
+    from lounge.retrieval import retrieve
+
+    mail(
+        c,
+        "m1",
+        "디자인 시안 관련 일정과 금액을 정리했습니다. 시안 마감은 12월 17일입니다.",
+        days=5,
+    )
+    e = mail(
+        c,
+        "m4",
+        "일정표를 붙입니다.",
+        days=1,
+        attachments=[dict(name="일정표.txt", text="최종 시안 제출 12월 19일 10시")],
+    )
+    got = retrieve(
+        c,
+        dict(e, id="other", ts=stamp()),
+        "mail",
+        "디자인 시안 관련 일정 또는 금액 정보",
+        stamp(),
+    )
+    assert any("19일" in x["text"] for x in got)

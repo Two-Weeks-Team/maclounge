@@ -277,6 +277,11 @@ def unsupported(c, request):
         if k in ("subject", "body", "title", "description")
     )
     missing = retrieval.supported(c, v["event_id"], request["evidence_ids"], text)
+    if retrieval.superseded(v.get("claims") or []) & retrieval.facts(text):
+        missing.append(("replaced value",))
+    missing += retrieval.owners_unsupported(
+        c, v["event_id"], request["evidence_ids"], text
+    )
     return ", ".join(m[0] for m in missing) or None
 
 
