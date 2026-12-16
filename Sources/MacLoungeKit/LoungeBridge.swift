@@ -180,6 +180,12 @@ public struct LoungeReply: Codable, Equatable, Sendable {
   public func answers(_ card: LoungeCard) -> Bool {
     id == card.id && digest == card.digest && generation == card.generation
   }
+
+  /// A reply to this card from a phone app too old to say which ledger its card came from. It cannot be told
+  /// apart from a late answer to an earlier card, so it is not taken, and the Mac says why.
+  public func fromEarlierApp(_ card: LoungeCard) -> Bool {
+    id == card.id && digest == card.digest && generation == nil && card.generation != nil
+  }
 }
 
 public enum LoungePrivacy {

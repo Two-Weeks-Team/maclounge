@@ -133,4 +133,18 @@ final class AttentionPolicyTests: XCTestCase {
     XCTAssertEqual(left.shown, "wait", "the decision still waits")
     XCTAssertTrue(again.isEmpty)
   }
+
+  func testWhatTheCatShowsSettlesQuietlyWhileTheUserActs() {
+    let (shown, _, _) = run([.state("wait", key: "reply/1/wait")])
+    XCTAssertEqual(shown.shown, "wait")
+    // The user approves with a click: the task ends while they are still acting.
+    let (acting, _, said) = run([.acting(true), .state("sleep", key: "reply/1/sleep")], from: shown)
+    XCTAssertNil(acting.shown, "the cat no longer waits on a card that is gone")
+    XCTAssertTrue(said.isEmpty, "settling is never said")
+    XCTAssertNil(run([.acting(false)], from: acting).0.shown)
+    // Other news that came while the user acted still waits for them.
+    let (both, _, _) = run(
+      [.acting(true), .state("sleep", key: "reply/1/sleep"), .state("bring", key: "note/1/bring")], from: shown)
+    XCTAssertEqual(run([.acting(false)], from: both).0.shown, "bring")
+  }
 }

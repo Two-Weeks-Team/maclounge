@@ -413,3 +413,29 @@ def test_a_share_left_reserved_by_a_host_that_stopped_is_closed_later(c, room, r
     assert {d["assignment_id"] for d in guest.sync(c, r)} == {x, y}
     assert tool(url, token, "list_assignments").json() == []
     assert tool(url, token, "read_assignment", assignment_id=y).status_code == 410
+
+
+def test_a_result_for_a_task_this_ledger_does_not_know_is_refused_and_the_rest_still_come(
+    c, room, relay
+):
+    r, url, home = relay
+    (a,) = ask(c, room)
+    shared = guest.share(c, a, r)
+    got = tool(url, shared["token"], "read_assignment", assignment_id=a).json()
+    sent = tool(
+        url,
+        shared["token"],
+        "post_result",
+        assignment_id=a,
+        result_id="r1",
+        revision=got["revision"],
+        grant_epoch=got["grant_epoch"],
+        answer="초안입니다",
+    )
+    assert sent.json()["status"] == "stored"
+    # The task leaves the ledger (another generation, a cascade) while its result waits on the relay.
+    c.q("PRAGMA foreign_keys=OFF")
+    c.q("DELETE FROM assignments WHERE id=?", a)
+    out = guest.collect(c, r)
+    assert [v["verdict"] for v in out] == ["refused:mismatch"]
+    assert guest.collect(c, r) == [], "acknowledged: it is not offered again"

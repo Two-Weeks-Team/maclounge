@@ -280,8 +280,10 @@ def test_direct_reply_closes_without_a_new_action(c):
     )
     assert kind == "New" and reply["revision"]["verdict"] == "resolved"
     assert open_requests(c) == [] and asks(c) == []
-    new = [b["type"] for b in c.next_bridge(0, 1000)[cards:]]
-    assert new == ["decided"]
+    new = c.next_bridge(0, 1000)[cards:]
+    # The request closes and its task leaves the cat; nothing new is asked.
+    assert [b["type"] for b in new] == ["decided", "cat_state"]
+    assert new[1]["body"]["state"] == "sleep"
     assert run(c) == []
 
 
@@ -292,3 +294,34 @@ def test_reply_to_an_older_message_asks(c):
         mail("r1", "네, 17일에 보내드릴게요.", in_reply_to="m1", sent_by_owner=True)
     )
     assert reply["revision"]["verdict"] == "ambiguous" and len(asks(c)) == 1
+
+
+def cat(c, event):
+    return [
+        json.loads(b)["state"]
+        for (b,) in c.q(
+            "SELECT body_json FROM bridge_queue WHERE kind='cat_state' AND event=? ORDER BY seq",
+            event,
+        )
+    ]
+
+
+def test_a_request_closed_by_a_new_revision_lets_its_task_sleep(c):
+    _, first = c.ingest(meeting(1, 17))
+    propose(c, first, "12월 17일 전달")
+    c.ingest(meeting(2, 18))
+    assert cat(c, first["id"])[-1] == "sleep", "the old revision waits for nothing now"
+
+
+def test_a_second_approval_of_the_same_work_settles_its_task(c):
+    _, first = c.ingest(meeting(1, 17))
+    # The same mail again from another thread: a second approval of the very same send.
+    _, other = c.ingest(mail("m9", "12월 17일 전달 부탁드려요"))
+    one = approve(c, propose(c, first, "12월 17일 전달"))
+    two = approve(c, propose(c, other, "12월 17일 전달"))
+    assert run(c) == ["12월 17일 전달"]
+    states = {r["id"]: r["state"] for r in c.data("SELECT data FROM receipts")}
+    assert sorted(states.values()) == ["blocked", "done"]
+    blocked = one if states[one["id"]] == "blocked" else two
+    ((event,),) = c.q("SELECT event FROM receipts WHERE id=?", blocked["id"])
+    assert cat(c, event)[-1] == "sleep"

@@ -24,11 +24,13 @@ def later(now, seconds):
 
 def gate(c, now):
     """Asks the phone for each run whose cancel wait ended, and holds each one whose answer did not come in time."""
+    # An answer may already wait in the inbox, received in time. Hold nothing until it is read.
+    unread = bool(c.q("SELECT 1 FROM inbox WHERE data!='' LIMIT 1"))
     for r in c.data(PHONE_RUNS, now):
         phone = r.get("phone")
         if phone is None:
             ask(c, r, now)
-        elif phone["deadline"] <= now:
+        elif phone["deadline"] <= now and not unread:
             hold(c, r, "no_reply")
     # A run held just before the host stopped still gets its new request.
     for r in c.data(ORPHANS):

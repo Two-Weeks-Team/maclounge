@@ -36,6 +36,7 @@ def parser(sub):
             "collect",
             "unshare",
             "show",
+            "renew",
         ],
     )
     p.add_argument("args", nargs="*")
@@ -71,6 +72,9 @@ def run(c, a):
             rooms.grant(c, room, who, fields, purpose)
             shared[x] = dict(fields=fields, purpose=purpose, hours=24)
         return dict(room=room, shares=shared)
+    if a.op == "renew":
+        (room,) = a.args
+        return dict(room=room, renewed=rooms.renew(c, room))
     if a.op == "list":
         return [
             dict(room=r, name=n)

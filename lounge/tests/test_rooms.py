@@ -255,3 +255,37 @@ def test_which_revision_is_current_comes_from_the_ledger(c, team):
     (y,) = rooms.ask(c, team["a"], "m2", "다시 부탁", KEY)["assignments"]
     assert rooms.post_result(c, y, "r1", ids["chatgpt"], 2, "18일 초안") == "current"
     assert [r["answer"] for r in rooms.results(c, team["a"], KEY, 2)] == ["18일 초안"]
+
+
+def test_a_share_that_ran_out_says_so_and_comes_back_when_renewed(c, team):
+    handle(c, SCENES["promise_17"], "replay")
+    c.q("UPDATE grants SET until=? WHERE room_id=?", stamp(hours=-1), team["a"])
+    out = rooms.ask(c, team["a"], "m1", "초안 부탁", KEY, mentions=["chatgpt"])
+    assert out["assignments"] == [] and out["ended"] == ["chatgpt"]
+    (line,) = [
+        m["body"] for m in rooms.messages(c, team["a"]) if m["author_id"] == "lounge"
+    ]
+    assert "기간이 끝나" in line and "renew" in line
+    renewed = rooms.renew(c, team["a"])
+    assert len(renewed) == 3
+    assert rooms.renew(c, team["a"]) == [], "nothing to renew while shares hold"
+    assert (
+        len(
+            rooms.ask(c, team["a"], "m2", "초안 부탁", KEY, mentions=["chatgpt"])[
+                "assignments"
+            ]
+        )
+        == 1
+    )
+
+
+def test_a_revoked_share_is_never_renewed(c, team):
+    (gid,) = c.q(
+        "SELECT id FROM grants WHERE room_id=? AND identity_id=?",
+        team["a"],
+        team["ids"]["claude"],
+    )[0]
+    rooms.revoke(c, gid)
+    c.q("UPDATE grants SET until=? WHERE room_id=?", stamp(hours=-1), team["a"])
+    assert len(rooms.renew(c, team["a"])) == 2
+    assert not rooms.visible_fields(c, team["ids"]["claude"], team["a"])

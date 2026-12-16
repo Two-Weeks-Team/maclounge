@@ -358,20 +358,36 @@ def followed(c):
     return out
 
 
+# Per ledger: the goals already started, and each finished goal with the head revision it finished at. A host
+# runs a cycle every half second; without these, every cycle would read every goal's checkpoint again.
+SEEN = {}
+
+
 def advance(c, now=None):
     """Starts a goal for every open commitment and moves each goal on by what the ledger shows. Safe to repeat."""
     now = now or stamp()
+    started, finished = SEEN.setdefault((str(c.file), id(c)), (set(), {}))
+    heads = {
+        (owner, key): rev
+        for owner, key, rev in c.q("SELECT owner,object_key,revision FROM object_heads")
+    }
     for owner, key in c.q(
         "SELECT owner,object_key FROM object_heads WHERE status='open'"
     ):
-        start(c, key, owner=owner)
+        if (owner, key) not in started:
+            start(c, key, owner=owner)
+            started.add((owner, key))
     moved = []
     for owner, room, key in followed(c):
+        goal = (owner, room, key)
+        if goal in finished and finished[goal] == heads.get((owner, key)):
+            continue
         cfg = config(dict(owner=owner, room=room, goal=key))
         st = graph(c).get_state(cfg)
         if not st.values:
             continue
         if not st.next:
+            finished[goal] = heads.get((owner, key))
             # A finished goal opens again only when a newer revision arrives.
             h = head(c, key)
             if (
@@ -380,6 +396,7 @@ def advance(c, now=None):
                 and st.values.get("outcome") != "budget"
             ):
                 graph(c).invoke(dict(replan=True), cfg)
+                finished.pop(goal, None)
                 moved.append(key)
             continue
         waits = [i.value for t in st.tasks for i in t.interrupts]

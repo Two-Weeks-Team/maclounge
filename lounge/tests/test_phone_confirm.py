@@ -286,3 +286,25 @@ def test_a_stop_between_the_new_request_and_its_link_leaves_one_request(
     r = request(c)
     c.decide(dict(request_id=r["id"], digest=r["digest"], device="mac", type="reject"))
     assert goals(c) == [("rejected", []), ("rejected", [])] and ran(c) == 0
+
+
+def test_an_answer_received_in_time_but_not_yet_read_is_never_held(c):
+    rec = approve(c, "iphone")
+    after = later(rec["undo_until"], 1)
+    tick(c, now=after)
+    (ask,) = out(c, "phone_confirm")
+    # Received in time, still in the inbox when the deadline passes.
+    f = dict(
+        v=1,
+        id=uid(),
+        type="phone_confirm",
+        ts=stamp(),
+        received_at=later(after, 3),
+        body=dict(receipt_id=rec["id"], nonce=ask["nonce"], ok=True),
+    )
+    c.q("INSERT INTO inbox VALUES(?,?)", f["id"], json.dumps(f))
+    tick(c, now=later(after, 7))
+    assert state(c, rec)["state"] == "pending_undo"
+    drain(c)
+    (done,) = tick(c, now=later(after, 8))
+    assert done["state"] == "done" and ran(c) == 1

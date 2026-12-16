@@ -220,6 +220,20 @@ extension LoungeBridgeTests {
     XCTAssertEqual(status.loungeConfirmed, "n")
   }
 
+  func testAReplyFromAnEarlierPhoneAppIsNamedNotTaken() throws {
+    var card = LoungeCard(id: "r1", kind: "approval_request", title: "회신", digest: "d1")
+    card.generation = "A"
+    // What an earlier phone app sends: the same reply without a generation.
+    let earlier = try JSONDecoder().decode(
+      LoungeReply.self, from: Data(#"{"id":"r1","digest":"d1","choice":"approve"}"#.utf8))
+    XCTAssertFalse(earlier.answers(card))
+    XCTAssertTrue(earlier.fromEarlierApp(card), "the Mac says why instead of dropping it silently")
+    XCTAssertFalse(LoungeReply(card: card, choice: "approve").fromEarlierApp(card))
+    var other = LoungeCard(id: "r1", kind: "approval_request", title: "회신", digest: "d2")
+    other.generation = "A"
+    XCTAssertFalse(earlier.fromEarlierApp(other))
+  }
+
   func testAPhoneReplyAnswersOnlyTheCardOfItsOwnGeneration() {
     var earlier = LoungeCard(id: "r1", kind: "approval_request", title: "회신", digest: "d1")
     earlier.generation = "A"

@@ -226,10 +226,13 @@ impl Core {
                     "UPDATE receipts SET data=? WHERE id=?",
                     rusqlite::params![blocked.to_string(), r["id"].as_str()],
                 )?;
-                self.0.execute(
-                    "INSERT INTO bridge_queue(kind,body_json,created_at,event) SELECT 'receipt',?,?,event FROM receipts WHERE id=?",
-                    rusqlite::params![blocked.to_string(), now(), r["id"].as_str()],
+                // Through queue(), so the cat's task settles too, as it does for every other receipt.
+                let event: Option<String> = self.0.query_row(
+                    "SELECT event FROM receipts WHERE id=?",
+                    [r["id"].as_str()],
+                    |x| x.get(0),
                 )?;
+                self.queue("receipt", &blocked, &event.unwrap_or_default())?;
                 continue;
             }
             claimed.push(json!([req, r]));

@@ -126,8 +126,17 @@ def collect(c, relay):
         call = rooms.one(
             c, "SELECT id,adapter FROM calls WHERE assignment_id=?", r["assignment_id"]
         )
-        t = task(c, r["assignment_id"])
-        if call is None or call[1] != "guest" or r["grant_epoch"] != t["grant_epoch"]:
+        try:
+            t = task(c, r["assignment_id"])
+        except ValueError:
+            # A task this ledger does not know: refuse it and acknowledge it, so later results still come in.
+            t = None
+        if (
+            t is None
+            or call is None
+            or call[1] != "guest"
+            or r["grant_epoch"] != t["grant_epoch"]
+        ):
             verdict = "refused:mismatch"
         else:
             try:

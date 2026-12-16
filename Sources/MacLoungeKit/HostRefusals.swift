@@ -48,6 +48,10 @@ public struct HostRefusals: Equatable, Sendable {
   /// Shown when the cards of an earlier ledger leave the screen because the host now serves another one.
   public static let replacedNotice = "라운지 기록이 바뀌어 이전 카드를 내렸어요. 지금 기록에서 다시 묻는 카드만 확인해 주세요."
 
+  /// Shown when an earlier iPhone app answers a card: its answer cannot be matched to this ledger safely.
+  public static let earlierPhoneNotice =
+    "iPhone의 MacLounge 앱이 이전 버전이라 그 응답은 받지 않았어요. iPhone 앱을 업데이트하거나 Mac에서 골라 주세요."
+
   /// Shown when the host refused a decision made before the ledger was moved or restored.
   public static let staleNotice = "라운지 기록이 옮겨지거나 복원되기 전에 한 결정이라 실행하지 않았어요. 카드를 다시 확인해 주세요."
 

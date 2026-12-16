@@ -218,6 +218,7 @@ def supersede(c, key, keep, verdict):
         )
     ]
     for event in events:
+        closed = False
         for r in c.data(
             "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE a.event=? AND d.id IS NULL",
             event,
@@ -238,6 +239,7 @@ def supersede(c, key, keep, verdict):
                 ),
             )
             c.enqueue_bridge("decided", dict(request_id=r["id"]), event)
+            closed = True
         for rec in c.data(
             "SELECT data FROM receipts WHERE event=? AND json_extract(data,'$.state')='pending_undo'",
             event,
@@ -245,6 +247,12 @@ def supersede(c, key, keep, verdict):
             rec.update(state="blocked", result=dict(reason=verdict))
             c.q("UPDATE receipts SET data=? WHERE id=?", _c.canonical(rec), rec["id"])
             c.enqueue_bridge("receipt", rec, event)
+        # The older revision waits for nothing now: its task leaves the cat, unless something of it still runs.
+        if closed and not c.q(
+            "SELECT 1 FROM receipts WHERE event=? AND json_extract(data,'$.state') IN ('pending_undo','executing')",
+            event,
+        ):
+            c.enqueue_bridge("cat_state", dict(state="sleep"), event)
         c.q("DELETE FROM timers WHERE event=?", event)
 
 

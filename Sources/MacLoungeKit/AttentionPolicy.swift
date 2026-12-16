@@ -58,7 +58,16 @@ extension Attention {
       // A newer state for the same item replaces what was waiting for it.
       next.held = next.held.filter { $0.key.split(separator: "/").dropLast().joined(separator: "/") != item }
       if previous.quiet && (!urgent || previous.locked) {
-        if interrupting.contains(state) { next.held[key] = state }
+        if interrupting.contains(state) {
+          next.held[key] = state
+        } else if next.shownItems.contains(item) {
+          // What the cat shows has moved on: settling is no interruption, so it follows quietly, without a word.
+          next.shownItems.remove(item)
+          if next.shownItems.isEmpty {
+            next.shown = state == "sleep" ? nil : state
+            if next.shown != nil { next.shownItems = [item] }
+          }
+        }
         break
       }
       next.shown = state == "sleep" ? nil : state

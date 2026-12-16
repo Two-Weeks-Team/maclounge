@@ -152,6 +152,7 @@ fn supersede(c: &Core, key: &str, keep: &str, verdict: &str) -> Result<()> {
         "SELECT event_id FROM revisions WHERE owner=? AND object_key=? AND event_id!=?",
         &[&OWNER, &key, &keep],
     )? {
+        let mut closed = false;
         for raw in strings(
             c,
             "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE a.event=? AND d.id IS NULL",
@@ -164,6 +165,7 @@ fn supersede(c: &Core, key: &str, keep: &str, verdict: &str) -> Result<()> {
                 params![field(&r, "id")?, event, decision.to_string()],
             )?;
             c.queue("decided", &json!({"request_id":r["id"]}), &event)?;
+            closed = true;
         }
         for raw in strings(
             c,
@@ -175,6 +177,15 @@ fn supersede(c: &Core, key: &str, keep: &str, verdict: &str) -> Result<()> {
             rec["result"] = json!({"reason":verdict});
             c.0.execute("UPDATE receipts SET data=? WHERE id=?", params![rec.to_string(), field(&rec, "id")?])?;
             c.queue("receipt", &rec, &event)?;
+        }
+        // The older revision waits for nothing now: its task leaves the cat, unless something of it still runs.
+        let running: i64 = c.0.query_row(
+            "SELECT count(*) FROM receipts WHERE event=? AND json_extract(data,'$.state') IN ('pending_undo','executing')",
+            [&event],
+            |x| x.get(0),
+        )?;
+        if closed && running == 0 {
+            c.queue("cat_state", &json!({"state":"sleep"}), &event)?;
         }
         c.0.execute("DELETE FROM timers WHERE event=?", [&event])?;
     }

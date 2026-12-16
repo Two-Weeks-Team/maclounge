@@ -115,3 +115,19 @@ def test_phone_masking_keeps_dates(c, text, kept, hidden):
         assert kept in excerpt
     if hidden:
         assert hidden not in excerpt and "[removed:" in excerpt
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "3일 후에 다시 연락드리겠습니다",
+        "자료는 2일 뒤에 드릴게요",
+        "5일 내로 답드릴게요",
+        "4일 만에 정리했어요",
+    ],
+)
+def test_a_span_of_days_is_no_date(c, body):
+    """'3일 후' counts days; it names no day of the month, so it needs no source."""
+    assert (
+        propose(c, "회의 메모: 시안은 다시 보내기로", body=body)["tool"] == "send_email"
+    )

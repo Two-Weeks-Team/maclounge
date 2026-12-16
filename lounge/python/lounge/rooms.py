@@ -112,6 +112,42 @@ def grant(c, room_id, identity_id, fields, purpose, hours=24):
     return id
 
 
+def renew(c, room_id, hours=24):
+    """Shares again, for another period, what each app was last allowed to see in this room once that ran out.
+    Only a share that ended with time comes back: one the user revoked, or one given to an app account that
+    changed since, stays ended."""
+    renewed = []
+    for who, purpose in c.q(
+        "SELECT DISTINCT identity_id,purpose FROM grants WHERE room_id=?", room_id
+    ):
+        rows = c.q(
+            "SELECT g.id,g.fields,g.revoked_at,g.epoch,i.epoch FROM grants g JOIN identities i ON i.id=g.identity_id"
+            " WHERE g.room_id=? AND g.identity_id=? AND g.purpose=? ORDER BY g.created_at DESC",
+            room_id,
+            who,
+            purpose,
+        )
+        if any(live_grant(c, gid) for gid, *_ in rows):
+            continue
+        _, fields, revoked, epoch, current = rows[0]
+        if revoked or epoch != current:
+            continue
+        renewed.append(grant(c, room_id, who, json.loads(fields), purpose, hours=hours))
+    return renewed
+
+
+def expired(c, room_id, identity_id, purpose):
+    """Whether this app's share in the room ran out with time, as opposed to never having been given."""
+    return bool(
+        c.q(
+            "SELECT 1 FROM grants WHERE room_id=? AND identity_id=? AND purpose=? AND revoked_at IS NULL",
+            room_id,
+            identity_id,
+            purpose,
+        )
+    )
+
+
 def revoke(c, grant_id):
     c.q(
         "UPDATE grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL",
@@ -509,7 +545,7 @@ def ask(
     start(c, object_key, room=room_id)
     known = dict(facts(c, object_key), instruction=text)
     asked, missing = route(mentions, team, connected)
-    sent = []
+    sent, ended = [], []
     for app in asked:
         row = one(
             c, "SELECT id,role FROM identities WHERE owner=? AND app=?", OWNER, app
@@ -534,7 +570,18 @@ def ask(
         except ValueError as e:
             if str(e) == "conflict":
                 raise
-            missing.append(app)
+            if str(e) == "no grant" and expired(c, room_id, row[0], purpose):
+                ended.append(app)
+            else:
+                missing.append(app)
+    for app in ended:
+        post(
+            c,
+            room_id,
+            "lounge",
+            f"ended:{seq}:{app}",
+            f"{NAMES[app]}에 보여 주기로 한 기간이 끝나 보내지 않았어요. 'lounge room renew'로 다시 허락하면 보낼 수 있어요",
+        )
     for app in missing:
         post(
             c,
@@ -543,4 +590,4 @@ def ask(
             f"wait:{seq}:{app}",
             f"{NAMES[app]} 연결을 기다리고 있어요",
         )
-    return dict(seq=seq, assignments=sent, waiting=missing)
+    return dict(seq=seq, assignments=sent, waiting=missing, ended=ended)

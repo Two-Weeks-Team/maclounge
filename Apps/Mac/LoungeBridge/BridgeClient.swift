@@ -256,6 +256,10 @@ final class BridgeClient: ObservableObject {
     return String(id)
   }
   func phone(_ reply: LoungeReply) {
+    if let card = phoneCard, reply.fromEarlierApp(card) {
+      if error != HostRefusals.earlierPhoneNotice { error = HostRefusals.earlierPhoneNotice }
+      return
+    }
     guard let card = phoneCard, reply.answers(card), pendingPhone != card.id
     else { return }
     guard card.phoneChoices.contains(reply.choice) else { return }
