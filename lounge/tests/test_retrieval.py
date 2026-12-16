@@ -1037,3 +1037,150 @@ def test_a_newer_attachment_is_found_by_a_mail_lookup(c):
         stamp(),
     )
     assert any("19일" in x["text"] for x in got)
+
+
+@pytest.mark.parametrize(
+    "question,decision",
+    [
+        ("담당자 민준이 12월 18일까지 보낸다고 회신할까요?", "ask"),
+        ("담당자 윤서가 12월 18일까지 보낸다고 회신할까요?", "hold"),
+        ("윤서 담당자가 12월 18일까지 보낸다고 회신할까요?", "hold"),
+        ("담당자가 누구인지 확인할까요?", "ask"),
+    ],
+)
+def test_the_one_in_charge_is_who_the_sources_put_in_charge(
+    c, plan, question, decision
+):
+    mail(
+        c,
+        "m1",
+        "시안 담당자 민준이 12월 18일까지 보냅니다. 검토자는 윤서입니다.",
+        days=2,
+    )
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="시안 담당자")],
+            submit("ask", lambda a: [a.found("민준")], lambda a: [], question=question),
+        ],
+        plan,
+    )
+    assert v["decision"] == decision, v["claim_problems"]
+
+
+@pytest.mark.parametrize("reason", ["info_missing", "conflict"])
+def test_silence_for_want_of_grounds_is_a_hold(c, plan, reason):
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            [
+                "submit_verdict",
+                lambda a: dict(
+                    decision="silent",
+                    reason_code=reason,
+                    evidence_ids=a.source(),
+                    rationale="기록 없음",
+                ),
+            ],
+        ],
+        plan,
+    )
+    t = c.trace(e["id"])
+    assert v["decision"] == "hold" and v["recheck_at"] and not t["silence_receipts"]
+
+
+def test_a_correct_date_alone_does_not_make_a_duplicate(c, plan):
+    mail(c, "first", "시안 제출은 12월 22일입니다.", days=1)
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="시안 제출")],
+            [
+                "submit_verdict",
+                lambda a: dict(
+                    decision="silent",
+                    reason_code="duplicate",
+                    evidence_ids=[a.found("22일")],
+                    rationale="이미 처리됨",
+                    claims=[
+                        claim(
+                            "deadline",
+                            "12월 22일",
+                            "시안 제출은 12월 22일입니다.",
+                            a.found("22일"),
+                        )
+                    ],
+                ),
+            ],
+        ],
+        plan,
+    )
+    assert v["decision"] == "hold" and not c.trace(e["id"])["silence_receipts"]
+
+
+def test_short_names_stand_for_exactly_the_evidence_this_run_read(c, plan):
+    mail(c, "m1", OLD, days=5)
+    mail(c, "m2", NEW, days=1)
+
+    def by_name(a):
+        ref = next(
+            i["ref"]
+            for r in a.json("search_records")
+            for i in r["items"]
+            if "18일로" in i["text"]
+        )
+        return dict(
+            decision="ask",
+            reason_code="conflict",
+            rationale="마감이 바뀌었습니다",
+            evidence_ids=[ref],
+            question="12월 18일 기준으로 회신할까요?",
+            claims=[claim("deadline", "12월 18일", NEW, ref)],
+        )
+
+    e, v = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["search_records", dict(kind="thread", question="디자인 시안 마감")],
+            ["submit_verdict", by_name],
+        ],
+        plan,
+    )
+    assert v["decision"] == "ask" and v["claim_problems"] == []
+    assert all(len(i) == 36 for i in v["evidence_ids"])
+
+
+def test_a_short_name_this_run_never_gave_stands_for_nothing(c, plan):
+    """It is not guessed into an id."""
+    e2, v2 = judge(
+        c,
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            [
+                "submit_verdict",
+                lambda a: dict(
+                    decision="ask",
+                    reason_code="conflict",
+                    rationale="x",
+                    evidence_ids=["e9"],
+                    question="12월 18일 기준으로 회신할까요?",
+                    claims=[claim("deadline", "12월 18일", NEW, "e9")],
+                ),
+            ],
+        ],
+        plan,
+    )
+    assert v2["decision"] == "hold"
+    refused = [x for x in c.trace(e2["id"])["tools"] if x["name"] == "submit_verdict"]
+    assert refused and all(
+        x.get("status") == "error" for x in refused if x.get("phase") == "return"
+    )

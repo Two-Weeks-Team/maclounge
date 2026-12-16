@@ -47,11 +47,37 @@ def preset(c):
 
 
 class EvidenceStamp(AgentMiddleware):
-    def __init__(self, c, e):
+    def __init__(self, c, e, refs=None):
         self.c = c
         self.e = e
+        # The short names (e1, e2 ...) this run gave the evidence it read. Each stands for exactly one id; a value
+        # that is not one of them is passed on as written and checked as it is.
+        self.refs = refs if refs is not None else {}
+
+    def named(self, args):
+        if not self.refs or not isinstance(args, dict):
+            return args
+        out = dict(args)
+        if isinstance(out.get("evidence_ids"), list):
+            out["evidence_ids"] = [self.refs.get(x, x) for x in out["evidence_ids"]]
+        if isinstance(out.get("claims"), list):
+            out["claims"] = [
+                dict(
+                    x,
+                    evidence_id=self.refs.get(
+                        x.get("evidence_id"), x.get("evidence_id")
+                    ),
+                )
+                if isinstance(x, dict)
+                else x
+                for x in out["claims"]
+            ]
+        return out
 
     def wrap_tool_call(self, request, handler):
+        named = self.named(request.tool_call.get("args"))
+        if named is not request.tool_call.get("args"):
+            request = request.override(tool_call=dict(request.tool_call, args=named))
         call = request.tool_call
         # LangChain preserves the model's original call until its inner HITL wrapper.
         edit = request.state.get("hitl_edited_tool_calls", {}).get(call["id"])
@@ -394,7 +420,9 @@ def build_agent(c, state, p, mode):
                 eid,
                 key,
             )
-        rows = [c.trace(x["id"]) for x in old]
+        # Only this account's own handling counts: another account's item with the same id is another commitment.
+        mine = retrieval.scope(e)["account"]
+        rows = [c.trace(x["id"]) for x in old if retrieval.account_of(x) == mine]
         prior = [
             dict(
                 verdicts=[v["decision"] for v in r["verdicts"]],
@@ -407,7 +435,7 @@ def build_agent(c, state, p, mode):
             dict(event_id=eid, source_ref="prior", excerpt=canonical(prior))
         )
         prior_found.extend(prior)
-        return dict(evidence_id=ev["id"], history=prior)
+        return dict(evidence_id=ev["id"], ref=ref(ev["id"]), history=prior)
 
     def reader(name):
         def read():
@@ -428,6 +456,7 @@ def build_agent(c, state, p, mode):
         )
         return dict(
             evidence_id=ev["id"],
+            ref=ref(ev["id"]),
             title=scrub(e["subject"])[0],
             text=scrub(text)[0][:20000],
             revision=ev["revision"],
@@ -435,6 +464,16 @@ def build_agent(c, state, p, mode):
         )
 
     looked = []  # this run's lookups, in order
+    refs = {}  # short names for the evidence this run read, e1, e2 ...: a small model copies these, not 36-char ids
+
+    def ref(evidence_id):
+        for k, v in refs.items():
+            if v == evidence_id:
+                return k
+        k = f"e{len(refs) + 1}"
+        refs[k] = evidence_id
+        return k
+
     prior_found = []  # earlier handling of this document or meeting that read_prior_state returned
     seen = set()
     newer = []  # records made after the question that bear on it
@@ -465,6 +504,7 @@ def build_agent(c, state, p, mode):
             out.append(
                 dict(
                     evidence_id=ev["id"],
+                    ref=ref(ev["id"]),
                     source=item["source"],
                     revision=item["revision"],
                     at=item["at"],
@@ -501,6 +541,13 @@ def build_agent(c, state, p, mode):
     ):
         """Submit a single evidence-backed decision. Put each date, amount or approval it relies on in claims, quoting
         the evidence line exactly."""
+        # The short names this run gave its evidence stand for exactly those ids; any other value is left as written
+        # and checked as it is.
+        evidence_ids = [refs.get(x, x) for x in evidence_ids]
+        claims = [
+            dict(x, evidence_id=refs.get(x.get("evidence_id"), x.get("evidence_id")))
+            for x in claims or []
+        ]
         if current():
             # A second verdict is answered, not fatal: the first one stands.
             raise ToolException("판정은 이미 제출됐습니다. 첫 판정이 유지됩니다.")
@@ -556,10 +603,26 @@ def build_agent(c, state, p, mode):
                 problems.append(dict(claim=None, reason="newer record not cited"))
                 newer.extend(unread)
             rationale = scrub(rationale)[0]
+            handled = any(
+                p["drafts"]
+                or set(p["verdicts"]) & {"act", "ask"}
+                or set(p["approvals"]) & {"done", "pending_undo", "executing"}
+                for p in prior_found
+            )
+            if decision == "silent" and reason_code in (
+                "info_missing",
+                "conflict",
+                "eligible_due_soon",
+                "focus",
+            ):
+                # Silence closes a request for good; not knowing enough is a reason to look again, not to close it.
+                problems.append(dict(claim=None, reason="silent without grounds"))
+                decision = "hold"
+                rationale = "근거가 부족해 닫지 않고 다시 확인합니다. " + rationale
             if (
                 decision == "silent"
                 and reason_code == "duplicate"
-                and (problems or not (prior_found or kept))
+                and (problems or not handled)
             ):
                 # A duplicate the record does not show (no earlier handling read, no claim that holds) is not one:
                 # a new request is held to look again instead of being closed.
@@ -743,7 +806,7 @@ def build_agent(c, state, p, mode):
                 p.get("skill"),
                 lambda: bool((v := current()) and v["decision"] == "act"),
             ),
-            EvidenceStamp(c, eid),
+            EvidenceStamp(c, eid, refs),
             ApprovalBinding(c, eid),
             AttentionGate(gate),
         ],

@@ -431,25 +431,36 @@ def stated_in(c, eid, evidence_ids, text):
     return out
 
 
-OWNER = re.compile(r"담당(?:자)?\s*(?:는|은|이|가|:)?\s*([가-힣]{2,4})")
+# Who a sentence puts in charge: "담당자 민준이", "담당 민준", "민준 담당자가". A question word is not a name.
+OWNER_AFTER = re.compile(r"담당(?:자)?\s*(?:는|은|이|가|:)?\s*([가-힣]{2,4})")
+OWNER_BEFORE = re.compile(
+    r"([가-힣]{2,4})\s*(?:님|씨)?\s*담당(?:자)?(?:가|는|이|로|인|입니다)"
+)
+ASKING = re.compile(r"^(누구|누가|어느|어떤|무엇|뭐)")
+
+
+def owners(text):
+    out = set()
+    for pattern in (OWNER_AFTER, OWNER_BEFORE):
+        for m in pattern.finditer(text):
+            name = re.sub(r"(님|씨|께서|이|가|은|는)$", "", m.group(1))
+            if len(name) >= 2 and not ASKING.match(name):
+                out.add(name)
+    return out
 
 
 def owners_unsupported(c, eid, evidence_ids, text):
-    """A person the text names as the one in charge whom no cited own sentence names."""
-    own = ""
+    """A person the text puts in charge whom no cited own sentence puts in charge. Being named in another role (a
+    reviewer, say) in the same sentence does not make someone the one in charge."""
+    named = set()
     for i in evidence_ids:
         rows = c.q("SELECT data FROM evidence WHERE event=? AND id=?", eid, i)
         item = copied(c, i) or {}
         if rows and not item.get("quoted"):
-            own += "\n".join(
-                s for s, q in sentences(json.loads(rows[0][0])["excerpt"]) if not q
-            )
-    out = []
-    for m in OWNER.finditer(text):
-        name = re.sub(r"(님|씨|께서|이|가|은|는)$", "", m.group(1))
-        if len(name) >= 2 and name not in own:
-            out.append(("person", name))
-    return out
+            for s, q in sentences(json.loads(rows[0][0])["excerpt"]):
+                if not q:
+                    named |= owners(s)
+    return [("person", n) for n in sorted(owners(text) - named)]
 
 
 def unread_newer(c, e, pairs, as_of):
