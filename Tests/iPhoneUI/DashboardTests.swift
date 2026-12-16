@@ -860,8 +860,10 @@ final class DashboardTests: XCTestCase {
             reveal(feedback, in: app)
             XCTAssertTrue(feedback.isHittable)
             XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
+            saveScreenshot(app, named: "Largest text - Capture Screen refused")
             reveal(cat, in: app)
             XCTAssertTrue(cat.isHittable)
+            saveScreenshot(app, named: "Largest text - lounge after the refusal")
         }
     }
 
@@ -2389,10 +2391,10 @@ extension DashboardTests {
             saveScreenshot(app, named: "Room - waiting for handoff")
             // The user copies the handoff on the phone: the Mac asks the host and sends the text back.
             let handoff = app.buttons["roomHandoff"]
-            XCTAssertTrue(wait { reveal(handoff, in: app) }, "the copy button shows")
+            XCTAssertTrue(wait { revealed(handoff, in: app) }, "the copy button shows")
             handoff.tap()
             let copied = app.descendants(matching: .any)["roomHandoffCopied"].firstMatch
-            XCTAssertTrue(wait { reveal(copied, in: app) }, "the copy is confirmed")
+            XCTAssertTrue(wait { revealed(copied, in: app) }, "the copy is confirmed")
             XCTAssertTrue(copied.label.contains("복사했어요"), copied.label)
             saveScreenshot(app, named: "Room - handoff copied")
             mac.change {
@@ -2402,15 +2404,15 @@ extension DashboardTests {
                 ]))
             }
             let answer = app.descendants(matching: .any)["roomAnswer"].firstMatch
-            XCTAssertTrue(wait { reveal(answer, in: app) }, "the answer field shows")
+            XCTAssertTrue(wait { revealed(answer, in: app) }, "the answer field shows")
             answer.tap()
             answer.typeText("초안입니다")
             let paste = app.buttons["roomPaste"]
-            XCTAssertTrue(reveal(paste, in: app))
+            XCTAssertTrue(revealed(paste, in: app))
             paste.tap()
             XCTAssertTrue(wait { mac.tasks.contains { $0.action == .paste } }, "the answer reached the Mac")
             let stop = app.buttons["roomStop"]
-            XCTAssertTrue(reveal(stop, in: app))
+            XCTAssertTrue(revealed(stop, in: app))
             stop.tap()
             let confirm = app.buttons["과제 중단"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 3))
@@ -2419,7 +2421,7 @@ extension DashboardTests {
             // An older host refuses the stop: the phone says so and how to send it again from the Mac, then clears.
             mac.refused = "Mac의 라운지 호스트가 요청 1건을 받지 않았어요."
             let refused = app.descendants(matching: .any)["roomRefused"].firstMatch
-            XCTAssertTrue(wait { reveal(refused, in: app) }, "the refusal shows on the phone")
+            XCTAssertTrue(wait { revealed(refused, in: app) }, "the refusal shows on the phone")
             XCTAssertTrue(refused.label.contains("받지 않았어요"), refused.label)
             mac.refused = nil
             XCTAssertTrue(wait { !refused.exists }, "sent again from the Mac, the notice goes")
@@ -2444,7 +2446,7 @@ extension DashboardTests {
                 ], tasks: []))
             }
             let changed = app.descendants(matching: .any)["roomGoalChanged"].firstMatch
-            XCTAssertTrue(wait { reveal(changed, in: app) }, "the change shows")
+            XCTAssertTrue(wait { revealed(changed, in: app) }, "the change shows")
             XCTAssertTrue(changed.label.contains("판본 2에서 3"), changed.label)
             reveal(send, in: app)
             XCTAssertFalse(send.isEnabled)
@@ -2460,11 +2462,10 @@ extension DashboardTests {
 
     /// Scrolls until the element is on screen, so a tap never lands on a hidden spot.
     @discardableResult
-    private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
-        for _ in 0..<6 {
-            if element.exists && element.isHittable { return true }
-            app.swipeUp()
-        }
+    /// Scrolls the element into view, up or down, and says whether it can be touched there. Named apart from
+    /// reveal(_:in:checkHitPoint:) so that calls to that one, which scroll both ways, never resolve to this.
+    private func revealed(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        reveal(element, in: app)
         return element.exists && element.isHittable
     }
 
