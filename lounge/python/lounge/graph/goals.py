@@ -358,15 +358,24 @@ def followed(c):
     return out
 
 
-# Per ledger: the goals already started, and each finished goal with the head revision it finished at. A host
-# runs a cycle every half second; without these, every cycle would read every goal's checkpoint again.
+# Per ledger: the goals already started, each finished goal with the head revision it finished at, and each waiting
+# goal with what it waits on, kept while its checkpoint stays the same. A host runs a cycle every half second; without
+# these, every cycle would read every goal's checkpoint again.
 SEEN = {}
+
+
+def marks(c):
+    """Each started goal's latest checkpoint and its count of pending writes. Any process that moves a goal changes
+    its mark, so a goal whose mark is unchanged still waits on exactly what it waited on."""
+    latest = dict(c.q("SELECT thread,max(id) FROM checkpoints GROUP BY thread"))
+    writes = dict(c.q("SELECT thread,count(*) FROM checkpoint_writes GROUP BY thread"))
+    return {t: (cid, writes.get(t, 0)) for t, cid in latest.items()}
 
 
 def advance(c, now=None):
     """Starts a goal for every open commitment and moves each goal on by what the ledger shows. Safe to repeat."""
     now = now or stamp()
-    started, finished = SEEN.setdefault((str(c.file), id(c)), (set(), {}))
+    started, finished, asleep = SEEN.setdefault((str(c.file), id(c)), (set(), {}, {}))
     heads = {
         (owner, key): rev
         for owner, key, rev in c.q("SELECT owner,object_key,revision FROM object_heads")
@@ -378,9 +387,19 @@ def advance(c, now=None):
             start(c, key, owner=owner)
             started.add((owner, key))
     moved = []
+    seen = marks(c)
     for owner, room, key in followed(c):
         goal = (owner, room, key)
         if goal in finished and finished[goal] == heads.get((owner, key)):
+            continue
+        mark = seen.get(thread(owner, room, key))
+        if mark is None:
+            continue  # Not started: no checkpoint to read.
+        held = asleep.pop(goal, None)
+        if held and held[0] == mark and signal(c, held[1], held[2], now) is None:
+            # Still waiting, and the ledger shows nothing new for it: the deadline, a new revision, a decision,
+            # a request or a result are all checked without reading the checkpoint again.
+            asleep[goal] = held
             continue
         cfg = config(dict(owner=owner, room=room, goal=key))
         st = graph(c).get_state(cfg)
@@ -408,6 +427,8 @@ def advance(c, now=None):
         elif value := signal(c, st.values, waits[0], now):
             graph(c).invoke(Command(resume=value), cfg)
             moved.append(key)
+        else:
+            asleep[goal] = (mark, st.values, waits[0])
     return moved
 
 

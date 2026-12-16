@@ -212,3 +212,42 @@ def test_an_expired_request_reads_apart_from_a_refusal(c):
     (end,) = cards(c, "goal-finish")
     assert "기한이 지나" in end["title"] and "거절" not in end["title"]
     assert not tick(c, stamp(days=1)) and not files(c)
+
+
+def test_a_waiting_goal_is_read_again_only_when_the_ledger_or_the_clock_moves(
+    c, monkeypatch
+):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    g = graph(c)
+    reads = []
+    real = g.get_state
+    monkeypatch.setattr(
+        g, "get_state", lambda cfg, **kw: reads.append(cfg) or real(cfg, **kw)
+    )
+    for _ in range(3):
+        assert advance(c) == []
+    assert reads == [], "nothing changed: no checkpoint is read again"
+    # The reminder's deadline passes: the goal moves without anything else changing.
+    advance(c, stamp(hours=13))
+    assert len(cards(c, "goal-remind")) == 1 and len(reads) == 1
+    reads.clear()
+    # The goal moved, so the next cycle reads it once to learn what it waits on now, and the ones after do not.
+    advance(c, stamp(hours=14))
+    advance(c, stamp(hours=14))
+    assert len(reads) == 1 and len(cards(c, "goal-remind")) == 1
+    # A decision arrives: the goal reads its checkpoint once and moves on.
+    resolve(c, request_of(c, a["id"]), "reject")
+    assert advance(c, stamp(hours=14)) and goal(c)["outcome"] == "rejected"
+
+
+def test_a_goal_another_process_moved_is_read_again(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    advance(c)
+    other = Core(c.path, c.backend)
+    resolve(other, request_of(other, a["id"]), "reject")
+    advance(other)
+    assert goal(other)["outcome"] == "rejected"
+    assert advance(c) == [] and goal(c)["outcome"] == "rejected"
+    assert not files(c)
