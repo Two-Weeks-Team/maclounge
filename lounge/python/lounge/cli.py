@@ -52,9 +52,14 @@ def main():
     trace.add_argument("--export")
     trace.add_argument("--event")
     sub.add_parser("daemon")
-    sub.add_parser(
+    rotation = sub.add_parser(
         "rotate-generation",
         help="start a new host generation, after moving or restoring the ledger; earlier decisions are refused",
+    )
+    rotation.add_argument(
+        "--cancel-pending",
+        action="store_true",
+        help="cancel approved runs still inside their undo window first",
     )
     sub.add_parser(
         "goals", help="list each followed promise, its revision and what it waits for"
@@ -97,9 +102,12 @@ def main():
         if a.cmd == "trace":
             return export(c, a.export, a.event)
         if a.cmd == "rotate-generation":
-            from .host_transport import rotate
+            from .host_transport import rotate_ledger
 
-            print(rotate(Path(c.file).parent))
+            try:
+                print(rotate_ledger(c, a.cancel_pending))
+            except ValueError as exc:
+                p.exit(2, f"rotate-generation refused: {exc}\n")
             return
         if a.cmd == "goals":
             from .graph.goals import status

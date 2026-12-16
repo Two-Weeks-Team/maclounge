@@ -39,6 +39,35 @@ def rotate(store_dir):
     return value
 
 
+WAITING = ("pending_undo", "executing")
+
+
+def rotate_ledger(c, cancel_pending=False):
+    """Starts a new generation for the ledger `c` serves, but never while an approved run still waits to run: that run
+    was decided against this generation and would run after it. With cancel_pending, runs still inside their undo
+    window are cancelled first, the same way as from the Mac. Anything left waiting refuses the rotation."""
+    if cancel_pending:
+        for r in c.data(
+            "SELECT data FROM receipts WHERE json_extract(data,'$.state')='pending_undo'"
+        ):
+            try:
+                c.cancel(r["request_id"])
+            except Exception:
+                pass  # Too late to cancel: it is counted below and the rotation is refused.
+    with c.tx():
+        # One write transaction: no decision can be read into a new run between this check and the rotation.
+        waiting = c.data(
+            "SELECT data FROM receipts WHERE json_extract(data,'$.state') IN (?,?)",
+            *WAITING,
+        )
+        require(
+            not waiting,
+            f"{len(waiting)} approved run(s) still wait to run; "
+            "rotate after they finish, or with --cancel-pending while they can still be undone",
+        )
+        return rotate(Path(c.file).parent)
+
+
 def admit(frame, current):
     """(ok, reason) for one frame from the Mac: hello and listed types are taken, except a generation-bound one
     stamped with another generation."""

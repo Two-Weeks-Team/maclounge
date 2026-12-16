@@ -74,7 +74,8 @@ def approve(backend, case, home):
         if case == "before_drain":
             rotate(store)
         drain(c)
-        tick(c, now=stamp(seconds=12))
+        if case != "undo_window":
+            tick(c, now=stamp(seconds=12))
     finally:
         host.terminate()
         host.wait(timeout=5)
@@ -107,3 +108,46 @@ def check(c, frame, ack, case, runs):
     else:
         assert ack == dict(ref=frame, ok=False, reason="old_generation")
     assert not c.q("SELECT 1 FROM inbox WHERE data!=''"), "nothing left to run later"
+
+
+def rotate_cli(home, backend, *extra):
+    env = dict(
+        os.environ, LOUNGE_HOME=str(home), LOUNGE_REF="1" if backend == "ref" else "0"
+    )
+    return subprocess.run(
+        [sys.executable, "-m", "lounge.cli", "rotate-generation", *extra],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_run_waiting_in_its_undo_window_blocks_rotation_or_is_cancelled_first(
+    backend,
+):
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        home = Path(d)
+        c, frame, ack = approve(backend, "undo_window", home)
+        before = generation(Path(c.file).parent)
+        refused = rotate_cli(home, backend)
+        assert (
+            refused.returncode == 2 and "1 approved run(s) still wait" in refused.stderr
+        )
+        assert generation(Path(c.file).parent) == before, "nothing changed"
+        cancelled = rotate_cli(home, backend, "--cancel-pending")
+        assert cancelled.returncode == 0, cancelled.stderr
+        assert generation(Path(c.file).parent) == cancelled.stdout.strip() != before
+        tick(c, now=stamp(seconds=12))
+        states = [r["state"] for r in c.data("SELECT data FROM receipts")]
+        assert states == ["cancelled"] and not list((home / "mock").glob("*"))
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_finished_run_does_not_block_rotation(backend):
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        home = Path(d)
+        c, frame, ack = approve(backend, "undo_window", home)
+        tick(c, now=stamp(seconds=12))
+        assert len(list((home / "mock").glob("*"))) == 1
+        assert rotate_cli(home, backend).returncode == 0
