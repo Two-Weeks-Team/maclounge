@@ -6,7 +6,7 @@ Nothing here decides for the user. A room that follows several promises does not
 
 import json
 
-from cottage.core import require
+from cottage.core import require, uid
 from cottage.revisions import OWNER
 
 from . import rooms
@@ -143,6 +143,24 @@ def refresh(c):
     """After anything that may change a promise or a task: every room shows the ledger as it is now."""
     for (room_id,) in c.q("SELECT id FROM rooms WHERE owner=?", OWNER):
         publish(c, room_id)
+
+
+def resend(c):
+    """After forgetting: the devices drop every room they hold, then take each room again as the ledger has it now,
+    its lines as they were last sent, forgotten text included as forgotten, and its promises and tasks."""
+    with c.tx():
+        c.enqueue_bridge("rooms_reset", dict(id=uid()))
+        for (body,) in c.q(
+            "SELECT body_json FROM bridge_queue WHERE kind='room_line' ORDER BY seq"
+        ):
+            line = json.loads(body)
+            if (
+                rooms.one(c, "SELECT 1 FROM rooms WHERE id=?", line["room_id"])
+                is not None
+            ):
+                c.enqueue_bridge("room_line", line)
+        for (room_id,) in c.q("SELECT id FROM rooms WHERE owner=?", OWNER):
+            c.enqueue_bridge("room_info", info(c, room_id))
 
 
 def room_of(c, assignment_id):

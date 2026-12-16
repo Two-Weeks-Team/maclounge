@@ -204,12 +204,16 @@ public struct RoomFrame: Codable, Equatable, Sendable {
   public let action: RoomTaskAction?
   /// Phone to Mac: the handoffs the phone holds, so the Mac stops sending them.
   public let handoffs: [String]?
+  /// Mac to phone: the ledger change this run follows, such as a replaced ledger or something the user forgot. A phone
+  /// that has not seen it drops what it wrote before, which was about rooms as they were.
+  public let reset: String?
 
   public init(
     sessionID: String, kind: Kind, roomID: String? = nil, name: String? = nil, base: Int? = nil,
     lines: [RoomLine]? = nil, acks: [String: Int]? = nil, pieces: [String: Int]? = nil, messageID: String? = nil,
     text: String? = nil, confirmed: [String]? = nil, info: RoomInfo? = nil, infos: [String: String]? = nil,
-    address: RoomAddress? = nil, taskID: String? = nil, action: RoomTaskAction? = nil, handoffs: [String]? = nil
+    address: RoomAddress? = nil, taskID: String? = nil, action: RoomTaskAction? = nil, handoffs: [String]? = nil,
+    reset: String? = nil
   ) {
     v = 2
     self.sessionID = sessionID
@@ -229,6 +233,7 @@ public struct RoomFrame: Codable, Equatable, Sendable {
     self.taskID = taskID
     self.action = action
     self.handoffs = handoffs
+    self.reset = reset
   }
 }
 
@@ -261,7 +266,11 @@ public struct RoomOutbox: Equatable, Sendable {
   }
 
   public let sessionID: String
+  /// Set when this run starts over because the ledger changed under it; see `RoomFrame.reset`.
+  public let reset: String?
   public private(set) var rooms: [Room] = []
+  /// Whether the phone answered under this run. Until it does, a run with no rooms still tells it to start over.
+  private var joined = false
   private var acked: [String: Int] = [:]
   private var piecesSeen: [String: Int] = [:]
   private var infoSeen: [String: String] = [:]
@@ -273,7 +282,8 @@ public struct RoomOutbox: Equatable, Sendable {
   private var handoffs: [(room: String, task: String, text: String?)] = []
 
   public static func == (a: RoomOutbox, b: RoomOutbox) -> Bool {
-    a.sessionID == b.sessionID && a.rooms == b.rooms && a.acked == b.acked && a.piecesSeen == b.piecesSeen
+    a.sessionID == b.sessionID && a.reset == b.reset && a.joined == b.joined && a.rooms == b.rooms
+      && a.acked == b.acked && a.piecesSeen == b.piecesSeen
       && a.infoSeen == b.infoSeen && a.turn == b.turn && a.confirmations == b.confirmations && a.taken == b.taken
       && a.handoffs.map(\.task) == b.handoffs.map(\.task)
   }
@@ -285,8 +295,9 @@ public struct RoomOutbox: Equatable, Sendable {
     handoffs.append((roomID, task, text.utf8.count <= RoomTaskAction.longest ? text : nil))
   }
 
-  public init(sessionID: String = UUID().uuidString) {
+  public init(sessionID: String = UUID().uuidString, reset: String? = nil) {
     self.sessionID = sessionID
+    self.reset = reset
   }
 
   /// A line from the host. The host numbers lines per room, so a replay of the same line changes nothing.
@@ -314,7 +325,8 @@ public struct RoomOutbox: Equatable, Sendable {
   /// What the phone sent: confirmations of lines, and a post to forward. Returns the post the first time it is seen.
   public mutating func receive(_ frame: RoomFrame) -> RoomFrame? {
     guard frame.v == 2 else { return nil }
-    guard frame.sessionID == sessionID else {
+    joined = frame.sessionID == sessionID
+    guard joined else {
       // A phone that relaunched, or still holds another run's copy, holds nothing of this run: every room starts over.
       // Its posts wait until it has this run's ID, so nothing it wrote is taken twice across runs.
       acked = [:]
@@ -365,7 +377,7 @@ public struct RoomOutbox: Equatable, Sendable {
     if let first = handoffs.first {
       return RoomFrame(
         sessionID: sessionID, kind: .handoff, roomID: first.room, text: first.text, confirmed: confirmed,
-        taskID: first.task)
+        taskID: first.task, reset: reset)
     }
     // Rooms take turns, so a large or stuck room never keeps the others waiting.
     let order = rooms.indices.map { (turn + $0) % max(rooms.count, 1) }
@@ -381,12 +393,12 @@ public struct RoomOutbox: Equatable, Sendable {
         if lines.isEmpty && room.phoneInfo == nil { continue }
         return RoomFrame(
           sessionID: sessionID, kind: .snapshot, roomID: room.id, name: room.name, base: start - 1, lines: lines,
-          confirmed: confirmed, info: room.phoneInfo)
+          confirmed: confirmed, info: room.phoneInfo, reset: reset)
       }
       if let info = room.phoneInfo, have != nil, infoSeen[room.id] != info.digest, have! >= room.latest {
         return RoomFrame(
           sessionID: sessionID, kind: .delta, roomID: room.id, name: room.name, lines: [], confirmed: confirmed,
-          info: info)
+          info: info, reset: reset)
       }
       guard let have, have < room.latest else { continue }
       let sendsInfo = infoSeen[room.id] != room.phoneInfo?.digest
@@ -396,9 +408,11 @@ public struct RoomOutbox: Equatable, Sendable {
       if lines.isEmpty { continue }
       return RoomFrame(
         sessionID: sessionID, kind: .delta, roomID: room.id, name: room.name, lines: lines, confirmed: confirmed,
-        info: infoSeen[room.id] == room.phoneInfo?.digest ? nil : room.phoneInfo)
+        info: infoSeen[room.id] == room.phoneInfo?.digest ? nil : room.phoneInfo, reset: reset)
     }
-    return confirmed.map { RoomFrame(sessionID: sessionID, kind: .ack, confirmed: $0) }
+    // A run with nothing to send still tells a phone holding another run's rooms to drop them.
+    guard confirmed != nil || !joined else { return nil }
+    return RoomFrame(sessionID: sessionID, kind: .ack, confirmed: confirmed, reset: reset)
   }
 
   /// Whole lines up to the frame budget, or the next missing piece of a long line.
@@ -439,6 +453,8 @@ public struct RoomInbox: Equatable, Sendable {
   }
 
   public private(set) var sessionID: String?
+  /// The last ledger change this phone followed; see `RoomFrame.reset`.
+  public private(set) var reset: String?
   public private(set) var rooms: [Room] = []
   /// What the user wrote that the Mac has not confirmed. Sent one at a time until it is.
   public private(set) var outgoing: [RoomFrame] = []
@@ -450,9 +466,14 @@ public struct RoomInbox: Equatable, Sendable {
   public mutating func apply(_ frame: RoomFrame) {
     guard frame.v == 2 else { return }
     if frame.sessionID != sessionID {
-      // Another Mac run: what the phone holds may not match it any more. Unsent posts go again under the new run.
+      // Another Mac run: what the phone holds may not match it any more. Unsent posts go again under the new run,
+      // unless the ledger changed: they were about rooms as they were.
       sessionID = frame.sessionID
       rooms = []
+      if let next = frame.reset, next != reset {
+        reset = next
+        outgoing = []
+      }
       outgoing = outgoing.map {
         RoomFrame(
           sessionID: frame.sessionID, kind: $0.kind, roomID: $0.roomID, messageID: $0.messageID, text: $0.text,
@@ -532,7 +553,8 @@ public struct RoomInbox: Equatable, Sendable {
     let pieces = Dictionary(uniqueKeysWithValues: rooms.map { ($0.id, $0.parts.count) })
     let infos = Dictionary(uniqueKeysWithValues: rooms.compactMap { r in r.info.map { (r.id, $0.digest) } })
     let held = handoffs.isEmpty ? nil : handoffs.keys.sorted()
-    if let post = outgoing.first {
+    // A post waits for its room; one whose room never comes back does not hold up the others.
+    if let post = outgoing.first(where: { item in rooms.contains { $0.id == item.roomID } }) {
       return RoomFrame(
         sessionID: sessionID, kind: post.kind, roomID: post.roomID, acks: acks, pieces: pieces,
         messageID: post.messageID, text: post.text, infos: infos, address: post.address, taskID: post.taskID,

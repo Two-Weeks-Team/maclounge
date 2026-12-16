@@ -279,3 +279,100 @@ def test_a_decision_frame_that_fails_unexpectedly_is_rolled_back_and_refused(
     assert c.q("SELECT count(*) FROM approval_requests") == before
     assert {"ref": bad, "error": "failed"} in errors(c)
     assert c.q("SELECT count(*) FROM inbox WHERE data!=''")[0][0] == 0
+
+
+def follow_two(c, room):
+    other = handle(c, SCENES["customer"], "replay")
+    (other_key,) = c.q(
+        "SELECT object_key FROM revisions WHERE event_id=?", other["id"]
+    )[0]
+    for n, (key, text) in enumerate(
+        [(KEY, "17일 초안 써 줘"), (other_key, "고객 건 요약해 줘")]
+    ):
+        (rev,) = c.q("SELECT revision FROM object_heads WHERE object_key=?", key)[0]
+        frame(
+            c,
+            "room_post",
+            room_id=room,
+            client_message_id=f"m{n}",
+            text=text,
+            goal=key,
+            revision=rev,
+        )
+    for t in out(c, "room_info")[-1]["tasks"]:
+        frame(c, "room_handoff", assignment_id=t["id"])
+        frame(c, "room_paste", assignment_id=t["id"], text="붙여 넣은 답")
+    return other_key
+
+
+def sent_since_reset(c):
+    (last,) = c.q("SELECT max(seq) FROM bridge_queue WHERE kind='rooms_reset'")[0]
+    assert last is not None, "the devices are told to drop what they hold of rooms"
+    return [
+        (k, json.loads(b))
+        for k, b in c.q(
+            "SELECT kind,body_json FROM bridge_queue WHERE seq>? ORDER BY seq", last
+        )
+    ]
+
+
+def answers(c, key):
+    return c.q(
+        "SELECT count(*) FROM results r JOIN assignments a ON a.id=r.assignment_id WHERE a.goal_id=?",
+        key,
+    )[0][0]
+
+
+def bodies(c, key):
+    return [b for (b,) in c.q("SELECT body FROM messages WHERE goal_id=?", key)]
+
+
+def test_forgetting_a_commitment_takes_it_out_of_rooms_and_keeps_the_rest(
+    c, room, tmp_path
+):
+    from lounge.controls import FORGOTTEN, forget
+
+    other_key = follow_two(c, room)
+    mine = c.home / "my-notes.txt"
+    mine.write_text("사용자 파일")
+    (event,) = c.q("SELECT event_id FROM revisions WHERE object_key=?", KEY)[0]
+    assert c.q("SELECT count(*) FROM assignments WHERE goal_id=?", KEY)[0][0] > 0
+    assert answers(c, KEY) == 1
+    forget(c, event)
+    # The commitment's tasks, the excerpts they showed and the answers to them are gone.
+    assert c.q("SELECT count(*) FROM assignments WHERE goal_id=?", KEY)[0][0] == 0
+    assert c.q("SELECT count(*) FROM results")[0][0] == answers(c, other_key)
+    assert set(bodies(c, KEY)) == {FORGOTTEN}
+    assert c.q("SELECT count(*) FROM room_goals WHERE object_key=?", KEY)[0][0] == 0
+    waiting = " ".join(b for (b,) in c.q("SELECT body_json FROM bridge_queue"))
+    assert "17일 초안" not in waiting and KEY not in waiting
+    assert (
+        c.q("SELECT count(*) FROM checkpoints WHERE thread LIKE ?", "%/" + KEY)[0][0]
+        == 0
+    )
+    # The other commitment, the room, and the user's own file stay.
+    assert "고객 건 요약해 줘" in bodies(c, other_key)
+    assert c.q("SELECT count(*) FROM assignments WHERE goal_id=?", other_key)[0][0] > 0
+    assert answers(c, other_key) == 1
+    assert c.q("SELECT count(*) FROM rooms WHERE id=?", room)[0][0] == 1
+    assert mine.read_text() == "사용자 파일"
+    # The devices drop what they hold of rooms, then take each room again as the ledger has it now.
+    after = sent_since_reset(c)
+    lines = [b["text"] for k, b in after if k == "room_line"]
+    assert "고객 건 요약해 줘" in lines and FORGOTTEN in lines
+    assert not any("17일 초안" in json.dumps(b, ensure_ascii=False) for _, b in after)
+    (shown,) = [b for k, b in after if k == "room_info"]
+    assert [g["key"] for g in shown["goals"]] == [other_key]
+
+
+def test_forgetting_everything_empties_every_room_table(c, room):
+    from lounge.controls import ROOM_TABLES, forget
+
+    follow_two(c, room)
+    mine = c.home / "my-notes.txt"
+    mine.write_text("사용자 파일")
+    forget(c)
+    for table in ROOM_TABLES:
+        assert c.q(f"SELECT count(*) FROM {table}")[0][0] == 0, table
+    assert sent_since_reset(c) == []
+    assert mine.read_text() == "사용자 파일"

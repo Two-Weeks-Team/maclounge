@@ -331,6 +331,11 @@ final class BridgeClient: ObservableObject {
       attend(.focus(b["focused"] as? Bool ?? false))
       return
     }
+    if kind == "rooms_reset" {
+      // The user forgot something: rooms start over from what the host sends next.
+      resetRooms(b["id"] as? String ?? UUID().uuidString)
+      return
+    }
     if kind.hasPrefix("room_") {
       room(kind, b)
       return
@@ -403,14 +408,22 @@ final class BridgeClient: ObservableObject {
     if !gone.isEmpty, error != HostRefusals.staleNotice { error = HostRefusals.replacedNotice }
     // Rooms of the earlier ledger go too. A new run of the outbox makes the phone start over as well, and the host
     // sends this ledger's rooms again from the start.
-    outbox = RoomOutbox()
-    rooms = outbox.rooms
-    phoneHandoffs = []
+    resetRooms(generation ?? UUID().uuidString)
     cursor = 0
     send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": 0], queue: false)
   }
 
   // MARK: Rooms
+
+  /// Drops every room this Mac and the phone hold, with the handoffs asked for and the one last copied. What the user
+  /// copied stays on the clipboard. The host then sends the rooms as the ledger has them now.
+  private func resetRooms(_ reset: String) {
+    outbox = RoomOutbox(reset: reset)
+    rooms = outbox.rooms
+    phoneHandoffs = []
+    askedHandoffs = []
+    copiedHandoff = nil
+  }
 
   private func room(_ kind: String, _ b: [String: Any]) {
     guard let roomID = b["room_id"] as? String else { return }

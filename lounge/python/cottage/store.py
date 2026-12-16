@@ -160,6 +160,21 @@ def move_all(files, folder):
             os.replace(f, folder / f.name)
 
 
+def backup_candidates(home):
+    """Files in <home>/backups an upgrade may have written: v<N>-*.db copies, and what it moved into retired-v1-*,
+    failed-* and replaced-v* folders. Links are never followed. Whether a file really is a ledger copy is for the
+    caller to check: a name alone proves nothing."""
+    folder = Path(home) / "backups"
+    if not folder.is_dir() or folder.is_symlink():
+        return []
+    found = list(folder.glob("v[0-9]*-*.db"))
+    for pattern in ("retired-v1-*", "failed-*", "replaced-v*"):
+        for d in folder.glob(pattern):
+            if d.is_dir() and not d.is_symlink():
+                found += d.iterdir()
+    return sorted(f for f in found if f.is_file() and not f.is_symlink())
+
+
 def sidecars(path):
     return [
         path,
