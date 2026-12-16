@@ -68,4 +68,19 @@ final class HostRefusalsTests: XCTestCase {
       MacPoll.self, from: JSONEncoder().encode(MacPoll(metrics: metrics, receipt: nil)))
     XCTAssertNil(earlier.loungeRefused)
   }
+
+  func testADecisionFromAnEarlierGenerationIsDroppedNotKeptForRetry() {
+    var refusals = HostRefusals()
+    var queue = [frame("a", "approval_decision")]
+    XCTAssertTrue(refusals.ack("a", ok: false, reason: "old_generation", queue: &queue))
+    XCTAssertTrue(queue.isEmpty)
+    XCTAssertTrue(refusals.frames.isEmpty, "sending it again can never be right")
+  }
+
+  func testTheMacStampsTheSameRequestsTheHostsBindToAGeneration() throws {
+    let schema = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appending(path: "lounge/schemas/host-frames.json")
+    let lists = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: schema)) as? [String: Any])
+    XCTAssertEqual(Set(lists["generation_bound"] as? [String] ?? []), HostRefusals.generationBound)
+  }
 }

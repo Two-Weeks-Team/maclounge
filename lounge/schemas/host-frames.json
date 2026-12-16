@@ -1,6 +1,6 @@
 {
-  "$comment": "Frame types a Lounge host takes from the Mac app. Both hosts read this list: the Python daemon at start, cottaged at build time. A type not listed is answered ok=false and never stored.",
-  "version": 1,
+  "$comment": "Frame types a Lounge host takes from the Mac app. Both hosts read this list: the Python daemon at start, cottaged at build time. A type not listed is answered ok=false and never stored. A generation_bound frame stamped with a host generation other than the current one was decided against an earlier ledger; it is answered ok=false with reason old_generation and never stored. An unstamped one comes from an earlier Mac app and is taken.",
+  "version": 2,
   "accepted": [
     "event",
     "approval_decision",
@@ -12,6 +12,15 @@
     "phone_confirm",
     "room_post",
     "room_handoff",
+    "room_paste",
+    "room_stop"
+  ],
+  "generation_bound": [
+    "approval_decision",
+    "proposal_decision",
+    "correct",
+    "cancel",
+    "phone_confirm",
     "room_paste",
     "room_stop"
   ]

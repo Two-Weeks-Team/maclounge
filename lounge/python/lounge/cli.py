@@ -53,6 +53,10 @@ def main():
     trace.add_argument("--event")
     sub.add_parser("daemon")
     sub.add_parser(
+        "rotate-generation",
+        help="start a new host generation, after moving or restoring the ledger; earlier decisions are refused",
+    )
+    sub.add_parser(
         "goals", help="list each followed promise, its revision and what it waits for"
     )
     scenes = sub.add_parser("scenes", help="reproduce R01-R09 and check every record")
@@ -92,6 +96,11 @@ def main():
         c = Core(HOME / "lounge.db")
         if a.cmd == "trace":
             return export(c, a.export, a.event)
+        if a.cmd == "rotate-generation":
+            from .host_transport import rotate
+
+            print(rotate(Path(c.file).parent))
+            return
         if a.cmd == "goals":
             from .graph.goals import status
 

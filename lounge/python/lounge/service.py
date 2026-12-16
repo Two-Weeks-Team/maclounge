@@ -1,4 +1,3 @@
-import fcntl
 import os
 import shutil
 import subprocess
@@ -6,6 +5,7 @@ import sys
 import threading
 import time
 
+from cottage.oslock import lock
 from cottage.core import stamp
 
 from .daemon import drain
@@ -147,8 +147,8 @@ def run(c, mode, canvas=True):
         from .connections import live_model
 
         live_model()  # Validate provider and credentials before claiming work.
-    with (c.home / "runner.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with (c.home / "runner.lock").open("a") as held:
+        lock(held, wait=False)
         find = delivery(mode)[1]
         c.recover(lambda key: find(c, key))
         native = shutil.which("cottaged") if c.backend == "rust" else None

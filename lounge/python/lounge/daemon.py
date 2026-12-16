@@ -3,13 +3,12 @@
 import asyncio
 import json
 import os
-import socket
-import stat
+from pathlib import Path
 
 from cottage.core import HOME, Core, canonical, require, stamp, uid
 
 from .controls import correct
-from .paths import ROOT
+from .host_transport import admit, claim, endpoint, generation
 
 
 def incoming(c, f):
@@ -52,9 +51,6 @@ def incoming(c, f):
 
 
 # The frame types a host takes, shared with cottaged.
-ACCEPTED = frozenset(
-    json.loads((ROOT / "schemas/host-frames.json").read_text())["accepted"]
-)
 
 ROOM_FRAMES = ("room_post", "room_handoff", "room_paste", "room_stop")
 
@@ -103,6 +99,8 @@ def drain(c):
 
 
 async def client(c, reader, writer):
+    current = generation(Path(c.file).parent)
+
     def send(kind, body, seq=0):
         writer.write(
             (
@@ -124,7 +122,12 @@ async def client(c, reader, writer):
                 require(
                     f["v"] == 1 and len(f["id"]) == 36 and isinstance(f["body"], dict)
                 )
-                ok = f["type"] == "hello" or f["type"] in ACCEPTED
+                ok, reason = admit(f, current)
+                if reason == "old_generation" and c.q(
+                    "SELECT 1 FROM inbox WHERE id=?", f["id"]
+                ):
+                    # Delivered before the new generation began: this is only a repeat, and the ack says so.
+                    ok, reason = True, None
                 if f["type"] == "hello":
                     cursor = f["body"].get("after_seq", 0)
                 elif ok:
@@ -134,9 +137,17 @@ async def client(c, reader, writer):
                         f["id"],
                         canonical(dict(f, received_at=stamp())),
                     )
-                send("ack", dict(ref=f["id"], ok=ok))
+                send(
+                    "ack",
+                    dict(ref=f["id"], ok=ok) | ({"reason": reason} if reason else {}),
+                )
                 if f["type"] == "hello":
-                    send("hello_ack", dict(backend="python-ref", core_version="1"))
+                    send(
+                        "hello_ack",
+                        dict(
+                            backend="python-ref", core_version="1", generation=current
+                        ),
+                    )
             except asyncio.TimeoutError:
                 pass
             if cursor is not None:
@@ -153,12 +164,9 @@ async def client(c, reader, writer):
 async def serve(home=HOME):
     os.umask(0o077)
     c = Core(home / "lounge.db", "ref")
-    path = home / "cottaged.sock"
-    if path.exists():
-        require(stat.S_ISSOCK(path.lstat().st_mode))
-        with socket.socket(socket.AF_UNIX) as sock:
-            require(sock.connect_ex(str(path)) != 0, "already running")
-        path.unlink()
+    generation(Path(c.file).parent)
+    path = endpoint(home)
+    claim(path)
     server = await asyncio.start_unix_server(
         lambda r, w: client(c, r, w), path, limit=131072
     )

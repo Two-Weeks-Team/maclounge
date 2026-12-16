@@ -5,7 +5,6 @@ in a folder stays a separate store. A v1 binary still opens the old path and wou
 upgraded file never takes the old name, and the old file moves to backups.
 """
 
-import fcntl
 import json
 import os
 import shutil
@@ -13,6 +12,8 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+
+from .oslock import lock
 
 CURRENT = 4
 FOLDER = Path(__file__).with_name("migrations")
@@ -130,7 +131,7 @@ def open_current(path):
 def locked(path, wait=True):
     with open(path, "a") as f:
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            lock(f, wait)
         except BlockingIOError:
             raise StoreError(
                 "another Lounge host is running; stop it before the upgrade"

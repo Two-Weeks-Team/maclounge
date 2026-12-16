@@ -26,14 +26,27 @@ public struct HostRefusals: Equatable, Sendable {
       + "Mac에서 Lounge 호스트를 최신 버전으로 다시 시작한 뒤 라운지 창의 ‘다시 보내기’를 누르세요."
   }
 
+  /// Requests that act on the ledger. The Mac stamps them with the host generation it is talking to, and a host
+  /// serving another generation refuses them. The same list as `generation_bound` in lounge/schemas/host-frames.json.
+  public static let generationBound: Set<String> = [
+    "approval_decision", "proposal_decision", "correct", "cancel", "phone_confirm", "room_paste", "room_stop",
+  ]
+
   /// Takes the acknowledged frame out of the queue, and keeps it here when the host refused it. An ack without ok
-  /// comes from a host that took everything it acknowledged.
-  public mutating func ack(_ ref: String, ok: Bool?, queue: inout [Data]) {
+  /// comes from a host that took everything it acknowledged. Returns true for a request decided against an earlier
+  /// ledger: it is dropped, since sending it again can never be right.
+  @discardableResult
+  public mutating func ack(_ ref: String, ok: Bool?, reason: String? = nil, queue: inout [Data]) -> Bool {
     let taken = queue.filter { Self.id($0) == ref }
-    guard !taken.isEmpty else { return }
+    guard !taken.isEmpty else { return false }
     queue.removeAll { Self.id($0) == ref }
+    if ok == false, reason == "old_generation" { return true }
     if ok == false, let first = taken.first, !frames.contains(where: { Self.id($0) == ref }) { frames.append(first) }
+    return false
   }
+
+  /// Shown when the host refused a decision made before the ledger was moved or restored.
+  public static let staleNotice = "라운지 기록이 옮겨지거나 복원되기 전에 한 결정이라 실행하지 않았어요. 카드를 다시 확인해 주세요."
 
   /// What the user reads while something is refused.
   public var notice: String? {

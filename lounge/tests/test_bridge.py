@@ -123,3 +123,98 @@ def test_both_hosts_take_exactly_the_frames_the_mac_sends(backend):
         finally:
             j.terminate()
             j.wait(timeout=5)
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_decision_stamped_by_an_earlier_host_generation_is_refused(backend):
+    """A decision the Mac stamped before the ledger was moved or restored is never stored; one from this generation
+    is, and so is an unstamped one from an earlier Mac app."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        home = Path(d)
+        Core(home / "lounge.db", backend)
+        old = subprocess.run(
+            [sys.executable, "-m", "lounge.cli", "rotate-generation"],
+            env=dict(os.environ, LOUNGE_HOME=d),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        new = subprocess.run(
+            [sys.executable, "-m", "lounge.cli", "rotate-generation"],
+            env=dict(os.environ, LOUNGE_HOME=d),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        assert old != new
+        cmd = (
+            [str(ROOT / "target/debug/cottaged"), d]
+            if backend == "rust"
+            else [sys.executable, "-m", "lounge.cli", "daemon"]
+        )
+        j = subprocess.Popen(cmd, env=dict(os.environ, LOUNGE_HOME=d, LOUNGE_REF="1"))
+        try:
+            path = home / "cottaged.sock"
+            for _ in range(100):
+                if path.exists():
+                    break
+                time.sleep(0.05)
+
+            def frame(kind, body):
+                return dict(v=1, id=uid(), ts=stamp(), type=kind, body=body)
+
+            stale = frame(
+                "approval_decision",
+                dict(request_id="r", decision="approve", generation=old),
+            )
+            current = frame(
+                "approval_decision",
+                dict(request_id="r", decision="approve", generation=new),
+            )
+            unstamped = frame("cancel", dict(receipt_id="x"))
+            message = frame("room_post", dict(room_id="a", text="hi", generation=old))
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(5)
+                client.connect(str(path))
+                with client.makefile("rb") as stream:
+                    client.sendall(
+                        (
+                            canonical(frame("hello", dict(after_seq=10**9))) + "\n"
+                        ).encode()
+                    )
+                    replies = [json.loads(stream.readline()) for _ in range(2)]
+                    assert replies[1]["type"] == "hello_ack"
+                    assert replies[1]["body"]["generation"] == new
+                    acks = {}
+                    for f in (stale, current, unstamped, message):
+                        client.sendall((canonical(f) + "\n").encode())
+                        ack = json.loads(stream.readline())
+                        acks[ack["body"]["ref"]] = ack["body"]
+            assert acks[stale["id"]] == dict(
+                ref=stale["id"], ok=False, reason="old_generation"
+            )
+            assert acks[current["id"]]["ok"] and acks[unstamped["id"]]["ok"]
+            assert acks[message["id"]]["ok"], "a message is not bound to a generation"
+            # A decision delivered under the old generation and repeated after the change is only a repeat.
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(5)
+                client.connect(str(path))
+                with client.makefile("rb") as stream:
+                    client.sendall(
+                        (
+                            canonical(frame("hello", dict(after_seq=10**9))) + "\n"
+                        ).encode()
+                    )
+                    [stream.readline() for _ in range(2)]
+                    repeat = dict(current, body=dict(current["body"], generation=old))
+                    client.sendall((canonical(repeat) + "\n").encode())
+                    assert json.loads(stream.readline())["body"] == dict(
+                        ref=current["id"], ok=True
+                    )
+        finally:
+            j.terminate()
+            j.wait()
+        c = Core(home / "lounge.db", backend)
+        stored = {r[0] for r in c.q("SELECT id FROM inbox")}
+        assert stale["id"] not in stored
+        assert {current["id"], unstamped["id"], message["id"]} <= stored

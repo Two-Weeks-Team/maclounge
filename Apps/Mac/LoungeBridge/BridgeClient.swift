@@ -37,6 +37,8 @@ final class BridgeClient: ObservableObject {
   private var spool = [Data]()
   /// Requests an older host refused, kept until the user sends them again.
   @Published private(set) var refusals = HostRefusals()
+  /// The generation of the ledger the host serves, from its hello_ack. Requests that act on the ledger carry it.
+  private var generation: String?
   private var buffer = Data()
   private var pendingPhone: String?
   /// The card each decision frame was sent for, kept across restarts, so a refusal from the ledger reaches that card.
@@ -203,7 +205,11 @@ final class BridgeClient: ObservableObject {
     let id = stamp.prefix(8) + "-" + stamp.suffix(4) + "-7" + random.dropFirst(15)
     let frame: [String: Any] = [
       "v": 1, "id": String(id), "ts": ISO8601DateFormatter().string(from: Date()), "type": type,
-      "body": type == "event" ? redact(body) : body,
+      "body": type == "event"
+        ? redact(body)
+        : body.merging(
+          generation.map { HostRefusals.generationBound.contains(type) ? ["generation": $0] : [:] } ?? [:]
+        ) { mine, _ in mine },
     ]
     guard var data = try? JSONSerialization.data(withJSONObject: frame), data.count < 120000 else {
       error = "입력이 너무 깁니다"
@@ -253,8 +259,20 @@ final class BridgeClient: ObservableObject {
     guard let kind = f["type"] as? String, let b = f["body"] as? [String: Any] else { return }
     cursor = max(cursor, f["seq"] as? Int ?? 0)
     if kind == "ack", let ref = b["ref"] as? String {
-      refusals.ack(ref, ok: b["ok"] as? Bool, queue: &spool)
+      let stale = refusals.ack(ref, ok: b["ok"] as? Bool, reason: b["reason"] as? String, queue: &spool)
       save(refusing: true)
+      if stale {
+        error = HostRefusals.staleNotice
+        if let id = decided.take(ref) {
+          cards.removeAll { $0.id == id }
+          cards.append(.refused(id: id))
+          if pendingPhone == id { pendingPhone = nil }
+        }
+      }
+      return
+    }
+    if kind == "hello_ack" {
+      generation = b["generation"] as? String
       return
     }
     if kind == "error" {
