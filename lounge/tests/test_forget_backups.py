@@ -226,3 +226,37 @@ def test_a_forget_that_stops_after_the_commit_is_finished_by_asking_again(
 def test_forgetting_an_unknown_event_is_still_refused(c, home):
     with pytest.raises(ValueError):
         forget(c, "no-such-event")
+
+
+@pytest.mark.parametrize("everything", [False, True])
+def test_a_forget_that_rolls_back_leaves_every_copy_for_what_stays(
+    c, home, monkeypatch, everything
+):
+    """What a forget records for the copies just before its commit applies only once the ledger forgot it: after a
+    failed commit, forgetting another promise keeps this one in every copy, and asking again finishes the job."""
+    from lounge import controls
+
+    q = c.q
+
+    def no_commit(sql, *args, **kw):
+        if sql.strip().upper() == "COMMIT":
+            raise OSError("commit")
+        return q(sql, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(c, "q", no_commit)
+        with pytest.raises(OSError):
+            controls.forget(c, None if everything else home["other"])
+    assert {e for (e,) in c.q("SELECT id FROM events")} == {
+        home["mine"],
+        home["other"],
+    }
+    assert controls.forget(c, home["mine"]) == []
+    for path in home["copies"]:
+        assert path.exists() and events_in(path) == {home["other"]}, path
+    untouched(home)
+    # Asking again, now that it commits, does what was asked.
+    controls.forget(c, None if everything else home["other"])
+    for path in home["copies"]:
+        assert not path.exists() if everything else events_in(path) == set(), path
+    untouched(home)
