@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool, ToolException
 from langgraph.errors import GraphBubbleUp
 
-from . import trajectory
+from . import skills, trajectory
 from .connections import SourceUnavailable, live_model, source_text
 from .paths import DATA
 from .replay import ReplayChatModel, lookup
@@ -463,8 +463,9 @@ def build_agent(c, state, p, mode):
     backend = CompositeBackend(
         default=StateBackend(),
         routes={
+            # Only the installed skills that match what was packaged; see skills.py.
             "/skills/": FilesystemBackend(
-                root_dir=str(DATA / "skills"), virtual_mode=True
+                root_dir=str(skills.view(c)[0]), virtual_mode=True
             )
         },
     )

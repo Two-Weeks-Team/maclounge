@@ -60,7 +60,12 @@ def known(c, eid, value):
 
 
 def kept(c, eid, name, args):
-    """The arguments the record keeps: allowed fields whose values have the right form and, for evidence, exist."""
+    """The arguments the record keeps: allowed fields whose values have the right form and, for evidence, exist.
+    For a skill file the model read, the skill, the file and the hash it was packaged with."""
+    if name == "read_file":
+        from .skills import read_record
+
+        return read_record(args.get("file_path")) or {}
     out = {}
     for k in KEEP.get(name, ()):
         if k not in args:

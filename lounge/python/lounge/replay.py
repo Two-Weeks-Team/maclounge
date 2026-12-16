@@ -60,7 +60,7 @@ class ReplayChatModel(BaseChatModel):
                     evidence_ids=[
                         json.loads(m.content)["evidence_id"]
                         for m in results
-                        if (m.name or "").startswith("read_")
+                        if (m.name or "").startswith("read_") and m.name != "read_file"
                     ],
                 )
             calls = [dict(name=name, args=args, id=uid())]

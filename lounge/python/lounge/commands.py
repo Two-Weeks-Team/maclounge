@@ -52,6 +52,9 @@ def parser(sub):
     )
     p = sub.add_parser("urgent", help="let a deadline within 30 minutes through focus")
     p.add_argument("state", choices=["on", "off", "status"])
+    p = sub.add_parser("skills", help="the packaged Agent Skills a run may use")
+    p.add_argument("state", choices=["status", "restore"])
+    p.add_argument("name", nargs="?")
     p = sub.add_parser("forget")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--all", action="store_true")
@@ -111,6 +114,11 @@ def execute(c, a):
         if a.state != "status":
             set_urgent(c, a.state == "on")
         return dict(urgent=urgent_enabled(c))
+    if cmd == "skills":
+        from . import skills
+
+        restored = skills.restore(c, a.name) if a.state == "restore" else []
+        return dict(skills.status(c), restored=restored)
     if cmd == "feeds":
         from .connections import refresh
 
