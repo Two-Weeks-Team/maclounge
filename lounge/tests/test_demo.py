@@ -2,6 +2,7 @@ import json
 
 import pytest
 from cottage.core import Core
+from lounge import trajectory
 from lounge.graph.compile import compiled
 from lounge.graph.spec import GraphError, routes, validate
 from lounge.paths import ROOT
@@ -104,6 +105,7 @@ def test_short_and_changed_input(c):
         source="feed", kind="page_dwell", subject="문서", payload=dict(seconds=119)
     )
     a = handle(c, e, "replay")
-    assert c.trace(a["id"])["silence_receipts"] and not c.trace(a["id"])["tools"]
+    assert c.trace(a["id"])["silence_receipts"]
+    assert not trajectory.names(c.trace(a["id"])["tools"])
     with pytest.raises(ValueError, match="cassette miss"):
         handle(c, dict(e, subject="다른 문서", payload=dict(seconds=121)), "replay")

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from cottage.core import Core, canonical, stamp
+from lounge import trajectory
 from lounge.executor import tick
 from lounge.paths import ROOT
 from lounge.runner import handle, seed
@@ -31,7 +32,7 @@ def outcome(c, scene, mode):
         decision=v["decision"],
         reason=v.get("reason_code"),
         evidence_ok=bool(v["evidence_ids"]) and set(v["evidence_ids"]) <= read,
-        tools=[x["name"] for x in t["tools"]],
+        tools=trajectory.names(t["tools"]),
         drafts=[d["type"] for d in t["drafts"]],
         requests=[r["args"] for r in t["approval_requests"]],
         receipts=len(t["receipts"]),

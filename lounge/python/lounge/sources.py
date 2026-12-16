@@ -47,9 +47,18 @@ def share(value):
             "unsupported document",
         )
         if p.suffix.lower() == ".pdf":
-            from pypdf import PdfReader
+            # A PDF is parsed in an isolated job. Without isolation the document is refused, not read in the host.
+            import base64
 
-            text = "\n".join(page.extract_text() or "" for page in PdfReader(p).pages)
+            from . import sandbox
+
+            try:
+                text = sandbox.run(
+                    "attachment_text",
+                    dict(data=base64.b64encode(p.read_bytes()).decode(), suffix=".pdf"),
+                )["text"]
+            except sandbox.Unavailable as exc:
+                raise ValueError("isolation unavailable") from exc
         else:
             text = p.read_text()
     return dict(

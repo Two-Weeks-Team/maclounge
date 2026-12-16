@@ -74,6 +74,8 @@ LOUNGE_REF=1 python -m pytest -q tests/test_expression.py
 
 마지막 명령에는 FFmpeg, 한글 글꼴과 이전 단계의 Playwright 캡처가 필요합니다. 소스 ZIP에서는 Git 명령 부분을 ZIP 주석의 커밋 ID로 대체합니다. 출력은 편집 가능한 HTML, PDF 10쪽, 자막으로 설명하는 무음 MP4입니다. 등록 팀명과 실제 평가 결과가 없는 검토본입니다.
 
+정책 미리보기와 PDF 읽기는 격리된 작업으로 실행합니다. macOS는 기본 제공 `sandbox-exec`를 씁니다. Linux는 `bubblewrap`이 필요하고 사용자 네임스페이스가 허용돼야 합니다. Ubuntu 24.04는 기본으로 막으므로 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`이 필요합니다. 격리를 쓸 수 없으면 해당 작업을 보류합니다. 그러면 개선 제안이 생기지 않고 PDF 공유는 거절됩니다. 아래 Docker 실행은 `--network none` 컨테이너 자체를 격리 경계로 씁니다. 이 경우 작업은 네트워크와 자원 한도만 따로 제한받고, 컨테이너 안의 합성 자료와 파일 공간은 공유합니다.
+
 Docker용 명령은 아래와 같습니다. 이미지 빌드와 컨테이너 결과는 [기록](EVIDENCE.md)을 확인하세요.
 
 ```sh

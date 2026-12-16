@@ -16,5 +16,5 @@ FROM python:3.12-slim
 COPY --from=native /wheel /wheel
 COPY --from=native /src/target/release/cottaged /usr/local/bin/
 RUN pip install --no-cache-dir /wheel/*.whl && rm -rf /wheel
-ENV LANGSMITH_TRACING=false LOUNGE_HOME=/tmp/lounge
+ENV LANGSMITH_TRACING=false LOUNGE_HOME=/tmp/lounge LOUNGE_SANDBOX=container
 CMD ["lounge","run","--replay","--fixtures","demo"]

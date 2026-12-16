@@ -17,6 +17,7 @@ from cottage.persistence import CottageCheckpointSaver, CottageStore
 from cottage.revisions import OWNER, head
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
+from lounge.telemetry import untraced
 
 STEPS = ["read", "propose", "wait", "verify"]
 # A request expires 24 hours after it is made. The goal reminds the user once, halfway there.
@@ -326,6 +327,7 @@ def signal(c, s, wanted, now, asked=True):
     return None
 
 
+@untraced
 def start(c, object_key, room=PERSONAL, owner=OWNER, budget=BUDGET):
     if room != PERSONAL:
         c.q(
@@ -376,6 +378,7 @@ def marks(c):
     return {t: (cid, writes.get(t, 0)) for t, cid in latest.items()}
 
 
+@untraced
 def advance(c, now=None):
     """Starts a goal for every open commitment and moves each goal on by what the ledger shows. Safe to repeat."""
     now = now or stamp()

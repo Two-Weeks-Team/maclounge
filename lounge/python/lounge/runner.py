@@ -7,6 +7,8 @@ from cottage.core import canonical
 from cottage.core import require, stamp, uid
 from langgraph.types import Command
 
+from . import trajectory
+from .telemetry import untraced
 from .graph.compile import compiled, flows_for
 from .paths import ROOT
 
@@ -29,6 +31,7 @@ def seed(c):
                 c.put_graph_version(p.stem, json.loads(p.read_text()), author="seed")
 
 
+@untraced
 def drive(c, e, flow, mode, state):
     version = e["graph_versions"][flow]
     spec = c.graph_version(flow, version)["spec"]
@@ -113,11 +116,17 @@ def estimate(c, flow, runs=20):
 
 def process(c, e, mode):
     try:
-        for flow in flows_for(c, e):
+        flows = flows_for(c, e)
+        if not flows:
+            # Nothing ran for this event: its record says so, with no calls.
+            trajectory.begin(c, e, uid(), None, mode)
+        for flow in flows:
             work = dict(state="work")
             if (minutes := estimate(c, flow)) is not None:
                 work["estimate_minutes"] = minutes
             c.enqueue_bridge("cat_state", work, e["id"])
+            run = uid()
+            trajectory.begin(c, e, run, flow, mode)
             drive(
                 c,
                 e,
@@ -125,7 +134,7 @@ def process(c, e, mode):
                 mode,
                 dict(
                     event=e,
-                    run_id=uid(),
+                    run_id=run,
                     flow=flow,
                     version=e["graph_versions"][flow],
                     mode=mode,

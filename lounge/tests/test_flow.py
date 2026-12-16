@@ -2,6 +2,7 @@ import json
 
 import pytest
 from cottage.core import Core, stamp
+from lounge import trajectory
 from lounge.paths import ROOT
 
 
@@ -17,7 +18,7 @@ def test_meeting(tmp_path, backend, choice):
     e = handle(c, event, "replay")
     trace = c.trace(e["id"])
     assert trace["verdicts"][0]["decision"] == "act"
-    assert [x["name"] for x in trace["tools"]][:5] == [
+    assert trajectory.names(trace["tools"])[:5] == [
         "read_prior_state",
         "read_calendar",
         "read_mail",

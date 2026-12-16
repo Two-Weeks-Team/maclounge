@@ -6,7 +6,9 @@ from pathlib import Path
 from cottage.core import Core, stamp, uid
 from deepagents import FilesystemPermission, create_deep_agent
 
+from lounge import sandbox
 from lounge.replay import ReplayChatModel
+from lounge.telemetry import untraced
 from lounge.runner import handle
 
 from .compile import commitment
@@ -91,20 +93,18 @@ def simulate(c, base, patch, signals):
         "SELECT data FROM events WHERE json_extract(data,'$.ts')>=? ORDER BY rowid",
         stamp(days=-14),
     )
-    rows = []
-    for event in events:
-        if event["kind"] not in base["spec"]["trigger"]["event_kinds"]:
-            continue
-        old, new = [replay(s, event) for s in (base["spec"], after)]
-        rows.append(
-            dict(
-                event_id=event["id"],
-                before=old["output"],
-                after=new["output"],
-                old_path=old["nodes"],
-                new_path=new["nodes"],
-            )
-        )
+    kinds = base["spec"]["trigger"]["event_kinds"]
+    # Replaying past events under both flows runs in an isolated job: it cannot reach the ledger, the network or
+    # the user's files. Without isolation the preview is not made, and so nothing is proposed.
+    preview = sandbox.run(
+        "policy_preview",
+        dict(
+            base=base["spec"],
+            after=after,
+            events=[e for e in events if e["kind"] in kinds],
+        ),
+    )
+    rows = preview["rows"]
     changed = [r for r in rows if r["before"] != r["after"]]
     promised = {e["id"] for e in events if commitment(e["payload"])}
     small = {
@@ -118,7 +118,7 @@ def simulate(c, base, patch, signals):
         for r in changed
         if r["before"] == "email" and r["after"] == "note"
     }
-    count, old_score, new_score = dev_scores(base["spec"], after)
+    count, old_score, new_score = preview["dev"]
     return dict(
         window_days=14,
         events=len(rows),
@@ -158,12 +158,16 @@ def candidates(c, base):
     return list(out.values())
 
 
+@untraced
 def improve(c, flow="meeting", *, defer=False):
     base = c.active_graph(flow)
     if flow != "meeting" or any(n["id"] == "small" for n in base["spec"]["nodes"]):
         return
     signals = candidates(c, base)
     if len(signals) < 3 or any(x["flow_id"] == flow for x in c.pending_proposals()):
+        return
+    if sandbox.backend() is None:
+        # The preview needs an isolated job. The proposal waits for a host that can run one.
         return
     patch = proposal_patch(base)
     audit = []

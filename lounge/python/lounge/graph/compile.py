@@ -8,6 +8,7 @@ from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, StateGraph
 from langgraph.types import interrupt
 
+from lounge import trajectory
 from lounge.agent import build_agent
 
 from .nodes import local_step
@@ -83,7 +84,15 @@ def step(c, n, s, mode, config):
                     event_id=eid, source_ref="activity", excerpt="편집기 집중 25분 이상"
                 )
             )
-            c.add("tools", eid, dict(name="read_mac_activity", at=stamp()))
+            trajectory.local(
+                c,
+                eid,
+                s["run_id"],
+                n["id"],
+                "read_mac_activity",
+                {},
+                dict(evidence_id=ev["id"]),
+            )
             v = c.record_verdict(
                 dict(
                     event_id=eid,

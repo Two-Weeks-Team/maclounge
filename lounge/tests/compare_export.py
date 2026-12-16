@@ -16,7 +16,7 @@ def signature(row):
                 for v in row["verdicts"]
             ],
             [(v["type"], v["sha256"]) for v in row["drafts"]],
-            [v["name"] for v in row["tools"]],
+            [v["name"] for v in row["tools"] if v.get("phase") in (None, "call")],
             [(v["tool"], v["args"]) for v in row["approval_requests"]],
             [v["type"] for v in row["approval_decisions"]],
             [(v["state"], v["result"]["mock"]) for v in row["receipts"]],
