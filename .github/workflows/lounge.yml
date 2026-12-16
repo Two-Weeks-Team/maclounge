@@ -25,11 +25,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      # Isolated jobs (policy previews, PDF reading) run under bubblewrap. Ubuntu 24.04 refuses unprivileged user
-      # namespaces by default; without them the product holds those jobs and the replay has no proposal to check.
-      - run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: |
           python -m venv ../.venv
           source ../.venv/bin/activate

@@ -116,7 +116,7 @@ def estimate(c, flow, runs=20):
 
 def process(c, e, mode):
     try:
-        flows = flows_for(c, e)
+        flows = list(flows_for(c, e))
         if not flows:
             # Nothing ran for this event: its record says so, with no calls.
             trajectory.begin(c, e, uid(), None, mode)

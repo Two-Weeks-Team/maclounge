@@ -138,11 +138,25 @@ def test_without_isolation_nothing_runs_in_the_host(tmp_path, monkeypatch):
     assert improve.improve(c) is None and not c.pending_proposals()
 
 
-def test_a_container_with_a_network_is_not_isolation(monkeypatch):
-    monkeypatch.setattr(sandbox, "backend", lambda: "container")
-    monkeypatch.setattr(sandbox, "network_absent", lambda: False)
-    with pytest.raises(sandbox.Unavailable):
-        sandbox.run("probe", {})
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux rules")
+def test_a_linux_job_sees_no_program_folder(tmp_path):
+    grants = sandbox.linux_grants(tmp_path, [])
+    assert not any(
+        p in grants
+        for p in (
+            "/bin",
+            "/usr/bin",
+            "/usr/local/bin",
+            "/sbin",
+            "/etc",
+            "/tmp",
+            "/home",
+        )
+    )
+    runnable = [p for p, rights in grants.items() if rights & sandbox.FS["execute"]]
+    assert runnable and all(
+        p == sandbox.interpreter() or "ld-linux" in p for p in runnable
+    )
 
 
 def minimal_pdf(text):

@@ -5,14 +5,13 @@ Only the named jobs below run there; no shell and no host command is exposed. In
 file and the result comes back as JSON on stdout. When isolation cannot be set up or verified the job does not run
 in the host instead: the caller holds the action. The temporary folder is removed when the job ends.
 
-Backends, tried in this order:
-- sandbox-exec on macOS, with a profile that denies the network, running other programs, writes outside the job
+Backends:
+- macOS: sandbox-exec, with a profile that denies the network, running other programs, writes outside the job
   folder and reads in the home folder other than the interpreter, the package and its data.
-- bubblewrap on Linux, in new namespaces with no network, where only the system folders, the interpreter, the
-  package and its data are mounted read-only and only the job folder is writable. It is used once a trial run
-  succeeds, since some hosts refuse unprivileged namespaces.
-- a Linux container started without a network (LOUNGE_SANDBOX=container, as the image sets), once the missing
-  network is confirmed: the job runs in a child process inside it.
+- Linux: Landlock and seccomp, set in the job process before the interpreter starts. The job may open only the
+  system libraries, the interpreter, the package and its data (read) and its job folder (read and write), may run
+  only the interpreter, and gets no socket at all. No privilege, namespace or host setting is needed or changed;
+  where the kernel or a container's profile lacks either mechanism the job is held.
 CPU time, memory, file size and open files are limited everywhere, and the environment is reduced to a temporary
 HOME and TMPDIR with no keys or tokens.
 """
@@ -37,39 +36,175 @@ class Unavailable(RuntimeError):
     """Isolation could not be set up or confirmed; the action waits instead of running in the host."""
 
 
-# Libraries only: no bin folder is mounted, so a job finds no shell or other program to run.
-SYSTEM = ("/usr/lib", "/usr/lib64", "/lib", "/lib64", "/etc/ld.so.cache")
+# Linux: Landlock limits which files the job may open or run, and a seccomp filter refuses every socket. Neither
+# needs a privilege, a namespace or a change to the host's settings; where the kernel lacks them the job is held.
+SYSCALL = dict(
+    x86_64=(0xC000003E, 41), aarch64=(0xC00000B7, 198)
+)  # (audit arch, socket)
+RULESET, ADD_RULE, RESTRICT = 444, 445, 446  # the same on x86_64 and aarch64
+FS = dict(
+    execute=1 << 0,
+    write=1 << 1,
+    read=1 << 2,
+    read_dir=1 << 3,
+    remove_dir=1 << 4,
+    remove_file=1 << 5,
+    make_char=1 << 6,
+    make_dir=1 << 7,
+    make_reg=1 << 8,
+    make_sock=1 << 9,
+    make_fifo=1 << 10,
+    make_block=1 << 11,
+    make_sym=1 << 12,
+)
+LIBRARIES = (
+    "/usr/lib",
+    "/usr/lib64",
+    "/lib",
+    "/lib64",
+    "/usr/share/zoneinfo",
+    "/etc/ld.so.cache",
+)
 
 
-def bwrap_args(work, readable):
-    args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session"]
-    args += ["--proc", "/proc", "--dev", "/dev"]
-    for p in sorted({*SYSTEM, *map(str, readable)}):
-        args += ["--ro-bind-try", p, p]
-    # The job folder is the one writable mount; the root bubblewrap builds is made read-only after it.
-    return args + [
-        "--bind",
-        str(work),
-        str(work),
-        "--remount-ro",
-        "/",
-        "--chdir",
-        str(work),
-    ]
+def libc():
+    import ctypes
+
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.syscall.restype = ctypes.c_long
+    return lib
+
+
+def landlock_abi():
+    import ctypes
+    import platform
+
+    if not sys.platform.startswith("linux") or platform.machine() not in SYSCALL:
+        return 0
+    found = libc().syscall(RULESET, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+    return max(int(found), 0)
+
+
+def handled(abi):
+    rights = sum(FS.values())
+    if abi >= 2:
+        rights |= 1 << 13  # refer
+    if abi >= 3:
+        rights |= 1 << 14  # truncate
+    if abi >= 5:
+        rights |= 1 << 15  # ioctl on devices
+    return rights
+
+
+def confine(grants):
+    """Applied in the job process before the interpreter starts: no new privileges, only the granted paths, and no
+    sockets. grants maps a path to the rights it gets."""
+    import ctypes
+    import platform
+
+    lib = libc()
+    abi = landlock_abi()
+    if abi < 1 or lib.prctl(38, 1, 0, 0, 0) != 0:  # PR_SET_NO_NEW_PRIVS
+        os._exit(70)
+    rights = handled(abi)
+    attr = ctypes.c_uint64 * (2 if abi >= 4 else 1)
+    values = (
+        attr(rights, 3) if abi >= 4 else attr(rights)
+    )  # with ABI 4 also TCP bind and connect
+    ruleset = lib.syscall(
+        RULESET,
+        ctypes.byref(values),
+        ctypes.c_size_t(ctypes.sizeof(values)),
+        ctypes.c_uint32(0),
+    )
+    if ruleset < 0:
+        os._exit(71)
+
+    class Beneath(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [("allowed", ctypes.c_uint64), ("parent", ctypes.c_int32)]
+
+    files = FS["execute"] | FS["write"] | FS["read"] | (1 << 14 if abi >= 3 else 0)
+    for path, allowed in grants.items():
+        try:
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        except OSError:
+            continue
+        if not os.path.isdir(path):
+            allowed &= files
+        rule = Beneath(allowed & rights, fd)
+        if lib.syscall(ADD_RULE, ruleset, 1, ctypes.byref(rule), 0) != 0:
+            os._exit(72)
+        os.close(fd)
+    if lib.syscall(RESTRICT, ruleset, 0) != 0:
+        os._exit(73)
+    arch, socket_nr = SYSCALL[platform.machine()]
+
+    class Filter(ctypes.Structure):
+        _fields_ = [
+            ("code", ctypes.c_uint16),
+            ("jt", ctypes.c_uint8),
+            ("jf", ctypes.c_uint8),
+            ("k", ctypes.c_uint32),
+        ]
+
+    class Program(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(Filter))]
+
+    allow, refuse, kill = (
+        0x7FFF0000,
+        0x00050000 | 1,
+        0x80000000,
+    )  # ALLOW, ERRNO(EPERM), KILL_PROCESS
+    program = (Filter * 7)(
+        Filter(0x20, 0, 0, 4),  # load arch
+        Filter(0x15, 1, 0, arch),  # this machine's arch
+        Filter(0x06, 0, 0, kill),
+        Filter(0x20, 0, 0, 0),  # load syscall number
+        Filter(0x15, 0, 1, socket_nr),
+        Filter(0x06, 0, 0, refuse),
+        Filter(0x06, 0, 0, allow),
+    )
+    prog = Program(len(program), program)
+    if (
+        lib.prctl(22, 2, ctypes.byref(prog), 0, 0) != 0
+    ):  # PR_SET_SECCOMP, SECCOMP_MODE_FILTER
+        os._exit(74)
+
+
+def linux_grants(work, readable):
+    read = FS["read"] | FS["read_dir"]
+    grants = {p: read for p in (*LIBRARIES, *map(str, readable)) if os.path.exists(p)}
+    run = interpreter()
+    grants[run] = FS["read"] | FS["execute"]
+    for loader in Path("/").glob("lib*/ld-linux*"):
+        grants[str(loader.resolve())] = FS["read"] | FS["execute"]
+    for loader in Path("/usr").glob("lib*/ld-linux*"):
+        grants[str(loader.resolve())] = FS["read"] | FS["execute"]
+    for dev in ("/dev/null", "/dev/urandom"):
+        grants[dev] = FS["read"] | FS["write"]
+    grants[str(work)] = sum(
+        v for k, v in FS.items() if k not in ("execute", "make_char", "make_block")
+    )
+    return grants
 
 
 @functools.cache
-def bwrap_works():
-    if not shutil.which("bwrap"):
+def landlock_works():
+    """A trial job: the kernel and, inside a container, its seccomp profile must allow both mechanisms."""
+    if landlock_abi() < 1:
         return False
     try:
         with tempfile.TemporaryDirectory() as work:
+            grants = linux_grants(work, readable_paths(work)[1])
             done = subprocess.run(
-                [*bwrap_args(work, [interpreter()]), interpreter(), "-c", ""],
+                [interpreter(), "-c", "open('/etc/hostname').read()"],
                 capture_output=True,
                 timeout=20,
+                preexec_fn=lambda: confine(grants),
             )
-        return done.returncode == 0
+        # The trial must fail, and fail on the denied read: then the rules are in force.
+        return done.returncode == 1 and b"PermissionError" in done.stderr
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -83,10 +218,8 @@ def interpreter():
 def backend():
     if sys.platform == "darwin" and shutil.which("sandbox-exec"):
         return "sandbox-exec"
-    if sys.platform.startswith("linux") and bwrap_works():
-        return "bwrap"
-    if os.environ.get("LOUNGE_SANDBOX") == "container" and Path("/.dockerenv").exists():
-        return "container"
+    if sys.platform.startswith("linux") and landlock_works():
+        return "landlock"
     return None
 
 
@@ -115,21 +248,6 @@ def readable_paths(work):
         ),
     }
     return package, sorted(paths)
-
-
-def network_absent():
-    """True only when no route to the outside exists at all, as in a container started with --network none."""
-    for family, address in (
-        (socket.AF_INET, ("192.0.2.1", 9)),
-        (socket.AF_INET6, ("2001:db8::1", 9)),
-    ):
-        try:
-            with socket.socket(family, socket.SOCK_DGRAM) as s:
-                s.connect(address)
-                return False
-        except OSError:
-            continue
-    return True
 
 
 def profile(work, readable, denied):
@@ -184,8 +302,6 @@ def run(job, payload, deny=()):
     kind = backend()
     if kind is None:
         raise Unavailable("no isolation available")
-    if kind == "container" and not network_absent():
-        raise Unavailable("the container has a network")
     work = Path(tempfile.mkdtemp(prefix="lounge-job-"))
     try:
         (work / "home").mkdir()
@@ -210,25 +326,15 @@ def run(job, payload, deny=()):
         if kind == "sandbox-exec":
             denied = [Path(p).resolve() for p in deny]
             command = ["sandbox-exec", "-p", profile(work, readable, denied), *command]
-        elif kind == "bwrap":
-            # Only what is listed is mounted, so a denied folder is simply absent.
-            # Interpreter prefixes are left out: they hold bin folders.
-            prefixes = {
-                Path(sys.prefix).resolve(),
-                Path(sys.base_prefix).resolve(),
-                Path(sys.executable).resolve().parent,
-            }
+        grants = None
+        if kind == "landlock":
             shown = [
                 p
                 for p in readable
-                if p not in prefixes
-                and not any(Path(p).is_relative_to(Path(d).resolve()) for d in deny)
+                if not any(Path(p).is_relative_to(Path(d).resolve()) for d in deny)
             ]
-            command = [
-                *bwrap_args(work, [*shown, interpreter()]),
-                interpreter(),
-                *command[1:],
-            ]
+            grants = linux_grants(work, shown)
+            command = [interpreter(), *command[1:]]
         started = time.monotonic()
         try:
             done = subprocess.run(
@@ -238,7 +344,7 @@ def run(job, payload, deny=()):
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=LIMITS["wall_seconds"],
-                preexec_fn=limit,
+                preexec_fn=lambda: (limit(), grants is not None and confine(grants)),
             )
         except subprocess.TimeoutExpired as e:
             raise RuntimeError("isolated job timed out") from e
