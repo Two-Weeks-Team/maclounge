@@ -31,10 +31,12 @@ struct RoomsSection: View {
 
 /// Requests the Mac's lounge host refused, and how to send them again from the Mac. One element for VoiceOver.
 private struct RefusedNotice: View {
+    static let anchor = "roomRefused"
     let text: String
 
     var body: some View {
         Label(text, systemImage: "exclamationmark.triangle")
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("roomRefused")
     }
@@ -55,6 +57,19 @@ struct RoomScreen: View {
     private var room: RoomInbox.Room? { link.rooms.rooms.first { $0.id == roomID } }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .onChange(of: link.loungeRefused) { _, notice in
+                    // A refusal answers what the user just did, often with the keyboard up and the notice off screen.
+                    // Bring it into view and read it out.
+                    guard let notice else { return }
+                    withAnimation { proxy.scrollTo(RefusedNotice.anchor, anchor: .top) }
+                    AccessibilityNotification.Announcement(notice).post()
+                }
+        }
+    }
+
+    private var form: some View {
         Form {
             if let room {
                 Section("대화") {
@@ -72,7 +87,7 @@ struct RoomScreen: View {
                 }
                 // Next to what the user just did, since a refused stop or message never shows in the room.
                 if let refused = link.loungeRefused {
-                    Section { RefusedNotice(text: refused) }
+                    Section { RefusedNotice(text: refused) }.id(RefusedNotice.anchor)
                 }
                 Section {
                     ForEach(room.info?.goals ?? []) { item in
@@ -188,6 +203,7 @@ struct RoomTaskControls: View {
     let task: RoomInfo.Task
     @State private var answer = ""
     @State private var confirmStop = false
+    @FocusState private var answering: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -207,6 +223,7 @@ struct RoomTaskControls: View {
             }
             if RoomTaskAction.paste.fits(task) {
                 TextField("받은 답", text: $answer, axis: .vertical)
+                    .focused($answering)
                     .lineLimit(2...6)
                     .accessibilityIdentifier("roomAnswer")
                 HStack {
@@ -215,13 +232,17 @@ struct RoomTaskControls: View {
                     }
                     .labelStyle(.titleAndIcon)
                     Button("답 보내기") {
+                        answering = false
                         if link.actOnRoomTask(.paste, task: task.id, in: roomID, text: answer) { answer = "" }
                     }
                     .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                               || link.rooms.sending(.paste, on: task.id))
                     .accessibilityIdentifier("roomPaste")
                     Spacer()
-                    Button("중단", role: .destructive) { confirmStop = true }
+                    Button("중단", role: .destructive) {
+                        answering = false
+                        confirmStop = true
+                    }
                         .disabled(link.rooms.sending(.stop, on: task.id))
                         .accessibilityIdentifier("roomStop")
                 }

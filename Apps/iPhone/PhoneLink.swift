@@ -655,7 +655,11 @@ final class PhoneLink: ObservableObject {
             loungeConfirmed = poll.loungeConfirm.flatMap { approvedInSession.contains($0.requestID) ? $0.nonce : nil }
             if let frame = poll.room {
                 let run = rooms.sessionID
-                rooms.apply(frame)
+                // The Mac repeats a frame until the phone confirms it. Only a change is published, so a repeat does not
+                // lay the dashboard and an open room out again.
+                var next = rooms
+                next.apply(frame)
+                if next != rooms { rooms = next }
                 if rooms.sessionID != run {
                     // Handoffs asked of another Mac run never come; the clipboard keeps what the user copied.
                     askedHandoffs = []

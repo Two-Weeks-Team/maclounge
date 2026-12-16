@@ -18,7 +18,7 @@ struct DashboardView: View {
 
     private enum LCDPage { case readings, storage }
 
-    private enum ManagementPage: String, Identifiable {
+    fileprivate enum ManagementPage: String, Identifiable {
         case decorate, settings, connectionHelp, agent
 
         var id: Self { self }
@@ -219,36 +219,18 @@ struct DashboardView: View {
         .foregroundStyle(DeviceFinish.caseInk)
     }
 
+    // Built only from the values its rows show, so the once-a-second poll does not lay an open menu out again. A tap that
+    // lands while an open menu is laid out again is lost, and the user would have to choose the row a second time.
     private var managementMenu: some View {
-        Menu {
-            Button("Mac Agent", systemImage: "sparkles") { page = .agent }
-            Menu("Mac Actions", systemImage: "macwindow") {
-                ForEach(MacAction.allCases, id: \.self) { action in
-                    Button(action.title, systemImage: action.icon) { link.request(action) }
-                }
-            }
-            .disabled(link.status != .live || link.actionQueue.isPending)
-
-            Button("Invite to Your Mac", systemImage: "pawprint") {
-                link.inviteCat(reduceMotion: reduceMotion)
-            }
-            .disabled(!link.canInviteCat)
-
-            if link.darkAppearance != nil, dynamicTypeSize <= .large {
-                Button(classic ? "Living Room" : "Classic Dashboard", systemImage: "rectangle.2.swap") {
-                    classic.toggle()
-                }
-            }
-            if classic || link.darkAppearance == nil || dynamicTypeSize > .large {
-                Button("Decorate Lounge", systemImage: "paintbrush") { page = .decorate }
-            }
-            Button("Settings", systemImage: "gearshape") { page = .settings }
-        } label: {
-            Image(systemName: "ellipsis")
-                .frame(minWidth: 44, minHeight: 44)
-        }
-        .accessibilityLabel("MacLounge Menu")
-        .accessibilityIdentifier("managementMenu")
+        ManagementMenu(
+            state: ManagementMenu.State(
+                live: link.status == .live, actionPending: link.actionQueue.isPending,
+                canInviteCat: link.canInviteCat, hasRoom: link.darkAppearance != nil,
+                largeText: dynamicTypeSize > .large, classic: classic, reduceMotion: reduceMotion),
+            page: { page = $0 }, toggleClassic: { classic.toggle() },
+            request: { [link] in link.request($0) },
+            invite: { [link] in link.inviteCat(reduceMotion: $0) })
+        .equatable()
     }
 
     private var pairing: some View {
@@ -678,5 +660,56 @@ private struct HiddenFromVoiceOver: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// The dashboard's menu. It compares equal while the rows it shows are the same, so SwiftUI keeps an open menu as it is.
+private struct ManagementMenu: View, Equatable {
+    struct State: Equatable {
+        var live: Bool
+        var actionPending: Bool
+        var canInviteCat: Bool
+        var hasRoom: Bool
+        var largeText: Bool
+        var classic: Bool
+        var reduceMotion: Bool
+    }
+
+    let state: State
+    let page: (DashboardView.ManagementPage) -> Void
+    let toggleClassic: () -> Void
+    let request: (MacAction) -> Void
+    let invite: (Bool) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.state == rhs.state }
+
+    var body: some View {
+        Menu {
+            Button("Mac Agent", systemImage: "sparkles") { page(.agent) }
+            Menu("Mac Actions", systemImage: "macwindow") {
+                ForEach(MacAction.allCases, id: \.self) { action in
+                    Button(action.title, systemImage: action.icon) { request(action) }
+                }
+            }
+            .disabled(!state.live || state.actionPending)
+
+            Button("Invite to Your Mac", systemImage: "pawprint") { invite(state.reduceMotion) }
+                .disabled(!state.canInviteCat)
+
+            if state.hasRoom, !state.largeText {
+                Button(state.classic ? "Living Room" : "Classic Dashboard", systemImage: "rectangle.2.swap") {
+                    toggleClassic()
+                }
+            }
+            if state.classic || !state.hasRoom || state.largeText {
+                Button("Decorate Lounge", systemImage: "paintbrush") { page(.decorate) }
+            }
+            Button("Settings", systemImage: "gearshape") { page(.settings) }
+        } label: {
+            Image(systemName: "ellipsis")
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel("MacLounge Menu")
+        .accessibilityIdentifier("managementMenu")
     }
 }

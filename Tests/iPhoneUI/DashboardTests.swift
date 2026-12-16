@@ -2428,6 +2428,7 @@ extension DashboardTests {
             XCTAssertTrue(confirm.waitForExistence(timeout: 3))
             confirm.tap()
             XCTAssertTrue(wait { mac.tasks.contains { $0.action == .stop } }, "the stop reached the Mac")
+            XCTAssertTrue(wait { !app.keyboards.firstMatch.exists }, "the keyboard closes once the stop is chosen")
             // An older host refuses the stop: the phone says so and how to send it again from the Mac, then clears.
             mac.refused = "Mac의 라운지 호스트가 요청 1건을 받지 않았어요."
             let refused = app.descendants(matching: .any)["roomRefused"].firstMatch
