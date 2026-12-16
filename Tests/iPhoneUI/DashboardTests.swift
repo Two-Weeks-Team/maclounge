@@ -2481,6 +2481,11 @@ extension DashboardTests {
             XCTAssertTrue(changed.label.contains("판본 2에서 3"), changed.label)
             reveal(send, in: app)
             XCTAssertFalse(send.isEnabled)
+            // With the keyboard still up and the send button in view, the reason it stopped is right there, whole.
+            let blocked = app.descendants(matching: .any)["roomSendBlocked"].firstMatch
+            XCTAssertTrue(wait { revealed(blocked, in: app) }, "why sending stopped shows by the send button")
+            XCTAssertTrue(blocked.label.contains("판본 2에서 3"), blocked.label)
+            XCTAssertTrue(app.frame.contains(blocked.frame), "the whole notice is on screen")
             saveScreenshot(app, named: "Room - promise changed")
         }
         XCTAssertEqual(mac.tasks.map(\.action), [.handoff, .paste, .stop], "each step reached the Mac once")

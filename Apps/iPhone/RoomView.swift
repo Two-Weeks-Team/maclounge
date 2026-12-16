@@ -139,9 +139,17 @@ struct RoomScreen: View {
                         ProgressView("Mac에 보내는 중 \(link.rooms.pending)건").accessibilityIdentifier("roomPending")
                     }
                 } footer: {
-                    Text(goal == nil
-                         ? "약속을 고르면 보낼 수 있어요. 고르기 전에는 어떤 앱에도 보내지 않아요."
-                         : "아무도 고르지 않으면 ChatGPT가 먼저 받아요. 앱 밖으로 보내는 일은 하나씩 승인해야 해요.")
+                    if let changed {
+                        // Next to the send button the user just reached, with the keyboard up: why it stopped working.
+                        Text(verbatim: "보내기를 멈췄어요. " + changed)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("roomSendBlocked")
+                    } else {
+                        Text(goal == nil
+                             ? "약속을 고르면 보낼 수 있어요. 고르기 전에는 어떤 앱에도 보내지 않아요."
+                             : "아무도 고르지 않으면 ChatGPT가 먼저 받아요. 앱 밖으로 보내는 일은 하나씩 승인해야 해요.")
+                    }
                 }
             }
         }
@@ -158,8 +166,11 @@ struct RoomScreen: View {
             guard now?.revision != chosenRevision else { return }
             self.goal = nil
             self.chosenRevision = nil
-            changed = now.map { "고른 약속이 판본 \(chosenRevision)에서 \($0.revision ?? 0)로 바뀌었어요. 대화에서 바뀐 내용을 확인하고 다시 골라 주세요." }
+            let notice = now.map { "고른 약속이 판본 \(chosenRevision)에서 \($0.revision ?? 0)로 바뀌었어요. 대화에서 바뀐 내용을 확인하고 다시 골라 주세요." }
                 ?? "고른 약속이 목록에서 빠졌어요. 다시 골라 주세요."
+            changed = notice
+            // Said out loud without moving the screen: the user may be in the middle of typing.
+            AccessibilityNotification.Announcement("보내기를 멈췄어요. " + notice).post()
         }
     }
 
