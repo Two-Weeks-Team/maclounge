@@ -151,3 +151,46 @@ def test_a_finished_run_does_not_block_rotation(backend):
         tick(c, now=stamp(seconds=12))
         assert len(list((home / "mock").glob("*"))) == 1
         assert rotate_cli(home, backend).returncode == 0
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_rotation_never_runs_inside_a_drain(backend):
+    """The host reads and applies frames under a lock rotation also takes: a rotation that would land between reading
+    the generation and applying a frame waits, then gives up and says why, and nothing changes."""
+    from lounge.host_transport import reading
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        home = Path(d)
+        c = Core(home / "lounge.db", backend)
+        before = generation(Path(c.file).parent)
+        with reading(c):
+            out = rotate_cli(home, backend)
+        assert out.returncode == 2 and "reading frames" in out.stderr
+        assert generation(Path(c.file).parent) == before
+        assert rotate_cli(home, backend).returncode == 0, (
+            "free again once the drain is done"
+        )
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_room_step_from_an_earlier_generation_is_refused_before_it_runs(backend):
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        home = Path(d)
+        c = Core(home / "lounge.db", backend)
+        old = generation(Path(c.file).parent)
+        frame = dict(
+            v=1,
+            id=uid(),
+            type="room_stop",
+            ts=stamp(),
+            body=dict(room_id="r1", generation=old),
+        )
+        c.q("INSERT INTO inbox VALUES(?,?)", frame["id"], json.dumps(frame))
+        assert rotate_cli(home, backend).returncode == 0
+        drain(c)
+        errors = [
+            json.loads(b)
+            for (b,) in c.q("SELECT body_json FROM bridge_queue WHERE kind='error'")
+        ]
+        assert errors == [dict(ref=frame["id"], error="old_generation")]
+        assert not c.q("SELECT 1 FROM inbox WHERE data!=''")

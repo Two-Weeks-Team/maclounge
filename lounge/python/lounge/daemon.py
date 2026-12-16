@@ -8,7 +8,7 @@ from pathlib import Path
 from cottage.core import HOME, Core, canonical, require, stamp, uid
 
 from .controls import correct
-from .host_transport import BOUND, admit, claim, endpoint, generation
+from .host_transport import BOUND, admit, claim, endpoint, generation, reading
 
 
 def incoming(c, f):
@@ -80,6 +80,13 @@ def stale_frame(data, current):
 
 
 def drain(c):
+    # Rotation takes the same lock: no generation can change while a frame is being read and applied, room frames
+    # included, which run outside one ledger transaction.
+    with reading(c):
+        drained(c)
+
+
+def drained(c):
     handled = False
     current = generation(Path(c.file).parent)
     for id, data in c.q(

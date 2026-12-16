@@ -4,12 +4,14 @@ host stops at start with a message instead of listening somewhere unprotected.""
 
 import json
 import os
+import time
+from contextlib import ExitStack, contextmanager
 import socket
 import stat
 from pathlib import Path
 
 from cottage.core import require, uid
-from cottage.oslock import lock  # noqa: F401  (the host's lock, re-exported)
+from cottage.oslock import lock
 
 from .paths import ROOT
 
@@ -42,10 +44,33 @@ def rotate(store_dir):
 WAITING = ("pending_undo", "executing")
 
 
+@contextmanager
+def reading(c, wait=True):
+    """Held while the host reads frames into the ledger, and by a rotation: one never runs inside the other."""
+    with open(Path(c.file).parent / "reading.lock", "a") as f:
+        lock(f, wait)
+        yield
+
+
 def rotate_ledger(c, cancel_pending=False):
     """Starts a new generation for the ledger `c` serves, but never while an approved run still waits to run: that run
     was decided against this generation and would run after it. With cancel_pending, runs still inside their undo
     window are cancelled first, the same way as from the Mac. Anything left waiting refuses the rotation."""
+    with ExitStack() as held:
+        for _ in range(30):  # Up to three seconds; a drain holds it for a moment.
+            try:
+                held.enter_context(reading(c, wait=False))
+                break
+            except BlockingIOError:
+                time.sleep(0.1)
+        else:
+            raise ValueError(
+                "the host is reading frames into the ledger; rotate again in a moment"
+            )
+        return rotate_unread(c, cancel_pending)
+
+
+def rotate_unread(c, cancel_pending):
     if cancel_pending:
         for r in c.data(
             "SELECT data FROM receipts WHERE json_extract(data,'$.state')='pending_undo'"
