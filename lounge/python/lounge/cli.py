@@ -52,11 +52,53 @@ def main():
     trace.add_argument("--export")
     trace.add_argument("--event")
     sub.add_parser("daemon")
+    rotation = sub.add_parser(
+        "rotate-generation",
+        help="start a new host generation, after moving or restoring the ledger; earlier decisions are refused",
+    )
+    rotation.add_argument(
+        "--cancel-pending",
+        action="store_true",
+        help="cancel approved runs still inside their undo window first",
+    )
+    sub.add_parser(
+        "goals", help="list each followed promise, its revision and what it waits for"
+    )
+    bench = sub.add_parser(
+        "benchmark", help="judge recorded comparison trials under a locked plan"
+    )
+    bench.add_argument("--plan", type=Path)
+    bench.add_argument("--trials", type=Path)
+    scenes = sub.add_parser("scenes", help="reproduce R01-R09 and check every record")
+    scenes.add_argument("--out", type=Path, required=True)
     from .commands import execute, parser
+    from .room_cli import parser as room_parser
 
     parser(sub)
+    room_parser(sub)
     run.add_argument("--no-canvas", action="store_true")
     a = p.parse_args()
+    if a.cmd == "benchmark":
+        import json
+
+        from .benchmark import Invalid, judge, status
+
+        if not (a.plan and a.trials):
+            for row in status():
+                print(canonical(row))
+            return
+        trials = [
+            json.loads(line) for line in a.trials.read_text().splitlines() if line
+        ]
+        try:
+            print(canonical(judge(json.loads(a.plan.read_text()), trials)))
+        except Invalid as exc:
+            p.exit(2, f"benchmark refused: {exc}\n")
+        return
+    if a.cmd == "scenes":
+        from .scenes import main as scenes_main
+
+        return scenes_main(a.out)
     if a.cmd == "daemon":
         import asyncio
 
@@ -81,6 +123,25 @@ def main():
         c = Core(HOME / "lounge.db")
         if a.cmd == "trace":
             return export(c, a.export, a.event)
+        if a.cmd == "rotate-generation":
+            from .host_transport import rotate_ledger
+
+            try:
+                print(rotate_ledger(c, a.cancel_pending))
+            except ValueError as exc:
+                p.exit(2, f"rotate-generation refused: {exc}\n")
+            return
+        if a.cmd == "goals":
+            from .graph.goals import status
+
+            for line in status(c):
+                print(canonical(line))
+            return
+        if a.cmd == "room":
+            from .room_cli import execute as room
+
+            print(canonical(room(c, a)))
+            return
         seed(c)
         if a.cmd == "run":
             from .service import run as service

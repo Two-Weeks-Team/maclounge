@@ -10,7 +10,14 @@ from cottage.core import Core, stamp
 
 
 def prepare(c, i):
-    _, e = c.ingest(dict(source="paste", kind="user_share", subject=f"message {i}"))
+    _, e = c.ingest(
+        dict(
+            source="paste",
+            kind="user_share",
+            subject=f"message {i}",
+            payload=dict(attendees=["demo@example.invalid"]),
+        )
+    )
     ev = c.add_evidence(dict(event_id=e["id"], source_ref="mock", excerpt="fixture"))
     v = c.record_verdict(
         dict(event_id=e["id"], decision="act", evidence_ids=[ev["id"]])

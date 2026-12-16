@@ -36,7 +36,9 @@
         "executing",
         "done",
         "failed",
-        "cancelled"
+        "cancelled",
+        "blocked",
+        "unknown"
       ]
     },
     "undo_until": {

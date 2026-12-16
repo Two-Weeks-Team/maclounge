@@ -69,20 +69,51 @@ extension LoungeBridgeTests {
     XCTAssertEqual(card("card").phoneChoices, [])
   }
 
+  func testStoppedRunsStayVisibleWithoutCancel() {
+    let waiting = LoungeCard.receipt(id: "r", state: "pending_undo", undoUntil: "2026-12-16T00:00:10.000Z")
+    XCTAssertEqual(waiting?.phoneChoices, ["cancel"])
+    XCTAssertEqual(waiting?.fields["undo_until"], "2026-12-16T00:00:10.000Z")
+    let revised = LoungeCard.receipt(id: "r", state: "blocked", reason: "revised")
+    XCTAssertEqual(revised?.title, "내용이 바뀌어 실행을 멈췄어요")
+    XCTAssertEqual(revised?.phoneChoices, [])
+    XCTAssertEqual(LoungeCard.receipt(id: "r", state: "blocked", reason: "duplicate")?.title, "같은 작업이 이미 실행되어 다시 하지 않았어요")
+    XCTAssertEqual(LoungeCard.receipt(id: "r", state: "unknown")?.phoneChoices, [])
+    for done in ["done", "cancelled", "failed", nil] {
+      XCTAssertNil(LoungeCard.receipt(id: "r", state: done))
+    }
+  }
+
   func testMacAgentWorkKeepsTheCat() {
     typealias Phase = AgentUpdate.Phase
     for agent in [Phase.busy, .thinking, .review, .running] {
-      XCTAssertEqual(Phase.overlay(agent: agent, lounge: .done), agent)
-      XCTAssertEqual(Phase.overlay(agent: agent, lounge: nil), agent)
+      var cat = CatPhaseMixer()
+      XCTAssertEqual(cat.phase(agent: agent, lounge: .done), agent)
+      XCTAssertEqual(cat.phase(agent: agent, lounge: nil), agent)
     }
     for agent in [Phase.ready, .done, .failed] {
-      XCTAssertEqual(Phase.overlay(agent: agent, lounge: .review), .review)
-      XCTAssertEqual(Phase.overlay(agent: agent, lounge: nil), agent)
+      var cat = CatPhaseMixer()
+      XCTAssertEqual(cat.phase(agent: agent, lounge: .review), .review)
+      XCTAssertEqual(cat.phase(agent: agent, lounge: nil), agent)
     }
   }
 }
 
 extension LoungeBridgeTests {
+  func testAFinishedMacAgentRequestIsNotHiddenByAnOlderLoungeState() {
+    var cat = CatPhaseMixer()
+    XCTAssertEqual(cat.phase(agent: .ready, lounge: .done), .done)
+    XCTAssertEqual(cat.phase(agent: .thinking, lounge: .done), .thinking, "Mac Agent work keeps the cat.")
+    XCTAssertEqual(cat.phase(agent: .done, lounge: .done), .done)
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: .thinking), .failed, "Both changed: the agent's own result shows.")
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: .thinking), .failed, "It stays until something else changes.")
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: .done), .done, "A newer lounge state takes its turn.")
+    XCTAssertEqual(cat.phase(agent: .done, lounge: .done), .done)
+    XCTAssertEqual(cat.phase(agent: .done, lounge: .review), .review, "A decision waiting for the user wins.")
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: .review), .review)
+    XCTAssertEqual(cat.phase(agent: .failed, lounge: nil), .failed)
+    XCTAssertEqual(cat.phase(agent: .ready, lounge: .thinking), .thinking)
+  }
+
   func testAXSummaryOnlyCountsPermittedWindows() {
     struct Window {
       let secure: Bool
@@ -114,5 +145,112 @@ extension LoungeBridgeTests {
     XCTAssertEqual(collector.dwell.droppedFields, 1)
     XCTAssertNil(sample(false, publicPage, 600))
     XCTAssertNil(collector.takeSummary())
+  }
+
+  func testARefusedDecisionLeavesANoticeWithNoChoice() {
+    let card = LoungeCard(id: "r1", kind: "approval_request", title: "답장 보내기", digest: "d")
+    let notice = LoungeCard.refused(id: card.id)
+    XCTAssertEqual(notice.id, card.id)
+    XCTAssertNotEqual(notice, card, "the phone sees a new card and drops the reply it was holding")
+    XCTAssertEqual(notice.phoneChoices, [])
+    XCTAssertNotNil(notice.fields["이유"])
+  }
+
+  func testPendingSpoolIsReadWithoutCreatingAnything() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let file = folder.appending(path: "spool.ndjson")
+    XCTAssertFalse(LoungeSpool.hasPending(at: file))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "checking made nothing")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data().write(to: file)
+    XCTAssertFalse(LoungeSpool.hasPending(at: file))
+    try Data("{}\n".utf8).write(to: file)
+    XCTAssertTrue(LoungeSpool.hasPending(at: file))
+    try FileManager.default.removeItem(at: folder)
+  }
+
+  func testARefusalAfterARestartStillFindsItsCardAndNoOther() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "decided.json")
+    var first = LoungeDecisions(file: file)
+    first.record(frame: "f1", card: "r1")
+    first.record(frame: "f2", card: "r2")
+    // r2 was decided and settled; r1's frame was confirmed and left the spool. Then the app quits.
+    first.forget(card: "r2")
+    var again = LoungeDecisions(file: file)
+    XCTAssertNil(again.card(for: "f2"), "a settled decision never turns into a notice")
+    XCTAssertEqual(again.take("f1"), "r1")
+    var third = LoungeDecisions(file: file)
+    XCTAssertNil(third.take("f1"), "the frame is looked up once")
+    XCTAssertTrue(third.isRefused("r1"), "but the card stays refused on every later run")
+    XCTAssertFalse(third.isRefused("r2"))
+    XCTAssertTrue(LoungeDecisions(file: file).isRefused("r1"))
+    let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+    XCTAssertEqual((attrs[.posixPermissions] as? Int).map { $0 & 0o777 }, 0o600)
+  }
+
+  func testASpooledFrameNamesTheCardItDecides() throws {
+    let frame = try JSONSerialization.data(withJSONObject: [
+      "id": "f9", "type": "approval_decision", "body": ["request_id": "r9", "type": "approve"],
+    ])
+    let found = LoungeDecisions.decision(in: frame)
+    XCTAssertEqual(found?.frame, "f9")
+    XCTAssertEqual(found?.card, "r9")
+    let event = try JSONSerialization.data(withJSONObject: ["id": "e1", "type": "event", "body": [:]])
+    XCTAssertNil(LoungeDecisions.decision(in: event))
+  }
+}
+
+extension LoungeBridgeTests {
+  func testAPhoneRunHeldForWantOfConfirmationSaysSoOnBothDevices() throws {
+    let card = try XCTUnwrap(LoungeCard.receipt(id: "r1", state: "blocked", reason: "phone_unconfirmed"))
+    XCTAssertEqual(card.kind, "notice")
+    XCTAssertTrue(card.title.contains("iPhone 확인"))
+    XCTAssertEqual(card.phoneChoices, [])
+    // A confirmation request travels with the poll and reads back; an older phone ignores the field.
+    let metrics = Metrics(cpuPercent: 1, memoryUsed: 1, memoryTotal: 2, diskFree: nil)
+    let ask = LoungeConfirm(requestID: "q", receiptID: "r1", nonce: "n")
+    let poll = try JSONDecoder().decode(
+      MacPoll.self, from: JSONEncoder().encode(MacPoll(metrics: metrics, receipt: nil, loungeConfirm: ask)))
+    XCTAssertEqual(poll.loungeConfirm, ask)
+    let status = try JSONDecoder().decode(
+      PhoneStatus.self, from: JSONEncoder().encode(PhoneStatus(action: nil, loungeConfirmed: "n")))
+    XCTAssertEqual(status.loungeConfirmed, "n")
+  }
+
+  func testAReplyFromAnEarlierPhoneAppIsNamedNotTaken() throws {
+    var card = LoungeCard(id: "r1", kind: "approval_request", title: "회신", digest: "d1")
+    card.generation = "A"
+    // What an earlier phone app sends: the same reply without a generation.
+    let earlier = try JSONDecoder().decode(
+      LoungeReply.self, from: Data(#"{"id":"r1","digest":"d1","choice":"approve"}"#.utf8))
+    XCTAssertFalse(earlier.answers(card))
+    XCTAssertTrue(earlier.fromEarlierApp(card), "the Mac says why instead of dropping it silently")
+    XCTAssertFalse(LoungeReply(card: card, choice: "approve").fromEarlierApp(card))
+    var other = LoungeCard(id: "r1", kind: "approval_request", title: "회신", digest: "d2")
+    other.generation = "A"
+    XCTAssertFalse(earlier.fromEarlierApp(other))
+  }
+
+  func testAPhoneReplyAnswersOnlyTheCardOfItsOwnGeneration() {
+    var earlier = LoungeCard(id: "r1", kind: "approval_request", title: "회신", digest: "d1")
+    earlier.generation = "A"
+    var again = earlier
+    again.generation = "B"
+    let reply = LoungeReply(card: earlier, choice: "approve")
+    XCTAssertTrue(reply.answers(earlier))
+    XCTAssertFalse(reply.answers(again), "the new ledger asked the same thing again; this reply was for the earlier card")
+    let decoded = try? JSONDecoder().decode(LoungeReply.self, from: JSONEncoder().encode(reply))
+    XCTAssertEqual(decoded?.generation, "A")
+  }
+
+  func testAFrameRefusedForAnEarlierLedgerLeavesItsCardUsable() {
+    var decisions = LoungeDecisions(file: nil)
+    decisions.record(frame: "f1", card: "r1")
+    decisions.drop("f1")
+    XCTAssertNil(decisions.card(for: "f1"))
+    XCTAssertFalse(decisions.isRefused("r1"), "the new ledger may ask again, and that card keeps its choices")
   }
 }

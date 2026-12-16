@@ -1,5 +1,6 @@
+import statistics
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 import re
 from cottage.core import canonical
 
@@ -70,37 +71,108 @@ def drive(c, e, flow, mode, state):
             not any(r["verdict_id"] == v["id"] for r in trace["approval_requests"]),
             "repeat action",
         )
-        if a["name"] == "send_email":
-            require(args["to"] in e["payload"].get("attendees", []), "attendee")
-        c.request_approval(
-            dict(tool=a["name"], args=args, evidence_ids=ids, verdict_id=v["id"])
-        )
+        try:
+            c.request_approval(
+                dict(tool=a["name"], args=args, evidence_ids=ids, verdict_id=v["id"])
+            )
+        except ValueError as exc:
+            if str(exc) not in ("recipient", "date"):
+                raise
+            # The draft stays for the user. Nothing reaches approval until the source agrees.
+            c.enqueue_bridge(
+                "card",
+                dict(
+                    id=v["id"],
+                    verdict_id=v["id"],
+                    decision="ask",
+                    title=e["subject"],
+                    question="원문 근거에 없는 날짜나 받는 사람이 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
+                    reason=str(exc),
+                ),
+                e["id"],
+            )
     return result
 
 
-def process(c, e, mode):
-    for flow in flows_for(c, e):
-        c.enqueue_bridge("cat_state", dict(state="work"), e["id"])
-        drive(
-            c,
-            e,
+def estimate(c, flow, runs=20):
+    """Minutes this flow took in its recent runs, the median of at least three. None without that history: the cat
+    never offers on a guess."""
+    totals = [
+        ms
+        for (ms,) in c.q(
+            "SELECT sum(json_extract(data,'$.ms')) FROM node_runs WHERE json_extract(data,'$.flow_id')=?"
+            " GROUP BY json_extract(data,'$.run_id') ORDER BY max(json_extract(data,'$.left_at')) DESC LIMIT ?",
             flow,
-            mode,
-            dict(
-                event=e,
-                run_id=uid(),
-                flow=flow,
-                version=e["graph_versions"][flow],
-                mode=mode,
-            ),
+            runs,
         )
+    ]
+    if len(totals) < 3:
+        return None
+    return round(statistics.median(totals) / 60000, 1)
+
+
+def process(c, e, mode):
+    try:
+        for flow in flows_for(c, e):
+            work = dict(state="work")
+            if (minutes := estimate(c, flow)) is not None:
+                work["estimate_minutes"] = minutes
+            c.enqueue_bridge("cat_state", work, e["id"])
+            drive(
+                c,
+                e,
+                flow,
+                mode,
+                dict(
+                    event=e,
+                    run_id=uid(),
+                    flow=flow,
+                    version=e["graph_versions"][flow],
+                    mode=mode,
+                ),
+            )
+    finally:
+        settle(c, e["id"])
     c.q("UPDATE events SET processed=1 WHERE id=?", e["id"])
     return e
 
 
+def settle(c, event):
+    """A task the flows left without a running action is not still working: it waits for the user when the last
+    card asked something, and otherwise it is over. This covers a question card, a stopped draft, a timer and a
+    failure alike, so Keep Awake never holds the Mac for a task that is not doing anything."""
+    rows = c.q(
+        "SELECT seq,json_extract(body_json,'$.state') FROM bridge_queue"
+        " WHERE event=? AND kind='cat_state' ORDER BY seq DESC LIMIT 1",
+        event,
+    )
+    if not rows or rows[0][1] != "work":
+        return
+    if c.q(
+        "SELECT 1 FROM receipts WHERE event=?"
+        " AND json_extract(data,'$.state') IN ('pending_undo','executing')",
+        event,
+    ):
+        return
+    asked = c.q(
+        "SELECT 1 FROM bridge_queue WHERE event=? AND kind='card' AND seq>?"
+        " AND json_extract(body_json,'$.decision')='ask'",
+        event,
+        rows[0][0],
+    )
+    c.enqueue_bridge("cat_state", dict(state="wait" if asked else "sleep"), event)
+
+
 def handle(c, event, mode):
+    from .room_feed import refresh
+
     kind, e = c.ingest(event)
-    return process(c, e, mode) if kind == "New" else e
+    # A resolved or unclear revision is settled in the ledger before any flow runs.
+    settled = e.get("revision", {}).get("verdict") in ("resolved", "ambiguous")
+    out = process(c, e, mode) if kind == "New" and not settled else e
+    # A correction changes what every room following that promise shows.
+    refresh(c)
+    return out
 
 
 def resolve(c, r, choice, **kw):

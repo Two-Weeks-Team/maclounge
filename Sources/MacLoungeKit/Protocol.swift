@@ -103,9 +103,21 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let agent: AgentUpdate?
     /// Absent on Macs predating the living room.
     public let darkAppearance: Bool?
+    /// What Keep Awake is doing, sent only while the user has it on. Earlier apps omit it.
+    public let keepAwake: KeepAwakeStatus?
+    /// What this Mac can sync beyond the single card, such as `RoomSync.capability`. Earlier apps omit it.
+    public let roomCapabilities: [String]?
+    /// One room frame, sent only to a phone that said it reads rooms and while the user shares the lounge.
+    public let room: RoomFrame?
+    /// A run this phone approved, waiting for its confirmation after the cancel wait.
+    public let loungeConfirm: LoungeConfirm?
+    /// Requests the Mac's lounge host refused, said for the phone, while the user shares the lounge. Earlier apps omit it.
+    public let loungeRefused: String?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
-                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil) {
+                lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
+                keepAwake: KeepAwakeStatus? = nil, roomCapabilities: [String]? = nil, room: RoomFrame? = nil,
+                loungeConfirm: LoungeConfirm? = nil, loungeRefused: String? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -114,12 +126,22 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.agent = agent
         self.loungeCard = loungeCard
         self.darkAppearance = darkAppearance
+        self.keepAwake = keepAwake
+        self.roomCapabilities = roomCapabilities
+        self.room = room
+        self.loungeConfirm = loungeConfirm
+        self.loungeRefused = loungeRefused
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
+        room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
+        loungeConfirm = try? container.decodeIfPresent(LoungeConfirm.self, forKey: .loungeConfirm)
+        loungeRefused = try? container.decodeIfPresent(String.self, forKey: .loungeRefused)
         loungeCard = try? container.decodeIfPresent(LoungeCard.self, forKey: .loungeCard)
         darkAppearance = try? container.decodeIfPresent(Bool.self, forKey: .darkAppearance)
+        keepAwake = try? container.decodeIfPresent(KeepAwakeStatus.self, forKey: .keepAwake)
         agent = try? container.decodeIfPresent(AgentUpdate.self, forKey: .agent)
         metrics = try container.decode(Metrics.self, forKey: .metrics)
         receipt = try container.decodeIfPresent(ActionReceipt.self, forKey: .receipt)
@@ -141,10 +163,19 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let loungeReply: LoungeReply?
     public let agent: AgentRequest?
     public let catStage: PhoneVisit.Stage?
+    /// Asks the Mac to stop the Keep Awake choice with this ID. Sent until the Mac reports that choice gone.
+    public let keepAwakeStop: UUID?
+    /// What this phone can sync beyond the single card. Earlier apps omit it.
+    public let roomCapabilities: [String]?
+    /// Confirmations of room lines, or something the user wrote in a room.
+    public let room: RoomFrame?
+    /// The nonce of a run confirmation, sent while this phone still holds the approval it gave in this session.
+    public let loungeConfirmed: String?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
-                catStage: PhoneVisit.Stage? = nil) {
+                catStage: PhoneVisit.Stage? = nil, keepAwakeStop: UUID? = nil, roomCapabilities: [String]? = nil,
+                room: RoomFrame? = nil, loungeConfirmed: String? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
@@ -152,13 +183,21 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         self.agent = agent
         self.loungeReply = loungeReply
         self.catStage = catStage
+        self.keepAwakeStop = keepAwakeStop
+        self.roomCapabilities = roomCapabilities
+        self.room = room
+        self.loungeConfirmed = loungeConfirmed
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
+        room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
+        loungeConfirmed = try? container.decodeIfPresent(String.self, forKey: .loungeConfirmed)
         agent = try? container.decodeIfPresent(AgentRequest.self, forKey: .agent)
         loungeReply = try? container.decodeIfPresent(LoungeReply.self, forKey: .loungeReply)
         catStage = try? container.decodeIfPresent(PhoneVisit.Stage.self, forKey: .catStage)
+        keepAwakeStop = try? container.decodeIfPresent(UUID.self, forKey: .keepAwakeStop)
         action = try container.decodeIfPresent(ActionRequest.self, forKey: .action)
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
         storage = try? container.decodeIfPresent(PhoneStorage.self, forKey: .storage)
@@ -215,5 +254,19 @@ public enum Wire {
         let envelope = try JSONDecoder().decode(Envelope<Message>.self, from: body)
         guard envelope.version == version else { throw Error.unsupportedVersion }
         return envelope.message
+    }
+}
+
+extension MacPoll {
+    /// This poll, or the same poll without its room frame when the frame would push it past what one wire frame
+    /// carries once sealed. The frame is sent again on a later poll.
+    public func fittingRoom() -> MacPoll {
+        guard room != nil, let plain = try? JSONEncoder().encode(self) else { return self }
+        // Sealing adds 28 bytes, the request wraps them in base64 and JSON.
+        guard (plain.count + 28) * 4 / 3 + 64 > Wire.maximumBodyLength else { return self }
+        return MacPoll(metrics: metrics, receipt: receipt, visit: visit, storage: storage, lounge: lounge, agent: agent,
+                       loungeCard: loungeCard, darkAppearance: darkAppearance, keepAwake: keepAwake,
+                       roomCapabilities: roomCapabilities, room: nil, loungeConfirm: loungeConfirm,
+                       loungeRefused: loungeRefused)
     }
 }

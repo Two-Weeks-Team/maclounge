@@ -5,8 +5,8 @@ import WebKit
 
 struct LoungePanel: View {
   @ObservedObject var client = BridgeClient.shared
+  @ObservedObject var collector = BridgeClient.shared.collector
   @State var share = ""
-  @State var monitor = false
   @State private var trusted = AXIsProcessTrusted()
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -14,13 +14,16 @@ struct LoungePanel: View {
         Label("라운지", systemImage: "cat").font(.title.bold())
         Text(client.connected ? client.state : "연결 대기 중").foregroundStyle(.secondary)
         Spacer()
+        Button("단톡방") { RoomWindow.show() }
         Button("흐름") { FlowWindow.show() }
       }
       Toggle("등록한 iPhone에 카드와 승인 요청 보내기", isOn: $client.shareWithPhone)
       if trusted {
-        Toggle("허용 앱의 문서 체류 시간 수집", isOn: $monitor).onChange(of: monitor) { _, on in
-          client.collector.enable(on)
-        }
+        // The switch shows what the collector does, so a permission revoked while it ran shows as off.
+        Toggle(
+          "허용 앱의 문서 체류 시간 수집",
+          isOn: Binding(get: { collector.collecting }, set: { collector.enable($0) }))
+        AXAppList(collector: collector, on: collector.collecting)
       } else {
         Button("손쉬운 사용 권한 요청…") {
           let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -41,6 +44,15 @@ struct LoungePanel: View {
         }.disabled(share.isEmpty)
       }
       if !client.error.isEmpty { Text(client.error).foregroundStyle(.red) }
+      if let notice = client.refusals.notice {
+        HStack(alignment: .firstTextBaseline) {
+          Label(notice, systemImage: "exclamationmark.triangle")
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("loungeRefusedNotice")
+          Button("다시 보내기") { client.sendRefusedAgain() }
+            .accessibilityIdentifier("loungeRefusedRetry")
+        }
+      }
       ScrollView {
         LazyVStack(alignment: .leading) {
           ForEach(client.cards.reversed()) { card in ApprovalView(card: card) }
@@ -49,10 +61,10 @@ struct LoungePanel: View {
     }.padding(22).frame(minWidth: 510, minHeight: 435)
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
         trusted = AXIsProcessTrusted()
-        if !trusted {
-          monitor = false
+        if !trusted, collector.collecting {
           client.collector.enable(false)
         }
+        client.collector.refreshStatuses()
       }
   }
 }
@@ -152,5 +164,31 @@ struct ApprovalView: View {
     var request = URLRequest(url: url)
     request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
     web.load(request)
+  }
+}
+
+/// The apps the user allowed in AGENTS.md, each with how the lounge reads it or why it does not.
+struct AXAppList: View {
+  @ObservedObject var collector: AXCollector
+  let on: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if let reason = collector.stopReason, on || reason == AXSupport.Stop.revoked.reason {
+        Label(reason, systemImage: "pause.circle").foregroundStyle(.orange)
+      }
+      if collector.statuses.isEmpty {
+        Text("AGENTS.md의 '# 허용 앱'에 적은 앱만 읽어요. 아직 적은 앱이 없어요.").foregroundStyle(.secondary)
+      }
+      ForEach(collector.statuses) { app in
+        VStack(alignment: .leading, spacing: 1) {
+          Text(verbatim: app.name + " · " + app.summary)
+          if !app.reason.isEmpty { Text(verbatim: app.reason).font(.caption).foregroundStyle(.secondary) }
+        }
+        .accessibilityElement(children: .combine)
+      }
+      Text("화면 내용·음성·일정은 이 수집에 포함되지 않고, 각각 따로 동의해야 해요.").font(.caption).foregroundStyle(.secondary)
+    }
+    .onAppear { collector.refreshStatuses() }
   }
 }

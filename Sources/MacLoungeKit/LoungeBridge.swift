@@ -73,6 +73,9 @@ public struct DwellCollector {
 public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
   public let id, kind, title, digest: String
   public let fields: [String: String]
+  /// The host generation the card came from. A decision on it carries this one, so a card shown before the ledger
+  /// was moved or restored can never act on the new one, even when the new ledger asks the same thing again.
+  public var generation: String?
   public init(
     id: String, kind: String, title: String, digest: String = "", fields: [String: String] = [:]
   ) {
@@ -84,7 +87,36 @@ public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
   }
 }
 extension LoungeCard {
+  /// What a receipt update leaves on screen. Only a receipt inside its undo window can be cancelled;
+  /// a stopped or unverified run stays visible so it never disappears without a reason.
+  public static func receipt(id: String, state: String?, reason: String? = nil, undoUntil: String? = nil)
+    -> LoungeCard?
+  {
+    switch state {
+    case "pending_undo":
+      return LoungeCard(id: id, kind: "receipt", title: "승인됨", fields: ["undo_until": undoUntil ?? ""])
+    case "blocked":
+      let title =
+        switch reason {
+        case "duplicate": "같은 작업이 이미 실행되어 다시 하지 않았어요"
+        case "phone_unconfirmed": "iPhone 확인이 없어 실행을 보류했어요. 새 요청에서 다시 승인해 주세요"
+        default: "내용이 바뀌어 실행을 멈췄어요"
+        }
+      return LoungeCard(id: id, kind: "notice", title: title)
+    case "unknown":
+      return LoungeCard(id: id, kind: "notice", title: "실행 결과를 확인해 주세요")
+    default:
+      return nil
+    }
+  }
   /// Choices a registered iPhone may send. Flow proposals need the comparison view on the Mac.
+  /// What replaces a card when the ledger refused the decision made on it. It offers no choice, so neither device
+  /// keeps waiting on an answer that will never come, and the reason shows on both.
+  public static func refused(id: String) -> LoungeCard {
+    LoungeCard(
+      id: id, kind: "notice", title: "이 결정은 반영되지 않았어요",
+      fields: ["이유": "만료됐거나 이미 처리된 요청이에요. 최신 카드를 확인해 주세요."])
+  }
   public var phoneChoices: [String] {
     switch kind {
     case "approval_request": return ["approve", "reject"]
@@ -94,19 +126,65 @@ extension LoungeCard {
   }
 }
 
-extension AgentUpdate.Phase {
-  /// Mac Agent work keeps the cat. Lounge states show only while the agent is idle.
-  public static func overlay(agent: Self, lounge: Self?) -> Self {
-    agent.available ? lounge ?? agent : agent
+/// Picks what the desktop cat shows when Mac Agent and the lounge both have something to say.
+/// Mac Agent work in progress always wins, and a lounge decision waiting for the user beats a finished agent
+/// request. Otherwise a Mac Agent result and a lounge state take turns: the one that changed last shows, so a
+/// result the user just asked for is not hidden behind an older lounge state, and the reverse.
+public struct CatPhaseMixer: Sendable {
+  public typealias Phase = AgentUpdate.Phase
+  private var agent: Phase = .ready
+  private var lounge: Phase?
+  private var agentIsNewer = false
+
+  public init() {}
+
+  public mutating func phase(agent: Phase, lounge: Phase?) -> Phase {
+    if agent != self.agent { agentIsNewer = true }
+    if lounge != self.lounge { agentIsNewer = false }
+    // Both changed in one look: the agent's own change is the one the user caused here.
+    if agent != self.agent && lounge != self.lounge { agentIsNewer = agent != .ready }
+    self.agent = agent
+    self.lounge = lounge
+    guard agent.available else { return agent }
+    guard let lounge else { return agent }
+    if agent == .ready || lounge == .review { return lounge }
+    return agentIsNewer ? agent : lounge
+  }
+}
+
+/// The host asks the phone that approved a run to confirm it once the cancel wait is over. The phone answers on its
+/// own while it still holds that approval from this session; the answer is not a new approval.
+public struct LoungeConfirm: Codable, Equatable, Sendable {
+  public let requestID: String
+  public let receiptID: String
+  public let nonce: String
+  public init(requestID: String, receiptID: String, nonce: String) {
+    self.requestID = requestID
+    self.receiptID = receiptID
+    self.nonce = nonce
   }
 }
 
 public struct LoungeReply: Codable, Equatable, Sendable {
   public let id, digest, choice: String
+  /// The generation of the card the phone showed. An earlier phone app sends none.
+  public let generation: String?
   public init(card: LoungeCard, choice: String) {
     id = card.id
     digest = card.digest
+    generation = card.generation
     self.choice = choice
+  }
+
+  /// Whether this reply answers the card the Mac shows now, not an earlier card with the same request.
+  public func answers(_ card: LoungeCard) -> Bool {
+    id == card.id && digest == card.digest && generation == card.generation
+  }
+
+  /// A reply to this card from a phone app too old to say which ledger its card came from. It cannot be told
+  /// apart from a late answer to an earlier card, so it is not taken, and the Mac says why.
+  public func fromEarlierApp(_ card: LoungeCard) -> Bool {
+    id == card.id && digest == card.digest && generation == nil && card.generation != nil
   }
 }
 
@@ -159,5 +237,101 @@ public struct LoungeAXCollector {
       totals.removeAll()
     }
     return totals.isEmpty ? nil : totals
+  }
+}
+
+/// Frames the Mac app keeps for the lounge host until it confirms them.
+public enum LoungeSpool {
+  /// Whether an earlier run left frames to send. It only reads: no folder or file is made.
+  public static func hasPending(at file: URL) -> Bool {
+    // FileManager reads the size now. URL resource values can be cached from an earlier look.
+    let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+    return size > 0
+  }
+}
+
+/// Which card each decision frame was sent for, and which cards the ledger refused. Kept on disk, so a refusal that
+/// arrives after a restart, even for a frame the host already confirmed and the spool let go, still reaches the card
+/// it was about and no other, and a refused card the host shows again keeps its notice on every later run.
+public struct LoungeDecisions {
+  public static let limit = 200
+  private struct Saved: Codable {
+    var pairs: [[String]]
+    var refused: [String]
+  }
+  private var saved: Saved
+  private let file: URL?
+
+  public init(file: URL?) {
+    self.file = file
+    let data = file.flatMap { try? Data(contentsOf: $0) }
+    if let data, let both = try? JSONDecoder().decode(Saved.self, from: data) {
+      saved = both
+    } else if let data, let pairs = try? JSONDecoder().decode([[String]].self, from: data) {
+      saved = Saved(pairs: pairs, refused: [])
+    } else {
+      saved = Saved(pairs: [], refused: [])
+    }
+    saved.pairs = saved.pairs.filter { $0.count == 2 }
+  }
+
+  /// The decision a spooled frame carries: its frame ID and the card it decides.
+  public static func decision(in frame: Data) -> (frame: String, card: String)? {
+    guard let json = try? JSONSerialization.jsonObject(with: frame) as? [String: Any],
+      let id = json["id"] as? String, let body = json["body"] as? [String: Any]
+    else { return nil }
+    let card: Any?
+    switch json["type"] as? String {
+    case "approval_decision": card = body["request_id"]
+    case "cancel": card = body["receipt_id"]
+    case "proposal_decision": card = body["proposal_id"]
+    default: card = nil
+    }
+    guard let card = card as? String else { return nil }
+    return (id, card)
+  }
+
+  public func card(for frame: String) -> String? { saved.pairs.first { $0[0] == frame }?[1] }
+
+  /// Whether the ledger refused a decision on this card. Such a card offers no choice again.
+  public func isRefused(_ card: String) -> Bool { saved.refused.contains(card) }
+
+  public mutating func record(frame: String, card: String) {
+    guard self.card(for: frame) == nil else { return }
+    saved.pairs.append([frame, card])
+    if saved.pairs.count > Self.limit { saved.pairs.removeFirst(saved.pairs.count - Self.limit) }
+    save()
+  }
+
+  /// The card a refused frame was for. The card stays refused; the frame is not looked up again.
+  public mutating func take(_ frame: String) -> String? {
+    guard let i = saved.pairs.firstIndex(where: { $0[0] == frame }) else { return nil }
+    let card = saved.pairs.remove(at: i)[1]
+    if !saved.refused.contains(card) { saved.refused.append(card) }
+    if saved.refused.count > Self.limit { saved.refused.removeFirst(saved.refused.count - Self.limit) }
+    save()
+    return card
+  }
+
+  /// A frame refused because it was decided against an earlier ledger. The card it named is not marked refused: the
+  /// new ledger may ask the same thing again, and that card must keep its choices.
+  public mutating func drop(_ frame: String) {
+    let before = saved.pairs.count
+    saved.pairs.removeAll { $0[0] == frame }
+    if saved.pairs.count != before { save() }
+  }
+
+  /// The ledger settled this card, so no later refusal can be about a decision on it.
+  public mutating func forget(card: String) {
+    let before = (saved.pairs.count, saved.refused.count)
+    saved.pairs.removeAll { $0[1] == card }
+    saved.refused.removeAll { $0 == card }
+    if (saved.pairs.count, saved.refused.count) != before { save() }
+  }
+
+  private func save() {
+    guard let file, let data = try? JSONEncoder().encode(saved) else { return }
+    try? data.write(to: file, options: .atomic)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
   }
 }

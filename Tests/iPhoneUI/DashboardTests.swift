@@ -35,6 +35,17 @@ final class DashboardTests: XCTestCase {
             XCTAssertNil(answer.action)
             XCTAssertNil(answer.agent)
         }
+        // After the cancel wait the host asks the phone to confirm a run. The phone answers only for an approval it gave
+        // in this session, and never for one it rejected or never saw.
+        let approved = MacPoll(metrics: loungeMetrics, receipt: nil,
+                               loungeConfirm: LoungeConfirm(requestID: "synthetic-0", receiptID: "r0", nonce: "n0"))
+        XCTAssertEqual(try poll(approved, key: key).loungeConfirmed, "n0")
+        let rejected = MacPoll(metrics: loungeMetrics, receipt: nil,
+                               loungeConfirm: LoungeConfirm(requestID: "synthetic-2", receiptID: "r2", nonce: "n2"))
+        XCTAssertNil(try poll(rejected, key: key).loungeConfirmed)
+        let unseen = MacPoll(metrics: loungeMetrics, receipt: nil,
+                             loungeConfirm: LoungeConfirm(requestID: "elsewhere", receiptID: "r9", nonce: "n9"))
+        XCTAssertNil(try poll(unseen, key: key).loungeConfirmed)
         // A flow change shows on the phone without a decision, next to the Mac Agent setup hint.
         let proposal = LoungeCard(id: "synthetic-proposal", kind: "proposal", title: "흐름 변경", digest: "proposal-digest")
         let shown = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: proposal)
@@ -838,7 +849,7 @@ final class DashboardTests: XCTestCase {
         }
         // No background poll can relayout the menu or consume the one-shot request during the tap.
         reveal(app.buttons["managementMenu"], in: app)
-        tapMacAction("Capture Screen", in: app)
+        tapMacAction("Capture Screen", in: app, screenshot: "Largest text - Capture Screen before tap")
         let request = try XCTUnwrap(poll(sample, key: key).action)
         XCTAssertEqual(request.action, .captureScreen)
 
@@ -849,9 +860,46 @@ final class DashboardTests: XCTestCase {
             reveal(feedback, in: app)
             XCTAssertTrue(feedback.isHittable)
             XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
+            saveScreenshot(app, named: "Largest text - Capture Screen refused")
             reveal(cat, in: app)
             XCTAssertTrue(cat.isHittable)
+            saveScreenshot(app, named: "Largest text - lounge after the refusal")
         }
+    }
+
+    func testKeepAwakeShowsOnThePhoneAndStopsFromIt() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let metrics = Metrics(cpuPercent: 12, memoryUsed: 8_000_000_000, memoryTotal: 16_000_000_000,
+                              diskFree: 50_000_000_000, memoryPressure: .normal, diskTotal: 100_000_000_000)
+        let first = KeepAwakeStatus(id: UUID(), text: "Mac stays awake until 4:00 PM")
+        let a = MacPoll(metrics: metrics, receipt: nil, keepAwake: first)
+        XCTAssertNil(try poll(a, key: key).keepAwakeStop)
+        let status = app.descendants(matching: .any)["keepAwakeStatus"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5), "The phone shows what Keep Awake is doing on the Mac.")
+        XCTAssertTrue(status.label.contains("Mac stays awake until 4:00 PM"), status.label)
+        let stop = app.buttons["keepAwakeStop"]
+        reveal(stop, in: app)
+        XCTAssertTrue(stop.isHittable)
+        stop.tap()
+        XCTAssertEqual(try poll(a, key: key).keepAwakeStop, first.id, "Stop names the choice the phone showed.")
+        XCTAssertEqual(try poll(a, key: key).keepAwakeStop, first.id, "It repeats while the Mac still reports that choice.")
+
+        // The Mac ended A and the user agreed to B before the phone saw A go: the stop for A is dropped,
+        // and the phone can stop B with B's own ID.
+        let second = KeepAwakeStatus(id: UUID(), text: "Mac stays awake until this task ends")
+        let b = MacPoll(metrics: metrics, receipt: nil, keepAwake: second)
+        XCTAssertNil(try poll(b, key: key).keepAwakeStop, "A stop for an earlier choice is not carried over.")
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'this task ends'"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed, "The phone shows the new choice.")
+        reveal(stop, in: app)
+        XCTAssertTrue(stop.isEnabled, "Stop is available again for the new choice.")
+        stop.tap()
+        XCTAssertEqual(try poll(b, key: key).keepAwakeStop, second.id)
+        XCTAssertNil(try poll(MacPoll(metrics: metrics, receipt: nil), key: key).keepAwakeStop)
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5), "The line goes once the Mac reports Keep Awake off.")
     }
 
     func testInvitedCatVisitsTheMacOnceAndComesHome() throws {
@@ -1946,10 +1994,10 @@ final class DashboardTests: XCTestCase {
     /// The poller of the running `withDashboardUpdates` or `withVisitHost`, if any.
     private var dashboardUpdates: DashboardUpdates?
 
-    private func tapMacAction(_ title: String, in app: XCUIApplication) {
+    private func tapMacAction(_ title: String, in app: XCUIApplication, screenshot: String? = nil) {
         openManagementMenu(in: app)
         tapMenuItem("Mac Actions", in: app)
-        tapMenuItem(title, in: app)
+        tapMenuItem(title, in: app, screenshot: screenshot)
     }
 
     /// Each poll that updates the dashboard lays an open menu out again. On a slow simulator that can keep
@@ -2011,27 +2059,35 @@ final class DashboardTests: XCTestCase {
     /// coordinate looks the row up again while it synthesizes the touch and can meet an infinite frame. So the row's
     /// frame is read without asking for a hit point, and the tap goes to that screen point. Callers check what the tap
     /// did, such as the request the mock Mac receives or the page that opens.
-    private func tapMenuItem(_ title: String, in app: XCUIApplication) {
+    /// Taps the row only once the row itself can take the tap. `screenshot` keeps the screen as it was just before.
+    private func tapMenuItem(_ title: String, in app: XCUIApplication, screenshot: String? = nil) {
         let item = app.buttons[title]
         quietly {
             XCTAssertTrue(item.waitForExistence(timeout: 10), "\(title) should be listed.")
             guard let center = settledCenter(of: item, in: app) else {
-                XCTFail("\(title) has no settled, finite frame on screen.")
+                XCTFail("\(title) is not reachable: no settled, hittable frame on screen.")
                 return
             }
+            if let screenshot { saveScreenshot(app, named: screenshot) }
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: center.x, dy: center.y)).tap()
         }
     }
 
     /// The center of the element's frame once the frame is finite, not empty, inside the app and the same on two reads
-    /// a quarter second apart, which waits out the menu's opening animation. A single accessibility query can
-    /// take longer than the polling window on CI. Always allow the second read needed for comparison.
+    /// a quarter second apart, which waits out the menu's opening animation, and once the element itself can take the
+    /// tap. A single accessibility query can take longer than the polling window on CI. Always allow the second read
+    /// needed for comparison. Returns nil rather than a point the user could not reach.
+    ///
+    /// A swipe scrolls the menu, but a swipe that lands while the menu is laid out again closes it. So the menu is only
+    /// scrolled for a row below its visible edge, or for a row on screen that stays covered for a second. A row that
+    /// cannot take the tap for a moment while the dashboard behind the menu updates is read again instead.
     private func settledCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
         let screen = app.frame
         var deadline = Date.now.addingTimeInterval(10)
         var previous: CGRect?
         var reads = 0
-        var scrolled = false
+        var scrolls = 0
+        var covered = 0
         repeat {
             let frame = element.exists ? element.frame : .null
             reads += 1
@@ -2039,17 +2095,24 @@ final class DashboardTests: XCTestCase {
             let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
             if usable, frame == previous {
                 let center = CGPoint(x: frame.midX, y: frame.midY)
-                // At large text sizes a row's center can be on screen but below the menu's visible edge.
-                if !scrolled, frame.maxY > screen.maxY - 16 {
+                // At large text sizes a row can lie below the menu's visible edge while its frame is still on screen,
+                // so a tap at its center lands on whatever covers it. Scroll the menu until the row itself is hittable.
+                let below = frame.maxY > screen.maxY - 16
+                let hittable = !below && element.isHittable
+                covered = below || hittable ? 0 : covered + 1
+                if below || covered >= 4, scrolls < 3, element.exists {
                     app.swipeUp(velocity: .slow)
-                    scrolled = true
+                    scrolls += 1
+                    covered = 0
                     // The swipe can outlast the first window. Require two new reads after it.
                     previous = nil
                     reads = 0
                     deadline = Date.now.addingTimeInterval(10)
                     continue
                 }
-                if screen.contains(center) { return center }
+                if hittable, screen.contains(center) { return center }
+            } else {
+                covered = 0  // Covered counts only while the row stays where it is.
             }
             previous = usable ? frame : nil
             Thread.sleep(forTimeInterval: 0.25)
@@ -2283,4 +2346,221 @@ final class DashboardTests: XCTestCase {
         }
         return try output.withLock { try $0.get() }
     }
+}
+
+extension DashboardTests {
+    /// The phone shows a room the Mac shares, sends only about the promise the user chose, and shows each task's real
+    /// state and next step as the Mac reports it.
+    func testRoomSendsAboutTheChosenPromiseAndShowsTaskStates() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let mac = RoomMac()
+        let goals = [RoomInfo.Goal(key: "k1", title: "제안서 PDF", revision: 2, followed: true),
+                     RoomInfo.Goal(key: "k2", title: "견적 회신", revision: 1, followed: true)]
+        mac.change {
+            $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 1, author: "라운지", text: "방을 열었어요"))
+            $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: []))
+        }
+        try withRoomUpdates(mac, key: key) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            let room = app.buttons["room"]
+            guard room.waitForExistence(timeout: 8) else { return XCTFail("Missing room") }
+            room.tap()
+            XCTAssertTrue(element(containing: "방을 열었어요", in: app).waitForExistence(timeout: 5))
+            // Two promises and none chosen: nothing can be sent.
+            let field = app.descendants(matching: .any)["roomText"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 3))
+            field.tap()
+            field.typeText("초안 써 줘")
+            let send = app.buttons["roomSend"]
+            XCTAssertFalse(send.isEnabled)
+            app.buttons.matching(identifier: "roomGoal").element(boundBy: 0).tap()
+            turnOn(app.switches["roomMention-claude"])
+            XCTAssertTrue(send.isEnabled)
+            saveScreenshot(app, named: "Room - chosen promise")
+            send.tap()
+            XCTAssertTrue(wait { !mac.received.isEmpty }, "the Mac got the post")
+            // The host sends back the user's line, a task line and the task's state.
+            mac.change {
+                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 2, author: "나", text: "초안 써 줘"))
+                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(
+                    seq: 3, author: "라운지", text: "Claude에게 과제를 만들었어요. '전달문 복사'로 직접 전달해 주세요."))
+                $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
+                    RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "직접 전달 대기",
+                                  next: "전달문 복사"),
+                ]))
+            }
+            let task = app.descendants(matching: .any)["roomTask"].firstMatch
+            XCTAssertTrue(task.waitForExistence(timeout: 8))
+            XCTAssertTrue(task.label.contains("직접 전달 대기"), task.label)
+            XCTAssertTrue(task.label.contains("다음: 전달문 복사"), task.label)
+            XCTAssertTrue(wait { !app.descendants(matching: .any)["roomPending"].exists }, "the Mac confirmed the post")
+            saveScreenshot(app, named: "Room - waiting for handoff")
+            // The user copies the handoff on the phone: the Mac asks the host and sends the text back.
+            let handoff = app.buttons["roomHandoff"]
+            XCTAssertTrue(wait { revealed(handoff, in: app) }, "the copy button shows")
+            handoff.tap()
+            let copied = app.descendants(matching: .any)["roomHandoffCopied"].firstMatch
+            XCTAssertTrue(wait { revealed(copied, in: app) }, "the copy is confirmed")
+            XCTAssertTrue(copied.label.contains("복사했어요"), copied.label)
+            saveScreenshot(app, named: "Room - handoff copied")
+            mac.change {
+                $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
+                    RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "사용자 전달 중",
+                                  next: "답 붙여넣기 또는 중단"),
+                ]))
+            }
+            let answer = app.descendants(matching: .any)["roomAnswer"].firstMatch
+            XCTAssertTrue(wait { revealed(answer, in: app) }, "the answer field shows")
+            answer.tap()
+            answer.typeText("초안입니다")
+            let paste = app.buttons["roomPaste"]
+            XCTAssertTrue(revealed(paste, in: app))
+            paste.tap()
+            XCTAssertTrue(wait { mac.tasks.contains { $0.action == .paste } }, "the answer reached the Mac")
+            let stop = app.buttons["roomStop"]
+            XCTAssertTrue(revealed(stop, in: app))
+            stop.tap()
+            let confirm = app.buttons["과제 중단"]
+            XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+            confirm.tap()
+            XCTAssertTrue(wait { mac.tasks.contains { $0.action == .stop } }, "the stop reached the Mac")
+            // An older host refuses the stop: the phone says so and how to send it again from the Mac, then clears.
+            mac.refused = "Mac의 라운지 호스트가 요청 1건을 받지 않았어요."
+            let refused = app.descendants(matching: .any)["roomRefused"].firstMatch
+            XCTAssertTrue(wait { revealed(refused, in: app) }, "the refusal shows on the phone")
+            XCTAssertTrue(refused.label.contains("받지 않았어요"), refused.label)
+            mac.refused = nil
+            XCTAssertTrue(wait { !refused.exists }, "sent again from the Mac, the notice goes")
+            // The answer the user carried back arrives, labelled as such.
+            mac.change {
+                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 4, author: "Claude", text: "초안입니다",
+                                                                    label: "사용자 전달"))
+                $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
+                    RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "답변 도착", next: ""),
+                ]))
+            }
+            XCTAssertTrue(element(containing: "초안입니다", in: app).waitForExistence(timeout: 8))
+            XCTAssertTrue(wait { task.label.contains("답변 도착") }, task.label)
+            // The chosen promise is corrected while the user writes again: the choice is dropped and the reason shown.
+            reveal(field, in: app)
+            field.tap()
+            field.typeText("다시")
+            XCTAssertTrue(send.isEnabled)
+            mac.change {
+                $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: [
+                    RoomInfo.Goal(key: "k1", title: "제안서 PDF", revision: 3, followed: true), goals[1],
+                ], tasks: []))
+            }
+            let changed = app.descendants(matching: .any)["roomGoalChanged"].firstMatch
+            XCTAssertTrue(wait { revealed(changed, in: app) }, "the change shows")
+            XCTAssertTrue(changed.label.contains("판본 2에서 3"), changed.label)
+            reveal(send, in: app)
+            XCTAssertFalse(send.isEnabled)
+            saveScreenshot(app, named: "Room - promise changed")
+        }
+        XCTAssertEqual(mac.tasks.map(\.action), [.handoff, .paste, .stop], "each step reached the Mac once")
+        XCTAssertEqual(mac.tasks.first { $0.action == .paste }?.text, "초안입니다")
+        let post = try XCTUnwrap(mac.received.first)
+        XCTAssertEqual(mac.received.count, 1, "the post reached the Mac once")
+        XCTAssertEqual(post.text, "초안 써 줘")
+        XCTAssertEqual(post.address, RoomAddress(goal: "k1", revision: 2, mentions: ["claude"], team: false))
+    }
+
+    /// Scrolls until the element is on screen, so a tap never lands on a hidden spot.
+    @discardableResult
+    /// Scrolls the element into view, up or down, and says whether it can be touched there. Named apart from
+    /// reveal(_:in:checkHitPoint:) so that calls to that one, which scroll both ways, never resolve to this.
+    private func revealed(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        reveal(element, in: app)
+        return element.exists && element.isHittable
+    }
+
+    private func element(containing text: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    private func turnOn(_ toggle: XCUIElement) {
+        guard toggle.waitForExistence(timeout: 3) else { return XCTFail("Missing " + toggle.identifier) }
+        // The switch itself, not the middle of its row, which a Form row may not pass on.
+        let inner = toggle.switches.firstMatch
+        (inner.exists ? inner : toggle).tap()
+        XCTAssertTrue(wait { toggle.value as? String == "1" }, "turned on " + toggle.identifier)
+    }
+
+    private func wait(timeout: TimeInterval = 8, until done: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !done() {
+            if Date() > deadline { return false }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return true
+    }
+
+    /// Polls the phone every second as a Mac that shares rooms would, while the test works the screen.
+    private func withRoomUpdates(_ mac: RoomMac, key: Data, during gesture: () -> Void) throws {
+        let queue = DispatchQueue(label: "org.maclounge.uitest.rooms")
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let stopped = DispatchSemaphore(value: 0)
+        let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
+        let missed = OSAllocatedUnfairLock(initialState: 0)
+        timer.schedule(deadline: .now(), repeating: .seconds(1))
+        timer.setEventHandler { [self] in
+            guard failure.withLock({ $0 }) == nil else { return }
+            let update = MacPoll(metrics: loungeMetrics, receipt: nil, roomCapabilities: [RoomSync.capability],
+                                 room: mac.next(), loungeRefused: mac.refused)
+            do {
+                mac.receive(try poll(update, key: key).room)
+                missed.withLock { $0 = 0 }
+            } catch where missed.withLock({
+                $0 += 1
+                return $0 <= 5
+            }) {
+                // Room frames repeat until confirmed, so a lost exchange while XCUITest keeps the phone busy only
+                // delays them. Several in a row still end the test.
+                print("Mock Mac: poll failed (\(error)); polling again")
+            } catch {
+                failure.withLock { $0 = error }
+            }
+        }
+        timer.setCancelHandler { stopped.signal() }
+        timer.resume()
+        gesture()
+        timer.cancel()
+        stopped.wait()
+        if let error = failure.withLock({ $0 }) { throw error }
+    }
+}
+
+/// A Mac that sends rooms one frame per poll and takes what the phone writes, as the Mac app does.
+private final class RoomMac: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outbox = RoomOutbox(sessionID: "ui-rooms")
+    private var posts: [RoomFrame] = []
+    private var refusedNotice: String?
+
+    /// What the Mac says about requests its lounge host refused, as MacLink sends it with every poll.
+    var refused: String? {
+        get { lock.withLock { refusedNotice } }
+        set { lock.withLock { refusedNotice = newValue } }
+    }
+
+    func change(_ apply: (inout RoomOutbox) -> Void) { lock.withLock { apply(&outbox) } }
+    func next() -> RoomFrame? { lock.withLock { outbox.next() } }
+    func receive(_ frame: RoomFrame?) {
+        guard let frame else { return }
+        lock.withLock {
+            guard let taken = outbox.receive(frame) else { return }
+            posts.append(taken)
+            // As the Mac app does once the host answers a handoff the phone asked for.
+            if taken.action == .handoff, let room = taken.roomID, let task = taken.taskID {
+                outbox.handoff(roomID: room, task: task, text: "[Claude에게] 초안을 써 주세요\n(과제 \(task))")
+            }
+        }
+    }
+    var received: [RoomFrame] { lock.withLock { posts.filter { $0.kind == .post } } }
+    var tasks: [RoomFrame] { lock.withLock { posts.filter { $0.kind == .task } } }
 }

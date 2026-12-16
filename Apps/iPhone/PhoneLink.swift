@@ -2,17 +2,53 @@ import Foundation
 import MacLoungeKit
 import Network
 import OSLog
+import UIKit
 
 @MainActor
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
     @Published private(set) var darkAppearance: Bool?
+    /// The Mac's Keep Awake line, present only while it is on there.
+    @Published private(set) var keepAwake: KeepAwakeStatus?
+    /// The choice the user asked to stop. Sent with every reply while the Mac still reports that choice.
+    @Published private(set) var keepAwakeStop: UUID?
+
+    func stopKeepAwake() { keepAwakeStop = keepAwake?.id }
+    /// Queues something the user wrote in a room. It goes with the next status until the Mac confirms it.
+    func writeRoom(_ text: String, in roomID: String, to address: RoomAddress) -> Bool {
+        rooms.write(text, in: roomID, to: address)
+    }
+    /// A step on a room task from the phone. A handoff asked for here is copied to this phone's clipboard when it comes.
+    func actOnRoomTask(_ action: RoomTaskAction, task: String, in roomID: String, text: String? = nil) -> Bool {
+        guard rooms.act(action, on: task, in: roomID, text: text) else { return false }
+        if action == .handoff {
+            askedHandoffs.insert(task)
+            copiedHandoff = nil
+        }
+        return true
+    }
+    /// The task whose handoff this phone copied in this session, or that was too long to copy here.
+    @Published private(set) var copiedHandoff: (task: String, copied: Bool)?
+    /// What the Mac's lounge host refused, and how to send it again from the Mac.
+    @Published private(set) var loungeRefused: String?
+    private var askedHandoffs: Set<String> = []
     @Published private(set) var metricsHistory = MetricsHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
     @Published private(set) var actionQueue = ActionQueue()
     @Published private(set) var loungeCard: LoungeCard?
-    @Published var loungeReply: LoungeReply?
+    /// Rooms the Mac shares, filled in order one frame per poll.
+    @Published private(set) var rooms = RoomInbox()
+    /// Whether the Mac said it sends rooms in its last poll.
+    private var macSendsRooms = false
+    @Published var loungeReply: LoungeReply? {
+        didSet {
+            if let reply = loungeReply, reply.choice == "approve" { approvedInSession.insert(reply.id) }
+        }
+    }
+    /// Runs this phone approved since it launched. Only these are confirmed when the host asks after the cancel wait.
+    private var approvedInSession: Set<String> = []
+    private var loungeConfirmed: String?
     @Published private(set) var agent: AgentUpdate?
     @Published private(set) var pendingAgent: AgentRequest?
     private var agentDeadline: TimeInterval = 0
@@ -343,6 +379,7 @@ final class PhoneLink: ObservableObject {
 
     private func resetReadings() {
         darkAppearance = nil
+        keepAwake = nil
         metrics = nil
         lastReading = nil
         metricsHistory = MetricsHistory()
@@ -352,6 +389,12 @@ final class PhoneLink: ObservableObject {
         actionQueue = ActionQueue()
         loungeCard = nil
         loungeReply = nil
+        rooms = RoomInbox()
+        macSendsRooms = false
+        askedHandoffs = []
+        copiedHandoff = nil
+        approvedInSession = []
+        loungeConfirmed = nil
         agent = nil
         pendingAgent = nil
         storage = StorageFlow()
@@ -606,6 +649,24 @@ final class PhoneLink: ObservableObject {
             }
             receiveStorage(poll.storage, now: time, key: key)
             if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
+            macSendsRooms = RoomSync.supported(poll.roomCapabilities)
+            if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
+            // The confirmation repeats the user's own approval from this session. Nothing else answers it.
+            loungeConfirmed = poll.loungeConfirm.flatMap { approvedInSession.contains($0.requestID) ? $0.nonce : nil }
+            if let frame = poll.room {
+                let run = rooms.sessionID
+                rooms.apply(frame)
+                if rooms.sessionID != run {
+                    // Handoffs asked of another Mac run never come; the clipboard keeps what the user copied.
+                    askedHandoffs = []
+                    copiedHandoff = nil
+                }
+                if frame.kind == .handoff, let task = frame.taskID, askedHandoffs.remove(task) != nil {
+                    // Only a copy the user asked for on this phone, in this session, touches the clipboard.
+                    if let text = frame.text { UIPasteboard.general.string = text }
+                    copiedHandoff = (task, frame.text != nil)
+                }
+            }
             if agent != poll.agent { agent = poll.agent }
             if let pendingAgent, time >= agentDeadline || pendingAgent.session != agent?.session ||
                 agent?.id == pendingAgent.id || agent?.phase == .busy {
@@ -614,6 +675,9 @@ final class PhoneLink: ObservableObject {
             lastReading = (Date(), route)
             self.metrics = poll.metrics
             if darkAppearance != poll.darkAppearance { darkAppearance = poll.darkAppearance }
+            if keepAwake != poll.keepAwake { keepAwake = poll.keepAwake }
+            // Once the Mac reports a different choice or none, an earlier stop is done or out of date.
+            if poll.keepAwake?.id != keepAwakeStop { keepAwakeStop = nil }
             metricsHistory.record(poll.metrics, at: time)
             lastReceivedAt = time
             if activeRoute != route {
@@ -652,7 +716,9 @@ final class PhoneLink: ObservableObject {
                                                                earlierTheme: earlierTheme)
             let status = PhoneStatus(action: action, visit: visitSignal,
                                      storage: outboundStorage,
-                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage)
+                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage,
+                                     keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
+                                     room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

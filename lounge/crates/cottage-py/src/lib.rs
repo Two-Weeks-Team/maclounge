@@ -34,7 +34,10 @@ impl Database {
                 "record_verdict" => db.record_verdict(v),
                 "request_approval" => db.request_approval(v),
                 "decide" => db.decide(v),
-                "cancel" => db.cancel(v.as_str().ok_or_else(|| fail("id"))?),
+                "cancel" => db.cancel(
+                    v["request_id"].as_str().ok_or_else(|| fail("id"))?,
+                    v["at"].as_str(),
+                ),
                 _ => return Err(fail("operation")),
             };
             Ok(result.map_err(fail)?.to_string())

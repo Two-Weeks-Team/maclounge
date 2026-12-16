@@ -12,7 +12,12 @@ def core(request, tmp_path):
 
 
 def approval(c):
-    new = dict(source="paste", kind="user_share", subject="hello")
+    new = dict(
+        source="paste",
+        kind="user_share",
+        subject="hello",
+        payload=dict(attendees=["test@example.org"]),
+    )
     kind, e = c.ingest(new)
     assert kind == "New" and c.ingest(new)[0] == "Duplicate"
     ev = c.add_evidence(
@@ -47,8 +52,7 @@ def test_ledger(core):
         decide(r, type="edit", edited_args=dict(r["args"], subject="edited"))
     )
     assert not core.claim_executable(stamp(days=1))
-    core.decide(decide(edited))
-    assert not core.claim_executable(stamp(seconds=9))
+    assert not core.claim_executable(just_before(core.decide(decide(edited))))
     core.cancel(edited["id"])
     assert not core.claim_executable(stamp(days=1))
 
@@ -66,7 +70,8 @@ def test_claim(core):
     core.decide(decide(r))
     assert len(core.claim_executable(stamp(seconds=11))) == 1
     assert not core.claim_executable(stamp(days=1))
-    assert core.recover()[0]["state"] == "failed"
+    # Without a way to look the effect up, the host cannot know it failed.
+    assert core.recover()[0]["state"] == "unknown"
 
 
 def test_graph(core):
@@ -89,3 +94,11 @@ def test_graph(core):
     assert store.get(("test",), "a").value == {"b": 2}
     assert len(store.search(("test",), filter={"b": 2})) == 1
     assert store.list_namespaces() == [("test",)]
+
+
+def just_before(receipt):
+    """A second before the receipt's own undo deadline, whatever time it took to get here."""
+    from datetime import datetime, timedelta
+
+    end = datetime.fromisoformat(receipt["undo_until"].replace("Z", "+00:00"))
+    return stamp(end - timedelta(seconds=1))

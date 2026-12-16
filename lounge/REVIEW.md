@@ -16,6 +16,29 @@ wc -l out/runs.jsonl
 
 TTY가 없는 환경에서는 `-it`을 빼고 `--network none`을 붙일 수 있다. 기록 25줄 중 18줄은 이벤트다. 나머지는 흐름 버전 5줄과 제안 및 승인 기록이다. 모의 실행 파일은 `out` 아래의 실행별 디렉터리 `mock/`에 2개 생긴다. UUID와 시각은 매번 다르다. 이전 결과와 비교하려면 `python3 tests/compare_export.py 이전기록.jsonl out/runs.jsonl`을 사용한다.
 
+## R01–R09 재현과 기록 대조
+
+R01–R09를 사례마다 새 원장에서 실행하고, 기록이 원장·초안·출력 파일과 맞는지 다시 확인한다. 작성된 대본을 합성 시계로 재생한다. 모델·계정·실제 발송은 쓰지 않는다.
+
+```sh
+lounge scenes --out "$LOUNGE_HOME/scenes"
+LOUNGE_REF=1 lounge scenes --out "$LOUNGE_HOME/scenes-ref"
+python -m pytest -q tests/test_claims.py tests/test_goal_graph.py tests/test_effects.py tests/test_attention.py
+```
+
+`scenes.jsonl`에는 사례마다 모델 종류(`replay`)와 대본 해시, 프로필 해시, 흐름 버전이 들어간다. 이벤트별로 읽은 근거와 그 해시, 판정, 도구, 초안 해시, 승인 요청·결정 시각, 영수증 상태와 결과 파일 해시도 함께 기록한다. `SCENES.md`는 사례별 확인 항목과 실행 ID 표다. 기록 대조는 다음 기록을 거부한다.
+
+- 모델 종류가 빠진 기록
+- 근거 본문을 바꾸고 해시만 옮긴 기록
+- 기록 후 바뀐 초안이나 출력 파일
+- 멈춘 실행(blocked·cancelled 등)을 뺀 기록
+- 비었거나 사례·원장·근거·결과 파일 목록이 빠진 기록, `replay`를 다른 모델 종류로 바꾼 기록
+- 출력 폴더 밖을 가리키는 원장·초안·결과 파일 경로(상대 경로 `..`, 절대 경로, 바깥을 가리키는 링크)
+
+`--out`에는 새 폴더나 빈 폴더를 지정한다. 파일이 이미 있는 폴더를 지정하면 아무것도 지우거나 쓰지 않고 멈춘다.
+
+실제 모델 비교는 `LOUNGE_MODEL`과 `LOUNGE_LIVE_DECISION=1`을 모두 지정했을 때만 `tests/test_live_decision.py`가 실행한다. 이때 합성 장면만 공급자로 보낸다.
+
 ## Swift 연결과 수집 범위
 
 [개발 환경](README.md)을 설치하고 같은 가상환경에서 아래를 실행한다. macOS, Swift, Python 및 Rust가 필요하다.

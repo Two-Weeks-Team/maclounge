@@ -37,6 +37,8 @@ struct MacLoungeMacApp: App {
                     .tabItem { Label("Screen Recording", systemImage: "rectangle.dashed.badge.record") }
                 CatVisitSettings(link: appDelegate.link, focus: appDelegate.link.focus)
                     .tabItem { Label("Cat Visits", systemImage: "pawprint") }
+                KeepAwakeSettings(link: appDelegate.link, keepAwake: appDelegate.link.keepAwake)
+                    .tabItem { Label("Keep Awake", systemImage: "cup.and.saucer") }
             }
         }
     }
@@ -52,9 +54,15 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
             if let self { AgentWindow.show(self.link.agent) }
         }
         polling = Task { [link] in await link.run() }
+        // Decisions an earlier run could not deliver go out now, without waiting for the Lounge window to open.
+        // Nothing about the Lounge is touched when nothing is waiting.
+        if LoungeSpool.hasPending(at: BridgeClient.home.appending(path: "spool.ndjson")) {
+            _ = BridgeClient.shared
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        link.keepAwake.send(.quit)
         link.agent.cancel()
         DiskSpaceWindow.cancelInspection()
         polling?.cancel()
@@ -83,6 +91,7 @@ private struct MacMenu: View {
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
         if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
+        KeepAwakeMenuItems(link: link, keepAwake: link.keepAwake)
         Button("라운지에 보내기…") { LoungeWindow.show() }.keyboardShortcut("l", modifiers: [.command,.shift])
         Button("흐름…") { FlowWindow.show() }
         Button("Mac Agent…") { AgentWindow.show(link.agent) }
@@ -104,8 +113,13 @@ private struct MacMenuLabel: View {
     @ObservedObject var link: MacLink
 
     var body: some View {
-        Image(nsImage: icon)
-            .accessibilityLabel("MacLounge, \(link.menuTitle)")
+        HStack(spacing: 2) {
+            Image(nsImage: icon)
+            // A Keep Awake offer the cat has said shows here too, so it is seen before the menu is opened.
+            if link.keepAwakeNotice != nil { Image(systemName: "moon.zzz.fill") }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(link.keepAwakeNotice.map { "MacLounge, \($0)" } ?? "MacLounge, \(link.menuTitle)")
     }
 
     private var icon: NSImage {

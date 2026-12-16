@@ -6,6 +6,8 @@ import OSLog
 
 @MainActor
 final class MacLink: ObservableObject {
+    /// Whether the phone said it reads rooms in its last status.
+    private var phoneReadsRooms = false
     enum Status: Equatable { case waiting, paired, live, disconnected, rejected }
 
     @Published private(set) var devices: [USBDevice] = []
@@ -41,6 +43,12 @@ final class MacLink: ObservableObject {
     }
     let focus = FocusStatus()
     let agent = MacAgent()
+    let keepAwake = KeepAwakeController()
+    /// The Keep Awake offer the cat has raised, by task.
+    private var raisedOffer: String?
+    /// The offer the menu bar shows: only once the cat has said it, so never while the user is focused, typing or
+    /// locked, and gone once it is answered or its task ends.
+    @Published private(set) var keepAwakeNotice: String?
     @Published private(set) var storageNotice: StorageNotice?
     /// The room saved on this Mac, and whether the registered iPhone confirmed it.
     @Published private(set) var loungeRoom: LoungeRoom?
@@ -84,7 +92,11 @@ final class MacLink: ObservableObject {
     }
 
     init() {
-        overlay.agentPhase = { [weak agent] in .overlay(agent: agent?.phase ?? .ready, lounge: BridgeClient.started?.phase) }
+        // What the desktop cat shows when Mac Agent and the lounge both have news.
+        var catPhase = CatPhaseMixer()
+        overlay.agentPhase = { [weak agent] in
+            catPhase.phase(agent: agent?.phase ?? .ready, lounge: BridgeClient.started?.phase)
+        }
         let actions = MacActions()
         self.actions = actions
         actionSession = ActionSession(execute: actions.execute)
@@ -127,11 +139,43 @@ final class MacLink: ObservableObject {
     }
 
     var needsPairing: Bool { registration == nil }
+
+    /// The tasks Keep Awake can follow now.
+    var keepAwakeTasks: [String: KeepAwakeTask] {
+        var tasks: [String: KeepAwakeTask] = [:]
+        if let task = agent.keepAwakeTask { tasks[task.key] = task.state }
+        tasks.merge(BridgeClient.started?.tasks.tasks ?? [:]) { _, lounge in lounge }
+        return tasks
+    }
+
+    /// Hands a new Keep Awake offer to the cat, and takes back one that was answered or whose task ended.
+    private func raiseKeepAwakeOffer() {
+        let open = keepAwake.offer.open?.key
+        if open != raisedOffer {
+            if let raised = raisedOffer { BridgeClient.started?.withdrawOffer(task: raised) }
+            if let open, let text = keepAwake.offer.text(title: keepAwakeTitle(open)) {
+                BridgeClient.started?.offerKeepAwake(task: open, text: text)
+            }
+            raisedOffer = open
+        }
+        // Every pass: an offer held while the user was busy appears here once the cat has said it.
+        let said = BridgeClient.started?.standingOffers.first { $0 == open }
+        let notice = said.flatMap { keepAwake.offer.text(title: keepAwakeTitle($0)) }
+        if notice != keepAwakeNotice { keepAwakeNotice = notice }
+    }
+
+    /// A name for each task the user can pick in Keep Awake.
+    func keepAwakeTitle(_ key: String) -> String {
+        if key.hasPrefix("agent:") { return agent.question.isEmpty ? "Mac Agent request" : "Mac Agent: \(agent.question)" }
+        return BridgeClient.started?.tasks.title(key) ?? "Lounge task"
+    }
     var canPair: Bool { storageAvailable && !pairing && registration == nil }
 
     func run() async {
         while !Task.isCancelled {
             if !pairing { await poll() }
+            keepAwake.update(tasks: keepAwakeTasks, estimates: BridgeClient.started?.tasks.estimates ?? [:])
+            raiseKeepAwakeOffer()
             if let command = visits.tick(now: ProcessInfo.processInfo.systemUptime, lastReply: lastSeen) {
                 apply([command])
             }
@@ -285,9 +329,16 @@ final class MacLink: ObservableObject {
         let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
         let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
+        // Rooms go only to a phone that said it reads them, and never push the poll past what the wire carries.
+        let roomFrame = phoneReadsRooms ? BridgeClient.started?.roomFrame() : nil
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
                               lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
-                              darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+                              darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
+                              keepAwake: keepAwake.phoneStatus, roomCapabilities: [RoomSync.capability],
+                              room: roomFrame,
+                              loungeConfirm: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneConfirm : nil },
+                              loungeRefused: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.refusals.phoneNotice : nil })
+            .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
@@ -359,7 +410,12 @@ final class MacLink: ObservableObject {
         apply(commands, interactive: phoneStatus.visit?.interactive == true)
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
+        phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)
+        if let lounge = BridgeClient.started, let room = phoneStatus.room { lounge.phone(room) }
+        BridgeClient.started?.phoneConfirmed(phoneStatus.loungeConfirmed)
         agent.receive(phoneStatus.agent)
+        // A stop names the choice the phone saw, so one sent for an earlier choice cannot end a newer one.
+        if let stop = phoneStatus.keepAwakeStop { keepAwake.send(.stopChoice(stop)) }
         if let cpu = outboundMetrics.cpuPercent, let memory = outboundMetrics.memoryUsed,
            let disk = outboundMetrics.diskFree {
             logger.debug("\(route.displayName, privacy: .public) sample CPU \(cpu, privacy: .public) percent, memory \(memory, privacy: .public)/\(outboundMetrics.memoryTotal, privacy: .public) bytes, disk \(disk, privacy: .public) bytes, pressure \(outboundMetrics.memoryPressure?.rawValue ?? "unavailable", privacy: .public)")
@@ -475,6 +531,7 @@ final class MacLink: ObservableObject {
     }
 
     private func markDisconnected() {
+        BridgeClient.started?.phoneLost()
         agent.location = .unknown
         pendingShows.disconnect { id in visits.drawingSkipped(id) }
         if let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {

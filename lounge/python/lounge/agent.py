@@ -18,7 +18,7 @@ act이면 write_draft로 근거 있는 준비물을 쓴 뒤 허용된 외부 행
 
 
 def preset(c):
-    path = c.path.parent / "AGENTS.md"
+    path = c.home / "AGENTS.md"
     return path.read_text() if path.exists() else (DATA / "AGENTS.md").read_text()
 
 
@@ -192,7 +192,7 @@ def build_agent(c, state, p, mode):
         """Write the proposed document in the private drafts directory."""
         v = current()
         require(v and v["decision"] == "act")
-        folder = c.path.parent / "drafts" / v["id"]
+        folder = c.home / "drafts" / v["id"]
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = folder / (kind + (".ics" if kind == "ics" else ".md"))
         path.write_text(content)

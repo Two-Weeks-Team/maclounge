@@ -27,8 +27,10 @@ fn golden() {
 fn native_boundaries() -> anyhow::Result<()> {
     use cottage_core::{id, Core};
     use serde_json::json;
-    let c = Core::open(Path::new(":memory:"))?;
-    let e = json!({"id":id(),"source":"paste","kind":"user_share","subject":"notice","url":null,"payload":{}});
+    let c = Core::create(Path::new(":memory:"))?;
+    // The host computes the identity in python/cottage/revisions.py before the ledger sees an event.
+    let identity = json!({"owner":"local","account":"local:me","object_key":"legacy:notice","message_id":null,"thread_id":null,"in_reply_to":null,"calendar_uid":null,"occurrence":null,"sent_by_owner":false,"version":null,"semantic":"s1","legacy":null});
+    let e = json!({"id":id(),"source":"paste","kind":"user_share","subject":"notice","url":null,"payload":{},"identity":identity});
     let first = c.ingest(e.clone())?;
     assert_eq!(first["kind"], "New");
     assert_eq!(c.ingest(e.clone())?["kind"], "Duplicate");
@@ -49,7 +51,10 @@ fn native_boundaries() -> anyhow::Result<()> {
         json!({"request_id":r["id"],"type":"approve","device":"cli","digest":r["digest"]}),
     )?;
     assert_eq!(rec["state"], "pending_undo");
-    assert_eq!(c.cancel(r["id"].as_str().unwrap())?["state"], "cancelled");
+    assert_eq!(
+        c.cancel(r["id"].as_str().unwrap(), None)?["state"],
+        "cancelled"
+    );
     assert_eq!(c.claim_executable("2100-01-01T00:00:00.000Z")?, json!([]));
     Ok(())
 }

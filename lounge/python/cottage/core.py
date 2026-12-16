@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import sys
 import threading
 from contextlib import contextmanager
@@ -14,6 +13,7 @@ from uuid6 import uuid7
 from .history import History
 from .persistence import Persistence
 from .proposals import Proposals
+from .store import open_current, prepare
 
 try:
     from . import _core
@@ -75,12 +75,43 @@ RULES = dict(
 )
 
 
+DATE = r"\d{4}(?:[-/]\d{1,2}[-/]\d{1,2}|\. ?\d{1,2}\. ?\d{1,2}\.?)"
+
+
+def mask_keeping_dates(s, name):
+    """Hide matches of a number rule but keep a calendar date it also covers, such as 2026-12-17."""
+    count = 0
+
+    def one(m):
+        nonlocal count
+        text = m.group(0)
+        if re.fullmatch(DATE, text):
+            return text
+        head = re.match(rf"{DATE}\s+", text)
+        if head:
+            rest, n = mask_keeping_dates(text[head.end() :], name)
+            count += n
+            return head.group(0) + rest
+        tail = re.search(rf"\s+{DATE}$", text)
+        if tail:
+            rest, n = mask_keeping_dates(text[: tail.start()], name)
+            count += n
+            return rest + tail.group(0)
+        count += 1
+        return f"[removed:{name}]"
+
+    return re.sub(RULES[name], one, s), count
+
+
 def scrub(s):
     if BACKEND == "rust":
         return _core.scrub(s)
     removed = []
     for name, pattern in RULES.items():
-        s, n = re.subn(pattern, f"[removed:{name}]", s)
+        if name in ("card", "phone"):
+            s, n = mask_keeping_dates(s, name)
+        else:
+            s, n = re.subn(pattern, f"[removed:{name}]", s)
         if n:
             removed.append(name)
     return s, removed
@@ -102,6 +133,87 @@ ACTIONS = {
     "create_event": {"title", "start", "end", "description"},
     "run_mac_action": {"kind", "target"},
 }
+
+
+KST = timezone(timedelta(hours=9))  # Asia/Seoul, the rhythm zone. No daylight saving.
+DATE_FORMS = [
+    (r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일", "ymd"),
+    (r"(?<!\d)(\d{4})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?!\d)", "ymd"),
+    (r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일", "md"),
+    (r"(?<![\d/.])(\d{1,2})/(\d{1,2})(?![\d/])", "md"),
+    (
+        r"(?<![\d월])(\d{1,2})\s*일(?!\s*(?:간|동안|째|차|이내|이상|이하|마다|만에|정도|쯤|가량|씩|(?:후|뒤|전|내)(?:에|로|까지|부터|는|엔)?(?![가-힣])))",
+        "d",
+    ),
+]
+
+
+def days(text):
+    """Calendar dates a text names, as (year, month, day) with None for a part it leaves out.
+    Relative words such as 내일 name none."""
+    found = set()
+    for pattern, parts in DATE_FORMS:
+        for m in re.finditer(pattern, text):
+            values = dict(zip(parts, map(int, m.groups())))
+            if 1 <= values.get("m", 1) <= 12 and 1 <= values["d"] <= 31:
+                found.add((values.get("y"), values.get("m"), values["d"]))
+        # Each date is read once, by its fullest form.
+        text = re.sub(pattern, lambda m: " " * len(m.group(0)), text)
+    return found
+
+
+def in_source(source, ref):
+    """The full dates a source can mean, read on the day it arrived (KST). A date without a year is this
+    year's, or next year's too once it has passed; a day without a month is this month's or the next."""
+    out = set()
+    for y, m, d in source:
+        months = (
+            [m]
+            if m
+            else [ref.month, ref.month % 12 + 1]
+            if d < ref.day
+            else [ref.month]
+        )
+        for month in months:
+            if y:
+                out.add((y, month, d))
+                continue
+            years = [ref.year]
+            if (month, d) < (ref.month, ref.day) or (not m and month < ref.month):
+                years.append(ref.year + 1)
+            out |= {(year, month, d) for year in years}
+    return out
+
+
+def named_in(dates, source, ref):
+    """Every date a draft names must be one its sources name. A part the draft leaves out matches any."""
+    known = in_source(source, ref)
+    return all(
+        any(
+            d == kd and (m is None or m == km) and (y is None or y == ky)
+            for ky, km, kd in known
+        )
+        for y, m, d in dates
+    )
+
+
+def grounded(event, excerpts, tool, args):
+    """An action may only use the recipient and the dates its own sources name."""
+    p = event["payload"]
+    source = days(" ".join(excerpts))
+    ref = datetime.fromisoformat(event["ts"]).astimezone(KST)
+    if tool == "send_email":
+        people = set(p.get("attendees", [])) | {p.get("from"), p.get("reply_to")}
+        require(args["to"] in people, "recipient")
+        require(
+            named_in(days(args["subject"] + " " + args["body"]), source, ref), "date"
+        )
+    if tool == "create_event":
+        start = datetime.fromisoformat(args["start"]).astimezone(KST)
+        named = days(args["title"] + " " + args["description"]) | {
+            (start.year, start.month, start.day)
+        }
+        require(named_in(named, source, ref), "date")
 
 
 def check_args(tool, args):
@@ -134,19 +246,18 @@ def check_args(tool, args):
 
 class Core(History, Persistence, Proposals):
     def __init__(self, path, backend=BACKEND):
+        """path names the store, such as <home>/lounge.db. Its ledger file is <home>/v2/lounge.db."""
         self.path = Path(path)
+        self.home = self.path.parent
         self.backend = backend
         self.lock = threading.RLock()
         self.depth = 0
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.path.touch(mode=0o600, exist_ok=True)
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.file = prepare(self.path)
         if backend == "rust":
-            self.db = _core.Database(str(path))
+            self.db = _core.Database(str(self.file))
         else:
-            self.db = sqlite3.connect(
-                str(path), isolation_level=None, check_same_thread=False
-            )
-            self.db.executescript(Path(__file__).with_name("schema.sql").read_text())
+            self.db = open_current(self.file)
 
     def q(self, sql, *args):
         with self.lock:
@@ -234,47 +345,15 @@ class Core(History, Persistence, Proposals):
         )
         if e["source"] in ("mac", "mac_ax"):
             e.update(clean({k: e[k] for k in ("subject", "url", "payload")}))
-        if self.backend == "rust":
-            result = self.native("ingest", e)
-            return result["kind"], result["event"]
-        key = sha("|".join(e[k] or "" for k in ("source", "kind", "url", "subject")))
+        from . import revisions
+
+        e["identity"] = i = revisions.identity(e)
         with self.tx():
-            rows = self.data("SELECT data FROM events WHERE dedupe_key=?", key)
-            if rows:
-                orig = rows[0]
-                ev = self.add_evidence(
-                    dict(
-                        event_id=orig["id"],
-                        source_ref="local",
-                        excerpt="Already received",
-                    )
-                )
-                self.record_verdict(
-                    dict(
-                        event_id=orig["id"],
-                        decision="silent",
-                        reason_code="duplicate",
-                        rationale="이미 처리한 항목입니다.",
-                        evidence_ids=[ev["id"]],
-                        run_id=uid(),
-                    )
-                )
-                return "Duplicate", orig
-            e.update(
-                dedupe_key=key,
-                graph_versions=dict(
-                    self.q(
-                        "SELECT flow_id,max(version) FROM graph_versions GROUP BY flow_id"
-                    )
-                ),
-            )
-            self.q(
-                "INSERT INTO events(id,dedupe_key,data) VALUES(?,?,?)",
-                e["id"],
-                key,
-                canonical(e),
-            )
-            return "New", e
+            i["legacy"] = revisions.legacy(self, e, i)
+            if self.backend == "rust":
+                result = self.native("ingest", e)
+                return result["kind"], result["event"]
+            return revisions.ingest(self, e)
 
     def next_pending_events(self, limit=10):
         return self.data(
@@ -348,13 +427,31 @@ class Core(History, Persistence, Proposals):
         )
 
     def enqueue_bridge(self, kind, body, event=None):
-        return self.q(
+        # The cat's state names its event, so the Mac can tell one task from the next.
+        if kind == "cat_state" and event and "event" not in body:
+            body = dict(body, event=event)
+            # The meeting or mail subject the lounge cards already show, so a person can tell tasks apart.
+            if body.get("state") in ("work", "wait"):
+                rows = self.q(
+                    "SELECT json_extract(data,'$.subject') FROM events WHERE id=?",
+                    event,
+                )
+                if rows and rows[0][0]:
+                    body["title"] = rows[0][0][:40]
+        seq = self.q(
             "INSERT INTO bridge_queue(kind,body_json,created_at,event) VALUES(?,?,?,?) RETURNING seq",
             kind,
             canonical(body),
             stamp(),
             event,
         )[0][0]
+        if kind == "receipt" and event:
+            # An approved action keeps its task running until the receipt settles.
+            running = body.get("state") in ("pending_undo", "executing")
+            self.enqueue_bridge(
+                "cat_state", dict(state="work" if running else "sleep"), event
+            )
+        return seq
 
     def next_bridge(self, after_seq=0, limit=100):
         return [
@@ -372,6 +469,7 @@ class Core(History, Persistence, Proposals):
         require(v["decision"] == "act")
         require(r["tool"] != "run_mac_action", "disabled connector")
         check_args(r["tool"], r["args"])
+        self.ground(event, r["tool"], r["args"], r["evidence_ids"])
         if self.backend == "rust":
             return self.native("request_approval", r)
         self.verify(event, r["evidence_ids"])
@@ -391,12 +489,22 @@ class Core(History, Persistence, Proposals):
             )
             return obj
 
+    def ground(self, event, tool, args, evidence_ids):
+        cited = [
+            x["excerpt"]
+            for x in self.trace(event)["evidence"]
+            if x["id"] in evidence_ids
+        ]
+        grounded(self.get("events", event), cited, tool, args)
+
     def wait_decision(self, id):
         return next(
             iter(self.data("SELECT data FROM approval_decisions WHERE id=?", id)), None
         )
 
     def decide(self, d):
+        from . import revisions
+
         with self.tx():
             id = d["request_id"]
             r = self.get("approval_requests", id)
@@ -405,6 +513,7 @@ class Core(History, Persistence, Proposals):
             kind = d["type"]
             if kind == "edit":
                 check_args(r["tool"], d["edited_args"])
+                self.ground(event, r["tool"], d["edited_args"], r["evidence_ids"])
             if self.backend == "rust":
                 return self.native("decide", d)
             now = stamp()
@@ -414,6 +523,7 @@ class Core(History, Persistence, Proposals):
             )
             require(d["digest"] == r["digest"] == digest(r), "digest")
             require(not self.wait_decision(id), "settled")
+            require(kind == "reject" or revisions.current(self, event), "revised")
             if r["expires_at"] <= now:
                 require(kind == "reject", "expired")
             decision = dict(
@@ -458,6 +568,8 @@ class Core(History, Persistence, Proposals):
                 canonical(decision),
             )
             self.enqueue_bridge("decided", dict(request_id=id), event)
+            if kind == "reject":
+                self.enqueue_bridge("cat_state", dict(state="sleep"), event)
             if kind != "approve":
                 return replacement if kind == "edit" else decision
             rec = dict(
@@ -492,14 +604,17 @@ class Core(History, Persistence, Proposals):
             self.enqueue_bridge("receipt", rec, event)
             return rec
 
-    def cancel(self, request_id):
+    def cancel(self, request_id, at=None):
+        """at: when the host received the cancel. A cancel stored in time stays valid when handled later."""
         if self.backend == "rust":
-            return self.native("cancel", request_id)
+            return self.native("cancel", dict(request_id=request_id, at=at))
         with self.tx():
             rec = self.data("SELECT data FROM receipts WHERE request_id=?", request_id)[
                 0
             ]
-            require(stamp() < rec["undo_until"], "too late")
+            # at comes from the host daemon's own clock, never from a device.
+            at = at or stamp()
+            require(at < rec["undo_until"], "too late")
             return self.transition(rec["id"], "pending_undo", "cancelled", {})
 
     def claim_executable(self, now):
@@ -508,8 +623,14 @@ class Core(History, Persistence, Proposals):
                 return json.loads(self.db.claim(now))
             with self.tx():
                 out = []
+                # A cancel or correction may still wait in the inbox. Publish nothing until it is read.
+                if self.q("SELECT 1 FROM inbox WHERE data!='' LIMIT 1"):
+                    return out
                 for r in self.data(
-                    "SELECT data FROM receipts WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=?",
+                    "SELECT data FROM receipts WHERE json_extract(data,'$.state')='pending_undo' AND json_extract(data,'$.undo_until')<=?"
+                    # A phone approval runs only once the same phone session confirmed it after the cancel wait.
+                    " AND (json_extract(data,'$.phone.confirmed_at') IS NOT NULL OR NOT EXISTS (SELECT 1 FROM approval_decisions d"
+                    " WHERE d.id=receipts.request_id AND json_extract(d.data,'$.device')='iphone'))",
                     now,
                 ):
                     req = self.get("approval_requests", r["request_id"])
@@ -518,6 +639,19 @@ class Core(History, Persistence, Proposals):
                         d["type"] == "approve"
                         and digest(req) == req["digest"] == d["digest"] == r["digest"]
                     )
+                    # One effect per intent: a second approval of the same work never runs.
+                    if self.q(
+                        "SELECT 1 FROM receipts x JOIN approval_requests a ON a.id=x.request_id WHERE x.id!=?"
+                        " AND json_extract(x.data,'$.state') IN ('executing','done','unknown')"
+                        " AND json_extract(a.data,'$.tool')=? AND json_extract(a.data,'$.args')=json(?)",
+                        r["id"],
+                        req["tool"],
+                        canonical(req["args"]),
+                    ):
+                        self.transition(
+                            r["id"], "pending_undo", "blocked", dict(reason="duplicate")
+                        )
+                        continue
                     out.append(
                         (req, self.transition(r["id"], "pending_undo", "executing", {}))
                     )
@@ -526,22 +660,45 @@ class Core(History, Persistence, Proposals):
     def finish(self, id, ok, result):
         return self.transition(id, "executing", "done" if ok else "failed", result)
 
-    def recover(self, lookup=lambda key: None):
+    def recover(self, lookup=None):
+        """Settle runs that stopped while executing.
+
+        lookup(key) returns the verified result, None when the effect surely did not happen, or raises
+        when it cannot tell. Without a lookup nothing is known, so the run becomes unknown, never failed.
+        """
         out = []
         with self.tx():
             for r in self.data(
                 "SELECT data FROM receipts WHERE json_extract(data,'$.state')='executing'"
             ):
-                result = lookup(r["idempotency_key"])
-                out.append(
-                    self.finish(
-                        r["id"], bool(result), result or {"error": "interrupted"}
+                try:
+                    if lookup is None:
+                        raise LookupError("no lookup")
+                    result = lookup(r["idempotency_key"])
+                except Exception as exc:
+                    out.append(
+                        self.transition(
+                            r["id"],
+                            "executing",
+                            "unknown",
+                            dict(error=type(exc).__name__),
+                        )
                     )
-                )
+                    result = None
+                else:
+                    out.append(
+                        self.finish(
+                            r["id"], bool(result), result or {"error": "interrupted"}
+                        )
+                    )
                 if not result:
                     self.enqueue_bridge(
                         "card",
-                        dict(title="실행 중단 · 결과를 확인하세요", receipt_id=r["id"]),
+                        dict(
+                            id=r["id"],
+                            title="실행 중단 · 결과를 확인하세요",
+                            receipt_id=r["id"],
+                        ),
                         self.q("SELECT event FROM receipts WHERE id=?", r["id"])[0][0],
                     )
         return out

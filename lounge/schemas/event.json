@@ -24,8 +24,41 @@
       "type": "string",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     },
+    "identity": {
+      "type": "object",
+      "required": [
+        "account",
+        "object_key",
+        "owner",
+        "semantic"
+      ]
+    },
     "kind": {
       "type": "string"
+    },
+    "revision": {
+      "type": "object",
+      "required": [
+        "object_key",
+        "revision",
+        "verdict"
+      ],
+      "properties": {
+        "object_key": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "verdict": {
+          "enum": [
+            "revised",
+            "resolved",
+            "ambiguous"
+          ]
+        }
+      }
     },
     "payload": {
       "type": "object"

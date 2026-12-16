@@ -15,17 +15,45 @@ final class BridgeClient: ObservableObject {
   static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
   @Published var cards: [LoungeCard] = []
   @Published var state = "sleep"
+  /// Lounge tasks for Keep Awake, by event.
+  private(set) var tasks = LoungeTasks()
   @Published var shareWithPhone = false
+  /// The rooms the host sent, for the Mac window. The phone gets them through `outbox`, one frame per poll.
+  @Published private(set) var rooms: [RoomOutbox.Room] = []
+  /// The newest handoff text the user asked for in this run, already on the clipboard.
+  @Published private(set) var copiedHandoff: String?
+  private var outbox = RoomOutbox()
+  /// Handoffs asked for in this run. The host replays old ones at every connection; only these touch the clipboard.
+  private var askedHandoffs: Set<String> = []
+  /// Handoffs the phone asked for in this run. The text goes to the phone, not to the Mac's clipboard.
+  private var phoneHandoffs: Set<String> = []
+  /// A run the phone approved, waiting for the phone to confirm it. Sent with every poll until answered.
+  @Published private(set) var phoneConfirm: LoungeConfirm?
+  private var phoneConfirmDeadline: Date?
   @Published var connected = false
   @Published var error = ""
   lazy var collector = AXCollector()
   private var socket: NWConnection?
   private var spool = [Data]()
+  /// Requests an older host refused, kept until the user sends them again.
+  @Published private(set) var refusals = HostRefusals()
+  /// The generation of the ledger the host serves, from its hello_ack. Requests that act on the ledger carry it.
+  private var generation: String?
+  /// The generation the phone confirmation now waiting was asked in.
+  private var confirmGeneration: String?
   private var buffer = Data()
   private var pendingPhone: String?
+  /// The card each decision frame was sent for, kept across restarts, so a refusal from the ledger reaches that card.
+  private var decided: LoungeDecisions
+  private var attention = Attention()
+  /// What VoiceOver says for each offer the cat raised.
+  private var offerTexts: [String: String] = [:]
+  /// The last thing the cat asked VoiceOver to say.
+  private(set) var lastAnnouncement: String?
   private var cursor = 0
   private let directory: URL
   private var file: URL { directory.appending(path: "spool.ndjson") }
+  private var refusedFile: URL { directory.appending(path: "refused.ndjson") }
   var phase: AgentUpdate.Phase? {
     switch state {
     case "wait": return .review
@@ -43,10 +71,81 @@ final class BridgeClient: ObservableObject {
     directory = home
     try? FileManager.default.createDirectory(
       at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    decided = LoungeDecisions(file: home.appending(path: "decided.json"))
     if let data = try? Data(contentsOf: file) {
       spool = data.split(separator: 10).map { Data($0) + Data([10]) }
     }
+    if let data = try? Data(contentsOf: refusedFile) {
+      refusals = HostRefusals(frames: data.split(separator: 10).map { Data($0) + Data([10]) }, queued: spool)
+    }
+    // A spool written before decisions were kept on disk still says which card each frame decides.
+    for frame in spool {
+      if let found = LoungeDecisions.decision(in: frame) { decided.record(frame: found.frame, card: found.card) }
+    }
+    watchUser()
     connect()
+  }
+
+  private var userTimer: Timer?
+  private var acting = false
+
+  /// A locked screen holds the cat and the reading; typing or clicking holds the cat until the user pauses.
+  private func watchUser() {
+    let center = DistributedNotificationCenter.default()
+    for (name, on) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+      center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+        Task { @MainActor in
+          self?.collector.locked = on
+          self?.attend(.locked(on))
+        }
+      }
+    }
+    userTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+      Task { @MainActor in
+        guard let self else { return }
+        let idle = [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel].map {
+          CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
+        }.min() ?? .infinity
+        let now = idle < 2
+        guard now != self.acting else { return }
+        self.acting = now
+        self.attend(.acting(now))
+      }
+    }
+  }
+  /// The cat moves only when the policy says so. Focus holds it still; one summary follows.
+  private func attend(_ input: AttentionInput) {
+    let decision = Attention.reduce(previous: attention, input: input)
+    attention = decision.attention
+    if decision.transition { state = attention.shown ?? "sleep" }
+    if !decision.announce.isEmpty {
+      // An offer alone is read out in full; anything else is counted, offers included.
+      let offers = decision.announce.compactMap { offerTexts[$0] }
+      let text =
+        offers.count == decision.announce.count && offers.count == 1
+        ? offers[0] : "라운지에서 확인할 일 \(decision.announce.count)건이 있어요"
+      lastAnnouncement = text
+      NSAccessibility.post(
+        element: NSApp as Any, notification: .announcementRequested,
+        userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+  }
+
+  /// The cat raises a Keep Awake offer the way it raises lounge news: held while the user is busy or the screen is
+  /// locked, said once, and never for a task whose offer was answered or that ended.
+  func offerKeepAwake(task: String, text: String) {
+    let key = KeepAwakeOffer.item(task) + "/offer"
+    offerTexts[key] = text
+    attend(.state("bring", key: key))
+  }
+
+  func withdrawOffer(task: String) {
+    attend(.withdraw(KeepAwakeOffer.item(task)))
+  }
+
+  /// The tasks whose Keep Awake offer the cat has said and nobody has answered yet.
+  var standingOffers: [String] {
+    attention.standing(KeepAwakeOffer.item("")).map { String($0.dropFirst(KeepAwakeOffer.item("").count)) }
   }
   private func connect() {
     let connection = NWConnection(
@@ -100,13 +199,29 @@ final class BridgeClient: ObservableObject {
   private func write(_ data: Data) {
     socket?.send(content: data, completion: .contentProcessed { _ in })
   }
-  private func save() {
+  /// Writes the queue and the refused requests. The file a request moves into is written first, so a stop between the
+  /// two writes leaves it in both, never in neither, and loading keeps it once.
+  private func save(refusing: Bool = false) {
+    let files = [(spool, file), (refusals.frames, refusedFile)]
     do {
-      try Data(spool.joined()).write(to: file, options: .atomic)
-      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+      for (data, url) in refusing ? files.reversed() : files {
+        try Data(data.joined()).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+      }
     } catch { self.error = "전송 대기열 저장 실패" }
   }
-  func send(_ type: String, _ body: [String: Any], queue: Bool = true) {
+
+  /// Sends the refused requests again, once the user has updated the host.
+  func sendRefusedAgain() {
+    let again = refusals.retry()
+    spool.append(contentsOf: again)
+    save()
+    if connected { again.forEach(write) }
+  }
+  @discardableResult
+  /// Sends one frame. A request that acts on the ledger carries `answering`, the generation of what it answers, or the
+  /// current one.
+  func send(_ type: String, _ body: [String: Any], queue: Bool = true, answering: String? = nil) -> String? {
     func redact(_ input: Any) -> Any {
       if let text = input as? String { return LoungePrivacy.scrub(text) }
       if let values = input as? [String: Any] { return values.mapValues(redact) }
@@ -118,26 +233,34 @@ final class BridgeClient: ObservableObject {
     let id = stamp.prefix(8) + "-" + stamp.suffix(4) + "-7" + random.dropFirst(15)
     let frame: [String: Any] = [
       "v": 1, "id": String(id), "ts": ISO8601DateFormatter().string(from: Date()), "type": type,
-      "body": type == "event" ? redact(body) : body,
+      "body": type == "event"
+        ? redact(body)
+        : body.merging(
+          (answering ?? generation).map { HostRefusals.generationBound.contains(type) ? ["generation": $0] : [:] } ?? [:]
+        ) { mine, _ in mine },
     ]
     guard var data = try? JSONSerialization.data(withJSONObject: frame), data.count < 120000 else {
       error = "입력이 너무 깁니다"
-      return
+      return nil
     }
     data.append(10)
     if queue {
       guard spool.count < 1000 else {
         error = "대기열이 가득 찼습니다"
-        return
+        return nil
       }
       spool.append(data)
       save()
     }
     if connected { write(data) }
+    return String(id)
   }
   func phone(_ reply: LoungeReply) {
-    guard let card = phoneCard, reply.id == card.id, reply.digest == card.digest,
-      pendingPhone != card.id
+    if let card = phoneCard, reply.fromEarlierApp(card) {
+      if error != HostRefusals.earlierPhoneNotice { error = HostRefusals.earlierPhoneNotice }
+      return
+    }
+    guard let card = phoneCard, reply.answers(card), pendingPhone != card.id
     else { return }
     guard card.phoneChoices.contains(reply.choice) else { return }
     pendingPhone = card.id
@@ -147,17 +270,20 @@ final class BridgeClient: ObservableObject {
     _ card: LoungeCard, _ choice: String, device: String = "mac", edited: [String: String]? = nil,
     reason: String = ""
   ) {
+    var frame: String?
+    defer { if let frame { decided.record(frame: frame, card: card.id) } }
     switch card.kind {
     case "proposal":
-      send("proposal_decision", ["proposal_id": card.id, "type": choice, "reason": reason])
-    case "receipt": send("cancel", ["receipt_id": card.id])
+      frame = send(
+        "proposal_decision", ["proposal_id": card.id, "type": choice, "reason": reason], answering: card.generation)
+    case "receipt": frame = send("cancel", ["receipt_id": card.id], answering: card.generation)
     case "approval_request":
       var body: [String: Any] = [
         "request_id": card.id, "digest": card.digest, "device": device, "type": choice,
         "message": reason,
       ]
       if let edited { body["edited_args"] = edited }
-      send("approval_decision", body)
+      frame = send("approval_decision", body, answering: card.generation)
     default: break
     }
   }
@@ -165,35 +291,80 @@ final class BridgeClient: ObservableObject {
     guard let kind = f["type"] as? String, let b = f["body"] as? [String: Any] else { return }
     cursor = max(cursor, f["seq"] as? Int ?? 0)
     if kind == "ack", let ref = b["ref"] as? String {
-      spool.removeAll {
-        (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["id"] as? String == ref
-      }
-      save()
+      let stale = refusals.ack(ref, ok: b["ok"] as? Bool, reason: b["reason"] as? String, queue: &spool)
+      save(refusing: true)
+      if stale { refusedAsStale(ref) }
+      return
+    }
+    if kind == "hello_ack" {
+      let next = b["generation"] as? String
+      let earlier = generation
+      generation = next
+      if let next, let earlier, next != earlier { generationChanged() }
+      return
+    }
+    if kind == "error", b["error"] as? String == "old_generation" {
+      if let ref = b["ref"] as? String { refusedAsStale(ref) }
       return
     }
     if kind == "error" {
       error = "처리할 수 없는 요청입니다. 만료와 처리 상태를 확인하세요."
-      // Keep pendingPhone. The iPhone repeats its reply each poll, and the ledger would refuse it again.
+      // A refused decision replaces its card with a notice on the Mac and the phone. The phone then drops the reply
+      // it kept repeating, and nobody waits on a decision the ledger will never take.
+      if let ref = b["ref"] as? String, let id = decided.take(ref) {
+        cards.removeAll { $0.id == id }
+        cards.append(.refused(id: id))
+        if pendingPhone == id { pendingPhone = nil }
+      }
       return
     }
     if kind == "cat_state" {
-      state = b["state"] as? String ?? "sleep"
+      let next = b["state"] as? String ?? "sleep"
+      let item = b["key"] as? String ?? b["verdict_id"] as? String ?? "lounge"
+      tasks.catState(
+        next, event: b["event"] as? String, title: b["title"] as? String,
+        estimateMinutes: (b["estimate_minutes"] as? NSNumber)?.doubleValue)
+      attend(.state(next, key: "\(item)/\(next)", urgent: b["urgent"] as? Bool ?? false))
+      return
+    }
+    if kind == "attention" {
+      attend(.focus(b["focused"] as? Bool ?? false))
+      return
+    }
+    if kind == "forgotten" {
+      forgot(b)
+      return
+    }
+    if kind == "rooms_reset" {
+      // The user forgot something: rooms start over from what the host sends next.
+      resetRooms(b["id"] as? String ?? UUID().uuidString)
+      return
+    }
+    if kind.hasPrefix("room_") {
+      room(kind, b)
+      return
+    }
+    if kind == "phone_confirm" {
+      askPhone(b)
       return
     }
     let id = (b["request_id"] ?? b["proposal_id"] ?? b["id"] ?? b["verdict_id"]) as? String
     guard let id else { return }
     if kind == "decided" {
       cards.removeAll { $0.id == id }
-      pendingPhone = nil
+      decided.forget(card: id)
+      // Another card's decision must not release the reply the phone is still waiting on.
+      if pendingPhone == id { pendingPhone = nil }
       return
     }
     if kind == "receipt", let rid = b["id"] as? String {
       cards.removeAll { $0.id == rid || $0.id == id }
-      if b["state"] as? String == "pending_undo" {
-        cards.append(
-          LoungeCard(
-            id: rid, kind: kind, title: "승인됨",
-            fields: ["undo_until": b["undo_until"] as? String ?? ""]))
+      let reason = (b["result"] as? [String: Any])?["reason"] as? String
+      if var card = LoungeCard.receipt(
+        id: rid, state: b["state"] as? String, reason: reason, undoUntil: b["undo_until"] as? String)
+      {
+        card.generation = generation
+        cards.append(card)
       }
       return
     }
@@ -206,9 +377,203 @@ final class BridgeClient: ObservableObject {
       .joined(separator: ", ")
     fields["초안"] = (b["drafts"] as? [String])?.first
     cards.removeAll { $0.id == id }
-    cards.append(
-      LoungeCard(
-        id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,
-        digest: b["digest"] as? String ?? "", fields: fields))
+    // The host replays its queue on every connection. A card the ledger refused a decision on comes back as the
+    // same notice, never with its choices again.
+    if decided.isRefused(id) {
+      cards.append(.refused(id: id))
+      return
+    }
+    var card = LoungeCard(
+      id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,
+      digest: b["digest"] as? String ?? "", fields: fields)
+    card.generation = generation
+    cards.append(card)
+  }
+
+  /// The host refused a decision made against an earlier ledger. Nothing ran. The card it named is not marked refused,
+  /// since the new ledger may ask again; asking the host who it is now brings its generation, and with it the cards it
+  /// still asks about.
+  private func refusedAsStale(_ ref: String) {
+    error = HostRefusals.staleNotice
+    if let id = decided.card(for: ref), pendingPhone == id { pendingPhone = nil }
+    decided.drop(ref)
+    send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": cursor], queue: false)
+  }
+
+  /// The host now serves another ledger, moved or restored. Every card from the earlier one leaves the screen and the
+  /// phone, an unanswered phone confirmation is dropped, and the host replays what the new ledger still asks, as new
+  /// cards. A decision on an earlier card that is already on its way carries the earlier generation and is refused.
+  private func generationChanged() {
+    let gone = cards.filter { $0.generation != generation }.map(\.id)
+    cards.removeAll { $0.generation != generation }
+    if let pending = pendingPhone, gone.contains(pending) { pendingPhone = nil }
+    phoneConfirm = nil
+    phoneConfirmDeadline = nil
+    if !gone.isEmpty, error != HostRefusals.staleNotice { error = HostRefusals.replacedNotice }
+    // Rooms of the earlier ledger go too. A new run of the outbox makes the phone start over as well, and the host
+    // sends this ledger's rooms again from the start.
+    resetRooms(generation ?? UUID().uuidString)
+    cursor = 0
+    send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": 0], queue: false)
+  }
+
+  // MARK: Rooms
+
+  /// Drops every room this Mac and the phone hold, with the handoffs asked for and the one last copied. What the user
+  /// copied stays on the clipboard. The host then sends the rooms as the ledger has them now.
+  private func resetRooms(_ reset: String) {
+    outbox = RoomOutbox(reset: reset)
+    rooms = outbox.rooms
+    phoneHandoffs = []
+    askedHandoffs = []
+    copiedHandoff = nil
+  }
+
+  private func room(_ kind: String, _ b: [String: Any]) {
+    guard let roomID = b["room_id"] as? String else { return }
+    let name = b["room"] as? String ?? rooms.first { $0.id == roomID }?.name ?? ""
+    switch kind {
+    case "room_line":
+      guard let seq = b["seq"] as? Int else { return }
+      let line = RoomLine(
+        seq: seq, author: b["author"] as? String ?? "", text: b["text"] as? String ?? "",
+        label: b["label"] as? String ?? "")
+      outbox.add(roomID: roomID, name: name, line: line)
+    case "room_info":
+      let parts: [String: Any] = ["goals": b["goals"] ?? [], "tasks": b["tasks"] ?? []]
+      guard let data = try? JSONSerialization.data(withJSONObject: parts),
+        let info = try? JSONDecoder().decode(RoomInfo.self, from: data)
+      else { return }
+      outbox.update(roomID: roomID, name: name, info: info)
+    case "room_handoff":
+      guard let task = b["assignment_id"] as? String, let text = b["text"] as? String else { return }
+      if phoneHandoffs.remove(task) != nil {
+        outbox.handoff(roomID: roomID, task: task, text: text)
+      }
+      guard askedHandoffs.remove(task) != nil else { return }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(text, forType: .string)
+      copiedHandoff = text
+    default:
+      return
+    }
+    rooms = outbox.rooms
+  }
+
+  /// The user writes in a room, about the promise they chose and to the apps they named. A resend under the same ID
+  /// posts once.
+  func write(_ text: String, in roomID: String, to address: RoomAddress, id: String = UUID().uuidString) {
+    send(
+      "room_post",
+      [
+        "room_id": roomID, "client_message_id": id, "text": text, "goal": address.goal, "revision": address.revision,
+        "mentions": address.mentions, "team": address.team,
+      ])
+  }
+
+  /// Copies a task's handoff text once the host sends it.
+  func copyHandoff(_ task: String) {
+    askedHandoffs.insert(task)
+    send("room_handoff", ["assignment_id": task])
+  }
+
+  func paste(_ answer: String, for task: String) {
+    send("room_paste", ["assignment_id": task, "text": answer])
+  }
+
+  func stop(_ task: String) {
+    send("room_stop", ["assignment_id": task])
+  }
+
+  /// The next room frame for a phone that reads rooms, while the user shares the lounge with it.
+  func roomFrame() -> RoomFrame? {
+    shareWithPhone ? outbox.next() : nil
+  }
+
+  /// What the phone sent about rooms. A post it wrote goes to the host once.
+  func phone(_ frame: RoomFrame) {
+    guard shareWithPhone, let taken = outbox.receive(frame) else { return }
+    if taken.kind == .task, let task = taken.taskID {
+      // The same three steps as the Mac window, asked from the phone. The host checks each against the task again.
+      switch taken.action {
+      case .handoff:
+        phoneHandoffs.insert(task)
+        send("room_handoff", ["assignment_id": task])
+      case .paste: if let text = taken.text { paste(text, for: task) }
+      case .stop: stop(task)
+      case nil: break
+      }
+      return
+    }
+    guard let text = taken.text, let roomID = taken.roomID, let address = taken.address, let id = taken.messageID
+    else { return }
+    write(text, in: roomID, to: address, id: id)
+  }
+
+  /// The user forgot events: their cards, a phone confirmation waiting on them and their task names go. Other
+  /// events' cards stay, and nothing goes to the phone about them again.
+  private func forgot(_ b: [String: Any]) {
+    let all = b["all"] as? Bool == true
+    let ids = Set(b["ids"] as? [String] ?? [])
+    let gone = { (id: String) in all || ids.contains(id) }
+    cards.removeAll { gone($0.id) }
+    if let pending = pendingPhone, gone(pending) { pendingPhone = nil }
+    if let confirm = phoneConfirm, gone(confirm.requestID) {
+      phoneConfirm = nil
+      phoneConfirmDeadline = nil
+    }
+    if all {
+      tasks = LoungeTasks()
+    } else {
+      for event in b["events"] as? [String] ?? [] { tasks.catState("sleep", event: event) }
+    }
+  }
+
+  // MARK: Phone confirmation
+
+  private func askPhone(_ b: [String: Any]) {
+    guard let request = b["request_id"] as? String, let receipt = b["receipt_id"] as? String,
+      let nonce = b["nonce"] as? String, let deadline = (b["deadline"] as? String).flatMap(Self.date), deadline > Date()
+    else { return }  // The host replays old frames at each connection; an expired ask is already settled there.
+    let confirm = LoungeConfirm(requestID: request, receiptID: receipt, nonce: nonce)
+    guard shareWithPhone else {
+      // The phone cannot answer while the lounge is not shared with it: the host holds the run now.
+      answerPhone(confirm, ok: false, reason: "not_shared")
+      return
+    }
+    phoneConfirm = confirm
+    phoneConfirmDeadline = deadline
+    confirmGeneration = generation
+  }
+
+  /// What the phone answered with its status.
+  func phoneConfirmed(_ nonce: String?) {
+    guard let confirm = phoneConfirm else { return }
+    if let deadline = phoneConfirmDeadline, deadline <= Date() {
+      phoneConfirm = nil  // The host has held it already.
+      return
+    }
+    guard nonce == confirm.nonce else { return }
+    answerPhone(confirm, ok: true, reason: "")
+  }
+
+  /// The phone link dropped while a confirmation waited: the host holds the run instead of waiting out the window.
+  func phoneLost() {
+    guard let confirm = phoneConfirm else { return }
+    answerPhone(confirm, ok: false, reason: "disconnected")
+  }
+
+  private func answerPhone(_ confirm: LoungeConfirm, ok: Bool, reason: String) {
+    phoneConfirm = nil
+    phoneConfirmDeadline = nil
+    send(
+      "phone_confirm", ["receipt_id": confirm.receiptID, "nonce": confirm.nonce, "ok": ok, "reason": reason],
+      answering: confirmGeneration)
+  }
+
+  private static func date(_ text: String) -> Date? {
+    let format = ISO8601DateFormatter()
+    format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return format.date(from: text)
   }
 }

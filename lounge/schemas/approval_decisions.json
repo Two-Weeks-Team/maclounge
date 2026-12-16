@@ -19,7 +19,8 @@
       "enum": [
         "mac",
         "iphone",
-        "cli"
+        "cli",
+        "host"
       ]
     },
     "digest": {
@@ -37,7 +38,8 @@
       "enum": [
         "approve",
         "edit",
-        "reject"
+        "reject",
+        "needs_review"
       ]
     }
   }

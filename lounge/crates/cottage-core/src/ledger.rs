@@ -1,10 +1,10 @@
-use super::{digest, hash, id, now, scrub, Core};
+use super::{digest, hash, id, now, revision, scrub, Core};
 use anyhow::{ensure, Context, Result};
 use chrono::{Duration, SecondsFormat, Utc};
 use rusqlite::params;
 use serde_json::{json, Value};
 
-fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+pub(crate) fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str().context(format!("missing {k}"))
 }
 fn later(seconds: i64) -> String {
@@ -13,7 +13,7 @@ fn later(seconds: i64) -> String {
 
 impl Core {
     // Nested calls can join a transaction held by the Python graph runner.
-    fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    pub(crate) fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
         self.0.execute_batch("SAVEPOINT ledger")?;
         match f() {
             Ok(v) => {
@@ -26,7 +26,7 @@ impl Core {
             }
         }
     }
-    fn get(&self, table: &str, key: &str) -> Result<Value> {
+    pub(crate) fn get(&self, table: &str, key: &str) -> Result<Value> {
         let raw: String = self.0.query_row(
             &format!("SELECT data FROM {table} WHERE id=?"),
             [key],
@@ -42,44 +42,68 @@ impl Core {
         )?;
         Ok(row)
     }
-    fn queue(&self, kind: &str, body: &Value, event: &str) -> Result<()> {
+    pub(crate) fn queue(&self, kind: &str, body: &Value, event: &str) -> Result<()> {
+        // The cat's state names its event, so the Mac can tell one task from the next.
+        let mut body = body.clone();
+        if kind == "cat_state" && !event.is_empty() && body.get("event").is_none() {
+            body["event"] = json!(event);
+            // The meeting or mail subject the lounge cards already show, so a person can tell tasks apart.
+            if matches!(body["state"].as_str(), Some("work" | "wait")) {
+                let subject: Option<String> = self
+                    .0
+                    .query_row(
+                        "SELECT json_extract(data,'$.subject') FROM events WHERE id=?",
+                        [event],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten();
+                if let Some(subject) = subject.filter(|s| !s.is_empty()) {
+                    body["title"] = json!(subject.chars().take(40).collect::<String>());
+                }
+            }
+        }
         self.0.execute(
             "INSERT INTO bridge_queue(kind,body_json,created_at,event) VALUES(?,?,?,?)",
             params![kind, body.to_string(), now(), event],
         )?;
+        if kind == "receipt" && !event.is_empty() {
+            // An approved action keeps its task running until the receipt settles.
+            let running = matches!(body["state"].as_str(), Some("pending_undo" | "executing"));
+            self.queue(
+                "cat_state",
+                &json!({"state": if running { "work" } else { "sleep" }}),
+                event,
+            )?;
+        }
         Ok(())
     }
     pub fn ingest(&self, mut e: Value) -> Result<Value> {
-        self.atomic(||{
-   if e["id"].is_null(){e["id"]=json!(id());}
-   if e["ts"].is_null(){e["ts"]=json!(now());}
-   if e["payload"].is_null(){e["payload"]=json!({});}
-   if matches!(field(&e,"source")?,"mac"|"mac_ax"){
-    fn sanitize(v:&mut Value){match v{
-     Value::String(s)=>*s=scrub(s).0,
-     Value::Array(a)=>a.iter_mut().for_each(sanitize),
-     Value::Object(o)=>o.values_mut().for_each(sanitize),
-     _=>()
-    }}
-    for k in ["subject","url","payload"]{sanitize(&mut e[k]);}
-   }
-   let key=hash(&[field(&e,"source")?,field(&e,"kind")?,e["url"].as_str().unwrap_or(""),field(&e,"subject")?].join("|"));
-   let inserted=self.0.execute("INSERT OR IGNORE INTO events(id,dedupe_key,data) VALUES(?,?,?)",params![field(&e,"id")?,key,e.to_string()])?;
-   if inserted==0{
-    let text:String=self.0.query_row("SELECT data FROM events WHERE dedupe_key=?",[&key],|r|r.get(0))?;
-    let orig:Value=serde_json::from_str(&text)?;
-    let ev=self.add_evidence(json!({"event_id":orig["id"],"source_ref":"local","excerpt":"Already received"}))?;
-    self.record_verdict(json!({"event_id":orig["id"],"decision":"silent","reason_code":"duplicate","rationale":"이미 처리한 항목입니다.","evidence_ids":[ev["id"]],"run_id":id()}))?;
-    return Ok(json!({"kind":"Duplicate","event":orig}));
-   }
-   let mut versions=json!({});
-   for row in self.query("SELECT flow_id,max(version) FROM graph_versions GROUP BY flow_id",vec![])?{
-    versions[row[0].as_str().context("flow")?]=row[1].clone();
-   }
-   e["graph_versions"]=versions;e["dedupe_key"]=json!(key);
-   self.0.execute("UPDATE events SET data=? WHERE dedupe_key=?",params![e.to_string(),key])?;
-   Ok(json!({"kind":"New","event":e}))
-  })
+        self.atomic(|| {
+            if e["id"].is_null() {
+                e["id"] = json!(id());
+            }
+            if e["ts"].is_null() {
+                e["ts"] = json!(now());
+            }
+            if e["payload"].is_null() {
+                e["payload"] = json!({});
+            }
+            if matches!(field(&e, "source")?, "mac" | "mac_ax") {
+                fn sanitize(v: &mut Value) {
+                    match v {
+                        Value::String(s) => *s = scrub(s).0,
+                        Value::Array(a) => a.iter_mut().for_each(sanitize),
+                        Value::Object(o) => o.values_mut().for_each(sanitize),
+                        _ => (),
+                    }
+                }
+                for k in ["subject", "url", "payload"] {
+                    sanitize(&mut e[k]);
+                }
+            }
+            revision::ingest(self, e)
+        })
     }
     pub fn add_evidence(&self, v: Value) -> Result<Value> {
         let eid = field(&v, "event_id")?;
@@ -195,6 +219,7 @@ impl Core {
    ensure!(matches!(choice,"approve"|"reject"|"edit") && matches!(field(&d,"device")?,"mac"|"iphone"|"cli"));
    ensure!(choice=="reject" || field(&r,"expires_at")?>now().as_str(),"expired");
    ensure!(self.0.query_row("SELECT count(*) FROM approval_decisions WHERE id=?",[key],|r|r.get::<_,i64>(0))?==0,"settled");
+   ensure!(choice=="reject" || revision::current(self,event)?,"revised");
    let mut record=json!({"request_id":key,"device":d["device"],"digest":r["digest"],"type":choice,"at":now(),"message":scrub(d["message"].as_str().unwrap_or("")).0});
    let mut replacement=None;
    if choice!="approve"{
@@ -208,6 +233,7 @@ impl Core {
    }
    self.0.execute("INSERT INTO approval_decisions VALUES(?,?,?)",params![key,event,record.to_string()])?;
    self.queue("decided",&json!({"request_id":key}),event)?;
+   if choice=="reject"{self.queue("cat_state",&json!({"state":"sleep"}),event)?;}
    if choice!="approve"{return Ok(replacement.unwrap_or(record));}
    let rec=json!({"id":id(),"request_id":key,"state":"pending_undo","digest":r["digest"],"undo_until":later(10),"result":{},"idempotency_key":r["digest"]});
    self.0.execute("INSERT INTO receipts VALUES(?,?,?,?)",params![field(&rec,"id")?,event,rec.to_string(),key])?;
@@ -215,7 +241,8 @@ impl Core {
    Ok(rec)
   })
     }
-    pub fn cancel(&self, key: &str) -> Result<Value> {
+    /// at: when the host received the cancel. A cancel stored in time stays valid when handled later.
+    pub fn cancel(&self, key: &str, at: Option<&str>) -> Result<Value> {
         self.atomic(|| {
             let (event, text): (String, String) = self.0.query_row(
                 "SELECT event,data FROM receipts WHERE request_id=?",
@@ -223,8 +250,11 @@ impl Core {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             let mut rec: Value = serde_json::from_str(&text)?;
+            // at comes from the host daemon's own clock, never from a device.
+            let current = now();
+            let at = at.unwrap_or(&current);
             ensure!(
-                rec["state"] == "pending_undo" && field(&rec, "undo_until")? > now().as_str(),
+                rec["state"] == "pending_undo" && field(&rec, "undo_until")? > at,
                 "too late"
             );
             rec["state"] = json!("cancelled");

@@ -30,6 +30,7 @@ struct PhoneAgentView: View {
                     }
                 }.disabled(link.loungeReply != nil)
             }
+            RoomsSection(link: link)
             if link.status != .live {
                 Label("Reconnect to your Mac to ask a question.", systemImage: "cable.connector")
             } else if let update = link.agent {
@@ -70,7 +71,7 @@ struct PhoneAgentView: View {
                     Text("Open Mac Agent in MacLounge on your Mac and turn on Allow iPhone requests.")
                     Text("Both devices need a version with Mac Agent.").foregroundStyle(.secondary)
                     if link.loungeCard == nil {
-                        Text("라운지 카드는 Mac의 라운지에서 등록한 iPhone으로 보내기를 켜면 여기에 표시됩니다.")
+                        Text("Lounge cards appear here once you turn on sending to this iPhone in the lounge on your Mac.")
                             .foregroundStyle(.secondary)
                     }
                 }
