@@ -1,6 +1,6 @@
 # 라운지 #32 · 한눈에 보는 제품 결정
 
-> 2026-12-16 개발 착수 이후 #32의 추가 범위와 현재 판정은 [알림 판단 구현·수용 기준](../superpowers/plans/2026-12-16-lounge-notifications.md)에서 관리한다. 아래 평가와 승인 상태는 작성 시점의 이력이다.
+> 2026-12-16 개발 착수 이후 #32의 알림 세부 기준은 [알림 판단 구현·수용 기준](../superpowers/plans/2026-12-16-lounge-notifications.md)에서 관리한다. 아래 평가와 승인 상태는 작성 시점의 이력이다. 기술 범위와 작업 순서는 [해커톤 요건과 기술별 인수표](../superpowers/plans/2026-12-16-lounge-hackathon.md)의 H0~H5와 T01~T10을 따른다.
 
 **[12월 16일 개발 착수 최종 검토](../superpowers/plans/2026-12-16-lounge-go.md)** · [정정 실측과 세 앱 연결 기준](../superpowers/plans/2026-12-16-lounge-preflight.md)
 

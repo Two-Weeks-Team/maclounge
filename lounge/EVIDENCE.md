@@ -1,5 +1,29 @@
 # #32 검증 기록
 
+## H0 기준 자료와 미확인 항목
+
+2026-12-16 KST · [기술과 대회 요건별 판정](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) T01. 검수 대상은 PR #34의 `d7a30d1519999699a2b2e4d1d520b438436df8bf`다. 다음 표는 이 버전의 기준 자료를 기록한다. 최종 후보에서는 파일 변경과 권리 상태를 다시 대조한다.
+
+| 확인 대상 | 확인한 사실 | 남은 검증 |
+|---|---|---|
+| 등록 | [12월 15일 등록 기록](https://github.com/Two-Weeks-Team/maclounge/issues/32#issuecomment-7729466162)에서 AIFactory와 Luma 두 곳의 완료 기록 확인 | 최종 팀명, 팀 구성과 자격, 선행 선정 여부, 제출 화면의 추가 약관과 업로드 형식 미확인 |
+| 기존 기여 | 12월 7일 개회 전 main의 마지막 병합 이력 기준 `ba4e46b`에 Mac과 iPhone 앱이 있다. 이후 #14·#15·#18·#21에서 반려동물 기능과 그래픽이 추가됐다. #32 작업 시작 시점의 main은 #33 병합 `d847940`이다. | 후보의 기존 기능과 새 기여를 파일별로 대조. #33에 들어간 초기 구현과 합성 자료는 기여 목록에 포함 |
+| 권리 | 저장소의 [MIT 라이선스](../LICENSE), 스킬 네 개와 시험 자료의 원본 해시 확인 | 외부 패키지·모델·이미지·영상·인용·스킬별 출처와 사용·재배포 권리 확인. 확인 전 외부 제공 보류 |
+| 공개 회귀 | `lounge/quality`에서 `shasum -a 256 -c SEALED` 종료 0. synthetic 120행과 improvement 20행 일치. 라이선스·스킬·fixtures·quality의 54개 파일을 별도 소스 사본과 대조해 54개 일치 | 변경분은 해시와 이유를 따로 기록하고 재검증 |
+| 추가 검수 | 7개 합성 상황에 선호 2개씩 총 14건. 정정, 중복, 침묵, 승인 후 편집·거절·재승인 포함. 입력과 기대 결과를 분리해 고정. 해시 확인 3/3, 종료 0 | 후보 동작 검증 미실시. 이 자료는 개발용이며 독립 평가자 라벨과 실사용 자료는 별도 확보 필요 |
+
+검수 자료는 로컬 `ml32-supervise-20261216/tyri/coverage56/`의 `qa.log`, `public.log`, `sealed.log`와 `qa/manifest.sha256`에 있다. 아래 SHA-256을 후보 검증 전 대조한다. 별도 검수용 입력과 기대 결과는 구현·학습·공개 제출 자료에서 제외한다.
+
+```text
+e5aec8a1c3276e91cbfd79e0a5f7a09a72b596d3522f266636a86700c1e20359  public.sha256
+b235b15a8573c414f975c9e289dcad465b2661e9ddfd5dccbdb30621d5c650e2  inputs.jsonl
+2a656160da98789f68514d9391aac7069d3a52eafb99b9b15d9d5d579a9874d0  expected.jsonl
+```
+
+### PR #34 재생 시험에서 확인한 결함
+
+위 커밋의 별도 사본에서 `LOUNGE_KILLS=100 python -m pytest -qs`는 606건 통과, 1건 실패, 4건 미실시로 종료 1이었다. `tests/test_claims.py::test_every_scene_passes_and_checks`의 R01 시간 검사 실패는 아래 분리 평가에서도 관찰됐다. 모의 수신 100건의 중복은 0건이었다. 실제 전송은 없었다. 해당 SHA의 `replay/run.log`에 보존했다. 수정 후 같은 조건의 전체 검증이 필요하다.
+
 ## LangSmith 로컬 분리 평가
 
 2026-12-16 KST · PR #34 `d7a30d1519999699a2b2e4d1d520b438436df8bf` · Python 3.12, LangChain 1.7.0, LangGraph 1.3.3, Deep Agents 0.7.53, LangSmith 0.16.12. [구현 계획 5단계](../docs/superpowers/plans/2026-12-16-lounge-langchain.md)의 선행 실험이다. 앱이나 제품 CLI에 통합되기 전 검토용 스크립트로 실행했다.

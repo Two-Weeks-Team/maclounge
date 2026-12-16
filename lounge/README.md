@@ -43,7 +43,7 @@ cat "$work/eval/metrics.json"
 
 ## 알림 판단 기준선
 
-[네 기술의 구현 순서](../docs/superpowers/plans/2026-12-16-lounge-langchain.md)와 [LangSmith 로컬 분리 평가](EVIDENCE.md#langsmith-로컬-분리-평가)를 함께 확인하세요. 분리 평가는 개발 중인 방식의 검증입니다. 아래 명령은 기존 합성 재생을 실행합니다.
+[해커톤 요건과 기술별 인수표](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md)에서 H0~H5와 T01~T10의 선후 관계를 확인하세요. [11개 기술의 구현 순서](../docs/superpowers/plans/2026-12-16-lounge-langchain.md)와 [LangSmith 로컬 분리 평가](EVIDENCE.md#langsmith-로컬-분리-평가)를 함께 확인하세요. 분리 평가는 개발 중인 방식의 검증입니다. 아래 명령은 기존 합성 재생을 실행합니다.
 
 [알림 판단 구현·수용 기준](../docs/superpowers/plans/2026-12-16-lounge-notifications.md)의 A~I는 순서대로 검증합니다. [기준선의 반례와 결과](EVIDENCE.md)는 별도로 기록했습니다. 위 설치를 마친 뒤 `lounge/`에서 합성 데이터로 실행합니다. 기존 시험만으로 추가 반례가 해소됐다고 판정할 수 없습니다.
 
