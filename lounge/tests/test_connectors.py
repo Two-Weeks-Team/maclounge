@@ -1226,7 +1226,7 @@ def test_a_mail_to_one_of_several_attendees_is_asked_about_first(
         return dict(
             to="b@example.invalid",
             subject="후속",
-            body="12월 18일까지 보내드리겠습니다.",
+            body="제안서 PDF는 12월 18일까지 보내드리겠습니다.",
             evidence_ids=ev(a),
         )
 
@@ -1234,7 +1234,10 @@ def test_a_mail_to_one_of_several_attendees_is_asked_about_first(
         ["read_prior_state", {}],
         ["read_mail", {}],
         ["submit_verdict", submit],
-        ["write_draft", dict(kind="email", content="12월 18일까지 보내드리겠습니다.")],
+        [
+            "write_draft",
+            dict(kind="email", content="제안서 PDF는 12월 18일까지 보내드리겠습니다."),
+        ],
         ["send_email", send],
     ]
     monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
@@ -1294,7 +1297,10 @@ def followup_run(monkeypatch, tmp_path, backend, attendees, send):
         ["read_prior_state", {}],
         ["read_mail", {}],
         ["submit_verdict", submit],
-        ["write_draft", dict(kind="email", content="12월 18일까지 보내드리겠습니다.")],
+        [
+            "write_draft",
+            dict(kind="email", content="제안서 PDF는 12월 18일까지 보내드리겠습니다."),
+        ],
     ] + ([["send_email", send]] if send else [])
     monkeypatch.setattr(agent, "live_model", lambda *a: Scripted(steps=steps))
     c = Core(tmp_path / "db", backend)
@@ -1319,7 +1325,7 @@ def test_a_proposal_citing_short_names_waits_with_the_full_ids_and_resumes(
         return dict(
             to="b@example.invalid",
             subject="후속",
-            body="12월 18일까지 보내드리겠습니다.",
+            body="제안서 PDF는 12월 18일까지 보내드리겠습니다.",
             evidence_ids=[a.json("read_mail")[0]["ref"]],
         )
 
@@ -1344,7 +1350,7 @@ def test_a_proposal_citing_a_name_the_run_never_gave_waits_for_nothing(
         return dict(
             to="b@example.invalid",
             subject="후속",
-            body="12월 18일까지 보내드리겠습니다.",
+            body="제안서 PDF는 12월 18일까지 보내드리겠습니다.",
             evidence_ids=["e9"],
         )
 
@@ -1433,7 +1439,7 @@ def test_a_reply_about_proofreading_is_not_stopped_for_a_person(
         return dict(
             to="b@example.invalid",
             subject=subject,
-            body="12월 18일까지 교정본을 보내드리겠습니다.",
+            body="서윤 담당자가 12월 18일까지 교정본을 보내드리겠습니다.",
             evidence_ids=ev(a),
         )
 
@@ -1443,7 +1449,10 @@ def test_a_reply_about_proofreading_is_not_stopped_for_a_person(
         ["submit_verdict", submit],
         [
             "write_draft",
-            dict(kind="email", content="12월 18일까지 교정본을 보내드리겠습니다."),
+            dict(
+                kind="email",
+                content="서윤 담당자가 12월 18일까지 교정본을 보내드리겠습니다.",
+            ),
         ],
         ["send_email", send],
     ]
@@ -1504,7 +1513,7 @@ def test_the_user_picks_who_a_drafted_reply_goes_to_and_it_still_waits_for_appro
     (r,) = t["approval_requests"]
     assert (
         r["args"]["to"] == "b@example.invalid"
-        and r["args"]["body"] == "12월 18일까지 보내드리겠습니다."
+        and r["args"]["body"] == "제안서 PDF는 12월 18일까지 보내드리겠습니다."
     )
     # The card that asked is closed on both devices.
     assert c.q(

@@ -282,31 +282,201 @@ DUE_BY = re.compile(
 SOURCE_TOOLS = ("read_source", "read_mail", "read_calendar")
 
 
+# A sentence that takes back work agreed earlier, and one that says the next date replaces one given before.
+CANCELLED = re.compile(r"취소|철회|하지 않기로|지 않기로|없던 일로|안 하기로")
+CORRECTED = re.compile(r"정정|변경|수정|바뀌|바꾸")
+# A follow-up that says the work will not be done.
+NEGATED = re.compile(r"지 않|않겠|않기로|안 (?:보내|드리|하)|못 ")
+# Days named by when they fall rather than by date. "오늘" is left out: a follow-up says what was discussed today.
+RELATIVE = ("내일", "모레", "글피", "다음 주", "다음주")
+# Endings of a verb or a whole clause, and words that name no part of the work itself.
+CLAUSE_END = re.compile(
+    r"(습니다|니다|어요|아요|해요|했다|한다|하다|이다|입니다|했고|하고)$"
+)
+PARTICLE = re.compile(
+    r"(에게서|에서|까지|으로|로|은|는|이|가|을|를|와|과|의|도|만|에)$"
+)
+NOT_WORK = {
+    "담당자",
+    "담당",
+    "회의",
+    "정정",
+    "내용",
+    "오늘",
+    "내일",
+    "모레",
+    "글피",
+    "이번",
+    "다음",
+    "우리",
+    "저희",
+    "결정",
+    "확인",
+    "진행",
+    "예정",
+    "그리고",
+    "대해",
+    "안녕하세요",
+    "감사합니다",
+    "기한",
+    "마감",
+    "방금",
+    "합의",
+    "일정",
+    "변경",
+    "수정",
+    "약속",
+    "논의",
+    "논의한",
+    "말씀",
+}
+
+
+# Particles that mark who does something or what it is done to.
+ROLE = re.compile(r"(께서|이|가|은|는|을|를|도)$")
+
+
+def work_terms(sentence):
+    """The words naming who does the work and what it is: each word marked by a particle as the one who does it or
+    the thing sent, shared or handed in ("서윤 담당자가", "교정표를", "제안서 PDF는"), with the words written right
+    before it as one name. Dates, verbs, the addressee, honorifics, words like 담당자 and unmarked words around the
+    work (a greeting, an invitation title) are left out; dates are compared on their own."""
+    tokens = [
+        (m.group(), m.start(), m.end())
+        for m in re.finditer(r"[0-9A-Za-z가-힣]+", sentence)
+    ]
+    marked = set()
+    for k in range(len(tokens) - 1, -1, -1):
+        token, start, _ = tokens[k]
+        if (
+            DUE_BY.search(token)
+            or CLAUSE_END.search(token)
+            or re.search(r"(에게|께|한테)$", token)
+        ):
+            continue  # the verb, or the addressee: who the mail goes to, not part of the work
+        if (
+            ROLE.search(token)
+            or re.fullmatch(r"님(이|은|께서|도)?", token)
+            or (k + 1 in marked and sentence[tokens[k][2] : tokens[k + 1][1]].isspace())
+        ):
+            marked.add(k)
+    out = set()
+    for k in sorted(marked):
+        token = tokens[k][0]
+        word = re.sub(
+            r"님(이|은|께서|도|과|와)?$", "", token
+        )  # the honorific, not a name
+        if word == token:
+            word = (
+                PARTICLE.sub("", token)
+                if len(token) > 2
+                else ROLE.sub("", token) or token
+            )
+        if re.fullmatch(r"[0-9]+(년|월|일|시|분)?", word):
+            continue
+        if len(word) > 1 and word not in NOT_WORK and not CANCELLED.search(word):
+            out.add(word)
+    return out
+
+
+def clauses(text):
+    """Each piece of work a text states, quoted lines left out: a sentence, split where it joins two pieces of work
+    ("…전달하고 현수 담당자가 …")."""
+    out = []
+    for sentence, quoted in retrieval.sentences(text):
+        if quoted:
+            continue
+        parts = re.split(r"(?<=[가-힣]고)\s+|(?<=[가-힣]며)\s+|,\s+", sentence)
+        if len(parts) > 1 and sum(bool(DUE_BY.search(p)) for p in parts) > 1:
+            out.extend(parts)
+        else:
+            out.append(sentence)
+    return out
+
+
+def when(text):
+    """The dates a text gives and the days it names by when they fall."""
+    dates = {f for f in retrieval.facts(text) if f[0] == "date"}
+    return dates, {w.replace(" ", "") for w in RELATIVE if w in text}
+
+
+def agreed_work(read):
+    """What the meeting agreed and still stands, from the records read for it, oldest first: each item's words, dates
+    and relative days, and whether a correction or a cancellation could not be tied to one item. A later sentence
+    about the same work replaces an earlier one; one that takes it back removes it; a correction that names only a
+    new date applies to the one item it can mean."""
+    items, unclear, correcting = [], False, False
+    for text in read:
+        for clause in clauses(text):
+            terms = work_terms(clause)
+            dates, days = when(clause)
+            if CANCELLED.search(clause):
+                # "교정표 전달은 취소됐습니다": the work may be named without a particle here.
+                terms = terms | {
+                    w
+                    for w in re.findall(r"[0-9A-Za-z가-힣]+", clause)
+                    if len(w) > 1 and w not in NOT_WORK
+                }
+                if any(i["terms"] & terms for i in items):
+                    items = [i for i in items if not (i["terms"] & terms)]
+                elif len(items) == 1:
+                    items = []
+                else:
+                    unclear = True
+                continue
+            if DUE_BY.search(clause) and terms:
+                items = [i for i in items if not (i["terms"] & terms)]
+                items.append(dict(terms=terms, dates=dates, days=days))
+            elif (
+                not terms
+                and (dates or days)
+                and (correcting or CORRECTED.search(clause))
+            ):
+                if len(items) == 1:
+                    items[0] = dict(items[0], dates=dates, days=days)
+                else:
+                    unclear = True
+            correcting = bool(CORRECTED.search(clause)) and not (dates or days)
+    return items, unclear
+
+
 def meeting_work(content, read):
     """Why a follow-up mail after a meeting does not yet carry what the meeting agreed, as short reasons. `read` is
-    the text of each record read for the meeting, oldest first. A follow-up says what was agreed (work sent, shared
-    or handed in, by when); a mail that only says the meeting took place is not one, and neither is a mail written
-    without reading where the agreement is. When the agreement gives dates, the newest record's are the ones to send."""
-    agreed = [
-        [
-            t
-            for t, quoted in retrieval.sentences(text)
-            if not quoted and DUE_BY.search(t)
-        ]
-        for text in read
-    ]
-    agreed = [a for a in agreed if a]
-    if not agreed:
-        return ["회의에서 정한 일을 읽지 않음"]
-    out = []
-    if not any(
-        DUE_BY.search(t) for t, quoted in retrieval.sentences(content) if not quoted
-    ):
-        out.append("회의에서 정한 일(담당·기한·산출물)을 쓰지 않음")
-    dates = {f for t in agreed[-1] for f in retrieval.facts(t) if f[0] == "date"}
-    if dates and not dates & retrieval.facts(content):
-        out.append("회의에서 정한 최신 기한이 빠짐")
-    return out
+    the text of each record read for the meeting, oldest first. Each piece of work the mail states is matched to one
+    agreed item: who does it and what it is, by that item's current date and day, and not said as undone. The mail
+    has to state at least one item that way and no piece of work against the records. A correction or cancellation
+    that cannot be tied to one item holds the mail."""
+    items, unclear = agreed_work(read)
+    if unclear:
+        return ["정정·취소가 어느 일에 대한 것인지 분명하지 않음"]
+    if not items:
+        return ["회의에서 정한 일을 읽지 않았거나 그 일이 취소됨"]
+    out, matched = [], False
+    for clause in clauses(content):
+        if not DUE_BY.search(clause):
+            continue  # a greeting, or the meeting itself ("…회의를 마쳤습니다"): not a piece of work
+        terms = work_terms(clause)
+        mine = [i for i in items if i["terms"] <= terms]
+        if not mine:
+            if any(i["terms"] & terms for i in items):
+                out.append("회의에서 정한 일(담당·대상)을 근거대로 쓰지 않음")
+            continue
+        item = max(mine, key=lambda i: len(i["terms"]))
+        dates, days = when(clause)
+        if NEGATED.search(clause):
+            out.append("회의에서 정한 일을 하지 않는다고 씀")
+        elif (
+            dates - item["dates"]
+            or (item["dates"] and not dates)
+            or days != item["days"]
+        ):
+            # Only the item's current date and day, and its date when it has one.
+            out.append("회의에서 정한 최신 기한과 다름")
+        else:
+            matched = True
+    if not out and not matched:
+        out.append("회의에서 정한 일(담당·대상·기한)을 쓰지 않음")
+    return sorted(set(out))
 
 
 # Tools whose answer does not change within a run.

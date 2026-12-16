@@ -138,3 +138,143 @@ def test_a_meeting_follow_up_carries_what_was_agreed(
     assert bool(t["drafts"]) == proposed
     assert bool(t["approval_requests"]) == proposed
     assert not t["receipts"]
+
+
+AGREED = "민준 님이 12월 18일까지 제안서를 고객에게 보내기로 했습니다."
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+@pytest.mark.parametrize(
+    "mail, body, proposed",
+    [
+        # The same work said another way is a follow-up.
+        (
+            AGREED,
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다. 감사합니다.",
+            True,
+        ),
+        # Who does it is left out.
+        (
+            AGREED,
+            "안녕하세요. 12월 18일까지 제안서를 보내 드리겠습니다. 감사합니다.",
+            False,
+        ),
+        # Other work than what was agreed.
+        (
+            AGREED,
+            "안녕하세요. 민준 님이 12월 18일까지 견적서를 보내 드리겠습니다. 감사합니다.",
+            False,
+        ),
+        # A date and a word of work, but no agreed work.
+        (AGREED, "안녕하세요. 12월 18일 회의를 완료했습니다. 감사합니다.", False),
+        # Corrected in the same record: the earlier date is not the one to send, the newer one is.
+        (
+            AGREED
+            + " 정정합니다. 민준 님이 12월 20일까지 제안서를 고객에게 보내기로 했습니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다. 감사합니다.",
+            False,
+        ),
+        (
+            AGREED
+            + " 정정합니다. 민준 님이 12월 20일까지 제안서를 고객에게 보내기로 했습니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 20일까지 보내 드리겠습니다. 감사합니다.",
+            True,
+        ),
+        # A day named by when it falls, moved.
+        (
+            "시안은 내일 공유하기로 했습니다.",
+            "안녕하세요. 시안은 모레 공유하겠습니다. 감사합니다.",
+            False,
+        ),
+        # Two pieces of work: both as agreed, or with their dates swapped.
+        (
+            AGREED + " 서연 님이 12월 22일까지 견적서를 보내기로 했습니다.",
+            "안녕하세요. 민준 님이 12월 18일까지 제안서를 보내고, 서연 님이 12월 22일까지 견적서를 보내 드리겠습니다.",
+            True,
+        ),
+        (
+            AGREED + " 서연 님이 12월 22일까지 견적서를 보내기로 했습니다.",
+            "안녕하세요. 민준 님이 12월 22일까지 제안서를 보내고, 서연 님이 12월 18일까지 견적서를 보내 드리겠습니다.",
+            False,
+        ),
+        # The agreed work said as not to be done.
+        (
+            AGREED,
+            "안녕하세요. 민준 님이 12월 18일까지 제안서를 보내지 않기로 했습니다.",
+            False,
+        ),
+        # A correction that gives only the new date, for the one item it can mean.
+        (
+            AGREED + " 정정합니다. 기한은 12월 21일입니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다. 감사합니다.",
+            False,
+        ),
+        (
+            AGREED + " 정정합니다. 기한은 12월 21일입니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 21일까지 보내 드리겠습니다. 감사합니다.",
+            True,
+        ),
+        # The same correction with two pieces of work: which one moved is not known, so the mail waits.
+        (
+            AGREED
+            + " 서연 님이 12월 22일까지 견적서를 보내기로 했습니다. 정정합니다. 기한은 12월 21일입니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다. 감사합니다.",
+            False,
+        ),
+        # One of two pieces of work taken back: the other still stands.
+        (
+            AGREED
+            + " 서연 님이 12월 22일까지 견적서를 보내기로 했습니다. 견적서 전달은 취소됐습니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다. 감사합니다.",
+            True,
+        ),
+        # "That agreement is cancelled", with one agreement made.
+        (
+            AGREED + " 방금 합의는 취소합니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다.",
+            False,
+        ),
+        # Taken back later in the meeting's record: nothing is left to follow up on.
+        (
+            AGREED + " 제안서는 보내지 않기로 했습니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다. 감사합니다.",
+            False,
+        ),
+    ],
+)
+def test_a_meeting_follow_up_names_the_agreed_work_as_it_stands(
+    tmp_path, monkeypatch, backend, mail, body, proposed
+):
+    from lounge import agent
+    from lounge.runner import handle, seed
+
+    act = dict(
+        decision="act",
+        reason_code="eligible_due_soon",
+        rationale="회의 후속",
+        evidence_ids=["$source"],
+    )
+    steps = [
+        ["read_prior_state", {}],
+        ["read_calendar", {}],
+        ["read_mail", {}],
+        ["submit_verdict", act],
+        ["write_draft", dict(kind="email", content=body)],
+        [
+            "send_email",
+            dict(
+                to="min@example.invalid",
+                subject="제안서",
+                body=body,
+                evidence_ids=["$source"],
+            ),
+        ],
+    ]
+    monkeypatch.setattr(agent, "lookup", lambda *a, **kw: steps)
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    event = json.loads((ROOT / "fixtures/meeting.json").read_text())
+    event["payload"].update(read_mail=mail, read_calendar="제안 회의가 끝났습니다.")
+    t = c.trace(handle(c, event, "replay")["id"])
+    assert bool(t["approval_requests"]) == proposed
+    assert not t["receipts"]
