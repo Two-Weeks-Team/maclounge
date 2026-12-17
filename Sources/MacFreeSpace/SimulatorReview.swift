@@ -72,7 +72,7 @@ struct SimulatorReview: View {
             let problem = facts == nil ? t("작업 기록을 읽지 못해 모든 기기를 보존합니다.", "The job record could not be read, so every device is kept.") : nil
             let record = facts ?? SimulatorRecord()
             let result = devices.map {
-                Simulators.classify($0, set: set, owners: record.owners, failures: Set(record.failures),
+                Simulators.classify($0, set: set, owners: record.owners, failures: record.evidence(alive: SimulatorLedger.alive),
                                     runningJobs: record.runningJobs(alive: SimulatorLedger.alive), now: Date())
             }
             DispatchQueue.main.async {
@@ -95,7 +95,7 @@ struct SimulatorReview: View {
             let record = (try? ledger.read())
             let result: Result<SimulatorGuidance, SimulatorCleanup.Held> = record.map { record in
                 SimulatorCleanup.prepare(approved, set: set, list: { try SimulatorCleanup.list(set) },
-                                         owners: record.owners, failures: Set(record.failures),
+                                         owners: record.owners, failures: record.evidence(alive: SimulatorLedger.alive),
                                          runningJobs: record.runningJobs(alive: SimulatorLedger.alive), now: Date(),
                                          free: SimulatorCleanup.freeBytes)
             } ?? .failure(.listFailed)

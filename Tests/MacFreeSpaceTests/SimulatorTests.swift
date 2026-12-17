@@ -127,6 +127,48 @@ final class SimulatorTests: XCTestCase {
         XCTAssertNil(pick(busy), "another run of the same job is using its devices")
     }
 
+    /// A device used again by a run that fails, or that stops without ending, is kept as evidence: not handed out
+    /// again, not offered for removal; a retry gets a new one.
+    func testADeviceUsedAgainByAFailedOrBrokenOffRunIsKept() {
+        let set = URL(fileURLWithPath: "/synthetic/A")
+        var r = SimulatorRecord()
+        let first = r.begin("QA", pid: 1, set: set, now: now)
+        let d = SimulatorDevice(udid: "S", name: "Synthetic " + r.tag(of: first)!, runtime: "rt", deviceType: "ty",
+                                state: "Shutdown", isAvailable: true, dataBytes: 100, dataPath: nil, lastBootedAt: nil)
+        r.end(first, before: [], after: [d], exitCode: 0, now: now.addingTimeInterval(10), alive: { _ in true })
+        func pick(_ record: SimulatorRecord, _ run: UUID, alive: @escaping (Int32) -> Bool = { _ in true }) -> String? {
+            Simulators.reusable([d], set: set, record: record, job: "QA", runtime: "rt", deviceType: "ty", excludingRun: run,
+                                alive: alive)?.udid
+        }
+        func offered(_ record: SimulatorRecord, alive: @escaping (Int32) -> Bool) -> SimulatorCandidate.Status {
+            Simulators.classify([d], set: set, owners: record.owners, failures: record.evidence(alive: alive),
+                                runningJobs: record.runningJobs(alive: alive), now: now.addingTimeInterval(3 * 86_400))[0].status
+        }
+        // Fails on the device it was handed.
+        var failed = r
+        let second = failed.begin("QA", pid: 2, set: set, now: now.addingTimeInterval(20))
+        XCTAssertEqual(pick(failed, second), "S")
+        XCTAssertTrue(failed.use(second, udid: "S"))
+        failed.end(second, before: ["S"], after: [d], exitCode: 65, now: now.addingTimeInterval(30), alive: { _ in true })
+        XCTAssertEqual(failed.failures, ["S"])
+        let retry = failed.begin("QA", pid: 3, set: set, now: now.addingTimeInterval(40))
+        XCTAssertNil(pick(failed, retry), "the retry gets a new device; the failed one is left as it was")
+        XCTAssertEqual(offered(failed, alive: { _ in false }), .keep([.failureEvidence]))
+        // Stops without ending, its process gone.
+        var broken = r
+        let third = broken.begin("QA", pid: 4, set: set, now: now.addingTimeInterval(20))
+        broken.use(third, udid: "S")
+        let next = broken.begin("QA", pid: 5, set: set, now: now.addingTimeInterval(40))
+        XCTAssertNil(pick(broken, next, alive: { $0 == 5 }))
+        XCTAssertEqual(offered(broken, alive: { _ in false }), .keep([.failureEvidence]))
+        // Passes: the device can be used again.
+        var passed = r
+        let fourth = passed.begin("QA", pid: 6, set: set, now: now.addingTimeInterval(20))
+        passed.use(fourth, udid: "S")
+        passed.end(fourth, before: ["S"], after: [d], exitCode: 0, now: now.addingTimeInterval(30), alive: { _ in true })
+        XCTAssertEqual(pick(passed, passed.begin("QA", pid: 7, set: set, now: now.addingTimeInterval(40))), "S")
+    }
+
     func testUnavailableOrUnmeasuredDevicesNeedALookFirst() {
         let result = Simulators.classify([device("A", available: false), device("B", bytes: nil)], set: here,
                                          owners: [owner("A"), owner("B")], failures: [], runningJobs: [], now: now)

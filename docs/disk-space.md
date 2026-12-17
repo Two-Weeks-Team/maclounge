@@ -73,7 +73,13 @@ the one given with `--simulator-set DIR`). A simulator the job makes in that set
 `maclounge-job device --runtime RUNTIME --type DEVICE-TYPE [--name LABEL] [--keep-state]` prints a device to use:
 one this job made before (proven, same runtime and type, shut down, not failure evidence, not in use by another run of
 it), erased first unless `--keep-state`, or else a new one carrying the run's tag. `Scripts/ui-test.sh` runs one UI
-test that way and records the screen only with `--record`, for first-screen and failure reproductions. A device that only appears
+test that way and records the screen only with `--record`, for first-screen and failure reproductions. It never writes
+over an earlier output: an existing `OUT.xcresult`, `.log`, `.mov` or `.recpid` stops it (exit 73) before a
+device is chosen, as does a missing option (64). A recording that does not start stops it before the test, and one
+that fails or comes out empty turns a passing test into exit 70; an interruption closes the recording and exits 130.
+The device a run was handed is linked to it before it is erased, so a failed or broken-off run keeps that device as
+evidence: it is not handed out again or offered for removal, and a retry gets a new one. A newest pass whose
+recording or log is empty or malformed does not stand in for an older real one. A device that only appears
 while the job runs may be Xcode's own, so it is credited to no one; every device that appears during a failed run is
 kept as evidence. The record is
 `~/Library/Application Support/org.maclounge.mac/Simulators.json` (or `MACLOUNGE_SIMULATOR_LEDGER`).

@@ -92,7 +92,7 @@ final class MacLink: ObservableObject {
             let summary: SimulatorSummary? = {
                 guard let devices = try? SimulatorCleanup.list(nil), let record = try? SimulatorLedger.standard.read()
                 else { return nil }
-                let rows = Simulators.classify(devices, set: SimulatorCleanup.userSet, owners: record.owners, failures: Set(record.failures),
+                let rows = Simulators.classify(devices, set: SimulatorCleanup.userSet, owners: record.owners, failures: record.evidence(alive: SimulatorLedger.alive),
                                                runningJobs: record.runningJobs(alive: SimulatorLedger.alive), now: Date())
                 let ready = rows.filter { $0.status == .ready }
                 return SimulatorSummary(candidates: ready.count,

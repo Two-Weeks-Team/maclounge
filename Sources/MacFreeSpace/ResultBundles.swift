@@ -16,6 +16,11 @@ public struct ResultFile: Codable, Equatable, Sendable {
     public let shared: Bool
     /// What its name says it is: a result is a folder with Info.plist, a recording or log is a plain file.
     public let wellFormed: Bool
+    /// Bytes of content: the file's, or for a folder everything in it.
+    public var bytes: Int64 = 0
+
+    /// Something that can stand in as the copy kept: what its name says, and not empty.
+    public var usable: Bool { wellFormed && bytes > 0 }
 }
 
 /// What one test run left in a folder, grouped by file name: `name.xcresult`, `name.mov`, `name.log`...
@@ -99,7 +104,8 @@ public enum ResultBundles {
         for b in bundles where b.outcome == .passed {
             guard let key = b.key else { continue }
             if newest[key].map({ later(b, $0) }) ?? true { newest[key] = b }
-            for kind in Set(b.files.map(\.kind)) where kind == .video || kind == .log {
+            // An empty or malformed recording or log does not stand in for an older one.
+            for kind in Set(b.files.filter(\.usable).map(\.kind)) where kind == .video || kind == .log {
                 let k = key + "#" + kind.rawValue
                 if newestOfKind[k].map({ later(b, $0) }) ?? true { newestOfKind[k] = b }
             }
@@ -200,6 +206,7 @@ public enum ResultBundles {
 
     static func describe(_ url: URL) -> ResultFile {
         var allocated: Int64 = 0
+        var bytes: Int64 = 0
         var shared = false
         var parts: [String] = []
         var latest = Date.distantPast
@@ -213,6 +220,7 @@ public enum ResultBundles {
             if (s.st_mode & S_IFMT) == S_IFLNK { shared = true }
             if (s.st_mode & S_IFMT) == S_IFREG && s.st_nlink > 1 { shared = true }
             allocated += Int64(s.st_blocks) * 512
+            if (s.st_mode & S_IFMT) == S_IFREG { bytes += Int64(s.st_size) }
             let m = Date(timeIntervalSince1970: TimeInterval(s.st_mtimespec.tv_sec) + TimeInterval(s.st_mtimespec.tv_nsec) / 1e9)
             latest = max(latest, m)
             parts.append("\(name):\(s.st_mode & S_IFMT):\(s.st_dev):\(s.st_ino):\(s.st_size):\(s.st_mtimespec.tv_sec).\(s.st_mtimespec.tv_nsec)")
@@ -231,10 +239,12 @@ public enum ResultBundles {
         case .result: exists && type == S_IFDIR && FileManager.default.fileExists(atPath: url.appendingPathComponent("Info.plist").path)
         default: exists && type == S_IFREG
         }
-        return ResultFile(name: url.lastPathComponent, kind: kind, allocated: allocated,
-                          fingerprint: SHA256.hash(data: Data(parts.joined(separator: ",").utf8))
-                              .map { String(format: "%02x", $0) }.joined(),
-                          modified: latest, shared: shared, wellFormed: wellFormed)
+        var file = ResultFile(name: url.lastPathComponent, kind: kind, allocated: allocated,
+                              fingerprint: SHA256.hash(data: Data(parts.joined(separator: ",").utf8))
+                                  .map { String(format: "%02x", $0) }.joined(),
+                              modified: latest, shared: shared, wellFormed: wellFormed)
+        file.bytes = bytes
+        return file
     }
 
     /// `xcresulttool`: passed or failed, the tests and device, and when it finished. Unknown when it cannot be read.

@@ -154,9 +154,15 @@ case "device":
     guard let devices = try? SimulatorCleanup.list(set), let record = try? SimulatorLedger.standard.read() else {
         fail("could not read the simulators or their record; nothing was made")
     }
+    let runID = env["MACLOUNGE_SIMULATOR_RUN"].flatMap(UUID.init(uuidString:))
+    // The device chosen is linked to this run before anything is done to it, so a failure or a break-off keeps it.
+    func claim(_ udid: String) -> Bool {
+        guard let runID else { return false }
+        return (try? SimulatorLedger.standard.update { $0.use(runID, udid: udid) }) == true
+    }
     if let again = Simulators.reusable(devices, set: set, record: record, job: job, runtime: runtime, deviceType: type,
-                                       excludingRun: env["MACLOUNGE_SIMULATOR_RUN"].flatMap(UUID.init(uuidString:)),
-                                       alive: SimulatorLedger.alive) {
+                                       excludingRun: runID, alive: SimulatorLedger.alive) {
+        guard claim(again.udid) else { fail("could not record that this run uses \(again.udid); not used") }
         if !options.keepState {
             guard simctl(["erase", again.udid]).0 == 0 else { fail("could not erase \(again.udid); not used") }
         }
@@ -166,6 +172,7 @@ case "device":
         let name = (options.deviceName ?? job) + " " + tag
         let (code, udid) = simctl(["create", name, type, runtime])
         guard code == 0, !udid.isEmpty else { fail("simctl create failed") }
+        guard claim(udid) else { fail("made \(udid) but could not record that this run uses it") }
         FileHandle.standardError.write(Data("maclounge-job: made \(name)\n".utf8))
         print(udid)
     }

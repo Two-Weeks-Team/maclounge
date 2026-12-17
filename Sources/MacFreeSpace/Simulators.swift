@@ -162,10 +162,13 @@ public enum Simulators {
                                 deviceType: String, excludingRun run: UUID?, alive: (Int32) -> Bool) -> SimulatorDevice? {
         let here = set.standardizedFileURL.path
         let others = SimulatorRecord.runningJobs(record.runs.filter { $0.id != run }, alive: alive)
+        let evidence = record.evidence(alive: alive)
+        // A device another unfinished run was handed stays with it, whether that run is alive or broke off.
+        let held = Set(record.runs.filter { $0.id != run && $0.endedAt == nil }.flatMap(\.used))
         return devices.filter { d in
             let claims = record.owners.filter { $0.udid == d.udid && ($0.set == nil || $0.set == here) }
             return d.runtime == runtime && d.deviceType == deviceType && d.isAvailable && d.state == "Shutdown"
-                && !record.failures.contains(d.udid) && !claims.isEmpty && claims.allSatisfy { $0.job == job }
+                && !evidence.contains(d.udid) && !held.contains(d.udid) && !claims.isEmpty && claims.allSatisfy { $0.job == job }
                 && claims.contains { $0.proves(d, in: here) } && !claims.contains { others.contains($0.job) }
         }.min { (a, b) in
             let ca = record.owners.first { $0.udid == a.udid }?.createdAt ?? .distantFuture
@@ -317,6 +320,8 @@ public struct SimulatorRecord: Codable, Equatable, Sendable {
         public var endedAt: Date?
         public var set: String = ""
         public var tag: String = ""
+        /// Devices this run was handed to use again; a failed or broken-off run keeps them as evidence.
+        public var used: [String] = []
 
         init(id: UUID, job: String, pid: Int32, startedAt: Date, set: String, tag: String) {
             self.id = id
@@ -336,6 +341,7 @@ public struct SimulatorRecord: Codable, Equatable, Sendable {
             endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
             set = try c.decodeIfPresent(String.self, forKey: .set) ?? ""
             tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? ""
+            used = try c.decodeIfPresent([String].self, forKey: .used) ?? []
         }
     }
 
@@ -381,11 +387,25 @@ public struct SimulatorRecord: Codable, Equatable, Sendable {
             !run.tag.isEmpty && device.name.contains(run.tag) && !owners.contains { $0.udid == device.udid && $0.set == run.set }
         }
         owners += tagged.map { SimulatorOwner(udid: $0.udid, job: run.job, createdAt: now, set: run.set, tag: run.tag) }
-        if exitCode != 0 { failures += appeared.map(\.udid).filter { !failures.contains($0) } }
+        // A failed run keeps what it made and what it was handed to use again.
+        if exitCode != 0 { failures += (appeared.map(\.udid) + run.used).filter { !failures.contains($0) }.uniqued() }
         // Old finished runs are no longer needed for the running list.
         runs = runs.filter { $0.endedAt == nil || now.timeIntervalSince($0.endedAt!) < 7 * 86_400 }
         let credited = tagged.map(\.udid)
         return (credited, appeared.map(\.udid).filter { !credited.contains($0) })
+    }
+
+    /// Links a device a run is about to use to that run, so a failure or a break-off keeps it.
+    @discardableResult
+    public mutating func use(_ id: UUID, udid: String) -> Bool {
+        guard let index = runs.firstIndex(where: { $0.id == id && $0.endedAt == nil }) else { return false }
+        if !runs[index].used.contains(udid) { runs[index].used.append(udid) }
+        return true
+    }
+
+    /// Devices kept as evidence: those of failed runs, and those handed to runs that stopped without ending.
+    public func evidence(alive: (Int32) -> Bool) -> Set<String> {
+        Set(failures).union(runs.filter { $0.endedAt == nil && !alive($0.pid) }.flatMap(\.used))
     }
 
     /// Devices no longer listed are no longer anyone's.
@@ -480,5 +500,12 @@ public extension SimulatorCleanup {
             return try Simulators.parse(data)
         }
         return try listSet(set)
+    }
+}
+
+extension Array where Element: Hashable {
+    func uniqued() -> [Element] {
+        var seen: Set<Element> = []
+        return filter { seen.insert($0).inserted }
     }
 }

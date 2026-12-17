@@ -243,6 +243,22 @@ final class ResultBundleTests: XCTestCase {
         XCTAssertEqual(try candidates()["older"], .ready, "a recording with a newer one kept is not the only one")
     }
 
+    /// An empty or malformed recording or log in the newest pass does not stand in for the older, real one.
+    func testAnEmptyOrMalformedNewerCopyDoesNotReplaceTheOlderOne() throws {
+        try pair()
+        let video = folder.appendingPathComponent("new.mov")
+        try Data().write(to: video)
+        XCTAssertEqual(try candidates()["old"], .keep([.onlyCopy]))
+        try Data("new movie".utf8).write(to: video)
+        try Data().write(to: folder.appendingPathComponent("new.log"))
+        XCTAssertEqual(try candidates()["old"], .keep([.onlyCopy]))
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("new.log"))
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("new.log"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folder.appendingPathComponent("new.log/inner"))
+        XCTAssertEqual(try candidates()["old"], .keep([.onlyCopy]))
+        XCTAssertEqual(try candidates()["new"], .keep([.representative, .unexpectedKind]))
+    }
+
     /// A file that changes while the one before it moves stops the move, and the moved one comes back.
     func testEachFileIsCheckedAgainJustBeforeItMoves() throws {
         try pair()
