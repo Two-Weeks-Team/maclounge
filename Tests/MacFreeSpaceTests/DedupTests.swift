@@ -214,4 +214,48 @@ final class DedupTests: XCTestCase {
         XCTAssertEqual(r.done.count, 1)
         XCTAssertEqual(Compression.lstatOf(b)?.st_flags, UInt32(UF_HIDDEN))
     }
+
+    /// A link made during the run, after the first copy moved, keeps the next copy it points at.
+    func testALinkMadeDuringTheRunKeepsTheNextCopy() throws {
+        _ = try file("a")
+        let b = try file("b")
+        let c = try file("c")
+        let s = scan()
+        XCTAssertEqual(Set(ready(s)), [b, c])
+        var moves = 0
+        let base = mover()
+        guard case let .success(r) = Dedup.apply(DedupApproval(s), now: Date(), spent: spent(), open: { _ in false }, mover: { [files] u in
+            moves += 1
+            let to = try base(u)
+            if moves == 1 { try FileManager.default.createSymbolicLink(atPath: files!.appendingPathComponent("ref").path, withDestinationPath: c) }
+            return to
+        }) else { return XCTFail("refused") }
+        XCTAssertEqual(r.done.map(\.path), [b])
+        XCTAssertEqual(r.left.map(\.path), [c])
+        XCTAssertEqual(moves, 1)
+    }
+
+    /// A folder chosen inside an environment: the environment above it still counts.
+    func testAnEnvironmentAboveTheChosenFolderCounts() throws {
+        try Data("home = /usr".utf8).write(to: root.appendingPathComponent("pyvenv.cfg"))
+        _ = try file("a")
+        let b = try file("b")
+        let s = scan()
+        XCTAssertEqual(ready(s), [])
+        XCTAssertEqual(why(s, b), [.environment])
+    }
+
+    /// A folder too deep to read may hold a link to a copy: nothing is ready, and the run changes nothing.
+    func testAnUnreadFolderLeavesEveryCopyForReview() throws {
+        _ = try file("a")
+        let b = try file("b")
+        let deep = files.appendingPathComponent(String(repeating: "z/", count: 6))
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: deep.appendingPathComponent("ref").path, withDestinationPath: b)
+        let s = Dedup.scan(files, minimum: 1 << 20, depth: 4, open: { _ in false })
+        XCTAssertEqual(s.tooDeep, 1)
+        XCTAssertEqual(ready(s), [])
+        XCTAssertEqual(why(s, b), [.linksUnknown])
+        XCTAssertEqual(s.groups.first?.expected ?? 0, 0)
+    }
 }

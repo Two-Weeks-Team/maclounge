@@ -36,6 +36,7 @@ struct DedupReview: View {
         case .changedDuringScan: return t("검사 중 바뀜", "Changed while read")
         case .otherVolume: return t("다른 볼륨", "On another volume")
         case .metadataDiffers: return t("권한·소유자·플래그·속성이 다름", "Permissions, owner, flags or attributes differ")
+        case .linksUnknown: return t("읽지 못한 폴더가 있어 링크를 다 확인하지 못함: 검토만", "Some folders unread, links not all known: review only")
         case .environment: return t("파이썬·Conda 환경 안: 쓰일 수 있어 검토만, 회수량에 넣지 않음", "Inside a Python or Conda environment: review only, not counted")
         }
     }

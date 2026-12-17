@@ -24,6 +24,8 @@ public struct DedupFile: Equatable, Sendable {
         /// Inside a Python or Conda environment (or site-packages): something may load it, so it is for review only and
         /// not counted.
         case environment
+        /// Some folders were not read (too deep, unreadable, or the scan stopped), so a link there may point at it.
+        case linksUnknown
     }
     public enum Status: Equatable, Sendable { case keeper, ready, keep([Reason]) }
 
@@ -142,11 +144,16 @@ public enum Dedup {
 
     /// Where every link under `root` leads, as real paths, without following any link while walking. A link to a
     /// folder makes every file under that folder referenced.
-    static func links(under root: String, depth limit: Int = maximumDepth) -> Set<String> {
+    /// Only names are read (no contents), so it is cheap to do again right before each swap. `complete` is false
+    /// when a folder was too deep or unreadable or the walk stopped: a link there could not be seen.
+    static func links(under root: String, depth limit: Int = maximumDepth) -> (targets: Set<String>, complete: Bool) {
         var out = Set<String>()
         var entries = 0
+        var complete = true
         func walk(_ dir: String, _ depth: Int) {
-            guard depth <= limit, entries < maximumEntries, let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return }
+            guard depth <= limit else { complete = false; return }
+            guard entries < maximumEntries else { complete = false; return }
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { complete = false; return }
             for name in names {
                 entries += 1
                 let path = dir + "/" + name
@@ -156,20 +163,20 @@ public enum Dedup {
             }
         }
         walk(root, 0)
-        return out
+        return (out, complete)
     }
 
     static func referenced(_ path: String, by links: Set<String>) -> Bool {
         links.contains(path) || links.contains { path.hasPrefix($0 + "/") }
     }
 
-    /// Inside a Python virtual environment, a Conda environment or site-packages: something may load it.
-    static func environment(_ path: String, root: String) -> Bool {
+    /// Inside a Python virtual environment, a Conda environment or site-packages: something may load it. Folders above
+    /// the one chosen count too, so choosing a folder inside an environment does not hide it.
+    static func environment(_ path: String, root: String = "") -> Bool {
         if path.contains("/site-packages/") || path.contains("/dist-packages/") { return true }
         var dir = (path as NSString).deletingLastPathComponent
-        while dir.count >= root.count, dir != "/" {
+        while !dir.isEmpty, dir != "/" {
             for marker in ["pyvenv.cfg", "conda-meta"] where Compression.lstatOf(dir + "/" + marker) != nil { return true }
-            if dir == root { break }
             dir = (dir as NSString).deletingLastPathComponent
         }
         return false
@@ -207,6 +214,8 @@ public enum Dedup {
             }
         }
         walk(root, 0)
+        // A folder not read may hold a link to any copy: none is then ready, each is for review only.
+        let linksKnown = tooDeep == 0 && unreadable == 0 && !cut
         var groups: [DedupGroup] = []
         var changedCount = 0
         for (size, paths) in bySize.sorted(by: { $0.key > $1.key }) where paths.count > 1 {
@@ -230,6 +239,7 @@ public enum Dedup {
                     if now.timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) < quiet { why.append(.recentlyChanged) }
                     if recoveryCopy(p) { why.append(.recoveryCopy) }
                     if environment(p, root: root) { why.append(.environment) }
+                    if !linksKnown { why.append(.linksUnknown) }
                     let file = { (status: DedupFile.Status) in
                         DedupFile(path: p, size: size, allocated: Int64(s.st_blocks) * 512, alone: alone, status: status, identity: id,
                                   stamp: stamp(s))
@@ -279,8 +289,6 @@ public enum Dedup {
         guard approval.valid(at: now) else { return .failure(.expired) }
         guard spent.spend(approval.id) else { return .failure(.alreadyUsed) }
         var done: [DedupReceipt.Done] = [], left: [CompressionReceipt.Left] = []
-        // Links as they are now: one added since the scan keeps what it points at, or anything under it.
-        let linkedNow = approval.root.isEmpty ? Set<String>() : links(under: approval.root)
         func node(_ p: String) -> ino_t? { Compression.lstatOf(p)?.st_ino }
         func content(_ p: String) -> String? { Compression.lstatOf(p) == nil ? nil : Compression.sha256(p) }
         for item in approval.items {
@@ -288,9 +296,15 @@ public enum Dedup {
             func skip(_ why: String) { left.append(.init(path: path, why: why)) }
             guard Compression.identity(item.keeper) == item.keeperIdentity,
                   Compression.lstatOf(item.keeper).map(stamp) == item.keeperStamp else { skip("the file it matches changed"); continue }
-            guard !referenced(path, by: linkedNow) else { skip("a link now points at it"); continue }
+            // Links as they are now, read again for each copy (names only): one added since the scan, even by this run's
+            // own earlier moves, keeps what it points at. Folders that cannot be read leave every copy as it is.
+            if !approval.root.isEmpty {
+                let now = links(under: approval.root)
+                guard now.complete else { skip("some folders could not be read for links"); continue }
+                guard !referenced(path, by: now.targets) else { skip("a link now points at it"); continue }
+            }
             guard Compression.identity(path) == item.identity, let s = Compression.lstatOf(path), let k = Compression.lstatOf(item.keeper),
-                  stamp(s) == item.stamp, !recoveryCopy(path), approval.root.isEmpty || !environment(path, root: approval.root),
+                  stamp(s) == item.stamp, !recoveryCopy(path), !environment(path),
                   s.st_nlink == 1, s.st_dev == k.st_dev,
                   now.timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) >= quiet,
                   let alone = Compression.privateSize(path), alone >= Int64(s.st_blocks) * 512,
