@@ -77,6 +77,9 @@ final class MacLink: ObservableObject {
     private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
     private var storagePressure = StoragePressure()
     private var storageTrend = StorageTrend()
+    /// Jobs started through maclounge-job; read every few seconds, never written by the app.
+    private let storageJobs = StorageJobLedger.standard
+    private var runningJobs: (read: TimeInterval, jobs: StorageJobs)?
     private let storagePressureFile = DurableFile.applicationSupport("StoragePressure.json", folder: "org.maclounge.mac")
     private var storageAssistant: StorageAssistant
     private var storageSession: StorageSession
@@ -307,7 +310,14 @@ final class MacLink: ObservableObject {
         var runsOut: TimeInterval?
         if case let .runsOut(seconds, _, _) = storageTrend.outlook(now: now) { runsOut = seconds }
         let absolute = storageWatch.openSuggestion == nil ? nil : storageWatch.threshold
-        let change = storagePressure.observe(sample, absolute: absolute, runsOut: runsOut)
+        if runningJobs.map({ now - $0.read >= 5 }) ?? true { runningJobs = (now, storageJobs.read()) }
+        // What jobs under way still expect to use: their reservation against what is free, or unknown when one runs
+        // with nothing known about it.
+        var job: UInt64??
+        if let jobs = runningJobs?.jobs, !jobs.running.isEmpty {
+            job = jobs.reserved > 0 ? .some(jobs.reserved) : (jobs.runningUnknown ? .some(nil) : nil)
+        }
+        let change = storagePressure.observe(sample, absolute: absolute, runsOut: runsOut, job: job)
         // The menu follows every reading; only a change is saved and logged.
         storageAlert = Self.shown(storagePressure.alert)
         guard let change else { return }

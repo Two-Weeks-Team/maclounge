@@ -34,3 +34,18 @@ The Mac-only Swift package target `Sources/MacFreeSpace` incorporates [ComBba/Ma
 To update, compare the pinned revision with the proposed upstream commit. The Swift files except `DiskSpaceWindow.swift` and `TrashMove.swift` come from `Desktop/`. The Engine directory holds `Desktop/example.json` and the seven root Python modules listed in upstream `Desktop/build.sh`. Preserve local changes to Dashboard, Inspector, BuildCopy, BuildReview, DuplicateReview, Report, report.py, archive_review.py, disk_audit.py, developer_audit.py and duplicates.py. Review the new revision and update the pin in the same PR. Standalone rendering, release tooling and separate experimental archive utilities stay upstream.
 
 Run `swift test`, regenerate with `xcodegen generate` and build MacLoungeMac. Check both entry points and live scans from the built app. For the original engine suite, copy upstream's test files and auxiliary modules to a private scratch checkout and overlay the packaged Python modules before running `python3.14 -B -m unittest discover`. Exercise cleanup with disposable fixtures only.
+
+## Early warning and jobs that need space
+
+The Mac judges free space on the home folder's volume every second, whether or not an iPhone is connected or a model is running. Besides the alert level in Settings (15 GB held for two minutes by default), it looks at the share of the disk that is free: 15 % or less is a note, 10 % held for two minutes is running low, 5 % confirmed by two readings in a row is a warning, and 2 % is critical at once. A forecast from the last hour and day raises a warning when the disk runs out within 24 hours; it is given only when readings are dense and steady, never from two readings. The menu shows the stage, what is free and why. Each stage is announced once per stretch of low space, and a stage that came from the share comes down only after free space has stayed one point above its line for two minutes.
+
+Builds and tests can check before they start whether they should fit:
+
+```sh
+swift build --product maclounge-job
+maclounge-job check --project maclounge --tool xcodebuild --version 26 --os macOS --model MacLoungeMac
+maclounge-job run   --project maclounge --tool xcodebuild --need 15GB -- xcodebuild ... build
+```
+
+`check` compares the largest use of the last ten finished runs under the same conditions, or a stated `--need`, plus a 10 GB reserve and what jobs already running still expect, with what is free. It exits 0 when the job should fit, 3 when it may not, and 4 when nothing is known. `run` starts the command only on 0, or with `--force`, records free space when it started, the lowest it saw (one reading a second, so a shorter dip can be missed), and when it ended, and exits with the command's own code. A job already running is never stopped. Records go to `MACLOUNGE_JOB_LEDGER` when set, or to `StorageJobs.json` next to the Mac app's files; the Mac app reads them and counts what running jobs still expect as a reason to warn.
+

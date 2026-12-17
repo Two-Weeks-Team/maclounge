@@ -132,6 +132,15 @@ public struct StorageJobRun: Codable, Equatable, Sendable, Identifiable {
     public internal(set) var allocated: UInt64?
     /// What was expected when it started, kept so that runs going at once are not counted twice.
     public let expected: UInt64?
+    /// The process that runs it, so a run whose process is gone is not counted as still running.
+    public var pid: Int32?
+    /// Started although the check said it may not fit or nothing was known.
+    public var forced = false
+    /// How often free space was read while it ran; a shorter dip than this can be missed.
+    public var every: TimeInterval?
+    public var exitCode: Int32?
+    public var startedAt: Date?
+    public internal(set) var endedAt: Date?
 
     /// The most it used: the drop from start to its lowest, or what its folders grew by, whichever is more.
     public var peak: UInt64 { max(start - min(lowest, start), allocated ?? 0) }
@@ -142,29 +151,49 @@ public struct StorageJobs: Codable, Equatable, Sendable {
     public static let recent = 10
 
     public enum Check: Equatable, Sendable {
-        /// It should fit: `need` is its expected peak plus what running jobs still expect.
+        /// It should fit: `need` is its expected peak plus the reserve plus what running jobs still expect.
         case fits(need: UInt64)
         /// It may not fit in what is free.
         case short(need: UInt64)
         /// No past run and no stated need: nothing to go on.
         case unknown
+
+        /// For tools that start jobs: 0 go ahead, 3 may not fit, 4 unknown.
+        public var exitCode: Int32 {
+            switch self {
+            case .fits: 0
+            case .short: 3
+            case .unknown: 4
+            }
+        }
     }
 
     public private(set) var done: [StorageJobRun] = []
     public private(set) var running: [StorageJobRun] = []
+    /// Runs whose process went away before they ended. They are not used to expect anything.
+    public private(set) var abandoned: [StorageJobRun] = []
 
     public init() {}
 
     /// The expected peak: the most of the last ten finished runs under the same conditions and what was stated.
     public func expected(_ key: StorageJobKey, stated: UInt64? = nil) -> UInt64? {
-        let peaks = done.filter { $0.key == key }.suffix(Self.recent).map(\.peak)
+        let peaks = done.filter { $0.key == key && $0.end != nil }.suffix(Self.recent).map(\.peak)
         return (peaks + [stated].compactMap { $0 }).max()
     }
 
-    /// What running jobs still expect to use beyond what they already have.
+    /// What running jobs still expect to use beyond what they already have. Jobs on one volume share its free space,
+    /// so a drop seen by several of them is counted once: from the free space when the first of them started down to the
+    /// lowest any of them saw.
     public var reserved: UInt64 {
-        running.reduce(0) { sum, run in sum + (run.expected ?? 0) - min(run.expected ?? 0, run.peak) }
+        let expected = running.reduce(0) { $0 + ($1.expected ?? 0) }
+        guard let first = running.min(by: { ($0.startedAt ?? .distantPast) < ($1.startedAt ?? .distantPast) }),
+              let lowest = running.map(\.lowest).min() else { return expected }
+        let used = first.start - min(lowest, first.start)
+        return expected - min(used, expected)
     }
+
+    /// A job is running with nothing known about how much it will use.
+    public var runningUnknown: Bool { running.contains { $0.expected == nil } }
 
     /// Whether a job would fit in `free` with `reserve` to spare.
     public func check(_ key: StorageJobKey, stated: UInt64? = nil, free: UInt64, reserve: UInt64) -> Check {
@@ -173,8 +202,14 @@ public struct StorageJobs: Codable, Equatable, Sendable {
         return need >= free ? .short(need: need) : .fits(need: need)
     }
 
-    public mutating func start(_ key: StorageJobKey, free: UInt64, stated: UInt64? = nil) -> UUID {
-        let run = StorageJobRun(id: UUID(), key: key, start: free, lowest: free, expected: expected(key, stated: stated))
+    @discardableResult
+    public mutating func start(_ key: StorageJobKey, free: UInt64, stated: UInt64? = nil, pid: Int32? = nil,
+                               forced: Bool = false, every: TimeInterval? = nil, date: Date = Date()) -> UUID {
+        var run = StorageJobRun(id: UUID(), key: key, start: free, lowest: free, expected: expected(key, stated: stated))
+        run.pid = pid
+        run.forced = forced
+        run.every = every
+        run.startedAt = date
         running.append(run)
         return run.id
     }
@@ -184,12 +219,20 @@ public struct StorageJobs: Codable, Equatable, Sendable {
         for i in running.indices { running[i].lowest = min(running[i].lowest, free) }
     }
 
-    public mutating func end(_ id: UUID, free: UInt64, allocated: UInt64? = nil) {
+    /// A reading for one run only, from the tool that runs it.
+    public mutating func observe(_ id: UUID, free: UInt64) {
+        guard let i = running.firstIndex(where: { $0.id == id }) else { return }
+        running[i].lowest = min(running[i].lowest, free)
+    }
+
+    public mutating func end(_ id: UUID, free: UInt64, allocated: UInt64? = nil, exitCode: Int32? = nil, date: Date = Date()) {
         guard let i = running.firstIndex(where: { $0.id == id }) else { return }
         var run = running.remove(at: i)
         run.lowest = min(run.lowest, free)
         run.end = free
         run.allocated = allocated
+        run.exitCode = exitCode
+        run.endedAt = date
         done.append(run)
         if done.count > 200 { done.removeFirst(done.count - 200) }
     }
@@ -198,5 +241,14 @@ public struct StorageJobs: Codable, Equatable, Sendable {
     public mutating func cleaned(_ id: UUID, free: UInt64) {
         guard let i = done.lastIndex(where: { $0.id == id }) else { return }
         done[i].after = free
+    }
+
+    /// Runs whose process is gone stop counting as running; they are kept apart, not as finished runs.
+    public mutating func prune(alive: (Int32) -> Bool) {
+        let gone = running.filter { run in run.pid.map { !alive($0) } ?? false }
+        guard !gone.isEmpty else { return }
+        running.removeAll { run in gone.contains { $0.id == run.id } }
+        abandoned.append(contentsOf: gone)
+        if abandoned.count > 50 { abandoned.removeFirst(abandoned.count - 50) }
     }
 }

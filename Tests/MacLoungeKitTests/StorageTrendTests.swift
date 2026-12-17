@@ -108,3 +108,89 @@ final class StorageJobsTests: XCTestCase {
         XCTAssertEqual(jobs.expected(key), 1_000_000_000)
     }
 }
+
+final class StorageJobLedgerTests: XCTestCase {
+    private let key = StorageJobKey(project: "maclounge", tool: "swift-build")
+
+    private func ledger() throws -> StorageJobLedger {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        return StorageJobLedger(url: dir.appendingPathComponent("StorageJobs.json"))
+    }
+
+    func testTheCheckSaysGoMayNotFitOrUnknownByExitCode() {
+        XCTAssertEqual(StorageJobs.Check.fits(need: 1).exitCode, 0)
+        XCTAssertEqual(StorageJobs.Check.short(need: 1).exitCode, 3)
+        XCTAssertEqual(StorageJobs.Check.unknown.exitCode, 4)
+        var jobs = StorageJobs()
+        // As measured on this Mac: a stated 1,000 GB with 10 GB spare against 54.24 GB free.
+        XCTAssertEqual(jobs.check(key, stated: 1_000_000_000_000, free: 54_240_000_000, reserve: 10_000_000_000),
+                       .short(need: 1_010_000_000_000))
+        jobs.start(key, free: 54_240_000_000, forced: true)
+        XCTAssertTrue(jobs.runningUnknown)
+    }
+
+    func testARunSavedByOneHandleIsSeenAndReservedByAnother() throws {
+        let first = try ledger()
+        let second = StorageJobLedger(url: first.url)
+        try first.update { jobs in
+            let id = jobs.start(key, free: 100_000_000_000, stated: 20_000_000_000, pid: getpid())
+            jobs.observe(id, free: 95_000_000_000)
+        }
+        let seen = second.read()
+        XCTAssertEqual(seen.running.count, 1)
+        XCTAssertEqual(seen.reserved, 15_000_000_000, "20 GB expected, 5 GB already used")
+        XCTAssertEqual(seen.check(key, stated: 20_000_000_000, free: 95_000_000_000, reserve: 10_000_000_000),
+                       .fits(need: 45_000_000_000))
+    }
+
+    func testTwoJobsOnOneVolumeShareTheDropTheyBothSaw() {
+        // 50 GB free; two jobs expected to use 15 GB each start together and free space falls to 45 GB: 5 GB used in
+        // all, so 25 GB is still reserved, not 20.
+        var jobs = StorageJobs()
+        let start = Date(timeIntervalSince1970: 0)
+        jobs.start(key, free: 50_000_000_000, stated: 15_000_000_000, date: start)
+        jobs.start(key, free: 50_000_000_000, stated: 15_000_000_000, date: start.addingTimeInterval(1))
+        jobs.observe(free: 45_000_000_000)
+        XCTAssertEqual(jobs.reserved, 25_000_000_000)
+        let other = StorageJobKey(project: "other", tool: "xcodebuild")
+        XCTAssertEqual(jobs.check(other, stated: 12_000_000_000, free: 45_000_000_000, reserve: 10_000_000_000),
+                       .short(need: 47_000_000_000))
+        // Started one after the other: the first saw the whole drop, the second only its own part.
+        var staggered = StorageJobs()
+        let a = staggered.start(key, free: 50_000_000_000, stated: 15_000_000_000, date: start)
+        staggered.observe(a, free: 45_000_000_000)
+        let b = staggered.start(key, free: 45_000_000_000, stated: 15_000_000_000, date: start.addingTimeInterval(60))
+        staggered.observe(a, free: 40_000_000_000)
+        staggered.observe(b, free: 40_000_000_000)
+        XCTAssertEqual(staggered.reserved, 20_000_000_000, "30 GB expected, 10 GB used since the first started")
+    }
+
+    func testARunWhoseProcessIsGoneIsNeitherRunningNorHistory() throws {
+        let file = try ledger()
+        try file.update { jobs in
+            jobs.start(key, free: 100_000_000_000, stated: 50_000_000_000, pid: 999_999)
+            let id = jobs.start(key, free: 100_000_000_000, pid: getpid())
+            jobs.end(id, free: 99_000_000_000)
+        }
+        let jobs = file.read()
+        XCTAssertTrue(jobs.running.isEmpty)
+        XCTAssertEqual(jobs.abandoned.count, 1)
+        XCTAssertEqual(jobs.reserved, 0)
+        XCTAssertEqual(jobs.expected(key), 1_000_000_000, "only the finished run counts")
+    }
+
+    func testDatesAndRunDetailsSurviveSaving() throws {
+        let file = try ledger()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        try file.update { jobs in
+            let id = jobs.start(key, free: 80_000_000_000, pid: getpid(), forced: true, every: 1, date: start)
+            jobs.end(id, free: 79_000_000_000, exitCode: 65, date: start.addingTimeInterval(30))
+        }
+        let run = try XCTUnwrap(file.read().done.first)
+        XCTAssertEqual(run.startedAt, start)
+        XCTAssertEqual(run.endedAt, start.addingTimeInterval(30))
+        XCTAssertEqual(run.exitCode, 65)
+        XCTAssertTrue(run.forced)
+        XCTAssertEqual(run.every, 1)
+    }
+}

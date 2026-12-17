@@ -1,0 +1,157 @@
+import Darwin
+import Foundation
+import MacLoungeKit
+
+// maclounge-job: checks before a job starts whether it should fit on the disk, and records what it used.
+//
+//   maclounge-job check --project P --tool T [--version V --os O --model M --isolation I --capture C --path DIR]
+//                       [--need BYTES|NGB] [--reserve NGB]
+//   maclounge-job run   (same options) [--force] [--every SECONDS] -- command args...
+//   maclounge-job list
+//
+// check prints what it found and exits 0 (should fit), 3 (may not fit) or 4 (nothing known). run starts the command
+// only when check says 0, or with --force, and then exits with the command's own code. A job already running is
+// never stopped. Records go to MACLOUNGE_JOB_LEDGER, or next to the Mac app's files.
+
+struct Options {
+    var command = ""
+    var key = StorageJobKey(project: "", tool: "")
+    var need: UInt64?
+    var reserve = StoragePolicy().jobReserve
+    var force = false
+    var every: TimeInterval = 1
+    var rest: [String] = []
+}
+
+func bytes(_ text: String) -> UInt64? {
+    let lower = text.lowercased()
+    if lower.hasSuffix("gb"), let value = Double(lower.dropLast(2)) { return UInt64(value * 1e9) }
+    return UInt64(text)
+}
+
+func need<T>(_ value: T?, _ message: String) -> T {
+    guard let value else { fail(message) }
+    return value
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(64)
+}
+
+func parse(_ arguments: [String]) -> Options {
+    var options = Options()
+    var args = arguments[...]
+    guard let command = args.popFirst() else { fail("usage: maclounge-job check|run|list ...") }
+    options.command = command
+    while let arg = args.popFirst() {
+        if arg == "--" {
+            options.rest = Array(args)
+            break
+        }
+        if arg == "--force" {
+            options.force = true
+            continue
+        }
+        guard let value = args.popFirst() else { fail("\(arg) needs a value") }
+        switch arg {
+        case "--project": options.key.project = value
+        case "--tool": options.key.tool = value
+        case "--version": options.key.version = value
+        case "--os": options.key.os = value
+        case "--model": options.key.model = value
+        case "--isolation": options.key.isolation = value
+        case "--capture": options.key.capture = value
+        case "--path": options.key.path = value
+        case "--need": options.need = need(bytes(value), "--need takes bytes or a number with GB")
+        case "--reserve": options.reserve = need(bytes(value), "--reserve takes bytes or a number with GB")
+        case "--every": options.every = need(TimeInterval(value), "--every takes seconds")
+        default: fail("unknown option \(arg)")
+        }
+    }
+    return options
+}
+
+/// Free space where the job writes: the same reading the Mac app takes.
+func freeSpace(at path: String) -> UInt64? {
+    ((try? FileManager.default.attributesOfFileSystem(forPath: path))?[.systemFreeSize] as? NSNumber)?.uint64Value
+}
+
+func gigabytes(_ value: UInt64) -> String { String(format: "%.2f GB", Double(value) / 1e9) }
+
+func report(_ check: StorageJobs.Check, free: UInt64, jobs: StorageJobs, key: StorageJobKey, need: UInt64?) -> String {
+    let expected = jobs.expected(key, stated: need).map(gigabytes) ?? "unknown"
+    let history = jobs.done.filter { $0.key == key && $0.end != nil }.suffix(StorageJobs.recent).count
+    var line = "free \(gigabytes(free)); expected peak \(expected) from \(history) past run(s)"
+    if let need { line += " and a stated \(gigabytes(need))" }
+    line += "; still reserved by running jobs \(gigabytes(jobs.reserved))"
+    switch check {
+    case let .fits(total): return "fits: needs \(gigabytes(total)) with the reserve; " + line
+    case let .short(total): return "may not fit: needs \(gigabytes(total)) with the reserve; " + line
+    case .unknown: return "unknown: no past run under these conditions and no stated need; " + line
+    }
+}
+
+let options = parse(Array(CommandLine.arguments.dropFirst()))
+let ledger = StorageJobLedger.standard
+let volume = options.key.path.isEmpty ? NSHomeDirectory() : options.key.path
+
+switch options.command {
+case "list":
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    encoder.dateEncodingStrategy = .iso8601
+    print(String(decoding: try encoder.encode(ledger.read()), as: UTF8.self))
+case "check", "run":
+    guard !options.key.project.isEmpty, !options.key.tool.isEmpty else { fail("--project and --tool are required") }
+    guard let free = freeSpace(at: volume) else { fail("could not read free space at \(volume)") }
+    if options.command == "check" {
+        let jobs = ledger.read()
+        let check = jobs.check(options.key, stated: options.need, free: free, reserve: options.reserve)
+        print(report(check, free: free, jobs: jobs, key: options.key, need: options.need))
+        exit(check.exitCode)
+    }
+    guard !options.rest.isEmpty else { fail("run needs a command after --") }
+    // Check and reserve in one step, so two jobs starting together each see the other.
+    let (check, said, id): (StorageJobs.Check, String, UUID?) = try ledger.update { jobs in
+        let check = jobs.check(options.key, stated: options.need, free: free, reserve: options.reserve)
+        // Said as it stood before this job reserved anything.
+        let said = report(check, free: free, jobs: jobs, key: options.key, need: options.need)
+        guard check.exitCode == 0 || options.force else { return (check, said, nil) }
+        let id = jobs.start(options.key, free: free, stated: options.need, pid: getpid(), forced: check.exitCode != 0,
+                            every: options.every)
+        return (check, said, id)
+    }
+    FileHandle.standardError.write(Data(("maclounge-job: " + said + "\n").utf8))
+    guard let id else {
+        FileHandle.standardError.write(Data("maclounge-job: not started; pass --force to start anyway\n".utf8))
+        exit(check.exitCode)
+    }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = options.rest
+    try process.run()
+    var lowest = free
+    var lastSave = Date()
+    while process.isRunning {
+        Thread.sleep(forTimeInterval: options.every)
+        if let now = freeSpace(at: volume), now < lowest {
+            lowest = now
+            if Date().timeIntervalSince(lastSave) >= 5 {
+                // The Mac app sees how much a long job has used so far.
+                try? ledger.update { $0.observe(id, free: lowest) }
+                lastSave = Date()
+            }
+        }
+    }
+    let end = freeSpace(at: volume) ?? lowest
+    try ledger.update { jobs in
+        jobs.observe(id, free: lowest)
+        jobs.end(id, free: end, exitCode: process.terminationStatus)
+    }
+    FileHandle.standardError.write(Data(
+        "maclounge-job: started \(gigabytes(free)), lowest \(gigabytes(lowest)), ended \(gigabytes(end)), peak \(gigabytes(free - min(lowest, free)))\n".utf8))
+    exit(process.terminationStatus)
+default:
+    fail("usage: maclounge-job check|run|list ...")
+}
