@@ -72,4 +72,31 @@ final class SimulatorReviewPictureTests: XCTestCase {
             .representation(using: .png, properties: [:]))
         try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("results-ko.png"))
     }
+
+    func testDrawsBuildCaches() throws {
+        guard let out = ProcessInfo.processInfo.environment["MACLOUNGE_PICTURES"] else {
+            throw XCTSkip("set MACLOUNGE_PICTURES to a folder to draw the caches window")
+        }
+        func item(_ name: String, _ mb: Int64) -> ResultFile {
+            ResultFile(name: name, kind: .other, allocated: mb * 1_000_000, fingerprint: "x", modified: Date(), shared: false, wellFormed: true)
+        }
+        func cache(_ tool: BuildCache.Tool, _ part: BuildCache.Part, _ folder: String, _ mb: Int64) -> BuildCache {
+            BuildCache(home: "/synthetic/rusty/target", project: tool == .cargo ? "/synthetic/rusty" : "/synthetic/App", tool: tool,
+                       part: part, items: [item(folder, mb)], folders: ["/synthetic/" + folder])
+        }
+        let rows = [
+            CacheCandidate(cache: cache(.cargo, .incremental, "incremental", 820), status: .ready, regenerated: false),
+            CacheCandidate(cache: cache(.cargo, .dependencies, "deps", 1_400), status: .keep([.shared]), regenerated: false),
+            CacheCandidate(cache: cache(.xcode, .index, "Index.noindex", 610), status: .ready, regenerated: true),
+            CacheCandidate(cache: cache(.xcode, .intermediates, "Intermediates.noindex", 2_300), status: .keep([.activeWork]),
+                           regenerated: false),
+        ]
+        let view = CacheReview(korean: true, done: {}, preset: (URL(fileURLWithPath: "/synthetic"), rows), presetSelection: rows[0].cache.id)
+            .frame(width: 1_000, height: 720).background(Color.white).environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1.5
+        let png = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(renderer.nsImage?.tiffRepresentation))?
+            .representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("caches-ko.png"))
+    }
 }

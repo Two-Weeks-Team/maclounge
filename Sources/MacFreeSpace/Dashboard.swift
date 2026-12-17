@@ -51,6 +51,7 @@ struct ContentView: View {
     @State private var reviewDownloads = false
     @State private var reviewSimulators = false
     @State private var reviewResults = false
+    @State private var reviewCaches = false
     @State private var coverage = false
     @State private var live = DiskUsage.current()
     @State private var hovered: String?
@@ -753,7 +754,7 @@ struct ContentView: View {
         } else { start }
     }
     func returnFromCleanup() {
-        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false
+        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false; reviewCaches = false
         live = DiskUsage.current()
     }
 
@@ -768,6 +769,8 @@ struct ContentView: View {
             BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewDownloads {
             DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewCaches {
+            CacheReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewResults {
             ResultReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewSimulators {
@@ -808,6 +811,10 @@ struct ContentView: View {
                 actionRow("film.stack", t("시험 결과와 녹화", "Test results and recordings"),
                           t("고른 폴더의 결과·녹화·로그를 실행별로 묶어, 실패·참조·최신 통과본은 두고 오래된 통과 실행만 옮깁니다.",
                             "Groups a folder's results, recordings and logs by run; failed, named and newest passes stay.")) { reviewResults = true }
+                Divider()
+                actionRow("hammer", t("빌드 캐시", "Build caches"),
+                          t("Cargo·SwiftPM·Xcode 캐시를 도구 표지로 찾아, 사용 중인 것은 두고 다시 만들 수 있는 것만 옮깁니다.",
+                            "Finds Cargo, SwiftPM and Xcode caches by their own marks; ones in use stay.")) { reviewCaches = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 12) {
                 Label(t("복원 불가 · 명령 안내만 · 개발자용", "Cannot be undone · Guidance only · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)

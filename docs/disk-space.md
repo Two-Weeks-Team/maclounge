@@ -65,6 +65,22 @@ and after (nothing is freed until the Trash is emptied). "Put back" returns a fi
 moved and its place is free; any that cannot go back stay listed with where they are and why, with "Try putting back
 again".
 
+### Build caches
+
+Disk Space → Cleanup tools → Build caches reads a folder you choose (four levels down, not following links or
+entering `.git`, `node_modules`, virtual environments or results) and lists only caches a tool marks as its own:
+Cargo's `target` (CACHEDIR.TAG with Cargo's signature and `.rustc_info.json`; per profile `incremental`, `deps`,
+`build`), SwiftPM's `.build` (`workspace-state.json`; intermediates, index and module/Clang caches in either layout,
+and downloaded packages) and Xcode's DerivedData folders (`info.plist` naming the workspace;
+`Build/Intermediates.noindex`, `Index.noindex`, `ModuleCache.noindex`, `SourcePackages`). Products, executables,
+`.fingerprint`, `Logs` (results) and sources are never listed. A cache stays when something in it changed in the
+last ten minutes, a process has a file in it open (`lsof +D`), a build tool (`ps` program name) works in its project
+or names it, either check gives no answer, or it shares files through links: Cargo's `deps` holds hard links to the
+built program, so it stays. A cache moves to the Trash after the folder is read again, each part checked just before
+it moves and where it lands, all of it or none, once per approval; the receipt keeps what was planned and what moved,
+and "Put back" returns it. Moved folders are recorded in `BuildCaches.json` (or `MACLOUNGE_CACHE_LEDGER`): a cache the
+tool made again is marked as such and each folder counts once toward what was moved.
+
 ### Test simulators
 
 `maclounge-job run` gives the job `MACLOUNGE_SIMULATOR_TAG` and `MACLOUNGE_SIMULATOR_SET` (your own device set, or
