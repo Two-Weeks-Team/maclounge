@@ -30,20 +30,29 @@ public struct StorageTrend: Codable, Equatable, Sendable {
         let free: UInt64
     }
 
+    /// Why the readings kept now started afresh, if they did.
+    public enum Reset: String, Codable, Sendable { case volume, gap, clock, cleanup }
+
     public private(set) var volume: String?
+    public private(set) var reset: Reset?
     var points: [Point] = []
 
     public init() {}
 
     public mutating func add(_ sample: StorageSample) {
-        guard let free = sample.free else { return }
         if volume != sample.volume {
+            // Another volume, read or not: nothing from the old one says anything about this one.
             volume = sample.volume
             points = []
+            reset = .volume
         }
+        guard let free = sample.free else { return }
         if let last = points.last {
-            if sample.now < last.now || sample.now - last.now > Self.longestGap || free >= last.free + Self.cleanup {
+            let why: Reset? = sample.now < last.now ? .clock : sample.now - last.now > Self.longestGap ? .gap
+                : free >= last.free + Self.cleanup ? .cleanup : nil
+            if let why {
                 points = []
+                reset = why
             }
         }
         points.append(Point(now: sample.now, free: free))
@@ -70,6 +79,9 @@ public struct StorageTrend: Codable, Equatable, Sendable {
               abs(now - point.now - age) <= Self.bucket, point.now < now else { return nil }
         return (point.free, now - point.now)
     }
+
+    /// How long ago the oldest reading kept was taken.
+    public func span(now: TimeInterval) -> TimeInterval? { points.first.map { now - $0.now } }
 
     /// What a forecast rests on: the window it was judged over and how many 5-minute medians it had.
     public func basis(now: TimeInterval) -> (window: TimeInterval, medians: Int)? {
@@ -289,40 +301,83 @@ public struct StorageJobs: Codable, Equatable, Sendable {
 
 /// The answer to "how is the disk doing?", asked at any moment: what is free now and an hour ago, the person's own
 /// goal, how fast it is going and when it would run out, and what the next job leaves. Each part says when it cannot
-/// be worked out instead of guessing.
+/// be worked out, and why, instead of guessing.
 public struct StorageAnswer: Equatable, Sendable {
+    /// Why the next job's room cannot be worked out.
+    public enum NextUnknown: Equatable, Sendable {
+        /// No reading of free space now.
+        case noReading
+        /// The job record could not be read, so what runs is unknown.
+        case ledgerUnreadable
+        /// A job runs with nothing known about how much it will use.
+        case runningUnknown
+        /// No finished run of this job and no need stated.
+        case noHistory
+    }
+
     public let free: UInt64?
     public let total: UInt64?
     public let earlier: UInt64?
     public let earlierAge: TimeInterval?
     public let target: UInt64?
+    /// Unknown whenever there is no reading now: an earlier trend is not carried over a missing reading or a change of volume.
     public let outlook: StorageTrend.Outlook
     public let window: TimeInterval?
     public let medians: Int?
-    /// What jobs under way still expect to use; nil when none runs, and `runningUnknown` when one runs unmeasured.
+    /// Why the readings kept started afresh, and how far back they go.
+    public let reset: StorageTrend.Reset?
+    public let span: TimeInterval?
+    /// What jobs under way still expect to use; nil when none runs.
     public let reserved: UInt64?
     public let runningUnknown: Bool
+    public let ledgerRead: Bool
     /// The next job asked about, judged against what is free; nil when none was named.
     public let next: StorageJobs.Check?
+    public let nextUnknown: NextUnknown?
+    public let stated: UInt64?
 
     public static func make(trend: StorageTrend, now: TimeInterval, free: UInt64?, total: UInt64?, target: UInt64?,
-                            jobs: StorageJobs?, next: StorageJobKey? = nil, stated: UInt64? = nil,
+                            jobs: StorageJobs?, next: StorageJobKey? = nil, stated: UInt64? = nil, volume: String? = nil,
                             reserve: UInt64 = StoragePolicy().jobReserve) -> StorageAnswer {
-        let before = trend.earlier(3600, now: now)
-        let basis = trend.basis(now: now)
+        // Readings of another volume, or none now, give no rate for this one.
+        let sameVolume = volume == nil || trend.volume == volume
+        let usable = free != nil && sameVolume
+        let before = usable ? trend.earlier(3600, now: now) : nil
+        let basis = usable ? trend.basis(now: now) : nil
         var check: StorageJobs.Check?
+        var why: NextUnknown?
         if let next {
-            if let jobs, let free { check = jobs.check(next, stated: stated, free: free, reserve: reserve) } else { check = .unknown }
+            if free == nil { why = .noReading }
+            else if jobs == nil { why = .ledgerUnreadable }
+            else if jobs!.runningUnknown { why = .runningUnknown }
+            if why == nil, let jobs, let free {
+                check = jobs.check(next, stated: stated, free: free, reserve: reserve)
+                if check == .unknown { why = .noHistory }
+            } else { check = .unknown }
         }
         let running = jobs.map { !$0.running.isEmpty } ?? false
         return StorageAnswer(free: free, total: total, earlier: before?.free, earlierAge: before?.age, target: target,
-                             outlook: trend.outlook(now: now), window: basis?.window, medians: basis?.medians,
-                             reserved: running ? jobs?.reserved : nil, runningUnknown: jobs?.runningUnknown ?? (jobs == nil),
-                             next: check)
+                             outlook: usable ? trend.outlook(now: now) : .unknown, window: basis?.window, medians: basis?.medians,
+                             reset: sameVolume ? trend.reset : .volume, span: usable ? trend.span(now: now) : nil,
+                             reserved: running ? jobs?.reserved : nil, runningUnknown: jobs?.runningUnknown ?? false,
+                             ledgerRead: jobs != nil, next: check, nextUnknown: why, stated: stated)
     }
 
     static func gb(_ n: UInt64) -> String { String(format: "%.2fGB", Double(n) / 1e9) }
     static func gb(_ n: Double) -> String { String(format: "%.2fGB", n / 1e9) }
+
+    /// Why there is nothing from an hour ago, or no rate, while there is a reading now.
+    func shortHistory(_ k: Bool) -> String {
+        func t(_ ko: String, _ en: String) -> String { k ? ko : en }
+        let since = span.map { t(" (가장 오래된 측정 \(Int($0 / 60))분 전)", " (oldest reading \(Int($0 / 60)) min ago)") } ?? ""
+        switch reset {
+        case .volume?: return t("볼륨이 바뀐 뒤 측정이 짧음", "Readings since the volume changed are short") + since
+        case .gap?: return t("측정이 15분 넘게 끊긴 뒤 측정이 짧음", "Readings since a gap of over 15 min are short") + since
+        case .clock?: return t("시계가 되돌아간 뒤 측정이 짧음", "Readings since the clock went back are short") + since
+        case .cleanup?: return t("정리로 여유가 늘어난 뒤 측정이 짧음", "Readings since a cleanup are short") + since
+        case nil: return (span == nil ? t("이전 측정이 없음", "No earlier readings") : t("측정 기록이 짧음", "Readings are short")) + since
+        }
+    }
 
     /// Plain lines, each with its figures and what they rest on.
     public func lines(korean k: Bool) -> [String] {
@@ -339,20 +394,29 @@ public struct StorageAnswer: Equatable, Sendable {
             let change = Int64(free) - Int64(earlier)
             out.append(t("\(minutes)분 전 ", "\(minutes) min ago ") + Self.gb(earlier) + " → "
                        + (change < 0 ? t("감소 ", "down ") : t("증가 ", "up ")) + Self.gb(UInt64(abs(change))))
+        } else if free == nil {
+            out.append(t("현재 측정이 없어 1시간 전과 비교할 수 없음", "No reading now to compare with an hour ago"))
         } else {
-            out.append(t("1시간 전 측정이 없어 비교할 수 없음", "No reading from an hour ago to compare"))
+            out.append(shortHistory(k) + t(" · 1시간 전과 비교할 수 없음", " · cannot compare with an hour ago"))
         }
-        if let target, let free {
-            out.append(free < target ? t("목표 ", "Goal ") + Self.gb(target) + t("까지 ", ": ") + Self.gb(target - free) + t(" 부족", " short")
-                                     : t("목표 ", "Goal ") + Self.gb(target) + t("보다 ", ": ") + Self.gb(free - target) + t(" 많음", " above"))
-        } else if target == nil {
+        if let target {
+            if let free {
+                out.append(free < target ? t("목표 ", "Goal ") + Self.gb(target) + t("까지 ", ": ") + Self.gb(target - free) + t(" 부족", " short")
+                                         : t("목표 ", "Goal ") + Self.gb(target) + t("보다 ", ": ") + Self.gb(free - target) + t(" 많음", " above"))
+            } else {
+                out.append(t("목표 ", "Goal ") + Self.gb(target) + t(" · 현재 측정이 없어 비교할 수 없음", " · no reading now to compare"))
+            }
+        } else {
             out.append(t("개인 목표 없음", "No goal set"))
         }
         let basis = window.map { w in
             t("최근 \(Int(w / 3600))시간, 5분 중앙값 \(medians ?? 0)개 기준", "over the last \(Int(w / 3600)) h, \(medians ?? 0) five-minute medians")
         } ?? ""
         switch outlook {
-        case .unknown: out.append(t("측정이 부족해 감소율과 소진 시간은 미상", "Too few readings: rate and time to run out unknown"))
+        case .unknown where free == nil:
+            out.append(t("현재 측정이 없어 감소율과 소진 시각을 알리지 않음", "No reading now: no rate or time to run out"))
+        case .unknown:
+            out.append(shortHistory(k) + t(" · 감소율과 소진 시간은 미상", " · rate and time to run out unknown"))
         case .steady: out.append(t("줄지 않음 · ", "Not shrinking · ") + basis)
         case let .dropping(perHour):
             out.append(t("시간당 ", "Down ") + Self.gb(perHour) + t(" 감소 중이지만 구간이 서로 달라 소진 시간은 미상 · ", " an hour, but the windows disagree: no time · ") + basis)
@@ -363,21 +427,26 @@ public struct StorageAnswer: Equatable, Sendable {
             out.append(t("시간당 ", "Down ") + Self.gb(perHour) + t(" 감소 · 이대로면 약 ", " an hour · at this rate it runs out in about ")
                        + String(format: "%.1f", seconds / 3600) + t("시간 뒤 소진 · ", " h · ") + basis)
         }
-        if runningUnknown && reserved == nil && next == nil {
-            // Nothing known about jobs: said only when asked about one.
-        } else if let reserved {
+        if let reserved {
             out.append(runningUnknown ? t("진행 중 작업 중 필요량을 모르는 작업이 있음", "A running job's need is unknown")
                                       : t("진행 중 작업이 더 쓸 것으로 예상: ", "Running jobs still expect: ") + Self.gb(reserved))
         }
-        switch next {
+        let said = stated.map { t(" (명시한 필요량 ", " (stated need ") + Self.gb($0) + ")" } ?? ""
+        switch nextUnknown {
+        case .noReading?: out.append(t("현재 여유 측정이 없어 다음 작업 여유는 미상", "No reading now: room for the next job unknown") + said)
+        case .ledgerUnreadable?: out.append(t("작업 기록을 읽을 수 없어 진행 중 작업을 몰라 다음 작업 여유는 미상", "The job record cannot be read: room for the next job unknown") + said)
+        case .runningUnknown?: out.append(t("필요량을 모르는 작업이 진행 중이라 다음 작업 여유는 미상", "A job of unknown need is running: room for the next job unknown") + said)
+        case .noHistory?: out.append(t("다음 작업은 이력과 명시한 필요량이 없어 미상", "Next job: no history or stated need, unknown"))
         case nil: break
-        case .unknown?: out.append(t("다음 작업은 이력과 명시한 필요량이 없어 미상", "Next job: no history or stated need, unknown"))
+        }
+        switch next {
         case let .fits(need)?:
             out.append(t("다음 작업 예상 필요 ", "Next job needs about ") + Self.gb(need) + t(" (예비 포함) · 끝난 뒤 여유 약 ", " (with reserve) · leaves about ")
                        + Self.gb(UInt64(clamping: Int64(free ?? 0) - Int64(need))))
         case let .short(need)?:
             out.append(t("다음 작업 예상 필요 ", "Next job needs about ") + Self.gb(need) + t(" (예비 포함) · ", " (with reserve) · ")
                        + Self.gb(UInt64(clamping: Int64(need) - Int64(free ?? 0))) + t(" 부족할 수 있음", " may be missing"))
+        default: break
         }
         return out
     }

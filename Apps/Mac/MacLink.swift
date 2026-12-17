@@ -53,6 +53,8 @@ final class MacLink: ObservableObject {
     @Published private(set) var storageNotice: StorageNotice?
     /// How close the disk is to running out, on the Mac alone: it needs neither the model nor a phone.
     @Published private(set) var storageAlert: StorageAlert?
+    /// The person's own free space goal; nil (the default) until they set one.
+    @Published private(set) var storageTarget: UInt64?
     /// When the shown stage was raised in this run, by uptime; unknown for one restored after a relaunch, so a phone
     /// shows it without sending the cat for an old warning.
     private var storageRaisedAt: TimeInterval?
@@ -154,6 +156,7 @@ final class MacLink: ObservableObject {
             storagePressure = pressure
         }
         storageAlert = Self.shown(storagePressure.alert)
+        storageTarget = storagePressure.policy.target
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
         overlay.onShown = { [weak self] id in
             self?.logger.notice("Cat visit on screen: \(id.uuidString, privacy: .public)")
@@ -394,12 +397,32 @@ final class MacLink: ObservableObject {
     }
 
     /// The answer to "how is the disk doing?" right now, from the readings kept here: free now and an hour ago, the
-    /// person's own goal, the rate and time to run out, and what running jobs still expect. Nothing is asked of a model.
-    func storageAnswer(korean: Bool) -> [String] {
+    /// person's own goal, the rate and time to run out, what running jobs still expect and, for a job named, the room it
+    /// leaves, judged as `maclounge-job check` does. Nothing is asked of a model.
+    func storageAnswer(korean: Bool, next: StorageJobKey? = nil, stated: UInt64? = nil) -> [String] {
         let now = ProcessInfo.processInfo.systemUptime
-        let jobs = runningJobs?.jobs ?? (try? storageJobs.read())
+        let jobs = try? storageJobs.read()
         return StorageAnswer.make(trend: storageTrend, now: now, free: metrics?.diskFree, total: metrics?.diskTotal,
-                                  target: storagePressure.policy.target, jobs: jobs).lines(korean: korean)
+                                  target: storagePressure.policy.target, jobs: jobs, next: next, stated: stated,
+                                  volume: sampler.volume, reserve: storagePressure.policy.jobReserve).lines(korean: korean)
+    }
+
+    /// Jobs that have run before, for choosing the next one; the record is only read.
+    var storageJobKeys: [StorageJobKey] {
+        guard let jobs = try? storageJobs.read() else { return [] }
+        var seen = Set<StorageJobKey>()
+        return jobs.done.map(\.key).reversed().filter { seen.insert($0).inserted }
+    }
+
+    /// The person's own free space goal; none unless they set one. Saved with the disk pressure state.
+    func setStorageTarget(_ value: UInt64?) {
+        storagePressure.policy.target = value
+        storageTarget = value
+        do {
+            try storagePressureFile.write(JSONEncoder().encode(storagePressure))
+        } catch {
+            logger.error("Could not save the disk pressure state.")
+        }
     }
 
     /// The menu shows pressure from caution up; attention alone stays quiet.

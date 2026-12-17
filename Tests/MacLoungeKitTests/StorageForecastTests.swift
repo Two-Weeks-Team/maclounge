@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import MacLoungeKit
 
@@ -87,8 +89,13 @@ final class StorageForecastTests: XCTestCase {
         XCTAssertEqual(answer.outlook, .unknown)
         XCTAssertEqual(answer.next, .unknown)
         XCTAssertTrue(lines.contains("지금 여유: 측정 없음"))
-        XCTAssertTrue(lines.contains("측정이 부족해 감소율과 소진 시간은 미상"))
-        XCTAssertTrue(lines.contains("다음 작업은 이력과 명시한 필요량이 없어 미상"))
+        XCTAssertTrue(lines.contains("현재 측정이 없어 감소율과 소진 시각을 알리지 않음"))
+        XCTAssertTrue(lines.contains("현재 여유 측정이 없어 다음 작업 여유는 미상"))
+        // A reading now, but nothing before it and no run of the job.
+        let first = StorageAnswer.make(trend: StorageTrend(), now: 0, free: 50_000_000_000, total: total, target: nil, jobs: StorageJobs(),
+                                       next: StorageJobKey(project: "app", tool: "xcodebuild")).lines(korean: true)
+        XCTAssertTrue(first.contains("이전 측정이 없음 · 감소율과 소진 시간은 미상"), first.joined(separator: " | "))
+        XCTAssertTrue(first.contains("다음 작업은 이력과 명시한 필요량이 없어 미상"))
     }
 
     /// The person's own goal of 150 GB: how far below it is said, and it is a reason of its own.
@@ -125,5 +132,94 @@ final class StorageForecastTests: XCTestCase {
         let tight = StorageAnswer.make(trend: StorageTrend(), now: 0, free: 90_000_000_000, total: total, target: nil, jobs: jobs, next: key)
         XCTAssertEqual(tight.next, .short(need: 100_000_000_000))
         XCTAssertTrue(tight.lines(korean: true).contains("다음 작업 예상 필요 100.00GB (예비 포함) · 10.00GB 부족할 수 있음"))
+    }
+
+    /// The supervisor's case: an hour falling 120 → 60 GB, then another volume with no reading. No time from the old
+    /// volume is given, and why each part is unknown is said apart.
+    func testAnotherVolumeWithoutAReadingGivesNoOldTime() {
+        var trend = StorageTrend()
+        for i in 0...60 { trend.add(StorageSample(volume: "a", total: total, free: UInt64(120 - i) * 1_000_000_000, now: Double(i * 60))) }
+        let key = StorageJobKey(project: "fixture", tool: "demo")
+        func lines(_ now: Double, _ free: UInt64?, _ jobs: StorageJobs?, _ volume: String) -> [String] {
+            StorageAnswer.make(trend: trend, now: now, free: free, total: total, target: 150_000_000_000, jobs: jobs, next: key,
+                               stated: 20_000_000_000, volume: volume).lines(korean: true)
+        }
+        XCTAssertTrue(lines(3600, 60_000_000_000, StorageJobs(), "a").contains { $0.contains("시간 뒤 소진") })
+        // A reading missing on the same volume: no time either.
+        let missing = lines(3660, nil, StorageJobs(), "a")
+        XCTAssertFalse(missing.contains { $0.contains("소진") && !$0.contains("알리지 않음") }, missing.joined(separator: " | "))
+        XCTAssertTrue(missing.contains("현재 측정이 없어 감소율과 소진 시각을 알리지 않음"))
+        XCTAssertTrue(missing.contains("현재 측정이 없어 1시간 전과 비교할 수 없음"))
+        XCTAssertTrue(missing.contains("현재 여유 측정이 없어 다음 작업 여유는 미상 (명시한 필요량 20.00GB)"))
+        // Another volume, not read yet.
+        trend.add(StorageSample(volume: "b", total: total, free: nil, now: 3660))
+        let switched = lines(3660, nil, StorageJobs(), "b")
+        XCTAssertFalse(switched.contains { $0.contains("시간 뒤 소진") }, switched.joined(separator: " | "))
+        // Then read: too short to compare, and said why.
+        trend.add(StorageSample(volume: "b", total: total, free: 200_000_000_000, now: 5460))
+        let fresh = lines(5460, 200_000_000_000, StorageJobs(), "b")
+        XCTAssertTrue(fresh.contains("볼륨이 바뀐 뒤 측정이 짧음 (가장 오래된 측정 0분 전) · 1시간 전과 비교할 수 없음"), fresh.joined(separator: " | "))
+        XCTAssertTrue(fresh.contains("목표 150.00GB보다 50.00GB 많음"))
+        // With the trend of the old volume given for the new one: not used.
+        XCTAssertEqual(StorageAnswer.make(trend: trend, now: 5460, free: 1, total: total, target: nil, jobs: nil, volume: "c").outlook, .unknown)
+        print("S08 volume switch:", switched.joined(separator: " | "))
+    }
+
+    /// A stated need does not hide why the room is unknown: a running job of unknown need, or no job record.
+    func testWhyTheNextJobIsUnknownIsSaidApart() {
+        let key = StorageJobKey(project: "fixture", tool: "demo")
+        var running = StorageJobs()
+        _ = running.start(StorageJobKey(project: "other", tool: "unknown"), free: 60_000_000_000)
+        func line(_ jobs: StorageJobs?, _ stated: UInt64?) -> [String] {
+            StorageAnswer.make(trend: StorageTrend(), now: 0, free: 60_000_000_000, total: total, target: nil, jobs: jobs, next: key,
+                               stated: stated).lines(korean: true)
+        }
+        XCTAssertTrue(line(running, 20_000_000_000).contains("필요량을 모르는 작업이 진행 중이라 다음 작업 여유는 미상 (명시한 필요량 20.00GB)"))
+        XCTAssertTrue(line(nil, 20_000_000_000).contains("작업 기록을 읽을 수 없어 진행 중 작업을 몰라 다음 작업 여유는 미상 (명시한 필요량 20.00GB)"))
+        XCTAssertTrue(line(StorageJobs(), nil).contains("다음 작업은 이력과 명시한 필요량이 없어 미상"))
+        XCTAssertTrue(line(StorageJobs(), 20_000_000_000).contains("다음 작업 예상 필요 30.00GB (예비 포함) · 끝난 뒤 여유 약 30.00GB"))
+    }
+
+    /// The goal is none by default, and is kept and cleared with the saved pressure state.
+    func testTheGoalIsOffByDefaultAndSavedWithThePressure() throws {
+        var pressure = StoragePressure()
+        XCTAssertNil(pressure.policy.target)
+        pressure.policy.target = 150_000_000_000
+        var back = try JSONDecoder().decode(StoragePressure.self, from: JSONEncoder().encode(pressure))
+        XCTAssertEqual(back.policy.target, 150_000_000_000)
+        back.policy.target = nil
+        let cleared = try JSONDecoder().decode(StoragePressure.self, from: JSONEncoder().encode(back))
+        XCTAssertNil(cleared.policy.target)
+        XCTAssertNil(DiskNowPanel.bytes(gigabytes: "abc"))
+        XCTAssertNil(DiskNowPanel.bytes(gigabytes: "0"))
+        XCTAssertEqual(DiskNowPanel.bytes(gigabytes: " 20 "), 20_000_000_000)
+    }
+
+    /// Draws the panel as the Mac settings show it, from synthetic lines, when MACLOUNGE_PICTURES names a folder.
+    @MainActor func testDrawsDiskNow() throws {
+        guard let out = ProcessInfo.processInfo.environment["MACLOUNGE_PICTURES"] else { throw XCTSkip("set MACLOUNGE_PICTURES") }
+        var jobs = StorageJobs()
+        let key = StorageJobKey(project: "app", tool: "xcodebuild", version: "26")
+        let id = jobs.start(key, free: 200_000_000_000)
+        jobs.observe(id, free: 170_000_000_000)
+        jobs.end(id, free: 195_000_000_000)
+        var trend = StorageTrend()
+        for i in 0...60 { trend.add(StorageSample(volume: "a", total: total, free: UInt64(120 - i) * 1_000_000_000, now: Double(i * 60))) }
+        for (name, korean) in [("disk-now-ko", true), ("disk-now-en", false)] {
+            let lines = StorageAnswer.make(trend: trend, now: 3600, free: 60_000_000_000, total: total, target: 150_000_000_000, jobs: jobs,
+                                           next: key, stated: nil, volume: "a").lines(korean: korean)
+            let view = DiskNowPanel(korean: korean, lines: lines, goal: .constant(150_000_000_000), jobs: [key], job: .constant(key),
+                                    need: .constant(""))
+                .padding(20).frame(width: 640, height: 260, alignment: .topLeading).background(Color.white)
+            // Drawn by AppKit offscreen, so the native stepper and text field show as they do in the settings.
+            let host = NSHostingView(rootView: view)
+            host.appearance = NSAppearance(named: .aqua)
+            host.frame = NSRect(x: 0, y: 0, width: 640, height: 260)
+            host.layoutSubtreeIfNeeded()
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+            try png.write(to: URL(fileURLWithPath: out).appendingPathComponent(name + ".png"))
+        }
     }
 }
