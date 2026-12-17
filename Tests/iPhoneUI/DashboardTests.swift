@@ -59,6 +59,36 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(MacPoll(metrics: loungeMetrics, receipt: nil), key: key).loungeReply)
     }
 
+    func testGatheredQuestionsReachThePhoneOnceEvenWhenLong() throws {
+        // What the Mac hands the phone for kept cards gathered into one: 32 questions do not fit the phone link, so the
+        // phone gets the card's title and a line pointing to the Mac, with nothing to approve. The same card polled
+        // again is the same card: no answer goes back.
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let items: [[String: Any]] = (1...32).map { n in
+            ["title": "회의 자료 확인 부탁드립니다 \(n)", "question": "확인할까요?",
+             "evidence": [["label": "read_mail · 회의 자료 확인 부탁드립니다"]]]
+        }
+        let gathered = LoungeCard(id: "digest-synthetic", kind: "card", title: "미결 32건을 모아 알려드려요",
+                                  fields: LoungeCard.itemFields(items))
+        let card = try XCTUnwrap(gathered.forPhone())
+        XCTAssertNotEqual(card, gathered, "32 questions are too long for the phone link")
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card)
+        try withDashboardUpdates(update, key: key) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            let line = app.staticTexts["요약 · 건별 질문·근거·초안은 Mac에서 확인하세요."]
+            guard line.waitForExistence(timeout: 5) else { return XCTFail("Missing gathered card") }
+            XCTAssertFalse(app.buttons["lounge-approve"].exists)
+            XCTAssertFalse(app.buttons["lounge-reject"].exists)
+            saveScreenshot(app, named: "Gathered card")
+        }
+        XCTAssertNil(try poll(update, key: key).loungeReply)
+        XCTAssertNil(try poll(update, key: key).loungeReply)
+    }
+
     func testLivingRoomUsesMacAppearanceAndRealReadings() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
