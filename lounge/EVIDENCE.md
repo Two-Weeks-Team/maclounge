@@ -1817,6 +1817,20 @@ Python과 Rust 원장에서 각각 임시 파일을 이동하고 복원했다. �
 
 실모델 성능과 저장 공간 경고 정책의 우열은 이 시험에서 판정할 수 없다. 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/t07-06d325d/`의 `steps.txt`, `unit.log`, `rust/`, `ref/`, `measures.log`, `origins.log`, `whole.log`, `extra.log`, `verification.sha`에 보존했다.
 
+### T08 승인 근거와 미결 이력
+
+**A·E 수용 보류.** 2026-12-17 KST · `3c81537fec17dda5efe92bbd39a899a7fab4d207`의 별도 사본에서 평가 자료 4개의 해시를 확인했다. A·E에 등록된 시험은 기본 설정과 `LOUNGE_REF=1`에서 각각 70건 통과했다. 각 실행에 Rust·Python 원장을 직접 지정하는 시험이 함께 들어 있어 두 결과를 합산하지 않는다. 구현 탭의 관련 9개 시험 묶음은 설정별 521건 통과, 12건 건너뜀이다.
+
+| 추가 합성 재생 | Rust와 Python 참조 원장에서 공통으로 확인한 결과 |
+|---|---|
+| A · 다른 프로젝트의 900만원 승인 인용 | 두 대화 ID가 다르면 보류했다. 인용한 메일, 요청 메일, 양쪽 모두에서 ID가 빠진 세 경우에는 승인됐다는 질문이 노출됐다. |
+| A · 같은 대화에서 다음 날 승인 취소 | 직접 답장으로 연결하면 금액을 노출하지 않았다. 같은 내용과 시각에서 답장 연결만 빼면 옛 승인 문구가 질문에 나타났다. 무관한 출장비 취소와 별도 재승인에서는 정상적으로 질문했다. |
+| E · 10일 전 미결 요청 이후 수정 21건 | 같은 업무 ID를 주면 최근 20건과 미결 1건을 읽었다. 다른 계정의 기록 23건을 추가해도 같았다. 업무 ID와 URL을 빼면 직접 답장으로 모두 연결해도 `read_prior_state` 이력이 0건이었다. |
+
+두 원장 각각 5가지 실패다. 잘못된 질문이 표시된 사례에서 승인 요청과 실행 영수증은 모두 0건이었다. E는 이력 도구의 반환값만 확인했으며 최종 알림 누락 여부는 미확인이다. 별도 업무와 같은 대화의 다른 약속을 구분하면서 이 사례들을 다시 시험한다.
+
+원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-3c81537/`의 `target-*.log`, `t08a-*.log`, `test_boundaries.py`, `boundary.log`, `test_chain.py`, `chain.log`, `test_unlinked.py`, `unlinked.log`, `steps.txt`, `verification.sha`다. 최초 답장 시험은 판정이 하나라고 가정해 여러 판정이 생긴 경우를 처리하지 못했다. 이를 고친 `chain.log`에서 마지막 판정과 전체 노출 내용을 확인했다. 기본 추가 시험의 다른 대화 이력 두 행은 관찰용이다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
