@@ -1621,6 +1621,24 @@ Swift 기본 시험 531건 중 522건 통과, 9건 제외다. 화면 시험 6건
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/forecast-1d763ce/`의 `target`, `steps.txt`, `swift.log`, `probe.log`, `cadence.log`, `inputs/main.swift`, `inputs.log`, `pictures.log`, `pics/disk-now-*.png`, `s08b-*.log`, `verification.sha`에 있다.
 
+### S08 단위와 첫 작업 재시험
+
+**기존 입력 오류 수정 확인, 천 단위 구분자 판정 보류.** 2026-12-17 KST에 `dac67c4939c61dddec598d4c739946e957f826f2`을 별도 폴더에 추출했다. 지난 시험의 `bytes(gigabytes:)`는 음수와 빈칸을 모두 `nil`로 반환해 앱의 오류 처리를 검증할 수 없다. 이번에는 `MacLink.storageAnswer` 함수 원문을 추출해 합성 측정값과 작업 이력을 연결했다. 여유 60GB와 예비 10GB를 적용했다.
+
+| 조건 | 앱 함수의 결과 |
+|---|---|
+| 이전 최대 10GB에 `80`, `80GB`, `80,5` | 차례로 30GB, 30GB, 30.5GB 부족 |
+| `-2`, `MB`, `0` | 입력 오류로 판단 보류 |
+| 빈칸과 녹화 끔·켬 이력 | 40GB 여유와 40GB 부족을 구분했다. 한국어와 영어에서 녹화 여부와 위치 번호가 보이고 경로는 노출되지 않았다. |
+| 첫 작업에 `20` 또는 빈칸 | 20GB 입력 시 30GB 여유. 빈칸은 작업 키가 없어 단위 시험의 `.firstRun`과 달리 다음 작업 안내가 빠졌다. |
+| 첫 작업에 `1000GB` 또는 `1TB` | 둘 다 950GB 부족 |
+| 첫 작업에 계획서의 `1,000GB` | 쉼표를 소수점으로 읽어 49GB 여유로 표시했다. |
+| 첫 작업에 `0.0000000001GB` | 0바이트로 환산해 50GB 여유로 표시했다. |
+
+독립 저장 공간 시험 99건 중 98건 통과, 화면 1건은 별도 실행해 통과했다. 한국어·영어 정상 화면과 한국어 오류 화면 3장의 파일이 구현 측 결과와 일치했다. 이전 측정 누락·볼륨 변경·1초 간격 시험 결과도 동일했다. 구현 측 Swift 기본 시험은 539건 중 529건 통과, 10건 제외다. Mac과 iPhone 시뮬레이터 빌드는 성공했다. 실제 Mac 설정 창은 실행하지 않았다. 개인 목표 기본값은 비어 있고 화면의 150GB는 합성 시험값이다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/forecast-dac67c4/`의 `target`, `steps.txt`, `inputs/main.swift`, `inputs.log`, `probe.log`, `cadence.log`, `swift.log`, `pictures.log`, `pics/disk-now-*.png`, `s08c-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
