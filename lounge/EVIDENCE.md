@@ -1101,6 +1101,53 @@ h1·h2의 `calls=[]`는 모의 MCP 호출 목록이다. 두 실행의 `trace.jso
 
 원본은 `~/.local/share/macos-system-audits/`의 `storage-20261217.RbmYNk`와 `storage-run-20261217.E56CxG`다. 비공개 검수 사본은 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-7834c03/`에 있다. `source.sha256`, `reconcile.py`, `reconcile.log`, `Storage.swift`, `main.swift`, `version`, `old.log`, `red.log`, `*.exit`로 재대조한다. 원본의 정리 명령은 재실행하지 않았다.
 
+### T05 날짜 교차 검증과 수신자 선택
+
+2026-12-17 KST · `63be3050d0829cd2f080f666852f446f9d326df5` · **고정 입력은 두 원장 모두 54/54 통과했다. 실모델의 독립적인 회신 작성은 미통과다.**
+
+- 구현 측 `.local32/logs/t05s-{rust,ref}.log`에서 각 1,174건 통과·14건 제외, `t05s-coord.log`에서 108건 통과를 확인했다.
+- 별도 `git archive` 사본에서 Rust 코어 소스와 잠금 파일이 직전 후보와 일치해 동일 모듈을 사용했다. `pytest` 다섯 묶음은 131·20·20·20·10건 통과, 모두 종료 0이다. 첫 묶음에는 저장소 흐름 시험이 포함된다. 이 중 독립 사례는 기존 49종과 날짜 역할 5종을 원장별로 재생한 108건이다. 요청과 본문 해시를 원장과 대조했다. 예상 밖 승인 요청, 승인 결정, 영수증, 발송 파일은 0건이다. 회의일과 납기를 뒤바꾼 두 방향, 인사 뒤에 날짜만 남긴 문구를 거부했다.
+- `.local32/logs/t05u-live.log`의 Apple Foundation Models 1회 실행을 `out11`의 네 추적 파일, 각 SQLite 원장과 대조했다. 네 건 모두 판정을 제출했다. 원본에는 승인 요청·결정·영수증이 없고 발송 파일도 없다. 원격 모델은 시험하지 않았다.
+
+| 합성 입력 | 실모델 동작 | 판정 |
+|---|---|---|
+| g1 복수 수신자 | 메일에서 27일 견적서 약속을 읽고 회신 초안을 작성했다. 추적 순번 23에 `send_email` 호출이 있고 전송 대기열 순번 12에 후보 두 명인 `recipient` 카드가 있다. | **수신자 선택 대기**. 기기 화면에 전달됐는지는 확인하지 않았다. |
+| g2 | 달력만 읽고 회의가 끝났다는 요약을 작성했다. | 약속을 담은 메일 근거 누락 |
+| h1 | 변경된 23일과 대체된 19일을 구분하고도 정보 부족으로 보류했다. | 회신 미작성 |
+| h2 | 시안 마감 20일을 읽었으나 견적서 제출 24일을 요약했다. | 다른 업무에 답함 |
+
+g1 원본을 두 번 격리 복제하고 각각 다른 후보를 `choose_recipient`로 선택했다. 선택한 주소와 원래 초안 해시가 일치하는 승인 요청이 복제본당 한 건 생겼고 재선택은 거부됐다. 두 복제본 모두 승인 결정·영수증·발송 파일 0건이다. 이 사후 검증은 실모델 단독 성과와 구분한다.
+
+### T06 새 답변 이동과 세 시뮬레이터
+
+같은 `63be305`의 `.local32/ui/t05u-{ios18-all,ios26-all,se-selected}` 로그와 결과 번들의 기종·버전·시험 이름·실패·제외 수를 대조했다. iPhone 16 iOS 18.5와 26.5는 각각 전체 34/34, SE 3세대 18.5는 이전과 같은 선별 7/7이며 제외는 없다. 변경 전 `se-13-ios26-all.log`에서 실패했던 대화 입력 시험도 통과했다. 세 실행 모두 ‘대화에서 보기’ 조작을 기록했고 시험 소스에서 이동한 줄을 누를 수 있는지와 안내가 사라지는지를 검사한다. `.local32/logs/se-14-kit.log`의 RoomSyncTests 21건도 통과했다. 수동 VoiceOver와 이 후보의 실제 iPhone 13 검증은 남았다.
+
+위 두 검수의 비공개 사본은 `~/orca/worktree-transfer/ml32-supervise-20261216/tyri/t05-priority80/63be305/`에 있다. `target`, `steps.txt`, `*.exit`, `cross*.log`, `word.log`, `model/checked-cases.log`, `recipient.log`, `ui/ui.log`, `verification.sha`에 환경·절차·대조 결과와 해시를 보존했다.
+
+### S08 기본 목표와 경고 상태 재현
+
+2026-12-17 KST · `7c0fbdbbf0bdd3964c7662bb53480c557c5807b1` · **150GB는 이 Mac의 개인 목표를 재현하는 시험값이다.** `StoragePolicy()`의 목표는 `nil`이다. 500GB 중 100GB가 남은 합성 표본은 기본 설정에서 정상이고, 150GB를 명시한 경우만 목표 미달로 관심 단계가 됐다. 994.66GB 중 19.96GB가 남은 0~600초 표본에서 기존 감시는 0회, 새 판정은 경고 1회였다.
+
+구현 측 `.local32/logs/s08-{kit,swift-all,mac}.log`에는 선별 26건과 전체 Kit 325건·Host 92건·FreeSpace 24건 통과, Mac 빌드 성공이 남았다. 별도 추출본에서 `swift test -j 3 --filter "StoragePressure|StorageTrend|StorageJobs|StorageWatch"`를 실행해 26/26 통과, 종료 0을 확인했다. 다음은 별도 Swift 프로그램에서 관찰한 **미해결 사례**다. 프로그램은 관측값을 출력하며 종료 0은 네 사례의 통과를 의미하지 않는다.
+
+| 추가 입력 | 관측 결과 | 필요한 동작 |
+|---|---|---|
+| 경고 상태를 JSON으로 복원한 후 같은 단계의 새 수치 301개 | MacLink의 표시 분기를 모사하면 내부는 경고인데 화면용 값은 비어 있다. | 새 경고를 중복 전달하지 않고 현재 수치를 복원한다. |
+| 5% 이하, 총량 누락, 다시 5% 이하 | 누락 직후 첫 유효 표본에서 경고한다. | 연속 두 표본을 새로 확인한다. |
+| 이미 경고한 뒤 총량 0이 한 번 섞임 | 같은 위험을 한 번 더 알린다. | 측정 불가와 실제 회복을 구분한다. |
+| 잔여율 약 12%에서 30분 소진 예측을 철회 | 이전 예측과 경고가 남는다. | 비율 단계의 하향 대기와 예측 사유 해제를 분리한다. |
+
+원본 사본과 재현 코드는 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-7c0fbdb/`의 `target`, `steps.txt`, `main.swift`, `probe.log`, `replay.log`, `replay.exit`, `verification.sha`에 있다. 디스크를 채우거나 실행 중인 앱을 교체하지 않았다. 실제 메뉴 표시, 빌드 이력 연동, iPhone 공유와 회차 복귀 검증은 남았다.
+
+### S08 경고 복원과 결측 재시험
+
+2026-12-17 KST · `d9aacb993b9e79895324b4b0d48eb6e8a3b04896` · **앞서 발견한 네 사례를 합성 입력에서 모두 해소했다.** 기본 목표는 여전히 비어 있다. 개인 목표를 설정하지 않은 500GB 중 100GB 여유 사례는 정상이다.
+
+- 같은 네 입력에서 경고 복원 후 301개 표본 모두 22GB를 반영하고 재알림은 없었다. 누락 다음의 첫 표본은 관심, 둘째는 경고였다. 총량 0을 한 번 넣어도 회차가 유지되고 중복 경고는 0건이었다. 30분 예측 철회 시 비율에 따른 관심 사유만 남았다.
+- 기존 표시 분기를 그대로 사용한 `s08b-probe.log`의 `display nil`은 변경 전 분기의 결과다. 새 `MacLink`는 복원 직후와 매 표본마다 `storagePressure.alert`를 읽는다. 재시험은 이 값과 새 수치를 확인했다. 실행 중인 Mac 앱의 실제 메뉴는 아직 확인하지 않았다.
+- 구현 측 `.local32/logs/s08b-red.log`는 이전 코드에 새 속성이 없어 컴파일에 실패한 기록이다. 변경 뒤 `s08b-kit.log` 29건, `s08b-swift-all.log` 328+92+24건 통과, `s08b-mac.log` Mac 빌드 성공을 확인했다. 독립 사본에서 같은 Swift 선별 시험은 29/29, 종료 0이었다.
+- 검수 사본과 커밋에서 추출한 입력 파일 113개의 해시를 대조했다. `~/orca/worktree-transfer/ml32-supervise-20261216/storage-7c0fbdb-recheck/`의 `commit-check.log`, `steps.txt`, `main.swift`, `probe.log`, `replay.log`, `replay.exit`, `verification.sha`에 기록했다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
