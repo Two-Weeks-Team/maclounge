@@ -140,7 +140,7 @@ struct StorageCard: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(flow.openSuggestion == nil ? DeviceFinish.signal : DeviceFinish.warning)
+                .foregroundStyle(flow.openSuggestion == nil && flow.pressure == nil ? DeviceFinish.signal : DeviceFinish.warning)
                 .accessibilityAddTraits(.isHeader)
             Text(summary)
                 .font(.caption)
@@ -153,6 +153,8 @@ struct StorageCard: View {
 
     private var title: String {
         if flow.withheld { return "Disk Space Not Shared" }
+        // The stage the Mac judged comes first: it is the same card the Mac's menu shows.
+        if let alert = flow.pressure { return alert.name }
         guard let notice = flow.notice else {
             if flow.unresolvedMove != nil { return "Moving a File" }
             return "Mac Disk Space"
@@ -164,6 +166,13 @@ struct StorageCard: View {
 
     private var summary: String {
         if flow.withheld { return "Your Mac stopped sharing disk space, so its files are not shown here." }
+        if let alert = flow.pressure {
+            var free = "\(Self.capacity(alert.free)) free on your Mac"
+            if let total = alert.total, total > 0 {
+                free += String(format: " (%.1f%%)", Double(alert.free) * 100 / Double(total))
+            }
+            return ([free] + alert.why).joined(separator: ". ") + "."
+        }
         guard let diskFree else { return "Free space on your Mac is not available right now." }
         let free = Self.capacity(diskFree)
         guard let notice = flow.notice, !notice.resolved else { return "\(free) free on your Mac." }

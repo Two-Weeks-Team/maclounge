@@ -190,7 +190,7 @@ final class PhoneLink: ObservableObject {
             pendingCue = nil
             return
         }
-        if cue.reason == .lowSpace, storage.openSuggestion?.id != cue.id {
+        if cue.reason == .lowSpace, storage.openSuggestion?.id != cue.id, storage.pressure?.cueID != cue.id {
             pendingCue = nil
             return
         }
@@ -450,8 +450,28 @@ final class PhoneLink: ObservableObject {
         let before = storage
         storage.receive(update, now: time)
         if storage.move != before.move { saveMove() }
-        if let notice = storage.openSuggestion {
-            switch seenSuggestions.markSeen(notice.id, registration: VisitRegistration.tag(for: key)) {
+        let registration = VisitRegistration.tag(for: key)
+        // A Mac that judges its disk sends its stage: each stage raised in an episode is announced once, and the older
+        // low space suggestion, which is one of its reasons, only marks itself seen so the cat does not come twice.
+        if let alert = storage.pressure {
+            switch seenSuggestions.markSeen(alert.cueID, registration: registration) {
+            case .new:
+                let fresh = (storage.pressureAge ?? .infinity) <= StorageLimits.freshSuggestion
+                logger.notice("Disk stage \(alert.stage.rawValue, privacy: .public) in episode \(alert.episode.uuidString, privacy: .public)\(fresh ? "" : ", too old for a visit", privacy: .public)")
+                let cue = CatCue(id: alert.cueID, reason: .lowSpace, visits: fresh,
+                                 expiresAt: time + StorageLimits.freshSuggestion)
+                catCue = cue
+                pendingCue = fresh ? cue : nil
+            case .unsaved:
+                logger.error("Could not save disk stage \(alert.stage.rawValue, privacy: .public), so it is not announced.")
+            case .seen:
+                break
+            }
+            if let notice = storage.openSuggestion {
+                _ = seenSuggestions.markSeen(notice.id, registration: registration)
+            }
+        } else if let notice = storage.openSuggestion {
+            switch seenSuggestions.markSeen(notice.id, registration: registration) {
             case .new:
                 // A suggestion that was already old when this phone first saw it only shows on the card.
                 let fresh = (storage.noticeAge ?? .infinity) <= StorageLimits.freshSuggestion

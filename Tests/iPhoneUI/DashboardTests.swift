@@ -1750,6 +1750,63 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(host.state.withLock { $0.failure })
     }
 
+    /// The Mac's disk stage and its older low space suggestion bring the cat once; a higher stage brings it again, the
+    /// same stage after a relaunch does not, and the card shows the stage and why.
+    func testDiskStageIsAnnouncedOncePerStageWithTheOlderSuggestion() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(
+            metrics: Metrics(cpuPercent: 37, memoryUsed: 10_000_000_000, memoryTotal: 20_000_000_000,
+                             diskFree: 19_960_000_000, memoryPressure: .normal, diskTotal: 994_660_000_000),
+            receipt: nil
+        )
+        let episode = UUID()
+        func stage(_ stage: StorageStage) -> StorageAlert {
+            StorageAlert(episode: episode, volume: "v", stage: stage,
+                         reasons: [.ratio(stage: stage, limit: stage == .urgent ? 0.02 : 0.05),
+                                   .absolute(threshold: 15_000_000_000)],
+                         policy: 1, free: 19_960_000_000, total: 994_660_000_000, date: Date())
+        }
+        let notice = StorageNotice(id: UUID(), threshold: 15_000_000_000, resolved: false)
+        let host = VisitHost(overlayLength: 1, storageNotice: notice) { request in
+            StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [], destinations: [])
+        }
+        host.setStoragePressure(stage(.warning))
+        let cat = app.buttons["loungeCat"]
+        let signal = app.buttons["storageSignal"]
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        try withVisitHost(host, update: update, key: key) {
+            XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
+            XCTAssertTrue(waitFor(cat, label: "Cat", timeout: 20))
+            Thread.sleep(forTimeInterval: 4)
+            XCTAssertEqual(host.offeredVisits.count, 1, "the stage and the older suggestion are one announcement")
+            host.setStoragePressure(stage(.urgent))
+            XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
+            XCTAssertTrue(waitFor(cat, label: "Cat", timeout: 20))
+            XCTAssertEqual(host.offeredVisits.count, 2, "a higher stage is announced")
+        }
+        app.terminate()
+        app.launch()
+        XCTAssertNil(try pollAfterActivation(update, key: key).action)
+        try withVisitHost(host, update: update, key: key) {
+            reveal(signal, in: app)
+            Thread.sleep(forTimeInterval: 4)
+            XCTAssertEqual(host.offeredVisits.count, 2, "the same stage is not announced after a relaunch")
+            signal.tap()
+            XCTAssertTrue(app.staticTexts["Disk Space Critical"].waitForExistence(timeout: 10))
+            let summary = app.descendants(matching: .any)["storageSummary"]
+            XCTAssertTrue(summary.label.contains("At or under 2% of the disk"), summary.label)
+            saveScreenshot(app, named: "Storage - Disk Stage")
+            // The Mac ends the episode and resolves its older suggestion, as it does once space comes back.
+            host.setStoragePressure(nil)
+            host.setStorageNotice(StorageNotice(id: notice.id, threshold: notice.threshold, resolved: true))
+            XCTAssertTrue(app.staticTexts["Disk Space Recovered"].waitForExistence(timeout: 10))
+        }
+        XCTAssertNil(host.state.withLock { $0.failure })
+    }
+
     /// A mock Mac that runs the product's `MacVisit` state. Its overlay is a record instead of a window.
     private final class VisitHost: Sendable {
         struct Log {
@@ -1772,6 +1829,7 @@ final class DashboardTests: XCTestCase {
             var returnAcknowledgement: LoungeAcknowledgement?
             /// The storage suggestion the Mac sends, if any.
             var storageNotice: StorageNotice?
+            var storagePressure: StorageAlert?
             /// Storage requests in the order the phone sent them, repeats included.
             var storageRequests: [StorageRequest] = []
             /// Replies the Mac sends until the phone acknowledges them.
@@ -1824,6 +1882,7 @@ final class DashboardTests: XCTestCase {
         }
 
         func setStorageNotice(_ notice: StorageNotice?) { state.withLock { $0.storageNotice = notice } }
+        func setStoragePressure(_ alert: StorageAlert?) { state.withLock { $0.storagePressure = alert } }
 
         func setSharesDiskSpace(_ shares: Bool) { state.withLock { $0.sharesDiskSpace = shares } }
 
@@ -1846,7 +1905,8 @@ final class DashboardTests: XCTestCase {
             }
             // StorageSession.outbound also sends a storage field before the first alert when sharing is on.
             return MacStorage(notice: log.storageNotice, reply: log.storageReplies.first,
-                              noticeAge: log.storageNotice == nil ? nil : 5, reviewID: log.reviewID)
+                              noticeAge: log.storageNotice == nil ? nil : 5, reviewID: log.reviewID,
+                              pressure: log.storagePressure, pressureAge: log.storagePressure == nil ? nil : 5)
         }
 
         /// Waits until the cat is home again on the Mac side: nothing is drawing or showing.

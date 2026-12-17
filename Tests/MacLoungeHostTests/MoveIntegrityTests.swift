@@ -411,6 +411,14 @@ final class MoveIntegrityTests: XCTestCase {
         session.receive(PhoneStorage(request: nil, acknowledged: scan.id, lookup: recorded.request))
         XCTAssertEqual(session.outbound(notice: nil, noticeAge: nil).reply, StorageReply(request: recorded.request, outcome: .moved),
                        "only the outcome of an accepted move leaves the Mac")
+        let stage = StorageAlert(episode: UUID(), volume: "v", stage: .warning, reasons: [], policy: 1,
+                                 free: 19_960_000_000, total: 994_660_000_000, date: Date())
+        XCTAssertNil(session.outbound(notice: nil, noticeAge: nil, pressure: stage, pressureAge: 1).pressure,
+                     "the disk stage stays on the Mac while disk space is not shared")
+        session.sharing = true
+        let shared = session.outbound(notice: nil, noticeAge: nil, pressure: stage, pressureAge: 1)
+        XCTAssertEqual(shared.pressure, stage)
+        XCTAssertEqual(shared.pressureAge, 1)
     }
 
     func testRevealThatFinderNeverAnswersEndsWithAReason() async throws {

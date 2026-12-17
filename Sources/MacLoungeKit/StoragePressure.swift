@@ -102,22 +102,44 @@ public struct StorageAlert: Codable, Equatable, Sendable {
     public let free: UInt64
     public let total: UInt64?
     public let date: Date
+
+    public init(episode: UUID, volume: String, stage: StorageStage, reasons: [StorageReason], policy: Int,
+                free: UInt64, total: UInt64?, date: Date) {
+        self.episode = episode
+        self.volume = volume
+        self.stage = stage
+        self.reasons = reasons
+        self.policy = policy
+        self.free = free
+        self.total = total
+        self.date = date
+    }
 }
 
 extension StorageAlert {
+    /// One id per episode and stage, so a phone announces each raised stage once and never the same one twice.
+    public var cueID: UUID {
+        var bytes = episode.uuid
+        bytes.15 ^= 0xA0 | UInt8(stage.rawValue)
+        return UUID(uuid: bytes)
+    }
+
     private static func gigabytes(_ bytes: UInt64) -> String {
         String(format: "%.2f GB", Double(bytes) / 1e9)
     }
 
+    /// The stage in words, the same on the Mac and the phone.
+    public var name: String {
+        switch stage {
+        case .urgent: "Disk Space Critical"
+        case .warning: "Disk Space Warning"
+        case .caution: "Disk Space Running Low"
+        case .attention, .clear: "Disk Space Note"
+        }
+    }
+
     /// One line for the Mac's menu: the stage, what is free and its share.
     public var title: String {
-        let name: String
-        switch stage {
-        case .urgent: name = "Disk Space Critical"
-        case .warning: name = "Disk Space Warning"
-        case .caution: name = "Disk Space Running Low"
-        case .attention, .clear: name = "Disk Space Note"
-        }
         guard let total, total > 0 else { return "\(name): \(Self.gigabytes(free)) Free" }
         return "\(name): \(Self.gigabytes(free)) Free (\(String(format: "%.1f", Double(free) * 100 / Double(total)))%)"
     }

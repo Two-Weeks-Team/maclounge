@@ -303,9 +303,17 @@ public struct MacStorage: Codable, Equatable, Sendable {
     public let withheld: Bool?
     /// Identifies a set of file choices, never the folder name or path. Absent on older Macs.
     public let reviewID: UUID?
+    /// The disk stage the Mac judged, from caution up, with every reason. Only while disk space is shared; absent on
+    /// older Macs.
+    public let pressure: StorageAlert?
+    /// How long ago the Mac raised that stage, by the Mac's own clock; unknown after the Mac restarted.
+    public let pressureAge: TimeInterval?
 
     public init(notice: StorageNotice?, reply: StorageReply?, working: UUID? = nil, noticeAge: TimeInterval? = nil,
-                withheld: Bool? = nil, reviewID: UUID? = nil) {
+                withheld: Bool? = nil, reviewID: UUID? = nil, pressure: StorageAlert? = nil,
+                pressureAge: TimeInterval? = nil) {
+        self.pressure = pressure
+        self.pressureAge = pressureAge
         self.notice = notice
         self.reply = reply
         self.working = working

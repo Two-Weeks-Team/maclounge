@@ -66,7 +66,8 @@ struct DashboardView: View {
         .onChange(of: link.catCue) { _, cue in
             guard let cue else { return }
             if cue.reason == .lowSpace {
-                announcement = CatAnnouncement(id: cue.id, text: "Your Mac is low on disk space. Tap the drive to review files.")
+                let text = link.storage.pressure.flatMap { $0.cueID == cue.id ? "\($0.name) on your Mac. Tap the drive to see why." : nil }
+                announcement = CatAnnouncement(id: cue.id, text: text ?? "Your Mac is low on disk space. Tap the drive to review files.")
             }
             link.visitForCue(reduceMotion: reduceMotion)
         }
@@ -290,7 +291,7 @@ struct DashboardView: View {
 
     private var signalReason: SignalReason? {
         let storage = link.storage
-        if storage.openSuggestion != nil { return .suggestion }
+        if storage.openSuggestion != nil || storage.pressure != nil { return .suggestion }
         if storage.unresolvedMove != nil { return .unconfirmedMove }
         if let result = latestMoveResult { return .moveResult(result.outcome) }
         return nil
@@ -311,7 +312,7 @@ struct DashboardView: View {
 
     private var keepsStoragePage: Bool {
         let storage = link.storage
-        if canReviewDisk || storage.notice != nil || storage.unresolvedMove != nil { return true }
+        if canReviewDisk || storage.notice != nil || storage.pressure != nil || storage.unresolvedMove != nil { return true }
         return latestMoveResult != nil
     }
 

@@ -52,6 +52,9 @@ final class MacLink: ObservableObject {
     @Published private(set) var storageNotice: StorageNotice?
     /// How close the disk is to running out, on the Mac alone: it needs neither the model nor a phone.
     @Published private(set) var storageAlert: StorageAlert?
+    /// When the shown stage was raised in this run, by uptime; unknown for one restored after a relaunch, so a phone
+    /// shows it without sending the cat for an old warning.
+    private var storageRaisedAt: TimeInterval?
     /// The room saved on this Mac, and whether the registered iPhone confirmed it.
     @Published private(set) var loungeRoom: LoungeRoom?
     @Published private(set) var loungeSync: MacLoungeKeeper.Sync = .none
@@ -326,11 +329,13 @@ final class MacLink: ObservableObject {
         guard let change else { return }
         switch change {
         case let .raised(alert):
+            storageRaisedAt = now
             tellLounge(alert, outlook: storageTrend.outlook(now: now))
             logger.notice("Disk pressure raised to \(String(describing: alert.stage), privacy: .public): free \(alert.free, privacy: .public) of \(alert.total ?? 0, privacy: .public) bytes, \(alert.why.joined(separator: "; "), privacy: .public), episode \(alert.episode.uuidString, privacy: .public), policy \(alert.policy, privacy: .public)")
         case .updated, .lowered:
             break
         case let .ended(episode):
+            storageRaisedAt = nil
             logger.notice("Disk pressure ended: episode \(episode.uuidString, privacy: .public)")
         }
         do {
@@ -343,7 +348,8 @@ final class MacLink: ObservableObject {
     /// Tells the lounge once per stage raised, so its agent can look into why; the warning above does not wait for it.
     /// Numbers and reasons only, no paths.
     private func tellLounge(_ alert: StorageAlert, outlook: StorageTrend.Outlook) {
-        let jobs = (try? storageJobs.read()).map { StorageEvidence.jobs($0) } ?? StorageEvidence.jobsUnknown
+        let record = try? storageJobs.read()
+        let jobs = record.map { StorageEvidence.jobs($0) } ?? StorageEvidence.jobsUnknown
         let event: [String: Any] = [
             "source": "mac_storage", "kind": "storage_pressure", "subject": alert.title,
             "payload": [
@@ -351,6 +357,8 @@ final class MacLink: ObservableObject {
                 "stage": alert.stage.rawValue,
                 "read_disk_pressure": StorageEvidence.pressure(alert, outlook: outlook),
                 "read_storage_jobs": jobs,
+                // Whether the job record could be read, and nothing runs that it knows nothing about.
+                "jobs": record.map { $0.runningUnknown ? "unknown" : "known" } ?? "unknown",
             ] as [String: Any],
         ]
         BridgeClient.shared.send("event", event)
@@ -397,7 +405,9 @@ final class MacLink: ObservableObject {
         // Without sharing, only what happened to a move the phone already started is sent.
         storageSession.sharing = sharesDiskSpace
         let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
-        let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
+        let storage = storageSession.outbound(
+            notice: storageWatch.notice, noticeAge: noticeAge, pressure: storageAlert,
+            pressureAge: storageRaisedAt.map { ProcessInfo.processInfo.systemUptime - $0 })
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         // Rooms go only to a phone that said it reads them, and never push the poll past what the wire carries.
         let roomFrame = phoneReadsRooms ? BridgeClient.started?.roomFrame() : nil

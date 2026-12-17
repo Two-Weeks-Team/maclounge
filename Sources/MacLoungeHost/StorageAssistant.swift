@@ -588,12 +588,14 @@ public final class StorageSession {
     public func pointsAtFile(visit: UUID) -> Bool { pointingVisits.contains(visit) }
 
     /// The storage part of the next poll.
-    public func outbound(notice: StorageNotice?, noticeAge: TimeInterval?) -> MacStorage {
+    /// The disk stage goes only while disk space is shared: a phone that is not shared it keeps no numbers.
+    public func outbound(notice: StorageNotice?, noticeAge: TimeInterval?, pressure: StorageAlert? = nil,
+                         pressureAge: TimeInterval? = nil) -> MacStorage {
         guard sharing else {
             return MacStorage(notice: nil, reply: pendingReply?.withheld, working: active?.id, withheld: true)
         }
         return MacStorage(notice: notice, reply: pendingReply, working: active?.id, noticeAge: noticeAge,
-                          reviewID: reviewID)
+                          reviewID: reviewID, pressure: pressure, pressureAge: pressure == nil ? nil : pressureAge)
     }
 
     public func receive(_ storage: PhoneStorage?, respondingTo pollID: UUID? = nil) {
