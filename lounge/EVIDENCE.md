@@ -1516,6 +1516,22 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 실제 사용자 파일과 휴지통은 사용하지 않았다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/compress-01d54c8/`의 `target`, `steps.txt`, `main.swift`, `probe.log`, `late/main.swift`, `late.log`, `swift.log`, `mask-*.log`, `pictures.log`, `pics/compress-ko.png`, `s05b-*.log`, `verification.sha`에 있다.
 
+### S05 파일 교체와 직접 쓰기
+
+`1b7240d8e5070fbb012aed508683739a01c12595`을 별도로 추출해 Swift 기본 시험 515건 중 507건 통과, 8건 제외를 확인했다. 화면 시험 5건은 따로 통과했고 압축 시험 5건은 `umask 077`과 `022`에서 각각 통과했다. 구현 측 Mac 빌드도 성공했다.
+
+이전 9건은 통과했다. 다른 앱이 파일을 원자적으로 교체한 두 경우 모두 최신 파일이 제자리에 남았다. 압축본 배치 후 새 파일이 들어오면 이전 원본도 별도로 보관했다. 뒤늦게 생긴 하드 링크와 열린 파일은 교체하지 않았다.
+
+**실제 적용 보류.** 기존 파일을 직접 수정하는 경우를 추가했다. 임시 폴더에서 `FileHandle`로 2MiB를 쓰고 동기화한 뒤 새 내용과 파일 번호 유지를 확인했다. 실행이 끝난 뒤 해당 폴더와 숨김 파일, 휴지통 대역의 SHA-256을 대조했다.
+
+| 직접 저장 시점 | 최신 내용의 위치 |
+| --- | --- |
+| 교체 직전 `writeBefore` | 휴지통 대역으로 이동했다. 원래 경로에는 이전 내용이 남았고 앱은 압축 성공으로 집계했다. |
+| 교체 직후 `writeAfter` | 복구 후 최신 내용과 일치하는 파일이 없었다. |
+| 이동 실패 직전 `duringMove` | 복구 후 최신 내용과 일치하는 파일이 없었다. |
+
+실제 사용자 파일과 휴지통은 사용하지 않았다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/compress-1b7240d/`의 `target`, `steps.txt`, `probe.log`, `late.log`, `inplace/main.swift`, `inplace.log`, `contents.log`, `swift.log`, `mask-*.log`, `pictures.log`, `s05c-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
