@@ -89,6 +89,46 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(update, key: key).loungeReply)
     }
 
+    func testAKeptCardShowsOnlyOnceItIsDueAndStaysOneCardAfterReconnecting() throws {
+        // The card a kept question becomes, as the Mac reads the host's frame (lounge/tests/fixtures/gathered_cards.json,
+        // case 1). Before it is due the Mac has nothing to show; once due it shows once; after the phone reconnects the
+        // Mac sends the same card again and the phone still shows one card and sends no answer.
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let card = LoungeCard(id: "01a284f0-bfa5-721d-bfd9-2b74d700713f", kind: "card", title: "회의 자료 확인 부탁드립니다",
+                              fields: ["one_line": "회의 자료를 확인할까요?", "question": "확인할까요?",
+                                       "근거": "read_mail · 회의 자료 확인 부탁드립니다"])
+        let header = app.staticTexts.matching(NSPredicate(format: "label == %@", "라운지 · 회의 자료 확인 부탁드립니다"))
+        let question = app.staticTexts["질문 · 확인할까요?"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil), key: key) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            XCTAssertTrue(app.staticTexts["Open Mac Agent in MacLounge on your Mac and turn on Allow iPhone requests."]
+                .waitForExistence(timeout: 5))
+            XCTAssertFalse(question.exists, "not due yet: nothing shows")
+        }
+        let due = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card)
+        try withDashboardUpdates(due, key: key) {
+            XCTAssertTrue(question.waitForExistence(timeout: 5))
+            XCTAssertEqual(header.count, 1)
+            XCTAssertFalse(app.buttons["lounge-approve"].exists)
+            saveScreenshot(app, named: "Kept card due")
+        }
+        XCTAssertNil(try poll(due, key: key).loungeReply)
+        app.terminate()
+        app.launch()
+        XCTAssertNil(try pollAfterActivation(due, key: key).loungeReply)
+        try withDashboardUpdates(due, key: key) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            XCTAssertTrue(question.waitForExistence(timeout: 5))
+            XCTAssertEqual(header.count, 1, "the same card again is still one card")
+        }
+        XCTAssertNil(try poll(due, key: key).loungeReply)
+    }
+
     func testLivingRoomUsesMacAppearanceAndRealReadings() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
