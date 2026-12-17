@@ -188,6 +188,67 @@ final class CompressionTests: XCTestCase {
         XCTAssertEqual(apply(CompressionApproval(rows, sample: [foreign])), .failure(.sampleNotShown))
         XCTAssertEqual(shelved(), [], "nothing reached the Trash")
     }
+
+    /// Another app saving the same file while it is compressed, as opposed to a spoiled copy: its new save is never
+    /// moved away or removed, and the earlier version is kept wherever it ends up.
+    func testAnotherAppsSaveDuringCompressionIsKept() throws {
+        let log = try file("build.log", text)
+        let edit = Data(repeating: 67, count: 2 << 20)
+        func save() { try? edit.write(to: URL(fileURLWithPath: log), options: .atomic) }
+        func contents(_ p: String) -> Data? { try? Data(contentsOf: URL(fileURLWithPath: p)) }
+
+        // Saved between the last check and the swap: the new save goes back in place, nothing reaches the Trash.
+        var swaps = 0
+        guard case let .success(r1) = apply(shown(), swap: { a, b in
+            swaps += 1
+            if swaps == 1 { save() }
+            return renamex_np(a, b, UInt32(RENAME_SWAP)) == 0
+        }) else { return XCTFail() }
+        XCTAssertEqual(r1.done, [])
+        XCTAssertEqual(r1.left.map(\.why), ["saved by another app during compression; the new save is in place"])
+        XCTAssertEqual(contents(log), edit)
+        XCTAssertFalse(Compression.compressedPath(log))
+        XCTAssertEqual(hidden(), [])
+        XCTAssertEqual(shelved(), [])
+
+        // Saved right after the swap: the new save stays, and the earlier version is kept and named, not removed.
+        try file("build.log", text)
+        let original = try XCTUnwrap(Compression.facts(log))
+        swaps = 0
+        guard case let .success(r2) = apply(shown(), swap: { a, b in
+            swaps += 1
+            let ok = renamex_np(a, b, UInt32(RENAME_SWAP)) == 0
+            if swaps == 1 { save() }
+            return ok
+        }) else { return XCTFail() }
+        XCTAssertEqual(r2.done, [])
+        XCTAssertEqual(swaps, 1, "the new save is not swapped away")
+        XCTAssertEqual(contents(log), edit)
+        let earlier = try XCTUnwrap(r2.left.first?.originalAt)
+        XCTAssertTrue(try XCTUnwrap(r2.left.first?.newerInPlace))
+        XCTAssertEqual(Compression.facts(earlier), original)
+        XCTAssertEqual(shelved(), [])
+        try FileManager.default.removeItem(atPath: earlier)
+
+        // A second name or an open file appearing while it is checked: caught right before the swap.
+        try file("build.log", text)
+        var checks = 0
+        let second = files.appendingPathComponent("second").path
+        let a1 = shown()
+        let r3 = Compression.apply(a1, now: Date(), spent: spent(), open: { p in
+            checks += 1
+            if checks == 1 { try? FileManager.default.linkItem(atPath: p, toPath: second) }
+            return false
+        }, mover: mover())
+        XCTAssertEqual(try r3.get().left.map(\.why), ["changed before the swap; left as it was"])
+        XCTAssertFalse(Compression.compressedPath(log))
+        try FileManager.default.removeItem(atPath: second)
+        checks = 0
+        let r4 = Compression.apply(shown(), now: Date(), spent: spent(), open: { _ in checks += 1; return checks > 1 }, mover: mover())
+        XCTAssertEqual(try r4.get().left.map(\.why), ["changed before the swap; left as it was"])
+        XCTAssertEqual(hidden(), [])
+        XCTAssertEqual(shelved(), [])
+    }
 }
 
 extension Result: Equatable where Success: Equatable, Failure: Equatable {}

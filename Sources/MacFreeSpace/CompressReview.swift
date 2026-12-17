@@ -140,15 +140,24 @@ struct CompressReview: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(t("압축함 \(receipt.done.count)개 · 할당 감소 ", "Compressed \(receipt.done.count) · allocation down ") + amount(receipt.saved),
                           systemImage: "archivebox").font(.headline)
-                    Text(t("압축 전 파일은 휴지통에 있습니다. 비우기 전에는 여유 공간이 늘지 않습니다.",
-                           "The uncompressed files are in the Trash; free space grows once it is emptied.")).foregroundStyle(.secondary)
+                    if !receipt.done.isEmpty {
+                        Text(t("압축한 \(receipt.done.count)개의 압축 전 파일은 휴지통에 있습니다. 비우기 전에는 여유 공간이 늘지 않습니다.",
+                               "The \(receipt.done.count) compressed files' uncompressed versions are in the Trash; free space grows once it is emptied."))
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(receipt.left, id: \.path) { l in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(name(l.path) + ": " + (l.originalAt == nil ? t("그대로 둠", "left as it was") : t("일부 실패", "partly failed"))
                                  + " (" + l.why + ")").foregroundStyle(.orange)
                             if let at = l.originalAt {
-                                Text(t("압축 전 원본이 여기 있습니다. Finder에서 원래 이름으로 되돌리세요: ", "The original is kept here; rename it back in Finder: ") + at)
-                                    .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                                if l.newerInPlace {
+                                    Text(t("다른 앱이 새로 저장한 파일이 제자리에 있습니다. 이전 내용은 여기 따로 보관했으니 새 파일을 덮어쓰지 말고, 필요하면 다른 이름으로 꺼내세요: ",
+                                           "Another app's newer save is in place. The earlier version is kept here; do not put it over the new file, take it out under another name if needed: ") + at)
+                                        .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                                } else {
+                                    Text(t("압축 전 원본이 여기 있습니다. Finder에서 원래 이름으로 되돌리세요: ", "The original is kept here; rename it back in Finder: ") + at)
+                                        .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
                             }
                         }
                     }

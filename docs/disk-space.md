@@ -119,8 +119,12 @@ sample; it runs only when the sample came from those files and saved 10% or more
 file must still be the one shown and pass every reason to keep it again; its compressed copy is checked for the same
 SHA-256, permissions, owner, modification time, extended attributes and `codesign -v --strict` result and must take less
 space; it then takes the file's place in one `renamex_np` swap and is checked again. A mismatch, or a Trash that refuses
-the uncompressed file, swaps the original back. A copy is removed only while the original is checked whole at its own
-path: if putting it back fails, the hidden copy holding the original stays and the receipt names it, to be renamed back.
+the uncompressed file, swaps the original back. The file must still be the same, with one name and not open, right
+before the swap, and afterwards each of the two files is checked by inode to be where it belongs. When another app saved
+the file at that moment, its new save stays in place (swapped back if needed), nothing goes to the Trash, and the earlier
+version, if it survived, is kept and named as such, not to be renamed over the new save. A copy is removed only when it
+is checked by inode to be this run's compressed duplicate: if putting the original back fails, the hidden copy holding
+it stays and the receipt names it, to be renamed back.
 
 ### Test simulators
 
