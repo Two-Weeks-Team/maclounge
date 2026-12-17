@@ -10,7 +10,8 @@ final class BuildCacheTests: XCTestCase {
     private var ledger: CacheLedger!
     private var spent: SpentApprovals!
     private let later = Date().addingTimeInterval(3_600)
-    private let idle = CacheActivity(openFiles: { _ in false }, working: { _ in false })
+    // Synthetic package checkouts here are taken as able to come back; git's own answer is tested on real repositories.
+    private let idle = CacheActivity(openFiles: { _ in false }, working: { _ in false }, reproducible: { _ in true })
 
     override func setUpWithError() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("caches-" + UUID().uuidString)
@@ -274,6 +275,188 @@ final class BuildCacheTests: XCTestCase {
         XCTAssertEqual(ResultCleanup.restore(receipt.moved), [])
         XCTAssertEqual(BuildCaches.discover(in: copy).first { $0.id == cache.id }?.items.map(\.fingerprint), cache.items.map(\.fingerprint))
     }
+
+    /// Links on the way out of the chosen folder, sources that may not come back, results inside and a record that
+    /// cannot be written: none moves, and a plain cache still moves and comes back.
+    func testLinksUniqueSourcesResultsAndAnUnwritableRecordKeepEverything() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("cache-keep-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let later = Date().addingTimeInterval(3_600)
+        let idle = CacheActivity(openFiles: { _ in false }, working: { _ in false })
+        func run(_ name: String, _ build: (URL, URL) throws -> Void, ledgerAt: String = "ledger.json")
+            throws -> (listed: [CacheCandidate], result: Result<CacheReceipt, ResultCleanup.Held>?, moves: Int, recorded: Int?) {
+            let root = base.appendingPathComponent(name), chosen = root.appendingPathComponent("chosen")
+            let outside = root.appendingPathComponent("outside")
+            try fm.createDirectory(at: chosen, withIntermediateDirectories: true)
+            try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+            try build(chosen, outside)
+            let ledger = CacheLedger(url: root.appendingPathComponent(ledgerAt))
+            let spent = SpentApprovals(url: root.appendingPathComponent("spent.json"))
+            let rows = BuildCaches.classify(BuildCaches.discover(in: chosen), now: later, activity: idle, record: CacheRecord())
+            var moves = 0
+            let shelf = root.appendingPathComponent("shelf")
+            try fm.createDirectory(at: shelf, withIntermediateDirectories: true)
+            let cache = rows.first?.cache
+            let result = cache.map {
+                CacheCleanup.run(CacheApproval($0, now: later), root: chosen, now: later, activity: idle, ledger: ledger,
+                                 spent: spent, free: { _ in 1 }, mover: { u in
+                    moves += 1
+                    let to = shelf.appendingPathComponent(UUID().uuidString)
+                    try fm.moveItem(at: u, to: to)
+                    return to
+                })
+            }
+            return (rows, result, moves, (try? ledger.read())?.cleaned.count)
+        }
+        func put(_ url: URL, _ text: String = "x") throws {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        func cargoTarget(_ at: URL) throws {
+            try put(at.appendingPathComponent("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55")
+            try put(at.appendingPathComponent("target/.rustc_info.json"), "{}")
+        }
+        let plist = """
+        <plist version="1.0"><dict><key>WorkspacePath</key><string>/synthetic/App.xcodeproj</string></dict></plist>
+        """
+
+        // A plain cache moves once, is recorded, and comes back.
+        let normal = try run("normal") { c, _ in
+            try cargoTarget(c)
+            try put(c.appendingPathComponent("target/debug/.fingerprint/id"))
+            try put(c.appendingPathComponent("target/debug/incremental/object"))
+        }
+        XCTAssertEqual(normal.listed.map(\.status), [.ready])
+        guard case let .success(receipt)? = normal.result else { return XCTFail("\(String(describing: normal.result))") }
+        XCTAssertEqual(normal.moves, 1)
+        XCTAssertEqual(normal.recorded, 1)
+        XCTAssertEqual(ResultCleanup.restore(receipt.moved).count, 0)
+
+        // A link on the way (Cargo's profile, SwiftPM's out, Xcode's Build) is never listed and nothing moves.
+        let cargoLink = try run("cargoLink") { c, out in
+            try cargoTarget(c)
+            try put(out.appendingPathComponent(".fingerprint/id"))
+            try put(out.appendingPathComponent("incremental/object"))
+            try fm.createSymbolicLink(at: c.appendingPathComponent("target/debug"), withDestinationURL: out)
+        }
+        let swiftLink = try run("swiftLink") { c, out in
+            try put(c.appendingPathComponent(".build/workspace-state.json"), "{}")
+            try put(out.appendingPathComponent("Intermediates.noindex/object"))
+            try fm.createSymbolicLink(at: c.appendingPathComponent(".build/out"), withDestinationURL: out)
+        }
+        let xcodeLink = try run("xcodeLink") { c, out in
+            try put(c.appendingPathComponent("info.plist"), plist)
+            try put(out.appendingPathComponent("Intermediates.noindex/object"))
+            try fm.createSymbolicLink(at: c.appendingPathComponent("Build"), withDestinationURL: out)
+        }
+        // A mark that is a link to a file outside does not name a cache either.
+        let markLink = try run("markLink") { c, out in
+            try put(out.appendingPathComponent("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55")
+            try put(c.appendingPathComponent("target/.rustc_info.json"), "{}")
+            try fm.createSymbolicLink(at: c.appendingPathComponent("target/CACHEDIR.TAG"),
+                                      withDestinationURL: out.appendingPathComponent("CACHEDIR.TAG"))
+            try put(c.appendingPathComponent("target/debug/.fingerprint/id"))
+            try put(c.appendingPathComponent("target/debug/incremental/object"))
+        }
+        for (name, r) in [("cargoLink", cargoLink), ("swiftLink", swiftLink), ("xcodeLink", xcodeLink), ("markLink", markLink)] {
+            XCTAssertTrue(r.listed.isEmpty, name)
+            XCTAssertEqual(r.moves, 0, name)
+        }
+
+        // A checkout git cannot vouch for, and a cache with results inside, stay.
+        let dirty = try run("dirtyCheckout") { c, _ in
+            try put(c.appendingPathComponent(".build/workspace-state.json"), "{}")
+            try put(c.appendingPathComponent(".build/checkouts/dep/.git/HEAD"), "ref: refs/heads/main")
+            try put(c.appendingPathComponent(".build/checkouts/dep/Sources/Only.swift"), "// untracked work")
+        }
+        XCTAssertEqual(dirty.listed.map(\.status), [.keep([.uniqueSource])])
+        let nested = try run("nestedResult") { c, _ in
+            try cargoTarget(c)
+            try put(c.appendingPathComponent("target/debug/.fingerprint/id"))
+            try put(c.appendingPathComponent("target/debug/incremental/Case.xcresult/Info.plist"))
+        }
+        XCTAssertEqual(nested.listed.map(\.status), [.keep([.holdsResults])])
+        for (name, r) in [("dirty", dirty), ("nested", nested)] {
+            guard case .failure(.notReady)? = r.result else { return XCTFail("\(name): \(String(describing: r.result))") }
+            XCTAssertEqual(r.moves, 0, name)
+        }
+
+        // A record that cannot be written holds the run before anything moves.
+        let ledger = try run("ledger", { c, _ in
+            try cargoTarget(c)
+            try put(c.appendingPathComponent("target/debug/.fingerprint/id"))
+            try put(c.appendingPathComponent("target/debug/incremental/object"))
+            try put(c.deletingLastPathComponent().appendingPathComponent("file"), "not a folder")
+        }, ledgerAt: "file/ledger.json")
+        guard case .failure(.unreadable)? = ledger.result else { return XCTFail("\(String(describing: ledger.result))") }
+        XCTAssertEqual(ledger.moves, 0)
+        XCTAssertTrue(fm.fileExists(atPath: base.appendingPathComponent("ledger/chosen/target/debug/incremental/object").path))
+    }
+
+    /// A record that breaks after the move: the folders go back and the run is not called a success.
+    func testARecordThatFailsAfterTheMovePutsTheCacheBack() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("cache-late-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let chosen = root.appendingPathComponent("chosen"), shelf = root.appendingPathComponent("shelf")
+        try fm.createDirectory(at: shelf, withIntermediateDirectories: true)
+        for (path, text) in [("target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55"), ("target/.rustc_info.json", "{}"),
+                             ("target/debug/.fingerprint/id", "x"), ("target/debug/incremental/object", "x")] {
+            let u = chosen.appendingPathComponent(path)
+            try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: u)
+        }
+        let later = Date().addingTimeInterval(3_600)
+        let idle = CacheActivity(openFiles: { _ in false }, working: { _ in false })
+        let ledger = CacheLedger(url: root.appendingPathComponent("records/ledger.json"))
+        let cache = try XCTUnwrap(BuildCaches.discover(in: chosen).first)
+        let result = CacheCleanup.run(CacheApproval(cache, now: later), root: chosen, now: later, activity: idle, ledger: ledger,
+                                      spent: SpentApprovals(url: root.appendingPathComponent("spent.json")), free: { _ in 1 },
+                                      mover: { u in
+            // The record's folder turns into a file while the cache moves.
+            try fm.removeItem(at: root.appendingPathComponent("records"))
+            try Data("x".utf8).write(to: root.appendingPathComponent("records"))
+            let to = shelf.appendingPathComponent(u.lastPathComponent)
+            try fm.moveItem(at: u, to: to)
+            return to
+        })
+        guard case .failure(.unreadable) = result else { return XCTFail("\(result)") }
+        XCTAssertTrue(fm.fileExists(atPath: chosen.appendingPathComponent("target/debug/incremental/object").path))
+    }
+
+    /// Real git checkouts: clean at a commit a remote branch holds comes back; untracked or local-only work stays.
+    func testGitDecidesWhetherACheckoutComesBack() throws {
+        let fm = FileManager.default
+        let repo = fm.temporaryDirectory.appendingPathComponent("checkout-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: repo) }
+        try fm.createDirectory(at: repo, withIntermediateDirectories: true)
+        func git(_ args: String...) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.arguments = ["-C", repo.path, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"] + args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run(); p.waitUntilExit()
+            XCTAssertEqual(p.terminationStatus, 0, args.joined(separator: " "))
+        }
+        try git("init", "-q")
+        try Data("let a = 1\n".utf8).write(to: repo.appendingPathComponent("a.swift"))
+        try git("add", "a.swift")
+        try git("commit", "-q", "-m", "one")
+        try git("update-ref", "refs/remotes/origin/main", "HEAD")
+        let check = CacheActivity.gitReproducible
+        XCTAssertEqual(check(repo), true)
+        try Data("// mine\n".utf8).write(to: repo.appendingPathComponent("b.swift"))
+        XCTAssertEqual(check(repo), false, "untracked")
+        try git("add", "b.swift")
+        try git("commit", "-q", "-m", "two")
+        XCTAssertEqual(check(repo), false, "a commit no remote holds")
+        try git("tag", "v2")
+        XCTAssertEqual(check(repo), true, "a tag holds it")
+        try Data("let a = 2\n".utf8).write(to: repo.appendingPathComponent("a.swift"))
+        XCTAssertEqual(check(repo), false, "changed")
+    }
 }
 
 private extension Result {
@@ -281,4 +464,5 @@ private extension Result {
         if case let .failure(f) = self { return f }
         return nil
     }
+
 }

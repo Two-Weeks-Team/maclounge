@@ -76,7 +76,11 @@ and downloaded packages) and Xcode's DerivedData folders (`info.plist` naming th
 `.fingerprint`, `Logs` (results) and sources are never listed. A cache stays when something in it changed in the
 last ten minutes, a process has a file in it open (`lsof +D`), a build tool (`ps` program name) works in its project
 or names it, either check gives no answer, or it shares files through links: Cargo's `deps` holds hard links to the
-built program, so it stays. A cache moves to the Trash after the folder is read again, each part checked just before
+built program, so it stays. A cache is not listed when any folder on its way, its own folders or the files that name
+its tool are links or lie outside the chosen folder, and this is checked again before each folder moves. A downloaded
+package stays unless git shows its checkout clean at a commit a remote branch or tag holds; a cache with test results
+inside stays. When the record of moved caches cannot be written nothing moves, and a record that fails after the move
+puts the folders back. A cache moves to the Trash after the folder is read again, each part checked just before
 it moves and where it lands, all of it or none, once per approval; the receipt keeps what was planned and what moved,
 and "Put back" returns it. Moved folders are recorded in `BuildCaches.json` (or `MACLOUNGE_CACHE_LEDGER`): a cache the
 tool made again is marked as such and each folder counts once toward what was moved.

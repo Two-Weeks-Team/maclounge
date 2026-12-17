@@ -36,6 +36,11 @@ public struct CacheCandidate: Equatable, Sendable {
         case unchecked
         /// A hard or symbolic link inside: the space is not this cache's alone.
         case shared
+        /// A downloaded package whose sources could not be shown to come back as they are: changes, untracked files,
+        /// a commit no remote or tag holds, or a checkout git cannot read.
+        case uniqueSource
+        /// Test results are inside; they are kept wherever they are.
+        case holdsResults
     }
     public enum Status: Equatable, Sendable { case keep([Reason]), ready }
     public let cache: BuildCache
@@ -51,9 +56,28 @@ public struct CacheActivity: Sendable {
     /// true when a build tool works in the project folder, nil when that cannot be told.
     public var working: @Sendable (URL) -> Bool?
 
-    public init(openFiles: @escaping @Sendable (URL) -> Bool?, working: @escaping @Sendable (URL) -> Bool?) {
+    /// true when a downloaded package checkout would come back as it is: clean, and its commit held by a remote
+    /// branch or tag; nil when git cannot tell.
+    public var reproducible: @Sendable (URL) -> Bool?
+
+    public init(openFiles: @escaping @Sendable (URL) -> Bool?, working: @escaping @Sendable (URL) -> Bool?,
+                reproducible: @escaping @Sendable (URL) -> Bool? = CacheActivity.gitReproducible) {
         self.openFiles = openFiles
         self.working = working
+        self.reproducible = reproducible
+    }
+
+    public static let gitReproducible: @Sendable (URL) -> Bool? = { checkout in
+        var s = stat()
+        guard lstat(checkout.appendingPathComponent(".git").path, &s) == 0 else { return nil }
+        let (c1, status) = run("/usr/bin/git", ["-C", checkout.path, "status", "--porcelain", "--untracked-files=all", "--ignored=no"],
+                               timeout: 30)
+        guard c1 == 0 else { return nil }
+        if !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+        let (c2, refs) = run("/usr/bin/git", ["-C", checkout.path, "for-each-ref", "--contains", "HEAD", "--count=1",
+                                              "--format=%(refname)", "refs/remotes", "refs/tags"], timeout: 30)
+        guard c2 == 0 else { return nil }
+        return !refs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public static let system = CacheActivity(
@@ -199,9 +223,65 @@ public enum BuildCaches {
             for c in children(u) where !skip.contains(c.lastPathComponent) && c.pathExtension != "xcresult" { walk(c, level + 1) }
         }
         // The real path, so a cache found now and at run time has the same name whatever link led to it.
-        let start = realpath(root.path, nil).map { p -> URL in defer { free(p) }; return URL(fileURLWithPath: String(cString: p)) }
-        walk(start ?? root.standardizedFileURL, 0)
-        return out
+        guard let start = realRoot(root) else { return [] }
+        walk(start, 0)
+        // Every folder, the marks that named it and each folder on the way must be real folders and files inside
+        // the chosen folder: a link on the way would lead somewhere else.
+        return out.filter { c in
+            inside(c.home, root: start.path) && c.folders.allSatisfy { inside($0, root: start.path) }
+                && marks(c).allSatisfy { regularFile($0) && inside($0, root: start.path, last: false) }
+        }
+    }
+
+    static func realRoot(_ root: URL) -> URL? {
+        realpath(root.path, nil).map { p -> URL in defer { free(p) }; return URL(fileURLWithPath: String(cString: p)) }
+    }
+
+    /// True when `path` lies under `root` and every step down to it is a real folder, not a link. With `last` false
+    /// the final step is not checked (a file).
+    static func inside(_ path: String, root: String, last: Bool = true) -> Bool {
+        guard path.hasPrefix(root + "/") || (path == root && last) else { return false }
+        let steps = path.dropFirst(root.count).split(separator: "/").map(String.init)
+        guard !steps.contains("..") && !steps.contains(".") else { return false }
+        var at = root
+        for (i, step) in steps.enumerated() {
+            at += "/" + step
+            if i == steps.count - 1 && !last { break }
+            var s = stat()
+            guard lstat(at, &s) == 0, (s.st_mode & S_IFMT) == S_IFDIR else { return false }
+        }
+        return true
+    }
+
+    static func regularFile(_ path: String) -> Bool {
+        var s = stat()
+        return lstat(path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFREG
+    }
+
+    /// The files whose presence named this cache's tool.
+    static func marks(_ c: BuildCache) -> [String] {
+        switch c.tool {
+        case .cargo: return [c.home + "/CACHEDIR.TAG", c.home + "/.rustc_info.json"]
+        case .swiftPM: return [c.home + "/workspace-state.json"]
+        case .xcode: return [c.home + "/info.plist"]
+        }
+    }
+
+    /// Test results anywhere inside, found without following links.
+    static func holdsResults(_ folder: String) -> Bool {
+        guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil,
+                                                     options: [], errorHandler: { _, _ in true }) else { return true }
+        for case let u as URL in e where u.pathExtension == "xcresult" { return true }
+        return false
+    }
+
+    /// The package checkouts inside a downloads folder.
+    static func checkouts(_ c: BuildCache) -> [URL] {
+        guard c.part == .packageDownloads else { return [] }
+        return c.folders.filter { $0.hasSuffix("/checkouts") }.flatMap { f in
+            ((try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: f), includingPropertiesForKeys: nil)) ?? [])
+                .filter { u in var s = stat(); return lstat(u.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR }
+        }
     }
 
     static func make(_ home: URL, _ project: URL, _ tool: BuildCache.Tool, _ part: BuildCache.Part,
@@ -310,6 +390,8 @@ public enum BuildCaches {
             }
             if working[c.project] != false { why.append(.activeWork) }
             if c.items.contains(where: \.shared) { why.append(.shared) }
+            if checkouts(c).contains(where: { activity.reproducible($0) != true }) { why.append(.uniqueSource) }
+            if c.folders.contains(where: holdsResults) { why.append(.holdsResults) }
             return CacheCandidate(cache: c, status: why.isEmpty ? .ready : .keep(why), regenerated: record.regenerated(c))
         }
     }
@@ -366,6 +448,9 @@ public enum CacheCleanup {
                            mover: ResultCleanup.Mover = ResultCleanup.trash) -> Result<CacheReceipt, ResultCleanup.Held> {
         guard approval.valid(at: now) else { return .failure(.expired) }
         guard let record = try? ledger.read() else { return .failure(.unreadable) }
+        // A record that cannot be written stops the run before anything moves.
+        guard (try? ledger.update { _ in }) != nil else { return .failure(.unreadable) }
+        guard let realRoot = BuildCaches.realRoot(root) else { return .failure(.gone) }
         guard let cache = BuildCaches.discover(in: root).first(where: { $0.id == approval.cache }) else { return .failure(.gone) }
         guard Set(cache.folders) == Set(approval.files.keys) else { return .failure(.changed) }
         let candidate = BuildCaches.classify([cache], now: now, activity: activity, record: record)[0]
@@ -379,6 +464,8 @@ public enum CacheCleanup {
         }
         for folder in cache.folders {
             let url = URL(fileURLWithPath: folder)
+            // Again just before it moves: still inside the chosen folder with no link on the way.
+            guard BuildCaches.inside(folder, root: realRoot.path) else { return undo(.changed) }
             guard let expected = approval.files[folder], ResultBundles.describe(url).fingerprint == expected else { return undo(.changed) }
             guard let to = try? mover(url) else { return undo(.moveFailed) }
             moved.append(.init(original: folder, trashed: to.path, fingerprint: expected))
@@ -387,9 +474,12 @@ public enum CacheCleanup {
         let receipt = CacheReceipt(cache: cache.id, planned: cache.folders, moved: moved, allocated: cache.allocated,
                                    regenerated: candidate.regenerated, freeBefore: before,
                                    freeAfter: free(URL(fileURLWithPath: cache.home)), at: now)
-        try? ledger.update { r in
-            r.cleaned += zip(cache.folders, cache.items).map { .init(folder: $0, allocated: $1.allocated, at: now) }
-        }
+        // Unrecorded, a move would be counted again later: put it back instead.
+        do {
+            try ledger.update { r in
+                r.cleaned += zip(cache.folders, cache.items).map { .init(folder: $0, allocated: $1.allocated, at: now) }
+            }
+        } catch { return undo(.unreadable) }
         return .success(receipt)
     }
 }
@@ -402,6 +492,8 @@ extension CacheCandidate.Reason {
         case .openFiles, .activeWork: .running
         case .unchecked: .referencesUnchecked
         case .shared: .shared
+        case .uniqueSource: .onlyCopy
+        case .holdsResults: .unexpectedKind
         }
     }
 }

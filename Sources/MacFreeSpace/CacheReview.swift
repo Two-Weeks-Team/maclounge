@@ -54,6 +54,9 @@ struct CacheReview: View {
         case .activeWork: return t("이 프로젝트에서 빌드 도구가 작업 중이거나 확인 불가", "A build tool works in this project, or that cannot be told")
         case .unchecked: return t("열린 파일을 확인하지 못함", "Open files could not be checked")
         case .shared: return t("다른 곳과 공유된 파일(하드 링크)", "Shares files with another place (hard links)")
+        case .uniqueSource: return t("다시 받을 수 있는지 확인되지 않은 패키지 소스(변경·미추적·원격에 없는 커밋)",
+                                     "Package sources not shown to come back as they are (changes, untracked files, unpushed commit)")
+        case .holdsResults: return t("안에 시험 결과가 있음", "Test results inside")
         }
     }
 
