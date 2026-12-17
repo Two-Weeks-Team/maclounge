@@ -50,6 +50,8 @@ final class MacLink: ObservableObject {
     /// locked, and gone once it is answered or its task ends.
     @Published private(set) var keepAwakeNotice: String?
     @Published private(set) var storageNotice: StorageNotice?
+    /// How close the disk is to running out, on the Mac alone: it needs neither the model nor a phone.
+    @Published private(set) var storageAlert: StorageAlert?
     /// The room saved on this Mac, and whether the registered iPhone confirmed it.
     @Published private(set) var loungeRoom: LoungeRoom?
     @Published private(set) var loungeSync: MacLoungeKeeper.Sync = .none
@@ -73,6 +75,9 @@ final class MacLink: ObservableObject {
     private let overlay = VisitOverlay()
     private var storageWatch = StorageWatch()
     private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
+    private var storagePressure = StoragePressure()
+    private var storageTrend = StorageTrend()
+    private let storagePressureFile = DurableFile.applicationSupport("StoragePressure.json", folder: "org.maclounge.mac")
     private var storageAssistant: StorageAssistant
     private var storageSession: StorageSession
     private var storageAvailable = true
@@ -109,6 +114,10 @@ final class MacLink: ObservableObject {
         }
         storageNotice = storageWatch.notice
         lowSpaceThreshold = storageWatch.threshold
+        if let saved = try? storagePressureFile.read(),
+           let pressure = try? JSONDecoder().decode(StoragePressure.self, from: saved) {
+            storagePressure = pressure
+        }
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
         overlay.onShown = { [weak self] id in
             self?.logger.notice("Cat visit on screen: \(id.uuidString, privacy: .public)")
@@ -280,14 +289,38 @@ final class MacLink: ObservableObject {
 
     /// Checks the disk reading once a second, whether or not an iPhone is connected.
     private func watchStorage(_ metrics: Metrics) {
-        guard let change = storageWatch.observe(free: metrics.diskFree, now: ProcessInfo.processInfo.systemUptime) else { return }
-        storageNotice = storageWatch.notice
-        saveStorageWatch()
+        let now = ProcessInfo.processInfo.systemUptime
+        if let change = storageWatch.observe(free: metrics.diskFree, now: now) {
+            storageNotice = storageWatch.notice
+            saveStorageWatch()
+            switch change {
+            case let .opened(id):
+                logger.notice("Low disk space suggestion opened: \(id.uuidString, privacy: .public), level \(self.storageWatch.threshold, privacy: .public) bytes")
+            case let .resolved(id):
+                logger.notice("Low disk space suggestion resolved: \(id.uuidString, privacy: .public)")
+            }
+        }
+        // The share of the disk, the trend and the user's own level, judged here whatever the phone or the model do.
+        let sample = StorageSample(volume: sampler.volume, total: metrics.diskTotal, free: metrics.diskFree, now: now)
+        storageTrend.add(sample)
+        var runsOut: TimeInterval?
+        if case let .runsOut(seconds, _, _) = storageTrend.outlook(now: now) { runsOut = seconds }
+        let absolute = storageWatch.openSuggestion == nil ? nil : storageWatch.threshold
+        guard let change = storagePressure.observe(sample, absolute: absolute, runsOut: runsOut) else { return }
         switch change {
-        case let .opened(id):
-            logger.notice("Low disk space suggestion opened: \(id.uuidString, privacy: .public), level \(self.storageWatch.threshold, privacy: .public) bytes")
-        case let .resolved(id):
-            logger.notice("Low disk space suggestion resolved: \(id.uuidString, privacy: .public)")
+        case let .raised(alert):
+            storageAlert = alert
+            logger.notice("Disk pressure raised to \(String(describing: alert.stage), privacy: .public): free \(alert.free, privacy: .public) of \(alert.total ?? 0, privacy: .public) bytes, \(alert.why.joined(separator: "; "), privacy: .public), episode \(alert.episode.uuidString, privacy: .public), policy \(alert.policy, privacy: .public)")
+        case let .updated(alert), let .lowered(alert):
+            storageAlert = alert.stage >= .caution ? alert : nil
+        case let .ended(episode):
+            storageAlert = nil
+            logger.notice("Disk pressure ended: episode \(episode.uuidString, privacy: .public)")
+        }
+        do {
+            try storagePressureFile.write(JSONEncoder().encode(storagePressure))
+        } catch {
+            logger.error("Could not save the disk pressure state.")
         }
     }
 

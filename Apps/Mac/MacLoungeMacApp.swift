@@ -90,7 +90,12 @@ private struct MacMenu: View {
         Divider()
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
-        if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
+        if let alert = link.storageAlert {
+            Text(alert.title)
+            ForEach(alert.why, id: \.self) { Text($0) }
+        } else if let lowSpace = link.lowSpaceTitle {
+            Text(lowSpace)
+        }
         KeepAwakeMenuItems(link: link, keepAwake: link.keepAwake)
         Button("라운지에 보내기…") { LoungeWindow.show() }.keyboardShortcut("l", modifiers: [.command,.shift])
         Button("흐름…") { FlowWindow.show() }

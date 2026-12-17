@@ -1,0 +1,110 @@
+import Foundation
+import XCTest
+@testable import MacLoungeKit
+
+final class StorageTrendTests: XCTestCase {
+    private func feed(_ trend: inout StorageTrend, from start: TimeInterval, to end: TimeInterval, every step: TimeInterval = 60,
+                      volume: String = "data", free: (TimeInterval) -> UInt64) {
+        for t in stride(from: start, through: end, by: step) {
+            trend.add(StorageSample(volume: volume, total: 994_660_000_000, free: free(t), now: t))
+        }
+    }
+
+    func testASteadyDropForTwoHoursGivesATime() {
+        var trend = StorageTrend()
+        // 133.57 GB falling 5 GB an hour.
+        feed(&trend, from: 0, to: 7200) { t in UInt64(133_570_000_000 - 5_000_000_000 * t / 3600) }
+        guard case let .runsOut(seconds, perHour, window) = trend.outlook(now: 7200) else { return XCTFail() }
+        XCTAssertEqual(perHour, 5_000_000_000, accuracy: 50_000_000)
+        XCTAssertEqual(window, 3600)
+        XCTAssertEqual(seconds / 3600, 123.57 / 5, accuracy: 0.2)
+    }
+
+    func testTooFewOrTooSparseReadingsSayNothing() {
+        var short = StorageTrend()
+        feed(&short, from: 0, to: 1200) { t in UInt64(100_000_000_000 - 1_000_000 * t) }
+        XCTAssertEqual(short.outlook(now: 1200), .unknown, "20 minutes")
+        var two = StorageTrend()
+        two.add(StorageSample(volume: "data", total: 1, free: 133_570_000_000, now: 0))
+        two.add(StorageSample(volume: "data", total: 1, free: 19_960_000_000, now: 600))
+        XCTAssertEqual(two.outlook(now: 600), .unknown, "two readings set no time")
+        var sparse = StorageTrend()
+        // One reading every 10 minutes covers half the 5-minute buckets.
+        feed(&sparse, from: 0, to: 3600, every: 600) { t in UInt64(100_000_000_000 - 1_000_000 * t) }
+        XCTAssertEqual(sparse.outlook(now: 3600), .unknown)
+    }
+
+    func testAShortDipThatRecoversIsNotAForecast() {
+        var small = StorageTrend()
+        feed(&small, from: 0, to: 3600) { t in (1500...1800).contains(t) ? 99_500_000_000 : 100_000_000_000 }
+        XCTAssertEqual(small.outlook(now: 3600), .steady)
+        // A large dip that comes back reads as a cleanup: the stretch after it is too short to say anything.
+        var large = StorageTrend()
+        feed(&large, from: 0, to: 3600) { t in (1500...1800).contains(t) ? 80_000_000_000 : 100_000_000_000 }
+        XCTAssertEqual(large.outlook(now: 3600), .unknown)
+    }
+
+    func testACleanupGapClockOrVolumeChangeStartsANewStretch() {
+        var cleaned = StorageTrend()
+        feed(&cleaned, from: 0, to: 3600) { t in UInt64(50_000_000_000 - 2_000_000 * t) }
+        feed(&cleaned, from: 3660, to: 4800) { _ in 90_000_000_000 }
+        XCTAssertEqual(cleaned.outlook(now: 4800), .unknown, "only the readings after the cleanup count")
+        var slept = StorageTrend()
+        feed(&slept, from: 0, to: 3600) { t in UInt64(50_000_000_000 - 2_000_000 * t) }
+        feed(&slept, from: 7200, to: 8400) { t in UInt64(40_000_000_000 - 2_000_000 * (t - 7200)) }
+        XCTAssertEqual(slept.outlook(now: 8400), .unknown)
+        var other = StorageTrend()
+        feed(&other, from: 0, to: 3600) { t in UInt64(50_000_000_000 - 2_000_000 * t) }
+        feed(&other, from: 3660, to: 3720, volume: "external") { _ in 10_000_000_000 }
+        XCTAssertEqual(other.outlook(now: 3720), .unknown)
+    }
+
+    func testAnHourDroppingInADayRisingGivesNoTime() {
+        var trend = StorageTrend()
+        // A day of slow growth, then a sharp drop in the last hour.
+        feed(&trend, from: 0, to: 86_400, every: 120) { t in
+            t < 82_800 ? UInt64(60_000_000_000 + 200_000 * t) : UInt64(60_000_000_000 + 200_000 * 82_800 - 6_000_000 * (t - 82_800))
+        }
+        guard case .dropping = trend.outlook(now: 86_400) else { return XCTFail("\(trend.outlook(now: 86_400))") }
+    }
+}
+
+final class StorageJobsTests: XCTestCase {
+    private let key = StorageJobKey(project: "maclounge", tool: "xcodebuild", version: "26", os: "18.5", model: "iPhone 16")
+
+    func testNoHistoryAndNothingStatedIsUnknown() {
+        XCTAssertEqual(StorageJobs().check(key, free: 500_000_000_000, reserve: 10_000_000_000), .unknown)
+    }
+
+    func testTheLargestOfTheLastTenPlusTheReserveAndWhatRunningJobsStillNeed() {
+        var jobs = StorageJobs()
+        for peak in [3, 8, 5] as [UInt64] {
+            let id = jobs.start(key, free: 100_000_000_000)
+            jobs.observe(free: 100_000_000_000 - peak * 1_000_000_000)
+            jobs.end(id, free: 99_000_000_000)
+        }
+        XCTAssertEqual(jobs.expected(key), 8_000_000_000)
+        XCTAssertEqual(jobs.check(key, free: 100_000_000_000, reserve: 10_000_000_000), .fits(need: 18_000_000_000))
+        XCTAssertEqual(jobs.check(key, free: 18_000_000_000, reserve: 10_000_000_000), .short(need: 18_000_000_000))
+        // A stated need above the history wins.
+        XCTAssertEqual(jobs.check(key, stated: 1_000_000_000_000, free: 400_000_000_000, reserve: 10_000_000_000),
+                       .short(need: 1_010_000_000_000))
+        // A run under way still expects 8 GB of which it used 2.
+        _ = jobs.start(key, free: 90_000_000_000)
+        jobs.observe(free: 88_000_000_000)
+        XCTAssertEqual(jobs.check(key, free: 100_000_000_000, reserve: 10_000_000_000), .fits(need: 24_000_000_000))
+    }
+
+    func testOnlyTheLastTenCountAndAllocationGrowthCounts() {
+        var jobs = StorageJobs()
+        let big = jobs.start(key, free: 100_000_000_000)
+        jobs.end(big, free: 100_000_000_000, allocated: 40_000_000_000)
+        XCTAssertEqual(jobs.expected(key), 40_000_000_000, "folders grew though free space came back")
+        for _ in 0..<10 {
+            let id = jobs.start(key, free: 100_000_000_000)
+            jobs.observe(free: 99_000_000_000)
+            jobs.end(id, free: 99_500_000_000)
+        }
+        XCTAssertEqual(jobs.expected(key), 1_000_000_000)
+    }
+}

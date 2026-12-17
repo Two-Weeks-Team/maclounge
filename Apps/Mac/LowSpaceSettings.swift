@@ -22,6 +22,9 @@ struct LowSpaceSettings: View {
     }
 
     private var detail: String {
+        if let alert = link.storageAlert {
+            return ([alert.title] + alert.why).joined(separator: ". ") + "."
+        }
         if let lowSpace = link.lowSpaceTitle {
             return link.sharesDiskSpace ? "\(lowSpace). Review files on the iPhone." : "\(lowSpace). Turn on disk space sharing to review files on the iPhone."
         }
