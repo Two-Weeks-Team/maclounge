@@ -1991,6 +1991,20 @@ USB로 연결된 물리 iPhone 13의 iOS 27.3과 MacLoungePhone 빌드 150, Mac 
 
 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-de1a640/`의 `target`, `target-*.log`, `queue.log`, `frames.log`, `bridge/frames.py`, `bridge/main.swift`, `bridge/*.json`, `bridge.log`, `steps.txt`, `verification.sha`다. 앞선 검수 폴더의 `wip/count.log`가 건수 오류 재현이고 `follow/snapshot.sha`가 수정본 대조 기준이다.
 
+### T08 아이폰 13 묶음 카드 표시
+
+2026-12-18 KST · `ef584e0d11c911305c2fad9e22d7dc00b94c92dd` · **실기기 표시 재시험 통과, 전체 예약 경로 미확인.** Xcode 27.2의 두 결과 묶음에서 iPhone 13과 iOS 27.3을 확인했다. `de1a640` 이후 변경은 UI 시험과 문서다. 별도 서명한 QA 빌드 사본에서 iPhone·공유 코드, UI 시험, 지원 파일 등 180개가 커밋과 일치했다. `project.yml`의 차이는 QA 표시 이름과 앱·시험 번들 식별자였다. 설치 목록은 시험 전후 모두 본앱 150을 포함했고, 종료 후 QA 앱과 러너는 목록에 없었다. 본앱 재실행 로그도 확인했다.
+
+| 구간 | 확인한 결과 |
+|---|---|
+| 1차 | 기존 검토 시험 30.847초 통과. 새 묶음 시험은 49.580초에 실패했다. 6.81초에 메뉴를 누를 때 SpringBoard 알림이 기록됐고 이후 설정 버튼을 찾지 못했다. 카드 확인 전 단계였다. |
+| 단독 재실행 | 26.908초 통과. 원본 화면에서 미결 32건 제목과 건별 질문·근거·초안을 Mac에서 확인하라는 한 줄을 확인했다. 승인·거절 버튼이 없고 같은 카드로 두 번 더 조회해도 응답이 없었다. |
+| 독립 Swift 검수 | 묶음 카드 3건과 연결 계약 등 20건이 통과했다. 최초 검수 사본에서 `lounge` 표본을 누락해 2건이 실패했고 같은 커밋의 표본을 포함해 23건을 다시 실행했다. |
+
+두 실행 모두 최초 등록 버튼 탐색 후 설정으로 이동했다. 첫 실패 원인을 등록 지연으로 단정하지 않았다. UI 시험은 폰 안에서 32건을 합성해 `forPhone()`으로 줄인 뒤 모의 Mac이 로컬 연결로 전송했다. 반복 조회 시 응답이 없다는 결과만으로 화면이나 알림이 한 번만 떴다고 판단할 수 없다. 분리된 Mac·원장의 예약 전후와 재접속 시 중복 여부는 추가로 확인한다.
+
+원본은 `.local32/logs/g3-device/`의 `Device.xcresult`, `Device2.xcresult` 내 Gathered card 화면, `device.log`, `device2.log`, `build.log`, `apps-before.json`, `apps-after.json`, `restore.log`다. 검수 기록은 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-ef584e0/`의 `Device*.summary.json`, `Device2-attachments/`, `qa.out`, `project.diff`, `swift.log`, `repeat.log`, `results.sha`, `steps.txt`, `verification.sha`에 보관했다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
