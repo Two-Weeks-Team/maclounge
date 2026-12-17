@@ -1384,6 +1384,16 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/race-556f06e/`의 `target`, `steps.txt`, `verify.py`, `verify.log`, `*.stderr`, `stub/`, `fixtures/`, `s07h-*.log`, `verification.sha`에 있다.
 
+### S07 출력 보호 재시험
+
+2026-12-17 KST · `dcdd8f712ad51190e4bdde02ee869a0d4421e460` · **이전 3건을 포함한 대역 시험 11/11 통과.** `556f06e` 검수 때의 `verify.py`를 그대로 복사하고 해시를 대조했다. 변경은 스크립트와 사용 안내뿐이다. Swift 소스와 시험·패키지에는 변경이 없어 앞선 결과를 유지했다.
+
+- 독립 추출본에서 Bash 구문 검사를 통과했다. 녹화 여부와 무관하게 기기 선택 도중 같은 이름의 로그·결과·영상·녹화기 기록이 생긴 8건 모두 종료 코드 73으로 중단하고 기존 내용을 유지했다. 정상 실행은 0, 녹화 시작 실패와 녹화기 기록 교체 후 실패는 각각 70이었다. 교체된 기록은 그대로 남았다. 구현 측 `s07i-verify.log`와 독립 실행 결과가 일치했다.
+- 추가로 기기 부팅 대역이 빈 로그와 녹화기 기록을 동시에 교체하게 했다. 녹화 시작이 실패하자 빌드를 실행하지 않고 70으로 종료했다. 교체한 두 파일의 내용, 장치 번호와 inode가 유지됐다.
+- 구현 측 `s07i-record.log`에서 정상 녹화 0, 시작 실패·빈 파일·종료 지연 70, 중단 130을 확인했다. `s07i-fail-retry.log`에서 임시 시뮬레이터 재사용 실패 후 새 기기로 재시도하고 실패한 기기를 보존했다. 실제 xcodebuild와 recordVideo를 사용한 반복 시험은 남아 있다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/race-dcdd8f7/`의 `target`, `steps.txt`, `verify.py`, `verify.log`, `extra/check.py`, `extra.log`, `s07i-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
