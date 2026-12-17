@@ -288,6 +288,26 @@ AGREED = "민준 님이 12월 18일까지 제안서를 고객에게 보내기로
             "안녕하세요. 민준 님이 12월 18일까지 견적서와 제안서를 보내 드리겠습니다.",
             False,
         ),
+        # The records say the work is done, or no longer to be done: nothing is open to follow up on.
+        (
+            "민준 님이 12월 18일까지 제안서를 고객에게 보냈습니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다.",
+            False,
+        ),
+        (
+            AGREED + " 정정합니다. 민준 님이 12월 18일까지 제안서를 보내지 않습니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다.",
+            False,
+        ),
+        # Taken back, then agreed again: the new agreement stands.
+        (
+            AGREED
+            + " 제안서 전달은 취소합니다. 다시 민준 님이 12월 18일까지 제안서를 보내기로 했습니다.",
+            "안녕하세요. 제안서는 민준 님이 12월 18일까지 보내 드리겠습니다.",
+            True,
+        ),
+        # Sent already, said after the promise it was to keep.
+        (AGREED, "안녕하세요. 민준 님이 보내기로 한 제안서를 이미 보냈습니다.", False),
         # "That agreement is cancelled", with one agreement made.
         (
             AGREED + " 방금 합의는 취소합니다.",

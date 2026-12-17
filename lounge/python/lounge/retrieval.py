@@ -478,10 +478,17 @@ def answers(question, claims):
     return out
 
 
-def misattributed(content, claims, question=""):
+def misattributed(content, claims, question="", sources=()):
     """The parts of a reply that give a piece of work a date or amount its own evidence does not: 시안 마감 with the
     견적서's date, or a date for the work asked about when only other work was cited. A part that names no work the
-    claims or the question know is not judged here."""
+    claims or the question know is not judged here, and neither is one a sentence of the records read states as it
+    is: the same dates for the same words ("12월 16일 … 인쇄 회의를 마쳤습니다" from the calendar entry)."""
+    stated = [
+        (facts(s), subject(s) - SORT_WORDS)
+        for text in sources
+        for s, quoted in sentences(text)
+        if not quoted
+    ]
     current = [
         k
         for k in claims
@@ -501,6 +508,8 @@ def misattributed(content, claims, question=""):
         said = {f for f in facts(part) if f[0] in ("date", "money")}
         named = (subject(part) - SORT_WORDS) & known
         if not said or not named:
+            continue
+        if any(said <= f and (subject(part) - SORT_WORDS) <= w for f, w in stated):
             continue
         own = set().union(
             *(value for w, value in works if w and (named <= w or w <= named))

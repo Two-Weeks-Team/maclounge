@@ -1629,6 +1629,12 @@ def test_a_pick_arriving_after_the_draft_was_set_aside_asks_for_nothing(
             "디자인 시안 마감은 언제인가요?",
             ["다른 업무의 날짜·값을 이 업무의 것으로 씀"],
         ),
+        # A bare value is no sentence to a person.
+        (
+            "12월 20일",
+            "디자인 시안 마감은 언제인가요?",
+            ["받는 사람에게 쓰는 존댓말 문장이 아님"],
+        ),
     ],
 )
 def test_a_drafted_mail_answers_what_was_asked_in_words_for_the_reader(
@@ -1664,3 +1670,29 @@ def test_a_drafted_mail_answers_what_was_asked_in_words_for_the_reader(
         for p in mail_wording(draft, claims, asked)
         if p != "판정이 근거로 든 최신 날짜가 빠짐"
     ] == problems
+
+
+@pytest.mark.parametrize(
+    "said, problems",
+    [
+        # The meeting's own time, as the calendar entry gives it, next to the work agreed there.
+        ("12월 16일 오후 2시에 도서관 도록 인쇄 회의를 마쳤습니다.", []),
+        # The same words with a date no record gives them.
+        (
+            "12월 18일 오후 2시에 도서관 도록 인쇄 회의를 마쳤습니다.",
+            ["다른 업무의 날짜·값을 이 업무의 것으로 씀"],
+        ),
+    ],
+)
+def test_a_follow_up_may_give_the_meeting_its_own_time_from_the_records(said, problems):
+    from lounge.agent import mail_wording
+
+    agreed = "유나 담당자가 12월 27일까지 인쇄 견적서를 전달하기로 했습니다."
+    claims = [
+        dict(kind="deadline", polarity="positive", quote=agreed, value="12월 27일")
+    ]
+    read = [
+        "12월 16일 오후 2시에 도서관 도록 인쇄 회의를 마쳤습니다.",
+        "회의 합의입니다. " + agreed,
+    ]
+    assert mail_wording(said + "\n" + agreed, claims, "", read) == problems

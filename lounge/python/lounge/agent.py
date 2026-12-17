@@ -179,6 +179,8 @@ def note_end(sentence):
     )  # a syllable ending in ㄴ: 른, 쓴, 한, 된
 
 
+# The polite ending of a sentence written to a person: 드립니다, 입니다, 주세요, 부탁드려요.
+POLITE_END = re.compile(r"(니다|요|십시오|시오)[.!?。~]*\s*$")
 # A slot left for someone to fill in: [작성자 이름], {name}, OOO.
 PLACEHOLDER = re.compile(r"\[[^\]\n]{1,20}\]|\{[^}\n]{1,20}\}|[O○]{2,}")
 # The lounge's own words for its decisions, which mean nothing to the person a mail goes to.
@@ -228,13 +230,16 @@ def asks_back(content, asked):
     return False
 
 
-def mail_wording(content, claims, asked=""):
+def mail_wording(content, claims, asked="", sources=()):
     """Why a drafted mail is not yet one to send to a person, as a list of short reasons: it is written as a note or an
     instruction, it writes dates in a form the sources do not, it leaves out every current date the verdict stands
     on, or it does not give the value of the work the original mail asked about."""
     out = []
     lines = [x for x in retrieval.sentences(content) if not x[1]]
-    if any(note_end(text) for text, _ in lines):
+    if any(note_end(text) for text, _ in lines) or not any(
+        POLITE_END.search(text) for text, _ in lines
+    ):
+        # A note or an instruction, or no sentence at all ("12월 20일").
         out.append("받는 사람에게 쓰는 존댓말 문장이 아님")
     if MARKUP.search(content):
         out.append("제목 기호·구분선 같은 메모 형식")
@@ -246,7 +251,7 @@ def mail_wording(content, claims, asked=""):
         out.append("스킬 절차 문장을 옮김")
     if DASHED.search(content):
         out.append("날짜를 근거 문장과 같은 형식(12월 23일)으로 쓰지 않음")
-    if retrieval.misattributed(content, claims, asked):
+    if retrieval.misattributed(content, claims, asked, sources):
         out.append("다른 업무의 날짜·값을 이 업무의 것으로 씀")
     if asks_back(content, asked):
         out.append("원문이 물은 것을 상대에게 되물음")
@@ -323,6 +328,12 @@ NOT_WORK = {
     "방금",
     "합의",
     "일정",
+    "다시",
+    "이미",
+    "모두",
+    "함께",
+    "각각",
+    "추가",
     "변경",
     "수정",
     "약속",
@@ -461,7 +472,7 @@ def agreed_work(read):
             people, things = work_roles(clause)
             terms = people | things
             dates, days = when(clause)
-            if CANCELLED.search(clause):
+            if CANCELLED.search(clause) or NEGATED.search(clause):
                 named = terms | plain_words(clause)
                 hit = [i for i in items if i["things"] & named] or [
                     i for i in items if i["people"] & named
@@ -480,6 +491,7 @@ def agreed_work(read):
                     else (lambda i: i["terms"] & terms)
                 )
                 items = [i for i in items if not same(i)]
+                # Work the records say is already done stays known, but is no longer open.
                 items.append(
                     dict(
                         terms=terms,
@@ -487,6 +499,7 @@ def agreed_work(read):
                         things=things,
                         dates=dates,
                         days=days,
+                        done=says_done(clause),
                     )
                 )
             elif (
@@ -503,22 +516,21 @@ def agreed_work(read):
 
 
 def says_done(clause):
-    """Whether a sentence says work is already done rather than to be done: a verb of the work in the past tense
-    ("전달했습니다", "이미 전달 완료했습니다"), other than the promise itself ("…하기로 했습니다")."""
-    if "기로" in clause:
-        return False
+    """Whether a sentence says its work is already done rather than to be done, read from its last verb of the work
+    (Korean puts the main verb last): the past tense ("이미 전달했습니다") or 완료 ("전달 완료한 상태입니다"), but
+    not a promise ("…하기로 했습니다", "…할 예정입니다", "…하겠습니다")."""
     tokens = re.findall(r"[0-9A-Za-z가-힣]+", clause)
-    for k, token in enumerate(tokens):
-        if not DUE_BY.search(token):
-            continue
-        for word in tokens[k : k + 2]:
-            # A syllable ending in ㅆ marks the past; 겠 is the future ("전달하겠습니다").
-            if any(
-                c != "겠" and "가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 == 20
-                for c in word
-            ):
-                return True
-    return False
+    last = [k for k, token in enumerate(tokens) if DUE_BY.search(token)]
+    if not last:
+        return False
+    words = tokens[last[-1] : last[-1] + 2]
+    if any(re.search(r"기로|예정|겠|[할될]$", w) for w in words):
+        return False
+    # A syllable ending in ㅆ marks the past.
+    past = any(
+        "가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 == 20 for w in words for c in w
+    )
+    return past or "완료" in words[0]
 
 
 def meeting_work(content, read):
@@ -532,6 +544,8 @@ def meeting_work(content, read):
         return ["정정·취소가 어느 일에 대한 것인지 분명하지 않음"]
     if not items:
         return ["회의에서 정한 일을 읽지 않았거나 그 일이 취소됨"]
+    if all(i["done"] for i in items):
+        return ["기록상 회의에서 정한 일이 이미 끝남"]
     said = " ".join(read)
     out, matched = [], False
     for clause in clauses(content):
@@ -557,6 +571,8 @@ def meeting_work(content, read):
         dates, days = when(clause)
         if NEGATED.search(clause) or CANCELLED.search(clause):
             out.append("회의에서 정한 일을 하지 않는다고 씀")
+        elif item["done"]:
+            out.append("기록상 이미 끝난 일을 약속으로 씀")
         elif (
             dates - item["dates"]
             or (item["dates"] and not dates)
@@ -1316,6 +1332,15 @@ def build_agent(c, state, p, mode):
             if retrieval.superseded(v.get("claims") or []) & retrieval.facts(content)
         ]
         missing += retrieval.owners_unsupported(c, eid, v["evidence_ids"], content)
+        # The text of each record read for this item, oldest first.
+        read = [
+            json.loads(x[0]).get("excerpt") or ""
+            for x in c.q(
+                "SELECT data FROM evidence WHERE event=?"
+                " ORDER BY json_extract(data,'$.fetched_at')",
+                eid,
+            )
+        ]
         if kind == "email":
             missing += [
                 (why,)
@@ -1323,18 +1348,11 @@ def build_agent(c, state, p, mode):
                     content,
                     v.get("claims") or [],
                     str((e.get("payload") or {}).get("text") or ""),
+                    read,
                 )
             ]
         if kind == "email" and e["kind"] == "calendar.ended":
             # A follow-up carries what the meeting agreed, from the records read for it.
-            read = [
-                json.loads(x[0]).get("excerpt") or ""
-                for x in c.q(
-                    "SELECT data FROM evidence WHERE event=?"
-                    " ORDER BY json_extract(data,'$.fetched_at')",
-                    eid,
-                )
-            ]
             missing += [(why,) for why in meeting_work(content, read)]
         if retrieval.unread_newer(
             c,
