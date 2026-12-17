@@ -1494,6 +1494,20 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/compress-0af4fce/`의 `target`, `steps.txt`, `main.swift`, `probe.log`, `fixture/`, `swift.log`, `mask-*.log`, `*.exit`, `pictures.log`, `s05-*.log`, `verification.sha`에 있다.
 
+### S05 복구와 동시 저장
+
+`01d54c8534d81f2cfd9f807a501e8ce8fc8520bd`을 추출해 `umask 077`에서 Swift 기본 시험 514건 중 506건 통과, 8건 제외를 확인했다. 제외된 화면 시험 5건은 따로 통과했다. 압축 시험 4건은 `077`과 `022`에서 각각 통과했다. 구현 측 Mac 빌드는 성공했다.
+
+이전 5건을 새 승인 방식에 맞춰 재실행했다. 정상 교체와 손상 후 복구가 성공했다. 복원도 실패하면 안내한 위치에 원본이 1개 남았고 파일 정보가 일치했다. 이동 실패 시 원본은 제자리로 돌아왔으며 완료 집계는 0건이었다. 표본 이후 바뀐 파일은 교체하지 않았다.
+
+**실제 적용 보류.** 격리 폴더에서 교체 함수 전후에 다른 내용의 2MiB 파일을 같은 경로에 원자적으로 저장했다. 원본과 새 파일, 임시 파일, 휴지통 대역을 대조했다.
+
+- `editBefore`에서 마지막 검사 직후 저장한 새 파일이 휴지통 대역으로 넘어갔다. 원래 경로에는 이전 내용이 남고 결과는 성공 1건이었다.
+- `editAfter`에서 교체 직후 저장한 새 파일은 복구 과정에서 삭제됐다. 이전 내용만 남았고 새 내용과 일치하는 파일은 0개였다.
+- `lateLink`에서 최초 검사 중 추가한 하드 링크와 원래 경로가 교체 뒤 서로 다른 파일을 가리켰다. `lateOpen`의 모의 열림 확인은 한 번만 호출됐다. 한국어 결과 화면은 부분 실패 시 원본 위치를 표시하지만 휴지통 안내가 성공한 항목에만 해당한다는 구분이 없다.
+
+실제 사용자 파일과 휴지통은 사용하지 않았다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/compress-01d54c8/`의 `target`, `steps.txt`, `main.swift`, `probe.log`, `late/main.swift`, `late.log`, `swift.log`, `mask-*.log`, `pictures.log`, `pics/compress-ko.png`, `s05b-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
