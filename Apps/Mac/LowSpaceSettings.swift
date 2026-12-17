@@ -18,6 +18,15 @@ struct LowSpaceSettings: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            // Asked at any moment, answered from the readings here; parts that cannot be worked out say so.
+            DisclosureGroup("Disk Now") {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(link.storageAnswer(korean: Locale.current.language.languageCode?.identifier == "ko"), id: \.self) { line in
+                        Text(line).font(.footnote).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .font(.footnote)
         }
     }
 

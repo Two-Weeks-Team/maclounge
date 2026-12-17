@@ -64,6 +64,21 @@ public struct StorageTrend: Codable, Equatable, Sendable {
         return .runsOut(seconds: Double(free) / -perSecond, bytesPerHour: perHour, window: window)
     }
 
+    /// Free space about `age` ago in this stretch (the reading nearest to it, within one bucket), and how long ago that was.
+    public func earlier(_ age: TimeInterval, now: TimeInterval) -> (free: UInt64, age: TimeInterval)? {
+        guard let point = points.min(by: { abs(now - $0.now - age) < abs(now - $1.now - age) }),
+              abs(now - point.now - age) <= Self.bucket, point.now < now else { return nil }
+        return (point.free, now - point.now)
+    }
+
+    /// What a forecast rests on: the window it was judged over and how many 5-minute medians it had.
+    public func basis(now: TimeInterval) -> (window: TimeInterval, medians: Int)? {
+        for window in Self.windows where rate(window: window, now: now) != nil {
+            return (window, medians(window: window, now: now).count)
+        }
+        return nil
+    }
+
     /// The 5-minute medians in the window, oldest first.
     func medians(window: TimeInterval, now: TimeInterval) -> [(TimeInterval, Double)] {
         var groups: [Int: [UInt64]] = [:]
@@ -268,5 +283,102 @@ public struct StorageJobs: Codable, Equatable, Sendable {
         running.removeAll { run in gone.contains { $0.id == run.id } }
         abandoned.append(contentsOf: gone)
         if abandoned.count > 50 { abandoned.removeFirst(abandoned.count - 50) }
+    }
+}
+
+
+/// The answer to "how is the disk doing?", asked at any moment: what is free now and an hour ago, the person's own
+/// goal, how fast it is going and when it would run out, and what the next job leaves. Each part says when it cannot
+/// be worked out instead of guessing.
+public struct StorageAnswer: Equatable, Sendable {
+    public let free: UInt64?
+    public let total: UInt64?
+    public let earlier: UInt64?
+    public let earlierAge: TimeInterval?
+    public let target: UInt64?
+    public let outlook: StorageTrend.Outlook
+    public let window: TimeInterval?
+    public let medians: Int?
+    /// What jobs under way still expect to use; nil when none runs, and `runningUnknown` when one runs unmeasured.
+    public let reserved: UInt64?
+    public let runningUnknown: Bool
+    /// The next job asked about, judged against what is free; nil when none was named.
+    public let next: StorageJobs.Check?
+
+    public static func make(trend: StorageTrend, now: TimeInterval, free: UInt64?, total: UInt64?, target: UInt64?,
+                            jobs: StorageJobs?, next: StorageJobKey? = nil, stated: UInt64? = nil,
+                            reserve: UInt64 = StoragePolicy().jobReserve) -> StorageAnswer {
+        let before = trend.earlier(3600, now: now)
+        let basis = trend.basis(now: now)
+        var check: StorageJobs.Check?
+        if let next {
+            if let jobs, let free { check = jobs.check(next, stated: stated, free: free, reserve: reserve) } else { check = .unknown }
+        }
+        let running = jobs.map { !$0.running.isEmpty } ?? false
+        return StorageAnswer(free: free, total: total, earlier: before?.free, earlierAge: before?.age, target: target,
+                             outlook: trend.outlook(now: now), window: basis?.window, medians: basis?.medians,
+                             reserved: running ? jobs?.reserved : nil, runningUnknown: jobs?.runningUnknown ?? (jobs == nil),
+                             next: check)
+    }
+
+    static func gb(_ n: UInt64) -> String { String(format: "%.2fGB", Double(n) / 1e9) }
+    static func gb(_ n: Double) -> String { String(format: "%.2fGB", n / 1e9) }
+
+    /// Plain lines, each with its figures and what they rest on.
+    public func lines(korean k: Bool) -> [String] {
+        func t(_ ko: String, _ en: String) -> String { k ? ko : en }
+        var out: [String] = []
+        if let free {
+            let share = total.map { $0 > 0 ? String(format: " (%.1f%%)", Double(free) / Double($0) * 100) : "" } ?? ""
+            out.append(t("지금 여유 ", "Free now ") + Self.gb(free) + share)
+        } else {
+            out.append(t("지금 여유: 측정 없음", "Free now: no reading"))
+        }
+        if let free, let earlier, let age = earlierAge {
+            let minutes = Int((age / 60).rounded())
+            let change = Int64(free) - Int64(earlier)
+            out.append(t("\(minutes)분 전 ", "\(minutes) min ago ") + Self.gb(earlier) + " → "
+                       + (change < 0 ? t("감소 ", "down ") : t("증가 ", "up ")) + Self.gb(UInt64(abs(change))))
+        } else {
+            out.append(t("1시간 전 측정이 없어 비교할 수 없음", "No reading from an hour ago to compare"))
+        }
+        if let target, let free {
+            out.append(free < target ? t("목표 ", "Goal ") + Self.gb(target) + t("까지 ", ": ") + Self.gb(target - free) + t(" 부족", " short")
+                                     : t("목표 ", "Goal ") + Self.gb(target) + t("보다 ", ": ") + Self.gb(free - target) + t(" 많음", " above"))
+        } else if target == nil {
+            out.append(t("개인 목표 없음", "No goal set"))
+        }
+        let basis = window.map { w in
+            t("최근 \(Int(w / 3600))시간, 5분 중앙값 \(medians ?? 0)개 기준", "over the last \(Int(w / 3600)) h, \(medians ?? 0) five-minute medians")
+        } ?? ""
+        switch outlook {
+        case .unknown: out.append(t("측정이 부족해 감소율과 소진 시간은 미상", "Too few readings: rate and time to run out unknown"))
+        case .steady: out.append(t("줄지 않음 · ", "Not shrinking · ") + basis)
+        case let .dropping(perHour):
+            out.append(t("시간당 ", "Down ") + Self.gb(perHour) + t(" 감소 중이지만 구간이 서로 달라 소진 시간은 미상 · ", " an hour, but the windows disagree: no time · ") + basis)
+        case let .runsOut(seconds, perHour, _) where seconds > 7 * 24 * 3600:
+            // A slope so slight that small ups and downs leave it: no time that far out is worth stating.
+            out.append(t("시간당 ", "Down ") + Self.gb(perHour) + t(" 감소 · 이대로면 1주 안에는 소진되지 않음 · ", " an hour · does not run out within a week · ") + basis)
+        case let .runsOut(seconds, perHour, _):
+            out.append(t("시간당 ", "Down ") + Self.gb(perHour) + t(" 감소 · 이대로면 약 ", " an hour · at this rate it runs out in about ")
+                       + String(format: "%.1f", seconds / 3600) + t("시간 뒤 소진 · ", " h · ") + basis)
+        }
+        if runningUnknown && reserved == nil && next == nil {
+            // Nothing known about jobs: said only when asked about one.
+        } else if let reserved {
+            out.append(runningUnknown ? t("진행 중 작업 중 필요량을 모르는 작업이 있음", "A running job's need is unknown")
+                                      : t("진행 중 작업이 더 쓸 것으로 예상: ", "Running jobs still expect: ") + Self.gb(reserved))
+        }
+        switch next {
+        case nil: break
+        case .unknown?: out.append(t("다음 작업은 이력과 명시한 필요량이 없어 미상", "Next job: no history or stated need, unknown"))
+        case let .fits(need)?:
+            out.append(t("다음 작업 예상 필요 ", "Next job needs about ") + Self.gb(need) + t(" (예비 포함) · 끝난 뒤 여유 약 ", " (with reserve) · leaves about ")
+                       + Self.gb(UInt64(clamping: Int64(free ?? 0) - Int64(need))))
+        case let .short(need)?:
+            out.append(t("다음 작업 예상 필요 ", "Next job needs about ") + Self.gb(need) + t(" (예비 포함) · ", " (with reserve) · ")
+                       + Self.gb(UInt64(clamping: Int64(need) - Int64(free ?? 0))) + t(" 부족할 수 있음", " may be missing"))
+        }
+        return out
     }
 }

@@ -393,6 +393,15 @@ final class MacLink: ObservableObject {
         BridgeClient.shared.send("event", event)
     }
 
+    /// The answer to "how is the disk doing?" right now, from the readings kept here: free now and an hour ago, the
+    /// person's own goal, the rate and time to run out, and what running jobs still expect. Nothing is asked of a model.
+    func storageAnswer(korean: Bool) -> [String] {
+        let now = ProcessInfo.processInfo.systemUptime
+        let jobs = runningJobs?.jobs ?? (try? storageJobs.read())
+        return StorageAnswer.make(trend: storageTrend, now: now, free: metrics?.diskFree, total: metrics?.diskTotal,
+                                  target: storagePressure.policy.target, jobs: jobs).lines(korean: korean)
+    }
+
     /// The menu shows pressure from caution up; attention alone stays quiet.
     private static func shown(_ alert: StorageAlert?) -> StorageAlert? {
         alert.flatMap { $0.stage >= .caution ? $0 : nil }
