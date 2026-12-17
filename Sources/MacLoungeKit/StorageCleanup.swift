@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// What the Mac tells the lounge about cleanup: the one folder the person allowed, and a file in it they ask about.
@@ -11,8 +12,8 @@ public enum StorageCleanup {
   /// The file's path under the folder, both read without links, or nil when it is not inside it, is the folder itself
   /// or sits on the shelf.
   public static func relative(_ file: URL, in folder: URL) -> String? {
-    let base = folder.resolvingSymlinksInPath().standardizedFileURL.path
-    let path = file.resolvingSymlinksInPath().standardizedFileURL.path
+    let base = real(folder)
+    let path = real(file)
     guard base != "/", path.hasPrefix(base + "/") else { return nil }
     let rest = String(path.dropFirst(base.count + 1))
     let parts = rest.split(separator: "/", omittingEmptySubsequences: false)
@@ -25,8 +26,17 @@ public enum StorageCleanup {
   /// The storage_roots frame: the allowed folder, read without links, or none to close it.
   public static func roots(_ folder: URL?) -> [String: Any] {
     guard let folder else { return ["roots": [String]()] }
-    let path = folder.resolvingSymlinksInPath().standardizedFileURL.path
+    let path = real(folder)
     return ["roots": path == "/" ? [String]() : [path]]
+  }
+
+  /// The path with every link read, as the lounge reads it (realpath). Foundation's own resolution drops a leading
+  /// /private (/private/tmp becomes /tmp), which would never match the folder the lounge reports back.
+  public static func real(_ url: URL) -> String {
+    let path = url.standardizedFileURL.path
+    guard let resolved = Darwin.realpath(path, nil) else { return url.resolvingSymlinksInPath().standardizedFileURL.path }
+    defer { free(resolved) }
+    return String(cString: resolved)
   }
 
   /// The storage_candidate frame for one file: what to do with it, and what may be done to it at all.
@@ -85,6 +95,10 @@ public struct CleanupState: Codable, Equatable, Sendable {
   public private(set) var applied: [String]?
   /// Files the lounge can put back, as it last listed them.
   public private(set) var shelved: [ShelvedFile] = []
+  /// The frame the lounge refused or could not apply (it answered with an error naming it); the choice is then sent
+  /// again by hand or on the next connection. Only the frame still pending counts: a late error for an earlier one
+  /// changes nothing.
+  public private(set) var refused: String?
 
   public init() {}
 
@@ -93,12 +107,22 @@ public struct CleanupState: Codable, Equatable, Sendable {
     wanted = (StorageCleanup.roots(folder)["roots"] as? [String])?.first
     pending = nil
     unsent = false
+    refused = nil
   }
 
   /// The bridge took the frame (its id) or could not (nil).
   public mutating func sent(_ frame: String?) {
     pending = frame
     unsent = frame == nil
+    refused = nil
+  }
+
+  /// The lounge answered a frame with an error or a refusal. Only the frame carrying the current choice matters: it
+  /// is no longer on its way, so the choice can be sent again. The folder the lounge holds stays as it last said.
+  public mutating func refused(frame: String) {
+    guard frame == pending else { return }
+    pending = nil
+    refused = frame
   }
 
   /// The lounge's own account: the folders it applied, the frame it answered (if any), and what it can put back.
@@ -106,6 +130,7 @@ public struct CleanupState: Codable, Equatable, Sendable {
     if let frame, frame == pending { pending = nil }
     applied = roots
     self.shelved = shelved
+    if confirmed { refused = nil }
   }
 
   /// The lounge holds exactly what the person chose, and nothing is on its way.
@@ -128,6 +153,11 @@ public struct CleanupState: Codable, Equatable, Sendable {
   /// One line for the settings screen.
   public var status: String {
     if unsent { return wanted == nil ? "정리 제안 끄기를 라운지에 보내지 못했습니다. 연결되면 다시 보냅니다." : "허용한 폴더를 라운지에 보내지 못했습니다. 연결되면 다시 보냅니다." }
+    if refused != nil, !confirmed {
+      return wanted == nil
+        ? "라운지가 정리 제안 끄기를 적용하지 못했습니다. 다시 보내 주세요. 연결되면 다시 보냅니다."
+        : "라운지가 이 폴더를 적용하지 못했습니다. 다시 보내 주세요. 연결되면 다시 보냅니다."
+    }
     if pending != nil || !confirmed { return wanted == nil ? "라운지가 정리 제안을 끄기를 기다리는 중입니다." : "라운지가 이 폴더를 적용하기를 기다리는 중입니다." }
     return wanted == nil ? "정리 제안이 꺼져 있습니다." : "라운지가 이 폴더만 정리 제안에 씁니다."
   }

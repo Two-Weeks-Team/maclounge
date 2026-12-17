@@ -540,6 +540,7 @@ def frame(c, kind, body):
 
     f = dict(v=1, id=uid(), type=kind, body=body, ts=stamp(), received_at=stamp())
     c.q("INSERT INTO inbox VALUES(?,?)", f["id"], json.dumps(f))
+    return f["id"]
 
 
 def from_mac(c, kind, body):
@@ -797,3 +798,25 @@ def test_the_applied_folders_answer_the_frame_that_set_them(c, root, monkeypatch
     (s,) = states(c)
     # Applied as the lounge keeps it: its own folder is never among them, so the Mac can tell what was applied.
     assert s["applied"] == fid and s["roots"] == [root]
+
+
+def test_a_withdrawal_the_lounge_could_not_save_is_answered_with_its_frame(
+    c, root, monkeypatch
+):
+    """The settings could not be written: the Mac is told which frame failed, the folder stays allowed as it was, and
+    no storage_state claims the withdrawal applied. The Mac can then send it again (StorageCleanupTests)."""
+    from lounge import daemon
+
+    monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", "")
+    frame(c, "storage_roots", dict(roots=[root]))
+    daemon.drain(c)
+    opened = states(c)[-1]["applied"]
+    monkeypatch.setattr(
+        daemon, "allow_storage_roots", lambda *a: (_ for _ in ()).throw(OSError("full"))
+    )
+    fid = frame(c, "storage_roots", dict(roots=[]))
+    daemon.drain(c)
+    errors = [r["body"] for r in c.next_bridge(0) if r["type"] == "error"]
+    assert errors and errors[-1]["ref"] == fid
+    assert core.storage_roots(c.home) == [root]
+    assert states(c)[-1]["applied"] == opened

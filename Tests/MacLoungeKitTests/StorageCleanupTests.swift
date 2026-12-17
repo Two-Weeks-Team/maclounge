@@ -36,7 +36,7 @@ final class StorageCleanupTests: XCTestCase {
     XCTAssertEqual(StorageCleanup.roots(nil)["roots"] as? [String], [])
     XCTAssertEqual(StorageCleanup.roots(URL(fileURLWithPath: "/"))["roots"] as? [String], [])
     XCTAssertEqual(
-      StorageCleanup.roots(folder)["roots"] as? [String], [folder.resolvingSymlinksInPath().standardizedFileURL.path])
+      StorageCleanup.roots(folder)["roots"] as? [String], [StorageCleanup.real(folder)])
   }
 
   func testACandidateNamesOneFileAndWhatToDo() {
@@ -69,7 +69,7 @@ final class StorageCleanupTests: XCTestCase {
       try JSONSerialization.data(withJSONObject: kept ?? [:], options: .sortedKeys))
   }
 
-  private func path(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
+  private func path(_ url: URL) -> String { StorageCleanup.real(url) }
 
   func testNothingShowsAsShelvedUntilTheLoungeSaysSo() {
     var s = CleanupState()
@@ -156,5 +156,83 @@ final class StorageCleanupTests: XCTestCase {
     XCTAssertEqual(StorageCleanup.roots(nil)["roots"] as? [String], [])
     let body: [String: Any] = ["shelved": [["root": "/r", "path": "a", "receipt_id": "x"], ["root": 1]]]
     XCTAssertEqual(CleanupState.shelved(body), [ShelvedFile(root: "/r", path: "a", receipt: "x")])
+  }
+
+  /// The lounge could not apply a withdrawal (its settings could not be saved) and answered with an error naming the
+  /// frame. The choice becomes sendable again, by hand and on the next connection; new files stay blocked; the folder
+  /// the lounge still holds is reported as it is.
+  func testAnErrorForThePendingChoiceMakesItSendableAgain() throws {
+    var state = CleanupState()
+    state.choose(folder)
+    state.sent("open")
+    let root = try XCTUnwrap(state.wanted)
+    state.host(applied: "open", roots: [root], shelved: [])
+    XCTAssertTrue(state.canPropose)
+
+    state.choose(nil)
+    state.sent("close")
+    XCTAssertFalse(state.needsSending)
+    state.refused(frame: "close")
+    XCTAssertNil(state.pending)
+    XCTAssertEqual(state.refused, "close")
+    XCTAssertTrue(state.needsSending, "the withdrawal can be sent again")
+    XCTAssertFalse(state.canPropose)
+    XCTAssertEqual(state.applied, [root], "the lounge still holds the folder until it says otherwise")
+    XCTAssertTrue(state.status.contains("적용하지 못했습니다"))
+
+    // Saved and reloaded (the app restarted): still sendable.
+    var reloaded = try JSONDecoder().decode(CleanupState.self, from: JSONEncoder().encode(state))
+    XCTAssertTrue(reloaded.needsSending)
+
+    // Sent again and applied: settled, and the late error for the refused frame changes nothing.
+    reloaded.sent("close-again")
+    XCTAssertNil(reloaded.refused)
+    XCTAssertFalse(reloaded.needsSending)
+    reloaded.refused(frame: "close")
+    XCTAssertEqual(reloaded.pending, "close-again")
+    reloaded.host(applied: "close-again", roots: [], shelved: [])
+    XCTAssertTrue(reloaded.confirmed)
+    XCTAssertFalse(reloaded.needsSending)
+    reloaded.refused(frame: "close-again")
+    XCTAssertTrue(reloaded.confirmed, "an error after the lounge applied the frame does not reopen it")
+  }
+
+  /// An error for an earlier frame, arriving after a newer choice was sent, leaves the newer one on its way, and new
+  /// files stay blocked until the lounge applies it.
+  func testALateErrorForAnEarlierFrameDoesNotTouchTheLatestChoice() {
+    var state = CleanupState()
+    state.choose(folder)
+    state.sent("first")
+    state.choose(nil)
+    state.sent("second")
+    state.refused(frame: "first")
+    XCTAssertEqual(state.pending, "second")
+    XCTAssertNil(state.refused)
+    XCTAssertFalse(state.needsSending)
+    XCTAssertFalse(state.canPropose)
+  }
+
+  /// A state saved before this field existed still loads.
+  func testAStateSavedBeforeRefusalsStillLoads() throws {
+    let old = #"{"wanted":"/tmp/x","pending":"a","unsent":false,"applied":[],"shelved":[]}"#
+    let state = try JSONDecoder().decode(CleanupState.self, from: Data(old.utf8))
+    XCTAssertEqual(state.pending, "a")
+    XCTAssertNil(state.refused)
+  }
+
+  /// A folder under /private/tmp is named as the lounge names it (with /private), so the Mac can see it applied.
+  func testAFolderIsNamedWithEveryLinkReadAsTheLoungeReadsIt() throws {
+    let tmp = URL(fileURLWithPath: "/tmp").appendingPathComponent("cleanup-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let real = try XCTUnwrap(StorageCleanup.roots(tmp)["roots"] as? [String]).first
+    XCTAssertEqual(real, "/private/tmp/" + tmp.lastPathComponent)
+    var state = CleanupState()
+    state.choose(tmp)
+    state.sent("a")
+    state.host(applied: "a", roots: [real!], shelved: [])
+    XCTAssertTrue(state.confirmed)
+    try Data("x".utf8).write(to: tmp.appendingPathComponent("f"))
+    XCTAssertEqual(StorageCleanup.relative(tmp.appendingPathComponent("f"), in: tmp), "f")
   }
 }

@@ -36,6 +36,8 @@ final class BridgeClient: ObservableObject {
   @Published var connected = false
   /// The lounge's account of cleanup proposals (storage_state): the folders it applied and what it can put back.
   var storageState: (([String: Any]) -> Void)?
+  /// The host answered one of the Mac's frames with an error or a refusal (its id): nothing it asked was applied.
+  var frameRefused: ((String) -> Void)?
   /// Called each time the bridge is connected again, after the queue is written.
   var connectedAgain: (() -> Void)?
   @Published var error = ""
@@ -352,6 +354,7 @@ final class BridgeClient: ObservableObject {
     if kind == "ack", let ref = b["ref"] as? String {
       let stale = refusals.ack(ref, ok: b["ok"] as? Bool, reason: b["reason"] as? String, queue: &spool)
       save(refusing: true)
+      if b["ok"] as? Bool == false { frameRefused?(ref) }
       if stale { refusedAsStale(ref) }
       return
     }
@@ -366,10 +369,14 @@ final class BridgeClient: ObservableObject {
       return
     }
     if kind == "error", b["error"] as? String == "old_generation" {
-      if let ref = b["ref"] as? String { refusedAsStale(ref) }
+      if let ref = b["ref"] as? String {
+        refusedAsStale(ref)
+        frameRefused?(ref)
+      }
       return
     }
     if kind == "error" {
+      if let ref = b["ref"] as? String { frameRefused?(ref) }
       error = "처리할 수 없는 요청입니다. 만료와 처리 상태를 확인하세요."
       // A refused decision replaces its card with a notice on the Mac and the phone. The phone then drops the reply
       // it kept repeating, and nobody waits on a decision the ledger will never take.

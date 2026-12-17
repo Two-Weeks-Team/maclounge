@@ -166,6 +166,8 @@ final class MacLink: ObservableObject {
         storageTarget = storagePressure.policy.target
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
         BridgeClient.shared.storageState = { [weak self] body in self?.cleanupHost(body) }
+        // An error naming the frame that carries the current choice makes it sendable again; others change nothing.
+        BridgeClient.shared.frameRefused = { [weak self] ref in self?.cleanup.refused(frame: ref) }
         // A choice the lounge has not applied goes again once the bridge is back.
         BridgeClient.shared.connectedAgain = { [weak self] in
             guard let self, self.cleanup.needsSending else { return }
