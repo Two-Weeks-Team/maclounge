@@ -454,7 +454,12 @@ final class PhoneLink: ObservableObject {
         // A Mac that judges its disk sends its stage: each stage raised in an episode is announced once, and the older
         // low space suggestion, which is one of its reasons, only marks itself seen so the cat does not come twice.
         if let alert = storage.pressure {
+            // A stage lower than one already announced in this episode is the episode easing off: it updates the
+            // card, is marked seen, and brings no visit.
+            let easing = seenSuggestions.announcedAny(alert.higherCueIDs, registration: registration)
             switch seenSuggestions.markSeen(alert.cueID, registration: registration) {
+            case .new where easing:
+                logger.notice("Disk stage \(alert.stage.rawValue, privacy: .public) in episode \(alert.episode.uuidString, privacy: .public) is lower than one announced, so it only updates the card")
             case .new:
                 let fresh = (storage.pressureAge ?? .infinity) <= StorageLimits.freshSuggestion
                 logger.notice("Disk stage \(alert.stage.rawValue, privacy: .public) in episode \(alert.episode.uuidString, privacy: .public)\(fresh ? "" : ", too old for a visit", privacy: .public)")

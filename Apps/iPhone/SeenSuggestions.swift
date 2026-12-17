@@ -28,15 +28,25 @@ struct SeenSuggestions {
         self.file = file
     }
 
-    mutating func markSeen(_ id: UUID, registration: String) -> Mark {
-        if !loaded {
-            loaded = true
-            do {
-                saved = try file.read().map { try JSONDecoder().decode(Saved.self, from: $0) }
-            } catch {
-                unreadable = true
-            }
+    private mutating func load() {
+        guard !loaded else { return }
+        loaded = true
+        do {
+            saved = try file.read().map { try JSONDecoder().decode(Saved.self, from: $0) }
+        } catch {
+            unreadable = true
         }
+    }
+
+    /// True when any of these was already announced to this registration, without marking anything.
+    mutating func announcedAny(_ ids: [UUID], registration: String) -> Bool {
+        load()
+        let earlier = saved?.registration == registration ? saved?.ids ?? [] : []
+        return ids.contains { earlier.contains($0) || unsaved.contains($0) }
+    }
+
+    mutating func markSeen(_ id: UUID, registration: String) -> Mark {
+        load()
         guard !unsaved.contains(id) else { return .seen }
         let earlier = saved?.registration == registration ? saved?.ids ?? [] : []
         guard !earlier.contains(id) else { return .seen }

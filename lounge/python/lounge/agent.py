@@ -1223,7 +1223,12 @@ def build_agent(c, state, p, mode):
                     + ". 숫자는 쓰지 않는다: 카드 제목에 Mac이 잰 단계·여유·비율이 있다."
                     " 읽지 않은 작업을 원인으로 쓰지 않고, 지우기·비우기를 권하지 않는다. 고쳐서 submit_verdict를 다시 호출한다."
                 )
-            if storage_wrong:
+            if storage_wrong == ["number in text"]:
+                # Only numbers were wrong: the card shows the Mac's own numbers and the record's lines, so the
+                # rationale is replaced and the judgment stands.
+                rationale = "판단 근거는 카드 제목과 아래 Mac 기록 줄에 있습니다."
+                storage_wrong = []
+            elif storage_wrong:
                 rationale = "근거와 맞지 않는 이유라 표시하지 않습니다."
             if decision == "act" and not known:
                 # Without a readable job record no cause is settled: the skill holds and looks again.
@@ -1455,6 +1460,10 @@ def build_agent(c, state, p, mode):
                 "근거에 없는 내용은 초안에 쓸 수 없습니다: "
                 + ", ".join(m[0] for m in missing)
             )
+        if e["kind"] == "storage_pressure":
+            # The card always carries the Mac's own reasons, a cause candidate from its job record (or why there is
+            # none) and what to look at next, whatever the model's words say.
+            content = content.rstrip() + "\n\n" + storage_report.basis(*storage_read())
         folder = c.home / "drafts" / v["id"]
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = folder / (kind + (".ics" if kind == "ics" else ".md"))

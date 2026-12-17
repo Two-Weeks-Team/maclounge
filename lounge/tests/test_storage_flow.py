@@ -240,7 +240,9 @@ def test_a_rationale_with_a_number_is_sent_back_once(c, monkeypatch):
     assert t["drafts"]
 
 
-def test_a_rationale_wrong_twice_is_held_without_its_words(c, monkeypatch):
+def test_a_rationale_with_numbers_twice_is_replaced_and_the_judgment_stands(
+    c, monkeypatch
+):
     wrong = dict(
         decision="act",
         reason_code="other",
@@ -250,9 +252,76 @@ def test_a_rationale_wrong_twice_is_held_without_its_words(c, monkeypatch):
     calls = act(SUMMARY)
     _, t = run(
         c,
+        calls[:3] + [["submit_verdict", wrong], ["submit_verdict", wrong]] + calls[4:],
+        monkeypatch,
+    )
+    (v,) = t["verdicts"]
+    assert v["decision"] == "act" and "994.66" not in v["rationale"]
+    assert t["drafts"]
+
+
+def test_a_rationale_wrong_twice_is_held_without_its_words(c, monkeypatch):
+    wrong = dict(
+        decision="act",
+        reason_code="other",
+        rationale="휴지통을 비우면 됩니다.",
+        evidence_ids=["$source"],
+    )
+    calls = act(SUMMARY)
+    _, t = run(
+        c,
         calls[:3] + [["submit_verdict", wrong], ["submit_verdict", wrong]],
         monkeypatch,
     )
     (v,) = t["verdicts"]
-    assert v["decision"] == "hold" and "994.66" not in v["rationale"]
+    assert v["decision"] == "hold" and "휴지통" not in v["rationale"]
     assert not t["drafts"]
+
+
+NO_JOBS = "진행 중 작업: 없음\n진행 중 작업의 남은 예상 사용량: 0.00GB\n최근 완료 작업: 기록 없음"
+DONE_ONLY = "진행 중 작업: 없음\n진행 중 작업의 남은 예상 사용량: 0.00GB\n완료: maclounge · xcodebuild · 26, 최대 14.20GB 사용, 성공"
+
+
+def written(c, t):
+    (d,) = t["drafts"]
+    return (c.home / d["path"].lstrip("/")).read_text()
+
+
+@pytest.mark.parametrize(
+    "jobs,text,shown",
+    [
+        (NO_JOBS, "진행 중인 빌드가 원인입니다. 빌드 결과를 확인하세요.", False),
+        (NO_JOBS, "Mac의 디스크 공간 검사에서 큰 폴더부터 보세요.", True),
+        (JOBS, "진행 중인 xcodebuild 작업이 원인 후보입니다.", True),
+    ],
+)
+def test_a_record_read_with_no_job_in_it_blames_no_job(
+    c, monkeypatch, jobs, text, shown
+):
+    _, t = run(c, act(text), monkeypatch, jobs)
+    assert bool(t["drafts"]) is shown
+
+
+@pytest.mark.parametrize(
+    "jobs,candidate,next_step",
+    [
+        (
+            JOBS,
+            "원인 후보 (Mac 작업 기록): 진행 중 maclounge · xcodebuild · 26",
+            "이 작업의 빌드 산출물부터",
+        ),
+        (
+            DONE_ONLY,
+            "원인 후보 (Mac 작업 기록): 최근 완료 maclounge · xcodebuild · 26",
+            "남긴 산출물부터",
+        ),
+        (NO_JOBS, "원인 후보: 작업 기록에 없음", "큰 폴더부터"),
+    ],
+)
+def test_every_report_names_a_candidate_from_the_record_and_what_to_look_at(
+    c, monkeypatch, jobs, candidate, next_step
+):
+    _, t = run(c, act("Mac의 디스크 공간 검사에서 먼저 보세요."), monkeypatch, jobs)
+    text = written(c, t)
+    assert candidate in text and next_step in text
+    assert "사유: 여유가 전체의 5% 이하 (경고)" in text and "추세:" in text

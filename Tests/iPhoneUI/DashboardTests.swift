@@ -1786,6 +1786,11 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
             XCTAssertTrue(waitFor(cat, label: "Cat", timeout: 20))
             XCTAssertEqual(host.offeredVisits.count, 2, "a higher stage is announced")
+            // Easing back to a stage below one already announced only updates the card.
+            host.setStoragePressure(stage(.warning))
+            Thread.sleep(forTimeInterval: 6)
+            XCTAssertEqual(host.offeredVisits.count, 2, "a lower stage in the same episode brings no visit")
+            host.setStoragePressure(stage(.urgent))
         }
         app.terminate()
         app.launch()

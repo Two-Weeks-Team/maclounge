@@ -118,7 +118,15 @@ public struct StorageAlert: Codable, Equatable, Sendable {
 
 extension StorageAlert {
     /// One id per episode and stage, so a phone announces each raised stage once and never the same one twice.
-    public var cueID: UUID {
+    public var cueID: UUID { Self.cueID(episode: episode, stage: stage) }
+
+    /// The cues of the stages above this one in the same episode: one already announced means this lower stage
+    /// is the episode easing off, which updates the card and brings no visit.
+    public var higherCueIDs: [UUID] {
+        StorageStage.allCases.filter { $0 > stage }.map { Self.cueID(episode: episode, stage: $0) }
+    }
+
+    public static func cueID(episode: UUID, stage: StorageStage) -> UUID {
         var bytes = episode.uuid
         bytes.15 ^= 0xA0 | UInt8(stage.rawValue)
         return UUID(uuid: bytes)

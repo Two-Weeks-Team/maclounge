@@ -21,6 +21,12 @@ final class StorageStageSyncTests: XCTestCase {
         XCTAssertNotEqual(other.cueID, alert(.warning).cueID)
     }
 
+    func testAStageKnowsTheCuesAboveItInItsOwnEpisode() {
+        XCTAssertEqual(alert(.warning).higherCueIDs, [alert(.urgent).cueID])
+        XCTAssertEqual(alert(.caution).higherCueIDs, [alert(.warning).cueID, alert(.urgent).cueID])
+        XCTAssertEqual(alert(.urgent).higherCueIDs, [])
+    }
+
     func testTheStageArrivesWithEveryPollAndLeavesWhenTheMacEndsIt() {
         var flow = StorageFlow()
         flow.receive(MacStorage(notice: nil, reply: nil, pressure: alert(.warning), pressureAge: 3), now: 0)

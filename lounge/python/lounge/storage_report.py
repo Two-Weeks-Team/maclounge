@@ -24,10 +24,44 @@ def jobs_known(jobs, payload):
     )
 
 
+def jobs_in(read):
+    """The jobs the record names: those running, then those finished, by the names the Mac sent."""
+    running = re.findall(r"^진행 중: ([^,\n]+)", read, re.M)
+    done = re.findall(r"^완료: ([^,\n]+)", read, re.M)
+    return running, done
+
+
+def basis(read, known):
+    """Lines the product adds under the model's words, from the Mac's own record: the reasons it gave, a cause
+    candidate or why there is none, and what to look at next."""
+    lines = [x for x in read.splitlines() if x.startswith(("사유:", "추세:"))]
+    running, done = jobs_in(read) if known else ([], [])
+    if not known:
+        lines.append("원인 후보: 미상 (작업 기록을 읽지 못함)")
+        lines.append("다음 확인: Mac의 디스크 공간 검사에서 큰 폴더부터")
+    elif running:
+        lines.append(
+            "원인 후보 (Mac 작업 기록): 진행 중 "
+            + ", ".join(dict.fromkeys(running[:2]))
+        )
+        lines.append("다음 확인: Mac의 디스크 공간 검사에서 이 작업의 빌드 산출물부터")
+    elif done:
+        lines.append(
+            "원인 후보 (Mac 작업 기록): 최근 완료 " + ", ".join(dict.fromkeys(done[:2]))
+        )
+        lines.append("다음 확인: Mac의 디스크 공간 검사에서 이 작업이 남긴 산출물부터")
+    else:
+        lines.append("원인 후보: 작업 기록에 없음 (진행 중·최근 완료 작업 없음)")
+        lines.append("다음 확인: Mac의 디스크 공간 검사에서 큰 폴더부터")
+    return "\n".join(lines)
+
+
 def problems(content, read, known):
     """Why these words may not be shown, or nothing. `read` is what this run read; `known` whether the job record
     was read and readable."""
     out = []
+    # Reading the record is not finding a job in it: a cause is a job only when the record names one.
+    has_jobs = known and any(jobs_in(read))
     names = {w.lower() for w in NAME.findall(read)} | OWN
     # A version stays with the name it was read with ("xcodebuild 26"); alone it would read as an amount.
     versions = {
@@ -46,7 +80,7 @@ def problems(content, read, known):
     if {w.lower() for w in NAME.findall(content) if len(w) >= 3} - names:
         out.append("name not read")
     for sentence in re.split(r"(?<=[.!?。])\s+|\n", content):
-        if not known and CAUSE.search(sentence) and JOB.search(sentence):
+        if not has_jobs and CAUSE.search(sentence) and JOB.search(sentence):
             out.append("job blamed unread")
         for m in REMOVE.finditer(sentence):
             if m.group(1) in ("삭제", "지우", "지워") and KEPT.match(sentence, m.end()):
