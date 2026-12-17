@@ -1082,6 +1082,25 @@ h1·h2의 `calls=[]`는 모의 MCP 호출 목록이다. 두 실행의 `trace.jso
 
 비공개 원본은 `~/.local/share/maclounge-device-checks/20261217.ImQyxw/`다. `head`, `apps-{before,cleaned,after}.json`, `uninstall-org.maclounge.phone*.json`, `install-150.json`, `launch-150.json`, `restore.json`, `status-150.txt`, `phone-build.log` 12개의 SHA-256을 확인했다. 검수 명령과 결과는 `~/orca/worktree-transfer/ml32-supervise-20261216/iphone-restore-39b46b7/`의 `inspect.sh`, `selected.sha256`, `checked.log`, `verify.log`에 보관했다.
 
+### S08 내장 SSD 경고 누락과 비교 기준
+
+2026-12-17 KST · `7834c03958703a79d1ed1cda92bd1842329f2ca3` · **기존 15GB 기준의 누락 재현. 새 정책은 제품 검증 전이다.** 저장소의 `Sources/MacLoungeKit/Storage.swift`를 해당 커밋에서 추출했다. 앱이나 실제 파일을 변경하지 않고 독립 Swift 시험에서 기존 `StorageWatch`에 합성 시각 0~180초의 여유 공간을 1초 간격으로 입력했다.
+
+| 입력 | 기존 코드에서 관찰한 결과 | 새 정책에서 기대하는 결과 |
+|---|---|---|
+| 15GB, 15GB보다 1바이트 적은 값 | 각각 열림 없음, 120초에 한 번 열림 | 절대값 신호의 의미 유지. 비율 등은 독립 판정 |
+| 14GB로 연 뒤 17GB 직전과 17GB | 직전까지 유지, 17GB에서 같은 ID로 해소 | 다른 위험이 남았다면 전체 회차는 유지 |
+| 994.66GB 중 19.96GB 및 실측 여유 19,963,416,576바이트를 대입한 경우 | 각각 181개 표본에서 열림 0건 | 각각 약 2.0067%, 2.0071%로 두 번째 유효 표본에서 경고 1건 |
+| 994.66GB 중 19,893,200,000바이트 | 열림 0건 | 정확히 2%로 첫 표본에서 긴급 |
+
+`swiftc Storage.swift main.swift -o baseline` 성공, `./baseline` 종료 0, `./baseline --expect-warning` 종료 1. 후자는 19.96GB 사례에서 두 번째 표본의 경고를 요구한 실패 시험이다. 기존 판정기에는 총량 입력이 없다. 표의 총량은 새 정책의 기대치를 계산하기 위한 고정값이다. 기기 알림 전달이나 실모델 조사는 이번에 실행하지 않았다.
+
+**별도 정리 세션 대조.** 같은 Data 볼륨의 가용 블록 수에 1,024를 곱해 확인했다. 10시 18분 27초부터 10시 25분 09초까지 19.96 → 43.67GB로 23.71GB 늘었다. 후속 작업 시작 시점에는 42.83GB였다. 10시 50분 33초에는 54.74GB, 10시 51분 47초에는 55.55GB였다. 후속 구간의 마지막 차이는 12,724,936,704바이트다. 첫 측정부터 최종 재측정까지의 차이는 35,591,405,568바이트다. 동시 작업이 있어 이 차이 전부를 정리 효과로 귀속하지 않는다.
+
+시뮬레이터 10대의 보존 목록 1,645개 항목을 파일 해시·링크 대상·종류·권한·소유 정보와 대조했다. 별도 도구의 4회 실행에서 기존 결과 요약 16개씩의 해시가 일치했다. 실제 앱 재실행, 완전한 기기 복원, 제품의 절감 실적은 미검증이다. [S01~S08 계획](../docs/superpowers/plans/2026-12-17-storage-pressure.md)에 단계별 수치와 제품 인수 조건을 기록했다.
+
+원본은 `~/.local/share/macos-system-audits/`의 `storage-20261217.RbmYNk`와 `storage-run-20261217.E56CxG`다. 비공개 검수 사본은 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-7834c03/`에 있다. `source.sha256`, `reconcile.py`, `reconcile.log`, `Storage.swift`, `main.swift`, `version`, `old.log`, `red.log`, `*.exit`로 재대조한다. 원본의 정리 명령은 재실행하지 않았다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
