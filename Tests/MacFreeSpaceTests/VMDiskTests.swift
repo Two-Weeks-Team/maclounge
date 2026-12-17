@@ -194,6 +194,23 @@ final class VMDiskTests: XCTestCase {
         XCTAssertNil(snap(vm).disk, "no disk, no answer")
     }
 
+    /// Newer Lima keeps a disk named just "disk" beside lima.yaml; without lima.yaml such a file is not a disk.
+    func testLimaDiskBesideItsSettingsIsFoundAndElsewhereIgnored() throws {
+        try disk(".lima/qa/disk", logical: 34_359_738_368)
+        try Data("vmType: vz\n".utf8).write(to: home.appendingPathComponent(".lima/qa/lima.yaml"))
+        try disk(".lima/stray/disk", logical: 34_359_738_368)
+        let known = VMDisks.known(home: home)
+        XCTAssertEqual(known.filter { $0.tool == .lima }.map(\.name), ["qa"])
+        // Chosen by hand: measured, owner unknown, named after its machine folder.
+        let found = VMDisks.find(in: home.appendingPathComponent(".lima"))
+        XCTAssertEqual(found.map(\.name), ["qa"])
+        XCTAssertEqual(found.map(\.tool), [.unknown])
+        // A link named lima.yaml does not count.
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".lima/stray/lima.yaml"),
+                                                   withDestinationURL: home.appendingPathComponent(".lima/qa/lima.yaml"))
+        XCTAssertEqual(VMDisks.known(home: home).filter { $0.tool == .lima }.map(\.name), ["qa"])
+    }
+
     func testOwnersComeOnlyFromTheirOwnPlaces() throws {
         try disk("outside/disk.img", logical: 2_000_000_000)
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".tart/vms"), withIntermediateDirectories: true)

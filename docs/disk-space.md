@@ -90,7 +90,7 @@ tool made again is marked as such and each folder counts once toward what was mo
 
 Disk Space → Cleanup tools → Virtual machine disks reads, and only reads, the disks each tool keeps in its own place:
 Docker Desktop's `Docker.raw` where its settings' `DataFolder` puts it, Tart's `~/.tart/vms/*/disk.img`, Lima's and
-Colima's `diffdisk` and UTM's bundles, every folder on the way a real folder in the home folder. Disk images of 1 GB or
+Colima's `diffdisk` (or `disk` beside the machine's own `lima.yaml`) and UTM's bundles, every folder on the way a real folder in the home folder. Disk images of 1 GB or
 more found in a folder you choose are measured with their owner unknown, whatever their name. Each shows the size the
 guest sees and what the Mac holds. The app never changes or moves a disk file and never starts, stops or cleans a
 guest: cleaning inside a guest cannot be undone from here, so it only lists the steps (for Docker, only the build cache

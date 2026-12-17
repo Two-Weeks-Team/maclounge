@@ -71,10 +71,12 @@ public enum VMDisks {
         for vm in children(home.appendingPathComponent(".tart/vms")) {
             if let d = owned(read(vm.appendingPathComponent("disk.img"), tool: .tart, name: vm.lastPathComponent)) { out.append(d) }
         }
-        // Lima (and Colima, which runs Lima): <name>/diffdisk
+        // Lima (and Colima, which runs Lima): <name>/diffdisk, or <name>/disk beside the machine's own lima.yaml.
         for base in [home.appendingPathComponent(".lima"), home.appendingPathComponent(".colima/_lima")] {
             for vm in children(base) where !vm.lastPathComponent.hasPrefix("_") {
-                if let d = owned(read(vm.appendingPathComponent("diffdisk"), tool: .lima, name: vm.lastPathComponent)) { out.append(d) }
+                for file in limaDisks(vm) {
+                    if let d = owned(read(file, tool: .lima, name: vm.lastPathComponent)) { out.append(d) }
+                }
             }
         }
         // UTM: <name>.utm/Data/*.qcow2|.img
@@ -98,7 +100,8 @@ public enum VMDisks {
                 var st = stat()
                 guard lstat(item.path, &st) == 0 else { continue }
                 if (st.st_mode & S_IFMT) == S_IFDIR { walk(item, depth + 1); continue }
-                guard imageExtensions.contains(item.pathExtension.lowercased()) || item.lastPathComponent == "diffdisk",
+                let limaDisk = item.lastPathComponent == "disk" && limaFolder(url)
+                guard imageExtensions.contains(item.pathExtension.lowercased()) || item.lastPathComponent == "diffdisk" || limaDisk,
                       Int64(st.st_size) >= minimum else { continue }
                 // A name or place alone does not prove who owns a disk found here: only measured, owner unknown.
                 if let d = read(item, tool: .unknown, name: name(for: item)) { out.append(d) }
@@ -108,12 +111,26 @@ public enum VMDisks {
         return out
     }
 
+    /// A Lima machine folder's disks: diffdisk, and a file named disk only where the folder holds the machine's
+    /// lima.yaml as a regular file. A file called disk anywhere else is just a file.
+    static func limaDisks(_ folder: URL) -> [URL] {
+        var out = [folder.appendingPathComponent("diffdisk")]
+        if limaFolder(folder) { out.append(folder.appendingPathComponent("disk")) }
+        return out
+    }
+
+    static func limaFolder(_ folder: URL) -> Bool {
+        var st = stat()
+        return lstat(folder.appendingPathComponent("lima.yaml").path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG
+    }
+
     static func name(for url: URL) -> String {
         let parent = url.deletingLastPathComponent()
         if parent.lastPathComponent == "Data", parent.deletingLastPathComponent().pathExtension == "utm" {
             return parent.deletingLastPathComponent().deletingPathExtension().lastPathComponent
         }
-        if ["disk.img", "diffdisk"].contains(url.lastPathComponent) { return parent.lastPathComponent }
+        if ["disk.img", "diffdisk"].contains(url.lastPathComponent)
+            || (url.lastPathComponent == "disk" && limaFolder(parent)) { return parent.lastPathComponent }
         return url.lastPathComponent
     }
 }
