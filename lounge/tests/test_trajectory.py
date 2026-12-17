@@ -286,3 +286,56 @@ def test_only_evidence_of_the_same_event_is_kept(c):
     )
     steps = trajectory.rows(c, other["id"], "run-1")
     assert steps[0]["args"]["evidence_ids"] == [] and steps[1]["refs"] == []
+
+
+def test_a_run_becomes_messages_with_its_ids_names_masked_arguments_and_answers(c):
+    from lounge.evaluation import calls_of, messages
+
+    e = meeting(c)
+    run = the_run(c, e["id"])
+    msgs = messages(c, e["id"])
+    calls = calls_of(msgs)
+    assert [k["id"] for k in calls] == [s["tool_call_id"] for s in run["calls"]]
+    assert [k["name"] for k in calls] == [s["name"] for s in run["calls"]]
+    answers = {s["tool_call_id"]: s for s in run["steps"] if s["phase"] == "return"}
+    for k, s in zip(calls, run["calls"]):
+        # The kept arguments and the hash of all of them; nothing else.
+        assert k["args"] == dict(s["args"], args_hash=s["args_hash"])
+        a = answers.get(s["tool_call_id"])
+        if a is None:
+            assert k["answer"] is None
+        else:
+            assert k["answer"] == dict(
+                status=a["status"], refs=a["refs"], result_hash=a["result_hash"]
+            )
+    # Each answer follows its own call.
+    for i, m in enumerate(msgs):
+        if m["role"] == "tool":
+            assert msgs[i - 1]["tool_calls"][0]["id"] == m["tool_call_id"]
+    for text in ("시안", "min@example.invalid", "회의에서 약속한", "rationale"):
+        assert text not in canonical(msgs)
+
+
+def test_a_revision_settled_without_a_flow_leaves_a_run_with_no_calls(c):
+    from lounge.scenes import SCENES
+
+    handle(c, dict(SCENES["promise_17"]), "replay")
+    mail = dict(
+        source="mail",
+        kind="mail_received",
+        subject="Re: 고객 제안 회의",
+        payload=dict(
+            source_account="gmail:work",
+            message_id="sent-1",
+            calendar_uid="promise",
+            occurrence="slot1",
+            sent_by_owner=True,
+            text="제안서 PDF 보내드렸습니다.",
+        ),
+    )
+    e = handle(c, mail, "replay")
+    assert e["revision"]["verdict"] in ("resolved", "ambiguous")
+    (run,) = trajectory.runs(c, e["id"])
+    assert run["flow_id"] == "revision" and run["calls"] == [] and run["steps"] == []
+    (v,) = c.trace(e["id"])["verdicts"]
+    assert run["run_id"] == v["run_id"]

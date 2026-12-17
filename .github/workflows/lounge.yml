@@ -37,11 +37,12 @@ jobs:
           npm run build
           npx playwright install --with-deps chromium
           cd ..
-          maturin develop --locked
+          maturin develop --locked --extras eval
           python -m pytest -qs
           LOUNGE_REF=1 python -m pytest tests/test_expression.py
           (cd canvas && bash check.sh)
           lounge eval --out /tmp/synthetic
+          lounge eval --engine langsmith-local --out /tmp/local-evaluation
       - run: |
           docker build -t lounge:ci .
           mkdir out

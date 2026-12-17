@@ -62,6 +62,12 @@ def parser(sub):
     p = sub.add_parser("eval")
     p.add_argument("--out", type=Path)
     p.add_argument("--add")
+    # langsmith-local: fix R01-R09 results in one process, score them with AgentEvals in another, uploading nothing.
+    p.add_argument(
+        "--engine",
+        choices=["replay-metrics", "langsmith-local"],
+        default="replay-metrics",
+    )
     for name, ops in (
         ("graph", "list history show rollback export import diff edit"),
         ("proposals", "list show approve reject edit"),
@@ -180,6 +186,18 @@ def execute(c, a):
                 f.write(canonical(dict(event=event, result=res)) + "\n")
             return res
         folder = a.out or tempfile.mkdtemp(dir=HOME)
+        if a.engine == "langsmith-local":
+            from .evaluation import run_local
+
+            report = run_local(folder)
+            summary = {
+                k: report[k] for k in ("count", "passed", "totals", "controls_caught")
+            }
+            require(
+                report["passed"] == report["count"] and report["controls_caught"],
+                "local evaluation failed",
+            )
+            return dict(path=str(folder), evaluation=summary)
         return dict(path=str(folder), metrics=evaluate(folder))
     if cmd == "forget":
         waiting = forget(c, a.event)

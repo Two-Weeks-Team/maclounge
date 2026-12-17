@@ -7,6 +7,9 @@ name="lounge"
 version="0.1.0"
 requires-python=">=3.11"
 dependencies=["deepagents==0.7.53","langgraph==1.3.3","langchain==1.7.0","langchain-openai","langsmith","langchain-mcp-adapters","httpx","beautifulsoup4","icalendar","jsonschema","uuid6","croniter","fastapi","uvicorn[standard]","pypdf"]
+[project.optional-dependencies]
+# Scoring fixed local results (T07). Not needed to run the lounge.
+eval=["agentevals==0.0.9"]
 [project.scripts]
 lounge="lounge.cli:main"
 [tool.maturin]

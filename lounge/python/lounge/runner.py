@@ -428,6 +428,12 @@ def handle(c, event, mode):
     # A resolved or unclear revision is settled in the ledger before any flow runs.
     settled = e.get("revision", {}).get("verdict") in ("resolved", "ambiguous")
     out = process(c, e, mode) if kind == "New" and not settled else e
+    if kind == "New" and settled:
+        # Settled without a model or a tool: the record still holds the run, with no calls.
+        from . import trajectory
+
+        for v in c.trace(e["id"])["verdicts"]:
+            trajectory.begin(c, e, v["run_id"], "revision", mode)
     # A correction changes what every room following that promise shows.
     refresh(c)
     return out
