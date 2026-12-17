@@ -1453,6 +1453,19 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/cache-9789770/`의 `target`, `steps.txt`, `probe.log`, `package.log`, `refs.log`, `xcode.log`, `*.exit`, `swift.log`, `verification.sha`에 있다.
 
+### S04 가상 디스크와 보존 판정
+
+`84cad9cb686792d5c47a267d7a551c7e9b5b0864`을 별도로 추출했다. Swift 기본 시험 508건 중 501건 통과(Kit 344·Host 92·FreeSpace 65), 7건 제외다. VM 시험 3건은 통과했고 제외된 화면 시험 4건도 별도로 통과했다. 구현 측 Mac 빌드는 성공했다. 한국어 화면의 21.21GB에서 14.91GB로 줄어든 예시는 합성 자료다.
+
+**보존 판정 보류.** 임시 폴더와 모의 명령으로 다음 동작을 재현했다.
+
+- Tart 상위 폴더 링크를 따라 지정한 홈 밖의 디스크 1개를 찾았다. 열려 있는 백업 `Docker.raw`도 Docker로 분류했다. 전후 두 번에 걸쳐 기본 컨텍스트 조회를 6회 요청했고 모의 목록이 일치하자 보존 성공으로 판정했다. 선택한 파일과 조회 대상의 연결은 확인하지 않았다.
+- 닫힌 Docker 디스크와 관리 도구를 모르는 디스크는 이미지와 컨테이너가 모두 미확인인데도 `kept`가 참이었다. 열린 Docker에서 목록 조회가 실패하면 참이 되지 않았지만 화면 코드에는 경고와 정리 명령 안내가 함께 남았다. 파일 열림만으로 전원이나 유휴 상태를 확정할 수 없다. 여유 공간 변화량 계산도 동일 디스크인지 확인해야 한다.
+
+구현 측 읽기 전용 기록에서 외장 Docker Desktop 디스크의 할당량은 68.32GB였고 이미지 목록을 얻지 못했다. [실제 실행 환경](#실제-실행-환경)에 기록한 Lima QA VM은 별도 대상이다. 호스트의 과거 입출력 오류와 이번 조회 실패의 원인은 확정하지 않았다. 이번 검수에서는 실제 정리, 재시작, 게스트 상태 복원 시험을 하지 않았다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/vm-84cad9c/`의 `target`, `steps.txt`, `swift.log`, `pictures.log`, `pics/vms-ko.png`, `main.swift`, `probe.log`, `s04-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
