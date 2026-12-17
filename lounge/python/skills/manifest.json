@@ -27,6 +27,13 @@
         "SKILL.md": "a023f63ffd62aff18c2310db52c771c32e2f2c40fd1297ae9c2fa40419b9d8d8",
         "references/criteria.md": "88d88cbecd3053a4b465e3fb76ae9e372d23170ea54cf7578d8ef40f87d4229e"
       }
+    },
+    "storage-triage": {
+      "version": "1",
+      "files": {
+        "SKILL.md": "3e8ccff6b9829e23cf351c51738dff6f78c5712d2a0495c5dd0d6e2bbb95f1a1",
+        "references/causes.md": "d36a6437751af3422661e611d6132977751f43ef480a70bc0105e03ba4e87af2"
+      }
     }
   }
 }

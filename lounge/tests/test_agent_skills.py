@@ -16,12 +16,19 @@ from lounge.replay import ReplayChatModel
 from lounge.runner import seed
 from lounge.service import cycle
 
-NAMES = ["day-report", "followup-email", "meeting-brief", "reading-triage"]
+NAMES = [
+    "day-report",
+    "followup-email",
+    "meeting-brief",
+    "reading-triage",
+    "storage-triage",
+]
 REFERENCE = {
     "day-report": "references/limits.md",
     "followup-email": "references/tone.md",
     "meeting-brief": "references/format.md",
     "reading-triage": "references/criteria.md",
+    "storage-triage": "references/causes.md",
 }
 
 
@@ -67,8 +74,11 @@ def test_forged_changed_duplicate_and_missing_skills_are_not_offered_until_resto
         ("meeting-brief", "changed"),
     ]
     view, offered = skills.view(c)
-    assert sorted(offered) == ["reading-triage"]
-    assert sorted(p.name for p in view.iterdir()) == ["reading-triage"]
+    assert sorted(offered) == ["reading-triage", "storage-triage"]
+    assert sorted(p.name for p in view.iterdir()) == [
+        "reading-triage",
+        "storage-triage",
+    ]
 
     done = skills.restore(c)
     assert sorted(done) == ["day-report", "evil", "followup-copy", "meeting-brief"]
@@ -146,12 +156,14 @@ MODES = {
     "followup": "followup-email",
     "reading": "reading-triage",
     "focus": "day-report",
+    "storage": "storage-triage",
 }
 SOURCE = {
     "brief": "read_calendar",
     "followup": "read_calendar",
     "reading": "read_source",
     "focus": "read_mac_activity",
+    "storage": "read_disk_pressure",
 }
 
 
@@ -233,6 +245,16 @@ EVENTS = {
         kind="day_report",
         subject="오늘",
         payload=dict(read_mac_activity="Xcode 3시간"),
+    ),
+    "storage-triage": dict(
+        source="mac_storage",
+        kind="storage_pressure",
+        subject="Disk Space Warning",
+        payload=dict(
+            external_id="storage:e:3",
+            read_disk_pressure="단계: 경고",
+            read_storage_jobs="진행 중 작업: 없음",
+        ),
     ),
 }
 

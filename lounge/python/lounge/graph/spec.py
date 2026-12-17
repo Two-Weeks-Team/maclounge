@@ -189,6 +189,8 @@ def _validate(s):
                 "read_mail",
                 "read_calendar",
                 "read_mac_activity",
+                "read_disk_pressure",
+                "read_storage_jobs",
             ):
                 raise GraphError("unknown_tool", id)
         for tool in p.get("actions", []) + ([p["tool"]] if ty == "action" else []):

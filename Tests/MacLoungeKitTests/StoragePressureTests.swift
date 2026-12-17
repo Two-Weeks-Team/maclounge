@@ -200,6 +200,41 @@ final class StoragePressureTests: XCTestCase {
         XCTAssertEqual(alert.why, ["At or under 5% of the disk", "Runs out in about 5 hours at the current rate"])
     }
 
+    func testTheLoungeReadsNumbersAndReasonsButNoPaths() {
+        var pressure = StoragePressure()
+        _ = pressure.observe(sample(found, at: 0))
+        guard case let .raised(alert) = pressure.observe(sample(found, at: 1), runsOut: 4.6 * 3600) else { return XCTFail() }
+        let text = StorageEvidence.pressure(alert, outlook: .runsOut(seconds: 4.6 * 3600, bytesPerHour: 5e9, window: 3600))
+        XCTAssertTrue(text.contains("단계: 경고"))
+        XCTAssertTrue(text.contains("여유: 19.96GB / 전체 994.66GB (2.0%)"))
+        XCTAssertTrue(text.contains("사유: 여유가 전체의 5% 이하 (경고)"))
+        XCTAssertTrue(text.contains("사유: 지금 속도면 약 4.6시간 뒤 소진"))
+        XCTAssertTrue(text.contains("추세: 최근 1시간 기준 시간당 5.00GB 감소, 약 4.6시간 뒤 소진 예상"))
+        var jobs = StorageJobs()
+        let key = StorageJobKey(project: "maclounge", tool: "xcodebuild", version: "26", path: "/Users/someone/secret")
+        let id = jobs.start(key, free: 30_000_000_000, stated: 15_000_000_000)
+        jobs.observe(id, free: 25_000_000_000)
+        let listed = StorageEvidence.jobs(jobs)
+        XCTAssertTrue(listed.contains("진행 중: maclounge · xcodebuild · 26, 예상 15.00GB, 지금까지 5.00GB 사용"))
+        XCTAssertTrue(listed.contains("남은 예상 사용량: 10.00GB"))
+        XCTAssertFalse(listed.contains("/Users"), "no working path")
+        XCTAssertFalse(text.contains("/Users") || text.contains("/Volumes"), "no path in the pressure text")
+
+        // Anything that is not a short plain word stays on the Mac.
+        var odd = StorageJobs()
+        let strange = StorageJobKey(project: "/Users/fixture/PrivateProject", tool: "/opt/bin/example",
+                                    version: "1\n2", os: "macOS")
+        let run = odd.start(strange, free: 30_000_000_000, stated: 1_000_000_000)
+        odd.end(run, free: 30_000_000_000, exitCode: 0)
+        _ = odd.start(strange, free: 30_000_000_000, stated: 1_000_000_000)
+        let safe = StorageEvidence.jobs(odd)
+        XCTAssertFalse(safe.contains("/Users") || safe.contains("/opt") || safe.contains("PrivateProject"))
+        XCTAssertFalse(safe.contains("1\n2"))
+        XCTAssertTrue(safe.contains("진행 중: macOS (일부 이름 생략)"))
+        XCTAssertTrue(safe.contains("완료: macOS (일부 이름 생략), 최대 0.00GB 사용, 성공"))
+        XCTAssertEqual(StorageEvidence.jobsUnknown, "작업 기록: 읽지 못함 (진행 중 작업과 이력 모두 미상)")
+    }
+
     private func stage(_ change: StoragePressure.Change) -> StageChange {
         switch change {
         case let .raised(a): .raised(a.stage)

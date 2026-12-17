@@ -326,6 +326,7 @@ final class MacLink: ObservableObject {
         guard let change else { return }
         switch change {
         case let .raised(alert):
+            tellLounge(alert, outlook: storageTrend.outlook(now: now))
             logger.notice("Disk pressure raised to \(String(describing: alert.stage), privacy: .public): free \(alert.free, privacy: .public) of \(alert.total ?? 0, privacy: .public) bytes, \(alert.why.joined(separator: "; "), privacy: .public), episode \(alert.episode.uuidString, privacy: .public), policy \(alert.policy, privacy: .public)")
         case .updated, .lowered:
             break
@@ -337,6 +338,22 @@ final class MacLink: ObservableObject {
         } catch {
             logger.error("Could not save the disk pressure state.")
         }
+    }
+
+    /// Tells the lounge once per stage raised, so its agent can look into why; the warning above does not wait for it.
+    /// Numbers and reasons only, no paths.
+    private func tellLounge(_ alert: StorageAlert, outlook: StorageTrend.Outlook) {
+        let jobs = (try? storageJobs.read()).map { StorageEvidence.jobs($0) } ?? StorageEvidence.jobsUnknown
+        let event: [String: Any] = [
+            "source": "mac_storage", "kind": "storage_pressure", "subject": alert.title,
+            "payload": [
+                "external_id": "storage:\(alert.episode.uuidString):\(alert.stage.rawValue)",
+                "stage": alert.stage.rawValue,
+                "read_disk_pressure": StorageEvidence.pressure(alert, outlook: outlook),
+                "read_storage_jobs": jobs,
+            ] as [String: Any],
+        ]
+        BridgeClient.shared.send("event", event)
     }
 
     /// The menu shows pressure from caution up; attention alone stays quiet.

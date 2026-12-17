@@ -392,6 +392,20 @@ def check_claims(c, eid, evidence_ids, claims):
     return kept, problems
 
 
+SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(TB|GB|MB)(?![A-Za-z])", re.I)
+PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+SCALE = {"tb": 1e12, "gb": 1e9, "mb": 1e6}
+
+
+def measures(text):
+    """The disk sizes and shares a text states, to the hundredth of a gigabyte and the tenth of a point."""
+    out = {
+        ("size", round(float(n) * SCALE[u.lower()] / 1e7))
+        for n, u in SIZE.findall(text)
+    }
+    return out | {("percent", round(float(n) * 10)) for n in PERCENT.findall(text)}
+
+
 def supported(c, eid, evidence_ids, text):
     """The dates, amounts and times a question or draft states that no cited sentence in the sender's own words
     states, and an approval it asserts that no cited sentence gives for the same amount."""
@@ -401,8 +415,8 @@ def supported(c, eid, evidence_ids, text):
         item = copied(c, i) or {}
         if rows and not item.get("quoted"):
             own += [s for s, q in sentences(json.loads(rows[0][0])["excerpt"]) if not q]
-    known = set().union(*(facts(s) for s in own)) if own else set()
-    missing = sorted(facts(text) - known)
+    known = set().union(*(facts(s) | measures(s) for s in own)) if own else set()
+    missing = sorted(facts(text) - known) + sorted(measures(text) - known)
     given = [facts(s) for s in own if DONE.search(s) and not NEGATED.search(s)]
     for s, _ in sentences(text):
         if DONE.search(s) and not NEGATED.search(s):

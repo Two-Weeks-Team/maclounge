@@ -288,7 +288,13 @@ DUE_BY = re.compile(
 )
 
 # Tools that read the item's own sources.
-SOURCE_TOOLS = ("read_source", "read_mail", "read_calendar")
+SOURCE_TOOLS = (
+    "read_source",
+    "read_mail",
+    "read_calendar",
+    "read_disk_pressure",
+    "read_storage_jobs",
+)
 
 
 # A sentence that takes back work agreed earlier, and one that says the next date replaces one given before.
@@ -592,7 +598,14 @@ def meeting_work(content, read):
 
 
 # Tools whose answer does not change within a run.
-REPEATABLE_NOT = ("read_prior_state", "read_source", "read_mail", "read_calendar")
+REPEATABLE_NOT = (
+    "read_prior_state",
+    "read_source",
+    "read_mail",
+    "read_calendar",
+    "read_disk_pressure",
+    "read_storage_jobs",
+)
 
 
 def skill_path(path, names):

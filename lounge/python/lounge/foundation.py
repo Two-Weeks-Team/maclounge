@@ -195,7 +195,14 @@ def cited(messages):
     return ""
 
 
-KINDS = {"mail": "메일", "attachment": "첨부", "calendar": "일정", "thread": "스레드"}
+KINDS = {
+    "mail": "메일",
+    "attachment": "첨부",
+    "calendar": "일정",
+    "thread": "스레드",
+    "disk_pressure": "저장 공간 상태",
+    "storage_jobs": "작업 기록",
+}
 STOPPED = {
     "blocked": "실행 막힘",
     "cancelled": "취소됨",
@@ -270,6 +277,8 @@ def lines_of(name, content):
 READS = (
     "read_mail",
     "read_calendar",
+    "read_disk_pressure",
+    "read_storage_jobs",
     "read_source",
     "search_records",
     "read_prior_state",
