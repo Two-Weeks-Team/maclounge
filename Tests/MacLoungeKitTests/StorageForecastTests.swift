@@ -212,7 +212,8 @@ final class StorageForecastTests: XCTestCase {
             var stated: UInt64?
             if case let .bytes(n) = need { stated = n }
             return StorageAnswer.make(trend: StorageTrend(), now: 0, free: 60 * gb, total: total, target: nil, jobs: jobs, next: key,
-                                      stated: stated, statedInvalid: need == .invalid).lines(korean: true).last!
+                                      stated: stated, statedInvalid: need == .invalid, statedAmbiguous: need == .ambiguous)
+                .lines(korean: true).last!
         }
         XCTAssertEqual(DiskNowPanel.need(""), .empty)
         XCTAssertEqual(DiskNowPanel.need("80"), .bytes(80 * gb))
@@ -220,7 +221,7 @@ final class StorageForecastTests: XCTestCase {
         XCTAssertEqual(DiskNowPanel.need(" 80 gb "), .bytes(80 * gb))
         XCTAssertEqual(DiskNowPanel.need("80,5"), .bytes(80_500_000_000))
         XCTAssertEqual(DiskNowPanel.need("1.5TB"), .bytes(1_500 * gb))
-        for bad in ["-2", "0", "abc", "80MB", "8,0,0", "GB"] { XCTAssertEqual(DiskNowPanel.need(bad), .invalid, bad) }
+        for bad in ["-2", "0", "abc", "80MB", "GB", "8,a"] { XCTAssertEqual(DiskNowPanel.need(bad), .invalid, bad) }
         XCTAssertEqual(last(off, ""), "다음 작업 예상 필요 20.00GB (예비 포함) · 끝난 뒤 여유 약 40.00GB")
         XCTAssertEqual(last(off, "80"), "다음 작업 예상 필요 90.00GB (예비 포함) · 30.00GB 부족할 수 있음")
         XCTAssertEqual(last(off, "80GB"), "다음 작업 예상 필요 90.00GB (예비 포함) · 30.00GB 부족할 수 있음")
@@ -228,7 +229,18 @@ final class StorageForecastTests: XCTestCase {
         XCTAssertEqual(last(on, ""), "다음 작업 예상 필요 100.00GB (예비 포함) · 40.00GB 부족할 수 있음")
         // A first job with no history, checked by its need alone.
         XCTAssertEqual(last(.firstRun, "20"), "다음 작업 예상 필요 30.00GB (예비 포함) · 끝난 뒤 여유 약 30.00GB")
-        XCTAssertEqual(last(.firstRun, ""), "다음 작업은 이력과 명시한 필요량이 없어 미상")
+        XCTAssertEqual(last(.firstRun, ""), "새 작업은 필요량을 입력해야 여유를 판단할 수 있음")
+        // The plan's own way of writing a thousand: asked to be written plainly, not read as 1 GB.
+        for unclear in ["1,000GB", "1,000", "1,000,000", "8,0,0"] { XCTAssertEqual(DiskNowPanel.need(unclear), .ambiguous, unclear) }
+        XCTAssertEqual(DiskNowPanel.need("1000GB"), .bytes(1_000 * gb))
+        XCTAssertEqual(DiskNowPanel.need("1TB"), .bytes(1_000 * gb))
+        XCTAssertEqual(DiskNowPanel.need("80,50"), .bytes(80_500_000_000))
+        XCTAssertEqual(DiskNowPanel.need("0.0000000001GB"), .invalid)
+        XCTAssertEqual(DiskNowPanel.need("0.001GB"), .bytes(1_000_000))
+        XCTAssertEqual(last(.firstRun, "1000GB"), "다음 작업 예상 필요 1010.00GB (예비 포함) · 950.00GB 부족할 수 있음")
+        XCTAssertEqual(last(.firstRun, "1TB"), "다음 작업 예상 필요 1010.00GB (예비 포함) · 950.00GB 부족할 수 있음")
+        XCTAssertEqual(last(.firstRun, "1,000GB"), "필요량의 쉼표를 천 단위로 볼지 소수점으로 볼지 알 수 없어 판단을 보류함 (1000GB나 1TB처럼 적어 주세요)")
+        XCTAssertEqual(last(.firstRun, "0.0000000001GB"), "필요량 입력을 해석할 수 없어 다음 작업 여유를 판단하지 않음 (예: 80, 80GB, 1.5TB)")
         let names = DiskNowPanel.labels([off, on, StorageJobKey(project: "other", tool: "swift")], korean: true)
         XCTAssertEqual(names[off], "fixture · xcodebuild · 26 (녹화 끔)")
         XCTAssertEqual(names[on], "fixture · xcodebuild · 26 (녹화 켬)")
@@ -253,12 +265,14 @@ final class StorageForecastTests: XCTestCase {
         }
         var trend = StorageTrend()
         for i in 0...60 { trend.add(StorageSample(volume: "a", total: total, free: UInt64(120 - i) * gb, now: Double(i * 60))) }
-        for (name, korean, typed) in [("disk-now-ko", true, "80GB"), ("disk-now-en", false, "80GB"), ("disk-now-invalid-ko", true, "-2")] {
+        for (name, korean, typed) in [("disk-now-ko", true, "80GB"), ("disk-now-en", false, "80GB"), ("disk-now-invalid-ko", true, "-2"),
+                                      ("disk-now-ambiguous-ko", true, "1,000GB")] {
             let need = DiskNowPanel.need(typed)
             var stated: UInt64?
             if case let .bytes(n) = need { stated = n }
             let lines = StorageAnswer.make(trend: trend, now: 3600, free: 60 * gb, total: total, target: 150 * gb, jobs: jobs,
-                                           next: off, stated: stated, statedInvalid: need == .invalid, volume: "a").lines(korean: korean)
+                                           next: off, stated: stated, statedInvalid: need == .invalid,
+                                           statedAmbiguous: need == .ambiguous, volume: "a").lines(korean: korean)
             let view = DiskNowPanel(korean: korean, lines: lines, goal: .constant(150 * gb), jobs: [off, on], job: .constant(off),
                                     need: .constant(typed))
                 .padding(20).frame(width: 640, height: 300, alignment: .topLeading).background(Color.white)

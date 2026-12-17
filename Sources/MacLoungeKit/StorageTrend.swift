@@ -318,6 +318,10 @@ public struct StorageAnswer: Equatable, Sendable {
         case noHistory
         /// A need was typed but could not be read as an amount: no judgement is made from it.
         case invalidNeed
+        /// A need was typed with a comma that may group thousands or mark decimals.
+        case ambiguousNeed
+        /// A new job with no need typed yet.
+        case needToType
     }
 
     public let free: UInt64?
@@ -342,7 +346,7 @@ public struct StorageAnswer: Equatable, Sendable {
     public let stated: UInt64?
 
     public static func make(trend: StorageTrend, now: TimeInterval, free: UInt64?, total: UInt64?, target: UInt64?,
-                            jobs: StorageJobs?, next: StorageJobKey? = nil, stated: UInt64? = nil, statedInvalid: Bool = false,
+                            jobs: StorageJobs?, next: StorageJobKey? = nil, stated: UInt64? = nil, statedInvalid: Bool = false, statedAmbiguous: Bool = false,
                             volume: String? = nil, reserve: UInt64 = StoragePolicy().jobReserve) -> StorageAnswer {
         // Readings of another volume, or none now, give no rate for this one.
         let sameVolume = volume == nil || trend.volume == volume
@@ -352,7 +356,9 @@ public struct StorageAnswer: Equatable, Sendable {
         var check: StorageJobs.Check?
         var why: NextUnknown?
         if let next {
-            if statedInvalid { why = .invalidNeed }
+            if statedAmbiguous { why = .ambiguousNeed }
+            else if statedInvalid { why = .invalidNeed }
+            else if next == .firstRun && stated == nil { why = .needToType }
             else if free == nil { why = .noReading }
             else if jobs == nil { why = .ledgerUnreadable }
             else if jobs!.runningUnknown { why = .runningUnknown }
@@ -443,6 +449,8 @@ public struct StorageAnswer: Equatable, Sendable {
         case .ledgerUnreadable?: out.append(t("작업 기록을 읽을 수 없어 진행 중 작업을 몰라 다음 작업 여유는 미상", "The job record cannot be read: room for the next job unknown") + said)
         case .runningUnknown?: out.append(t("필요량을 모르는 작업이 진행 중이라 다음 작업 여유는 미상", "A job of unknown need is running: room for the next job unknown") + said)
         case .noHistory?: out.append(t("다음 작업은 이력과 명시한 필요량이 없어 미상", "Next job: no history or stated need, unknown"))
+        case .ambiguousNeed?: out.append(t("필요량의 쉼표를 천 단위로 볼지 소수점으로 볼지 알 수 없어 판단을 보류함 (1000GB나 1TB처럼 적어 주세요)", "The comma in the need is unclear: no judgement (write 1000GB or 1TB)"))
+        case .needToType?: out.append(t("새 작업은 필요량을 입력해야 여유를 판단할 수 있음", "Type the new job's need to check its room"))
         case .invalidNeed?: out.append(t("필요량 입력을 해석할 수 없어 다음 작업 여유를 판단하지 않음 (예: 80, 80GB, 1.5TB)", "The need typed cannot be read: no judgement of room (e.g. 80, 80GB, 1.5TB)"))
         case nil: break
         }

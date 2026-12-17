@@ -406,10 +406,11 @@ final class MacLink: ObservableObject {
         let typed = DiskNowPanel.need(need)
         var stated: UInt64?
         if case let .bytes(n) = typed { stated = n }
-        let job = next ?? (typed == .empty ? nil : .firstRun)
+        // No job chosen means a new one: with its need blank the answer says to type it.
+        let job = next ?? .firstRun
         return StorageAnswer.make(trend: storageTrend, now: now, free: metrics?.diskFree, total: metrics?.diskTotal,
                                   target: storagePressure.policy.target, jobs: jobs, next: job, stated: stated,
-                                  statedInvalid: typed == .invalid, volume: sampler.volume,
+                                  statedInvalid: typed == .invalid, statedAmbiguous: typed == .ambiguous, volume: sampler.volume,
                                   reserve: storagePressure.policy.jobReserve).lines(korean: korean)
     }
 
