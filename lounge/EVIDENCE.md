@@ -1394,6 +1394,27 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/race-dcdd8f7/`의 `target`, `steps.txt`, `verify.py`, `verify.log`, `extra/check.py`, `extra.log`, `s07i-*.log`, `verification.sha`에 있다.
 
+### S03 빌드 캐시 보존과 이동 범위
+
+2026-12-17 KST · `3c58aa8336041f84e6e50c3f347d2f6fef5a62e7` · **활성 빌드 검사는 통과했다. 선택 범위와 자료 보존 문제로 실제 자료 적용은 보류한다.**
+
+독립 Swift 기본 시험은 501건 중 495건 통과(Kit 344·Host 92·FreeSpace 59), 6건 제외다. 제외된 화면 렌더링 3건은 직접 별도 실행해 통과했다. 구현 측 `s03-real.log`에서 실제 Cargo·SwiftPM 산출물을 포함한 캐시 시험 8건이 통과했다. 나머지 2건인 임시 시뮬레이터·결과 사본 시험은 관련 소스와 시험이 동일한 `fee3592`의 `s07g-env.log`를 참고했다. Mac 빌드 성공도 확인했다.
+
+초기 활성 빌드 검사는 프로세스 이름 뒤의 공백을 처리하지 못했다. 별도 실제 Cargo 빌드에서 수정 전후를 비교했다. 구현 측은 경로도 실제 위치로 통일하고, 심볼릭 링크로 이름만 바꾼 sleep 대신 실제 오프라인 Cargo 빌드 전·중·후를 확인했다. 실행 중에는 캐시를 보존했고 종료 후에는 활성 상태가 해제됐다. 진단 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/cache-probe-610646dd/`에 있다.
+
+독립 추가 검사는 활동이 없는 상태와 1시간 뒤 시각을 주고 별도 이동 폴더를 사용했다. 정상 캐시 한 건은 이동·기록·복원에 성공했다. 아래 6건은 기대와 달랐다.
+
+| 합성 조건 | 관측 결과 |
+|---|---|
+| Cargo의 target/debug, SwiftPM의 .build/out, Xcode의 Build가 각각 선택 폴더 밖을 가리키는 링크 | 3건 모두 후보가 되어 이동 함수가 호출됐다. 검사용 함수가 경로를 확인하고 차단했다. |
+| SwiftPM checkouts에 미추적 소스를 모사한 파일이 있음 | 패키지 소스까지 이동했다. |
+| Cargo 캐시 안에 .xcresult가 있음 | 시험 결과도 함께 이동했다. |
+| 원장 상위 경로가 일반 파일이라 원장 생성 불가 | 이동 기록이 0건인데 성공 영수증이 반환됐다. |
+
+이동한 합성 자료는 모두 복원했다. 실제 휴지통과 사용자 자료는 사용하지 않았다. Xcode 배치는 합성 검사만 했다. Sparkle·React Native와 이전 267개 경로의 대조는 미완료다. 과거 순증 수치를 제품 회수량으로 더하지 않는다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/cache-3c58aa8/`의 `target`, `steps.txt`, `main.swift`, `fixtures/`, `probe.log`, `*.log`, `*.exit`, `pics/`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
