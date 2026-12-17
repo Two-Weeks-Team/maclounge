@@ -118,6 +118,7 @@ final class MacLink: ObservableObject {
            let pressure = try? JSONDecoder().decode(StoragePressure.self, from: saved) {
             storagePressure = pressure
         }
+        storageAlert = Self.shown(storagePressure.alert)
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
         overlay.onShown = { [weak self] id in
             self?.logger.notice("Cat visit on screen: \(id.uuidString, privacy: .public)")
@@ -306,15 +307,16 @@ final class MacLink: ObservableObject {
         var runsOut: TimeInterval?
         if case let .runsOut(seconds, _, _) = storageTrend.outlook(now: now) { runsOut = seconds }
         let absolute = storageWatch.openSuggestion == nil ? nil : storageWatch.threshold
-        guard let change = storagePressure.observe(sample, absolute: absolute, runsOut: runsOut) else { return }
+        let change = storagePressure.observe(sample, absolute: absolute, runsOut: runsOut)
+        // The menu follows every reading; only a change is saved and logged.
+        storageAlert = Self.shown(storagePressure.alert)
+        guard let change else { return }
         switch change {
         case let .raised(alert):
-            storageAlert = alert
             logger.notice("Disk pressure raised to \(String(describing: alert.stage), privacy: .public): free \(alert.free, privacy: .public) of \(alert.total ?? 0, privacy: .public) bytes, \(alert.why.joined(separator: "; "), privacy: .public), episode \(alert.episode.uuidString, privacy: .public), policy \(alert.policy, privacy: .public)")
-        case let .updated(alert), let .lowered(alert):
-            storageAlert = alert.stage >= .caution ? alert : nil
+        case .updated, .lowered:
+            break
         case let .ended(episode):
-            storageAlert = nil
             logger.notice("Disk pressure ended: episode \(episode.uuidString, privacy: .public)")
         }
         do {
@@ -322,6 +324,11 @@ final class MacLink: ObservableObject {
         } catch {
             logger.error("Could not save the disk pressure state.")
         }
+    }
+
+    /// The menu shows pressure from caution up; attention alone stays quiet.
+    private static func shown(_ alert: StorageAlert?) -> StorageAlert? {
+        alert.flatMap { $0.stage >= .caution ? $0 : nil }
     }
 
     private func saveStorageWatch() {

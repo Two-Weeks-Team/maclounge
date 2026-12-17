@@ -158,8 +158,14 @@ public struct StoragePressure: Codable, Equatable, Sendable {
     public private(set) var episode: UUID?
     public private(set) var stage: StorageStage = .clear
     public private(set) var reasons: [StorageReason] = []
+    /// What the Mac shows now: the latest reading, the stage and its reasons. It is saved, so a relaunch shows it again
+    /// without alerting again; nil once nothing holds.
+    public private(set) var alert: StorageAlert?
     /// Stages already delivered in this episode.
     public private(set) var delivered: Set<Int> = []
+    /// The stage the share of the disk holds. Only this stage waits for a margin before it comes down; a forecast or a
+    /// job that is withdrawn takes its reason away at once.
+    public private(set) var ratioLevel: StorageStage = .clear
     private var cautionSince: TimeInterval?
     private var lastWarning: TimeInterval?
     private var recoveredSince: TimeInterval?
@@ -173,6 +179,13 @@ public struct StoragePressure: Codable, Equatable, Sendable {
             return stage
         }
         return .clear
+    }
+
+    /// Every count that needs readings in a row starts again.
+    private mutating func breakRun() {
+        cautionSince = nil
+        lastWarning = nil
+        recoveredSince = nil
     }
 
     /// Handles one reading. `absolute` is whether the user's alert level (the old 15 GB / 120 s watch) holds now;
@@ -191,38 +204,20 @@ public struct StoragePressure: Codable, Equatable, Sendable {
         defer { lastAt = sample.free == nil ? nil : sample.now }
         guard let free = sample.free else {
             // A missing reading breaks every count; the stage stays as it was.
-            cautionSince = nil
-            lastWarning = nil
-            recoveredSince = nil
+            breakRun()
             return nil
         }
-        if let last = lastAt, sample.now - last > StorageLimits.longestSampleGap || sample.now < last {
-            cautionSince = nil
-            lastWarning = nil
-            recoveredSince = nil
+        if let last = lastAt, sample.now - last > StorageLimits.longestSampleGap || sample.now < last { breakRun() }
+        if let ratio = sample.ratio {
+            judgeRatio(ratio, now: sample.now)
+        } else {
+            // No usable total: the share is unknown, which is neither better nor worse. The share's stage stays, and
+            // readings on either side of this one are not in a row.
+            breakRun()
         }
         var found: [StorageReason] = []
         if let target = policy.target, free < target { found.append(.belowTarget(short: target - free)) }
-        if let ratio = sample.ratio {
-            let raw = ratioStage(ratio)
-            cautionSince = raw >= .caution ? (cautionSince ?? sample.now) : nil
-            let heldLong = cautionSince.map { sample.now - $0 >= policy.cautionHold } ?? false
-            var held = raw
-            switch raw {
-            case .urgent:
-                held = .urgent
-            case .warning:
-                // Two valid readings in a row, close together, confirm it; until then it counts as caution.
-                let confirmed = lastWarning.map { sample.now - $0 <= policy.confirmWithin } ?? false
-                held = confirmed ? .warning : (heldLong ? .caution : .attention)
-            case .caution:
-                held = heldLong ? .caution : .attention
-            default:
-                break
-            }
-            lastWarning = raw >= .warning ? sample.now : nil
-            if held > .clear, let line = policy.line(held) { found.append(.ratio(stage: held, limit: line)) }
-        }
+        if ratioLevel > .clear, let line = policy.line(ratioLevel) { found.append(.ratio(stage: ratioLevel, limit: line)) }
         if let absolute { found.append(.absolute(threshold: absolute)) }
         if let runsOut, runsOut <= policy.runsOutWithin { found.append(.runsOut(hours: runsOut / 3600)) }
         if let job {
@@ -232,38 +227,59 @@ public struct StoragePressure: Codable, Equatable, Sendable {
                 found.append(.jobUnknown)
             }
         }
-        let wanted = found.map(\.stage).max() ?? .clear
-        var next = wanted
-        let fromRatio = reasons.contains { if case .ratio = $0 { true } else { false } }
-        if wanted < stage, fromRatio, let ratio = sample.ratio, let line = policy.line(stage) {
-            // A ratio stage comes down only after free space has stayed a margin above its line for a while.
-            if ratio >= line + policy.recoveryMargin {
-                recoveredSince = recoveredSince ?? sample.now
-                if sample.now - recoveredSince! < policy.recoveryHold { next = stage }
-            } else {
-                recoveredSince = nil
-                next = stage
-            }
-        } else {
-            recoveredSince = nil
-        }
+        let next = found.map(\.stage).max() ?? .clear
         let before = stage
         let reasonsBefore = reasons
         stage = next
-        // Held up by the margin, the card keeps the reasons it was raised with.
-        reasons = next == wanted ? found : reasonsBefore
+        reasons = found
         if next == .clear {
+            alert = nil
             guard let ended = episode else { return nil }
             episode = nil
             delivered = []
             return .ended(episode: ended)
         }
         if episode == nil { episode = UUID() }
-        let alert = StorageAlert(episode: episode!, volume: sample.volume, stage: next, reasons: reasons,
-                                 policy: policy.version, free: free, total: sample.total, date: sample.date)
-        if next > before, next >= .caution, delivered.insert(next.rawValue).inserted { return .raised(alert) }
-        if next < before { return .lowered(alert) }
-        if next != before || Set(reasons) != Set(reasonsBefore) { return .updated(alert) }
+        let current = StorageAlert(episode: episode!, volume: sample.volume, stage: next, reasons: reasons,
+                                   policy: policy.version, free: free, total: sample.total, date: sample.date)
+        alert = current
+        if next > before, next >= .caution, delivered.insert(next.rawValue).inserted { return .raised(current) }
+        if next < before { return .lowered(current) }
+        if next != before || Set(reasons) != Set(reasonsBefore) { return .updated(current) }
         return nil
+    }
+
+    /// Moves the share's stage: up as soon as a reading holds long enough or is confirmed, down only after free space
+    /// has stayed a margin above the line for a while.
+    private mutating func judgeRatio(_ ratio: Double, now: TimeInterval) {
+        let raw = ratioStage(ratio)
+        cautionSince = raw >= .caution ? (cautionSince ?? now) : nil
+        let heldLong = cautionSince.map { now - $0 >= policy.cautionHold } ?? false
+        var held = raw
+        switch raw {
+        case .urgent:
+            held = .urgent
+        case .warning:
+            // Two valid readings in a row, close together, confirm it; until then it counts as caution.
+            let confirmed = lastWarning.map { now - $0 <= policy.confirmWithin } ?? false
+            held = confirmed ? .warning : (heldLong ? .caution : .attention)
+        case .caution:
+            held = heldLong ? .caution : .attention
+        default:
+            break
+        }
+        lastWarning = raw >= .warning ? now : nil
+        if held >= ratioLevel {
+            ratioLevel = held
+            recoveredSince = nil
+        } else if let line = policy.line(ratioLevel), ratio >= line + policy.recoveryMargin {
+            recoveredSince = recoveredSince ?? now
+            if now - recoveredSince! >= policy.recoveryHold {
+                ratioLevel = held
+                recoveredSince = nil
+            }
+        } else {
+            recoveredSince = nil
+        }
     }
 }

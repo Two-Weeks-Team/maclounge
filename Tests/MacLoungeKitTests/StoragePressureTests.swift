@@ -142,6 +142,56 @@ final class StoragePressureTests: XCTestCase {
         XCTAssertEqual(pressure.stage, .clear)
     }
 
+    func testARelaunchShowsTheSavedStageWithNewNumbersAndDoesNotAlertAgain() throws {
+        var pressure = StoragePressure()
+        _ = pressure.observe(sample(found, at: 0))
+        _ = pressure.observe(sample(found, at: 1))
+        var restored = try JSONDecoder().decode(StoragePressure.self, from: JSONEncoder().encode(pressure))
+        XCTAssertEqual(restored.alert?.title, "Disk Space Warning: 19.96 GB Free (2.0%)", "shown before any new reading")
+        for second in stride(from: 605.0, through: 905, by: 1) {
+            if case .raised = restored.observe(sample(22_000_000_000, at: second)) { XCTFail("alerted again at \(second)") }
+        }
+        XCTAssertEqual(restored.stage, .warning)
+        XCTAssertEqual(restored.alert?.free, 22_000_000_000, "the same stage shows the latest reading")
+    }
+
+    func testAReadingWithoutATotalIsNeitherRecoveryNorPartOfARun() {
+        // Warning, no total, warning: the two warnings are not in a row.
+        var gap = StoragePressure()
+        _ = gap.observe(sample(found, at: 0))
+        XCTAssertNil(gap.observe(sample(found, at: 1, total: nil)))
+        XCTAssertNotEqual(gap.observe(sample(found, at: 2)).map(stage), .raised(.warning))
+        XCTAssertLessThan(gap.stage, .warning)
+        guard case .raised = gap.observe(sample(found, at: 3)) else { return XCTFail("confirmed by the next valid reading") }
+
+        // Once raised, a reading with a zero total does not end the episode, so the same warning is not sent again.
+        var raised = StoragePressure()
+        _ = raised.observe(sample(found, at: 0))
+        _ = raised.observe(sample(found, at: 1))
+        let episode = raised.episode
+        XCTAssertNil(raised.observe(sample(found, at: 2, total: 0)))
+        for second in stride(from: 3.0, through: 10, by: 1) {
+            if case .raised = raised.observe(sample(found, at: second)) { XCTFail("sent again at \(second)") }
+        }
+        XCTAssertEqual(raised.episode, episode)
+        XCTAssertEqual(raised.stage, .warning)
+    }
+
+    func testAWithdrawnForecastTakesItsWarningAwayAtOnce() {
+        // 12 % free is attention by share; a 30-minute forecast lifts it to a warning only while it holds.
+        var pressure = StoragePressure()
+        let twelve: UInt64 = 119_360_000_000
+        guard case .raised = pressure.observe(sample(twelve, at: 0), runsOut: 1800) else { return XCTFail() }
+        guard case let .lowered(lower) = pressure.observe(sample(twelve, at: 1)) else { return XCTFail("lowered") }
+        XCTAssertEqual(lower.stage, .attention)
+        XCTAssertEqual(lower.reasons, [.ratio(stage: .attention, limit: 0.15)])
+        // A job that no longer needs the space goes just as fast.
+        var job = StoragePressure()
+        _ = job.observe(sample(400_000_000_000, at: 0), job: 1_000_000_000_000)
+        _ = job.observe(sample(400_000_000_000, at: 1))
+        XCTAssertEqual(job.stage, .clear)
+    }
+
     func testTheMenuSaysTheStageWhatIsFreeAndWhy() {
         var pressure = StoragePressure()
         _ = pressure.observe(sample(found, at: 0))
