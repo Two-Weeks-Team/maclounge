@@ -1183,6 +1183,18 @@ g1 원본을 두 번 격리 복제하고 각각 다른 후보를 `choose_recipie
 
 검수 사본은 `~/orca/worktree-transfer/ml32-supervise-20261216/jobs-ad3052b/`에 있다. `target`, `steps.txt`, `replay.log`, `replay.exit`, `concurrent.log`, `probe.py`, `probe-cli.log`, `extra.py`, `extra.log`, `wip/inputs.sha`, `wip/privacy.log`, `verification.sha`에 실행 환경과 재현 근거를 보존했다.
 
+### S08 원장 8종과 보고 문구 검수
+
+2026-12-17 KST · `810bac29f7412bf66667aba6d97b620c5d273b94` · **추가 필드 보존 문제가 재현되지 않았다.** 이 커밋에서 Swift 선별 시험 38/38, 전체 453/453이 통과했다. 선별 시험은 전체에 포함된다.
+
+- 실행기가 만든 원장의 판본을 99로 바꾸거나 최상위·완료 기록·작업 키·진행 중 기록·중단된 작업 키에 새 필드를 넣은 6종과 표준·구형 대조군 2종을 검사했다. 조회와 1,000GB 작업 거부 후 8종 모두 원본 바이트가 일치했다.
+- 지원하지 않는 6종에 대해 기록이 필요한 일반 실행과 강제 실행을 시도했다. 12건 모두 종료 5로 중단했고 명령 실행과 원본 변경은 없었다. 표준·구형 원장에는 기존 기록을 보존하며 새 실행을 추가하고 판본 1을 기록했다. 이전 미상·실패·동시 예약 검사도 통과했다.
+- 첫 전체 시험은 검수용 부분 사본에 `Apps/Shared/LoungeArt/lounge-art.json`이 빠져 종료 1이었다. 동일 커밋 전체를 추출하고 기존 입력 해시를 대조한 뒤 같은 바이너리로 다시 실행해 Kit 337건, Host 92건, FreeSpace 24건을 통과했다. `.local32/logs/s08e-{kit,swift-all}.log`의 39건과 454건에는 당시 미커밋 시험 `testTheLoungeReadsNumbersAndReasonsButNoPaths`가 한 건씩 포함됐다. 두 시험 명단의 차이는 이 한 건뿐이다.
+
+**T04·T05 별도 작업 사본.** 12시 59분에 추출한 `StorageEvidence.swift`에서 진행 중·완료 작업 모두 합성 경로와 버전 줄바꿈이 사라졌다. 부적합한 이름 8종은 제외하고 정상 도구명은 유지했다. `MacLink`가 원장 읽기 실패 시 미상 문구를 선택하는 코드를 확인했다. 문자열과 분기만 검사했다. 이 결과는 위 커밋에 포함되지 않으며 실제 전송 및 기기 표시는 미검증이다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/jobs-810bac2/`에 있다. `target`, `steps.txt`, `replay.log`, `incomplete-archive.log`, `full.log`, `*.exit`, `results.log`, `probe-cli.log`, `extra.py`, `extra.log`, `wip/privacy.log`, `wip/inputs.sha`, `verification.sha`에 조건·절차·결과를 남겼다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
