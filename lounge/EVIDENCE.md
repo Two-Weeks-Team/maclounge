@@ -1662,6 +1662,24 @@ H3 시작점으로 `test_trajectory.py`와 `test_claims.py` 43건을 독립 실�
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-receipts-3280a79/`의 `target`, `steps.txt`, `test_review.py`, `tests.log`, `test_policy.py`, `policy.log`, `h2fix-*.log`, `verification.sha`에 있다.
 
+### S07 Mac 정리 후보와 복원 목록
+
+**원장과 합성 프레임 시험 통과, Mac 화면 상태 보완 필요.** 2026-12-17 KST에 `ba1e898d211a131dd73d4a25ceda22d8bc27388c`을 별도로 추출했다. Rust 모듈은 이번 로컬 디버그 빌드와 일치했다. 저장 공간 시험 67건과 두 번의 독립 검수에서 만든 14건이 모두 통과했다. 원장 폴더를 제외했고 이동·복원 중 중단된 작업에서 허용을 철회하면 두 이름을 모두 남기고 확인이 필요한 상태로 기록했다.
+
+Swift 시험 5건이 통과했다. 공통 예제로 Mac에서 만드는 프레임과 호스트의 처리를 대조했다. 허용 전 보류, 폴더 허용, 정리 후보 제안, 편집 거부, 승인과 재검사, 임시 보관과 복원, 허용 종료 후 보류를 확인했다. 실제 앱 창에서 클릭하거나 iPhone에서 승인하는 시험은 수행하지 않았다.
+
+`MacLink.allowCleanup`과 `proposeCleanup(path:want:)` 원문을 추출하고 전송과 설정 저장을 모의 처리했다. 실제 파일 이동 없이 화면이 읽는 상태를 확인했다.
+
+| 상황 | 관측 결과 |
+|---|---|
+| 이동 요청이 대기열에 들어갔고 승인 전 | 복원 목록이 0개에서 1개가 됐다. |
+| 복원 가능한 사본 한 개를 두고 복원 요청만 전송 | 결과를 받기 전에 목록이 비었다. |
+| 허용 철회 전송이 실패해 새 프레임 0개 | 로컬에서 꺼짐으로 바뀌고 같은 폴더를 다시 열어도 목록이 비었다. |
+
+구현 측 전체 시험은 Rust와 Python 참조 원장에서 각각 1,321건 통과, 14건 제외다. Swift 기본 시험은 547건 중 537건 통과, 10건 제외다. Mac 빌드도 성공했다. 실제 사용자 폴더와 설정은 바꾸지 않았다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-receipts-ba1e898/`의 `target`, `steps.txt`, `tests.log`, `swift.log`, `state/main.swift`, `state.log`, `h2fix-*.log`, `verification.sha`에 있다.
+
 ### S08 예측과 측정 누락
 
 `e5fa50a8747b6bb3fe1963fff692bfb50348aae2`을 추출해 저장 공간 시험 94건(Kit 82·Host 12)을 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 527건 중 518건 통과, 9건 제외다. 개인 목표 기본값은 비어 있고 150GB는 선택한 시험 입력이다.
