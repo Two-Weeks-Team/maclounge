@@ -214,6 +214,14 @@ def feed_loop(c, stop):
         stop.wait(1800)
 
 
+def storage_receipt(c, r):
+    rows = c.q(
+        "SELECT 1 FROM approval_requests WHERE id=? AND json_extract(data,'$.tool')='storage_action'",
+        r.get("request_id"),
+    )
+    return bool(rows)
+
+
 def run(c, mode, canvas=True):
     if mode == "live":
         from .connections import live_model
@@ -224,7 +232,11 @@ def run(c, mode, canvas=True):
         find = delivery(mode)[1]
         from .executor import routed
 
-        c.recover(lambda key: routed(c, key, find))
+        settled = c.recover(lambda key: routed(c, key, find))
+        if any(storage_receipt(c, r) for r in settled or []):
+            from .storage_actions import publish
+
+            publish(c)
         native = shutil.which("cottaged") if c.backend == "rust" else None
         daemon = subprocess.Popen(
             [native, str(c.home)]

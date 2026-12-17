@@ -34,6 +34,10 @@ final class BridgeClient: ObservableObject {
   @Published private(set) var phoneConfirm: LoungeConfirm?
   private var phoneConfirmDeadline: Date?
   @Published var connected = false
+  /// The lounge's account of cleanup proposals (storage_state): the folders it applied and what it can put back.
+  var storageState: (([String: Any]) -> Void)?
+  /// Called each time the bridge is connected again, after the queue is written.
+  var connectedAgain: (() -> Void)?
   @Published var error = ""
   /// A source the host could not read for a held item, by source and account: what it waits on, in the host's words.
   /// Not a card: there is nothing to approve and nothing failed.
@@ -182,6 +186,7 @@ final class BridgeClient: ObservableObject {
             queue: false)
           self.spool.forEach { self.write($0) }
           self.read(connection)
+          self.connectedAgain?()
         case .failed, .waiting, .cancelled: self.retry()
         default: break
         }
@@ -382,6 +387,10 @@ final class BridgeClient: ObservableObject {
         next, event: b["event"] as? String, title: b["title"] as? String,
         estimateMinutes: (b["estimate_minutes"] as? NSNumber)?.doubleValue)
       attend(.state(next, key: "\(item)/\(next)", urgent: b["urgent"] as? Bool ?? false))
+      return
+    }
+    if kind == "storage_state" {
+      storageState?(b)
       return
     }
     if kind == "attention" {

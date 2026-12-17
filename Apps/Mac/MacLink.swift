@@ -55,12 +55,13 @@ final class MacLink: ObservableObject {
     @Published private(set) var storageAlert: StorageAlert?
     /// The person's own free space goal; nil (the default) until they set one.
     @Published private(set) var storageTarget: UInt64?
-    /// The one folder the person allowed the lounge to propose cleanup in; none (closed) until they choose one.
-    @Published private(set) var cleanupFolder: URL? = UserDefaults.standard.string(forKey: "cleanupFolder")
-        .map { URL(fileURLWithPath: $0) }
-    /// Files under that folder the person asked to move to the shelf, by their path there, so they can ask to put
-    /// one back.
-    @Published private(set) var shelvedFiles: [String] = UserDefaults.standard.stringArray(forKey: "shelvedFiles") ?? []
+    /// Cleanup proposals: the one folder the person chose (none, closed, until they choose one), whether the lounge has
+    /// applied it, and what the lounge's ledger says it can put back. Saved as chosen, applied or not.
+    @Published private(set) var cleanup: CleanupState = UserDefaults.standard.data(forKey: "cleanupState")
+        .flatMap { try? JSONDecoder().decode(CleanupState.self, from: $0) } ?? CleanupState() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(cleanup), forKey: "cleanupState") }
+    }
+    var cleanupFolder: URL? { cleanup.wanted.map { URL(fileURLWithPath: $0) } }
     /// When the shown stage was raised in this run, by uptime; unknown for one restored after a relaunch, so a phone
     /// shows it without sending the cat for an old warning.
     private var storageRaisedAt: TimeInterval?
@@ -164,6 +165,12 @@ final class MacLink: ObservableObject {
         storageAlert = Self.shown(storagePressure.alert)
         storageTarget = storagePressure.policy.target
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
+        BridgeClient.shared.storageState = { [weak self] body in self?.cleanupHost(body) }
+        // A choice the lounge has not applied goes again once the bridge is back.
+        BridgeClient.shared.connectedAgain = { [weak self] in
+            guard let self, self.cleanup.needsSending else { return }
+            self.sendCleanupChoice()
+        }
         overlay.onShown = { [weak self] id in
             self?.logger.notice("Cat visit on screen: \(id.uuidString, privacy: .public)")
             self?.visits.overlayShown(id)
@@ -430,13 +437,21 @@ final class MacLink: ObservableObject {
     /// Allows the lounge to propose cleanup in one folder, or closes it (nil). The lounge keeps the folder beside its
     /// ledger; nothing moves until a card for one file is approved there.
     func allowCleanup(in folder: URL?) {
-        cleanupFolder = folder
-        UserDefaults.standard.set(folder?.path, forKey: "cleanupFolder")
-        if folder == nil {
-            shelvedFiles = []
-            UserDefaults.standard.removeObject(forKey: "shelvedFiles")
-        }
-        BridgeClient.shared.send("storage_roots", StorageCleanup.roots(folder))
+        cleanup.choose(folder)
+        sendCleanupChoice()
+    }
+
+    /// Sends the chosen folder (or the closing) as the lounge has not yet applied it. A frame the bridge could not take
+    /// stays marked unsent and goes again on the next connection; until the lounge applies it, nothing new is asked.
+    func sendCleanupChoice() {
+        cleanup.sent(BridgeClient.shared.send("storage_roots", StorageCleanup.roots(cleanupFolder)))
+    }
+
+    /// The lounge's own account of cleanup: what it applied and what its ledger can put back.
+    private func cleanupHost(_ body: [String: Any]) {
+        cleanup.host(
+            applied: body["applied"] as? String, roots: body["roots"] as? [String] ?? [],
+            shelved: CleanupState.shelved(body))
     }
 
     /// Asks the lounge about one file in the allowed folder: look at it, move it to the shelf, or put it back. Returns
@@ -450,16 +465,10 @@ final class MacLink: ObservableObject {
 
     @discardableResult
     func proposeCleanup(path: String, want: String) -> String? {
-        guard cleanupFolder != nil, let frame = StorageCleanup.candidate(path, want: want) else {
-            return "정리 제안을 허용한 폴더가 없습니다."
-        }
+        guard cleanup.canPropose else { return cleanup.wanted == nil ? "정리 제안을 허용한 폴더가 없습니다." : cleanup.status }
+        guard let frame = StorageCleanup.candidate(path, want: want) else { return "할 수 없는 정리 요청입니다." }
+        // What can be put back changes only when the lounge reports a finished move or put-back.
         guard BridgeClient.shared.send("storage_candidate", frame) != nil else { return "라운지에 보내지 못했습니다." }
-        if want == "trash", !shelvedFiles.contains(path) {
-            shelvedFiles.append(path)
-        } else if want == "restore" {
-            shelvedFiles.removeAll { $0 == path }
-        }
-        UserDefaults.standard.set(shelvedFiles, forKey: "shelvedFiles")
         return nil
     }
 

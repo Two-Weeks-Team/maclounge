@@ -156,6 +156,8 @@ def tick(c, now=None, execute=mock):
             closed.append(c.finish(r["id"], False, dict(error=type(exc).__name__)))
         else:
             closed.append(c.finish(r["id"], True, result))
+        if req["tool"] == "storage_action":
+            storage_actions.publish(c)
     return closed
 
 

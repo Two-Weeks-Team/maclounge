@@ -57,3 +57,87 @@ public enum StorageCleanup {
     }
   }
 }
+
+/// A file on the shelf the lounge can put back, as the ledger holds it: a finished move not yet put back.
+public struct ShelvedFile: Codable, Equatable, Hashable, Sendable {
+  public let root: String
+  public let path: String
+  public let receipt: String
+
+  public init(root: String, path: String, receipt: String) {
+    self.root = root
+    self.path = path
+    self.receipt = receipt
+  }
+}
+
+/// What the Mac knows about cleanup: the folder the person chose, whether the lounge has applied that choice, and
+/// what it can put back. The shelf list comes only from the lounge's ledger (storage_state), never from what the Mac
+/// asked for, so a refused, cancelled or failed move never shows as something to put back.
+public struct CleanupState: Codable, Equatable, Sendable {
+  /// The folder the person chose, read without links; nil means closed. Saved as chosen, applied or not.
+  public private(set) var wanted: String?
+  /// The frame that carries the choice, until the lounge applies it; nil once applied.
+  public private(set) var pending: String?
+  /// True when the choice could not be handed to the bridge at all; it is sent again on the next connection.
+  public private(set) var unsent = false
+  /// The folders the lounge last said it applied; nil before it has said anything.
+  public private(set) var applied: [String]?
+  /// Files the lounge can put back, as it last listed them.
+  public private(set) var shelved: [ShelvedFile] = []
+
+  public init() {}
+
+  /// The person chose a folder, or closed cleanup (nil). Not applied until the lounge says so.
+  public mutating func choose(_ folder: URL?) {
+    wanted = (StorageCleanup.roots(folder)["roots"] as? [String])?.first
+    pending = nil
+    unsent = false
+  }
+
+  /// The bridge took the frame (its id) or could not (nil).
+  public mutating func sent(_ frame: String?) {
+    pending = frame
+    unsent = frame == nil
+  }
+
+  /// The lounge's own account: the folders it applied, the frame it answered (if any), and what it can put back.
+  public mutating func host(applied frame: String?, roots: [String], shelved: [ShelvedFile]) {
+    if let frame, frame == pending { pending = nil }
+    applied = roots
+    self.shelved = shelved
+  }
+
+  /// The lounge holds exactly what the person chose, and nothing is on its way.
+  public var confirmed: Bool {
+    pending == nil && !unsent && applied == (wanted.map { [$0] } ?? [])
+  }
+
+  /// A new file may be asked about only once the lounge has applied an open folder.
+  public var canPropose: Bool { confirmed && wanted != nil }
+
+  /// The choice has to be sent (again): it never left, or the lounge has not applied it.
+  public var needsSending: Bool { unsent || (pending == nil && !confirmed) }
+
+  /// What can be put back in the chosen folder, only its own files.
+  public var restorable: [ShelvedFile] {
+    guard let wanted else { return [] }
+    return shelved.filter { $0.root == wanted }
+  }
+
+  /// One line for the settings screen.
+  public var status: String {
+    if unsent { return wanted == nil ? "정리 제안 끄기를 라운지에 보내지 못했습니다. 연결되면 다시 보냅니다." : "허용한 폴더를 라운지에 보내지 못했습니다. 연결되면 다시 보냅니다." }
+    if pending != nil || !confirmed { return wanted == nil ? "라운지가 정리 제안을 끄기를 기다리는 중입니다." : "라운지가 이 폴더를 적용하기를 기다리는 중입니다." }
+    return wanted == nil ? "정리 제안이 꺼져 있습니다." : "라운지가 이 폴더만 정리 제안에 씁니다."
+  }
+
+  /// The storage_state frame's body, as the lounge sends it.
+  public static func shelved(_ body: [String: Any]) -> [ShelvedFile] {
+    (body["shelved"] as? [[String: Any]] ?? []).compactMap {
+      guard let root = $0["root"] as? String, let path = $0["path"] as? String, let receipt = $0["receipt_id"] as? String
+      else { return nil }
+      return ShelvedFile(root: root, path: path, receipt: receipt)
+    }
+  }
+}

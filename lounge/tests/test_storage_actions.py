@@ -724,3 +724,76 @@ def test_recovery_changes_nothing_once_the_folder_is_withdrawn(
         assert r["state"] == "unknown"
         assert os.path.samefile(place, shelved)
     assert run(c) == []
+
+
+def states(c):
+    return [r["body"] for r in c.next_bridge(0) if r["type"] == "storage_state"]
+
+
+def test_the_mac_is_told_what_can_be_put_back_only_from_finished_moves(
+    c, root, monkeypatch
+):
+    from lounge.daemon import drain
+    from lounge.storage_actions import shelved
+
+    # Allowed the way the Mac allows it, so closing it on the Mac closes it here.
+    monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", "")
+    frame(c, "storage_roots", dict(roots=[root]))
+    drain(c)
+    item = listed(root, "cache/build/old.bin")
+    # Asked, then refused: nothing to put back.
+    r = ask(c, item, "trash")
+    c.decide(dict(request_id=r["id"], type="reject", device="mac", digest=r["digest"]))
+    assert shelved(c) == []
+    # Approved, then cancelled inside the undo window: nothing.
+    other = listed(root, "keep.txt")
+    rec = approve(c, ask(c, other, "trash"))
+    c.cancel(rec["request_id"])
+    assert run(c) == [] and shelved(c) == []
+    # Approved and moved: listed, and the Mac is told.
+    rec = approve(c, ask(c, item, "trash"))
+    (done,) = run(c)
+    assert done["state"] == "done"
+    assert shelved(c) == [dict(root=root, path=item["path"], receipt_id=done["id"])]
+    assert states(c)[-1]["shelved"] == shelved(c)
+    # A put-back that fails (the shelved copy changed) keeps it listed.
+    back = approve(c, ask(c, item, "restore"))
+    moved = os.path.join(root, SHELF, done["id"], "old.bin")
+    os.chmod(moved, 0o600)
+    with open(moved, "ab") as f:
+        f.write(b"!")
+    (failed,) = run(c)
+    assert failed["state"] == "failed" and shelved(c) == [
+        dict(root=root, path=item["path"], receipt_id=done["id"])
+    ]
+    assert back["request_id"]
+    # Closing the folder hides it from the Mac; allowing it again brings it back, since the ledger still holds it.
+    frame(c, "storage_roots", dict(roots=[]))
+    drain(c)
+    assert states(c)[-1]["roots"] == [] and states(c)[-1]["shelved"] == []
+    frame(c, "storage_roots", dict(roots=[root]))
+    drain(c)
+    assert states(c)[-1]["shelved"] == [
+        dict(root=root, path=item["path"], receipt_id=done["id"])
+    ]
+
+
+def test_the_applied_folders_answer_the_frame_that_set_them(c, root, monkeypatch):
+    from cottage.core import uid
+    from lounge.daemon import drain
+
+    monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", "")
+    fid = uid()
+    f = dict(
+        v=1,
+        id=fid,
+        type="storage_roots",
+        body=dict(roots=[root, str(c.home)]),
+        ts=stamp(),
+        received_at=stamp(),
+    )
+    c.q("INSERT INTO inbox VALUES(?,?)", fid, json.dumps(f))
+    drain(c)
+    (s,) = states(c)
+    # Applied as the lounge keeps it: its own folder is never among them, so the Mac can tell what was applied.
+    assert s["applied"] == fid and s["roots"] == [root]

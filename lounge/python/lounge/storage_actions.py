@@ -230,6 +230,39 @@ def trashed(c, args):
     return dict(r, args=req["args"])
 
 
+def shelved(c):
+    """What the lounge can put back now, as the ledger holds it: for each file, its last finished move to the shelf
+    not since put back, in a folder still allowed. Asking, refusing, cancelling or failing adds nothing here."""
+    import json
+
+    roots = storage_roots(c.home)
+    last = {}
+    for x, a in c.q(
+        "SELECT x.data, a.data FROM receipts x JOIN approval_requests a ON a.id=x.request_id"
+        " WHERE json_extract(a.data,'$.tool')='storage_action' AND json_extract(a.data,'$.args.kind') IN ('trash','restore')"
+        " AND json_extract(x.data,'$.state')='done' ORDER BY x.rowid"
+    ):
+        r, req = json.loads(x), json.loads(a)
+        key = (req["args"]["root"], req["args"]["path"])
+        last[key] = (
+            r["id"] if req["args"]["kind"] == "trash" and r.get("plan") else None
+        )
+    return [
+        dict(root=root, path=path, receipt_id=rid)
+        for (root, path), rid in last.items()
+        if rid and root in roots
+    ]
+
+
+def publish(c, applied=None):
+    """Tell the Mac what the lounge now holds: the folders it applies (and the frame that set them, when one did) and
+    what it can put back. The Mac shows only this, never what it asked for."""
+    c.enqueue_bridge(
+        "storage_state",
+        dict(roots=storage_roots(c.home), shelved=shelved(c), applied=applied),
+    )
+
+
 def restore(c, args, receipt):
     if args["root"] not in storage_roots(c.home):
         raise Refused("the root is not allowed")

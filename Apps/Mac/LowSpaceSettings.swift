@@ -37,17 +37,25 @@ struct LowSpaceSettings: View {
                 Toggle("Let the Lounge Propose Cleanup in One Folder", isOn: Binding(
                     get: { link.cleanupFolder != nil },
                     set: { on in link.allowCleanup(in: on ? Self.chooseFolder() : nil) }))
+                Text(link.cleanup.status).font(.caption)
+                    .foregroundStyle(link.cleanup.confirmed ? Color.secondary : Color.orange)
+                if link.cleanup.needsSending {
+                    Button("Send Again") { link.sendCleanupChoice() }
+                }
                 if let folder = link.cleanupFolder {
                     Text(folder.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     HStack {
                         Button("Ask to Check a File…") { ask(in: folder, want: "inspect") }
                         Button("Ask to Move a File to the Shelf…") { ask(in: folder, want: "trash") }
                     }
-                    ForEach(link.shelvedFiles, id: \.self) { path in
+                    .disabled(!link.cleanup.canPropose)
+                    // Only what the lounge's ledger holds as moved and not yet put back, in this folder.
+                    ForEach(link.cleanup.restorable, id: \.self) { file in
                         HStack {
-                            Text(path).font(.caption).lineLimit(1).truncationMode(.middle)
+                            Text(file.path).font(.caption).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            Button("Ask to Put Back") { cleanupNote = link.proposeCleanup(path: path, want: "restore") }
+                            Button("Ask to Put Back") { cleanupNote = link.proposeCleanup(path: file.path, want: "restore") }
+                                .disabled(!link.cleanup.canPropose)
                         }
                     }
                     Text("Nothing moves until you approve its card in the Lounge. A move to the shelf frees no space yet.")

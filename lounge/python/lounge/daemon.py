@@ -45,7 +45,11 @@ def incoming(c, f):
         )
         c.ingest(b)
     elif kind == "storage_roots":
+        from .storage_actions import publish
+
         allow_storage_roots(c, b["roots"])
+        # The Mac learns what was applied (the lounge's own folders are never among them) from this, not from its send.
+        publish(c, applied=f["id"])
     elif kind == "storage_candidate":
         # One file the person picked on the Mac, by its path under the allowed folder. Kept as sent (a path, not
         # prose), and only ever read by the cleanup flow, which reads the file itself before asking.
