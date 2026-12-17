@@ -136,7 +136,7 @@ final class StorageJobLedgerTests: XCTestCase {
             let id = jobs.start(key, free: 100_000_000_000, stated: 20_000_000_000, pid: getpid())
             jobs.observe(id, free: 95_000_000_000)
         }
-        let seen = second.read()
+        let seen = try second.read()
         XCTAssertEqual(seen.running.count, 1)
         XCTAssertEqual(seen.reserved, 15_000_000_000, "20 GB expected, 5 GB already used")
         XCTAssertEqual(seen.check(key, stated: 20_000_000_000, free: 95_000_000_000, reserve: 10_000_000_000),
@@ -172,11 +172,47 @@ final class StorageJobLedgerTests: XCTestCase {
             let id = jobs.start(key, free: 100_000_000_000, pid: getpid())
             jobs.end(id, free: 99_000_000_000)
         }
-        let jobs = file.read()
+        let jobs = try file.read()
         XCTAssertTrue(jobs.running.isEmpty)
         XCTAssertEqual(jobs.abandoned.count, 1)
         XCTAssertEqual(jobs.reserved, 0)
         XCTAssertEqual(jobs.expected(key), 1_000_000_000, "only the finished run counts")
+    }
+
+    func testACutShortOrUnknownFileIsLeftAsItIsAndStopsTheChange() throws {
+        for body in [Data("{\"done\":[".utf8), Data("{\"version\":99,\"history\":[\"preserve-me\"]}".utf8)] {
+            let file = try ledger()
+            try FileManager.default.createDirectory(at: file.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try body.write(to: file.url)
+            XCTAssertThrowsError(try file.read())
+            XCTAssertThrowsError(try file.update { $0.start(key, free: 1, pid: getpid()) })
+            XCTAssertEqual(try Data(contentsOf: file.url), body, "the bytes stay")
+        }
+        // No file yet is simply no jobs.
+        XCTAssertEqual(try ledger().read(), StorageJobs())
+    }
+
+    func testAJobRunningWithNothingKnownLeavesTheNextCheckUnknown() {
+        var jobs = StorageJobs()
+        jobs.start(key, free: 50_000_000_000, pid: getpid(), forced: true)
+        XCTAssertEqual(jobs.reserved, 0)
+        XCTAssertEqual(jobs.check(key, stated: 1_000_000_000, free: 50_000_000_000, reserve: 10_000_000_000), .unknown)
+    }
+
+    func testFailedRunsAloneDoNotSetTheExpectedNeed() {
+        var jobs = StorageJobs()
+        let failed = jobs.start(key, free: 50_000_000_000, forced: true)
+        jobs.end(failed, free: 50_000_000_000, exitCode: 7)
+        XCTAssertNil(jobs.expected(key), "an early failure says nothing about what a full run needs")
+        XCTAssertEqual(jobs.check(key, free: 50_000_000_000, reserve: 10_000_000_000), .unknown)
+        XCTAssertEqual(jobs.done.first?.exitCode, 7, "kept in the history")
+        let ok = jobs.start(key, free: 50_000_000_000)
+        jobs.observe(ok, free: 48_000_000_000)
+        jobs.end(ok, free: 49_000_000_000, exitCode: 0)
+        let big = jobs.start(key, free: 50_000_000_000)
+        jobs.observe(big, free: 40_000_000_000)
+        jobs.end(big, free: 50_000_000_000, exitCode: 65)
+        XCTAssertEqual(jobs.expected(key), 10_000_000_000, "with a success on record, a failed run that used more counts")
     }
 
     func testDatesAndRunDetailsSurviveSaving() throws {
@@ -186,7 +222,7 @@ final class StorageJobLedgerTests: XCTestCase {
             let id = jobs.start(key, free: 80_000_000_000, pid: getpid(), forced: true, every: 1, date: start)
             jobs.end(id, free: 79_000_000_000, exitCode: 65, date: start.addingTimeInterval(30))
         }
-        let run = try XCTUnwrap(file.read().done.first)
+        let run = try XCTUnwrap(try file.read().done.first)
         XCTAssertEqual(run.startedAt, start)
         XCTAssertEqual(run.endedAt, start.addingTimeInterval(30))
         XCTAssertEqual(run.exitCode, 65)

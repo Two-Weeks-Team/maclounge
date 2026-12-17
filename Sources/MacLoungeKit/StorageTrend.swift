@@ -175,9 +175,22 @@ public struct StorageJobs: Codable, Equatable, Sendable {
 
     public init() {}
 
-    /// The expected peak: the most of the last ten finished runs under the same conditions and what was stated.
+    private enum CodingKeys: String, CodingKey { case done, running, abandoned }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        done = try container.decode([StorageJobRun].self, forKey: .done)
+        running = try container.decode([StorageJobRun].self, forKey: .running)
+        abandoned = try container.decodeIfPresent([StorageJobRun].self, forKey: .abandoned) ?? []
+    }
+
+    /// The expected peak: the most of the last ten finished runs under the same conditions and what was stated. Only a
+    /// run that succeeded sets it: a run that failed early may have used nothing, so failed runs alone leave it unknown.
+    /// Once a run succeeded, a failed run that used more still counts, since it shows what the job can take.
     public func expected(_ key: StorageJobKey, stated: UInt64? = nil) -> UInt64? {
-        let peaks = done.filter { $0.key == key && $0.end != nil }.suffix(Self.recent).map(\.peak)
+        let recent = done.filter { $0.key == key && $0.end != nil }.suffix(Self.recent)
+        let succeeded = recent.contains { $0.exitCode == nil || $0.exitCode == 0 }
+        let peaks = succeeded ? recent.map(\.peak) : []
         return (peaks + [stated].compactMap { $0 }).max()
     }
 
@@ -195,9 +208,10 @@ public struct StorageJobs: Codable, Equatable, Sendable {
     /// A job is running with nothing known about how much it will use.
     public var runningUnknown: Bool { running.contains { $0.expected == nil } }
 
-    /// Whether a job would fit in `free` with `reserve` to spare.
+    /// Whether a job would fit in `free` with `reserve` to spare. While a job runs with nothing known about it, what
+    /// is left for another is unknown too, not everything that is free.
     public func check(_ key: StorageJobKey, stated: UInt64? = nil, free: UInt64, reserve: UInt64) -> Check {
-        guard let peak = expected(key, stated: stated) else { return .unknown }
+        guard !runningUnknown, let peak = expected(key, stated: stated) else { return .unknown }
         let need = peak + reserve + reserved
         return need >= free ? .short(need: need) : .fits(need: need)
     }

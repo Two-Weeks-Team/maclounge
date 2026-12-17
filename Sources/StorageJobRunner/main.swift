@@ -9,8 +9,9 @@ import MacLoungeKit
 //   maclounge-job run   (same options) [--force] [--every SECONDS] -- command args...
 //   maclounge-job list
 //
-// check prints what it found and exits 0 (should fit), 3 (may not fit) or 4 (nothing known). run starts the command
-// only when check says 0, or with --force, and then exits with the command's own code. A job already running is
+// check prints what it found and exits 0 (should fit), 3 (may not fit), 4 (nothing known, or a job running with nothing
+// known) or 5 (the jobs file cannot be read; it is left unchanged). run starts the command only when check says 0, or
+// with --force (never on 5), and then exits with the command's own code. A job already running is
 // never stopped. Records go to MACLOUNGE_JOB_LEDGER, or next to the Mac app's files.
 
 struct Options {
@@ -81,19 +82,32 @@ func gigabytes(_ value: UInt64) -> String { String(format: "%.2f GB", Double(val
 
 func report(_ check: StorageJobs.Check, free: UInt64, jobs: StorageJobs, key: StorageJobKey, need: UInt64?) -> String {
     let expected = jobs.expected(key, stated: need).map(gigabytes) ?? "unknown"
-    let history = jobs.done.filter { $0.key == key && $0.end != nil }.suffix(StorageJobs.recent).count
-    var line = "free \(gigabytes(free)); expected peak \(expected) from \(history) past run(s)"
+    let recent = jobs.done.filter { $0.key == key && $0.end != nil }.suffix(StorageJobs.recent)
+    let failed = recent.filter { ($0.exitCode ?? 0) != 0 }.count
+    var line = "free \(gigabytes(free)); expected peak \(expected) from \(recent.count - failed) successful and \(failed) failed past run(s)"
     if let need { line += " and a stated \(gigabytes(need))" }
     line += "; still reserved by running jobs \(gigabytes(jobs.reserved))"
     switch check {
     case let .fits(total): return "fits: needs \(gigabytes(total)) with the reserve; " + line
     case let .short(total): return "may not fit: needs \(gigabytes(total)) with the reserve; " + line
-    case .unknown: return "unknown: no past run under these conditions and no stated need; " + line
+    case .unknown where jobs.runningUnknown:
+        return "unknown: a job is running with nothing known about how much it will use; " + line
+    case .unknown: return "unknown: no successful past run under these conditions and no stated need; " + line
     }
 }
 
 let options = parse(Array(CommandLine.arguments.dropFirst()))
 let ledger = StorageJobLedger.standard
+
+/// Reads the jobs, or stops with 5 and the reason; nothing is started and the file is not touched.
+func jobsOrStop() -> StorageJobs {
+    do {
+        return try ledger.read()
+    } catch {
+        FileHandle.standardError.write(Data("maclounge-job: \(error); nothing was started\n".utf8))
+        exit(5)
+    }
+}
 let volume = options.key.path.isEmpty ? NSHomeDirectory() : options.key.path
 
 switch options.command {
@@ -101,19 +115,22 @@ case "list":
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     encoder.dateEncodingStrategy = .iso8601
-    print(String(decoding: try encoder.encode(ledger.read()), as: UTF8.self))
+    print(String(decoding: try encoder.encode(jobsOrStop()), as: UTF8.self))
 case "check", "run":
     guard !options.key.project.isEmpty, !options.key.tool.isEmpty else { fail("--project and --tool are required") }
     guard let free = freeSpace(at: volume) else { fail("could not read free space at \(volume)") }
     if options.command == "check" {
-        let jobs = ledger.read()
+        let jobs = jobsOrStop()
         let check = jobs.check(options.key, stated: options.need, free: free, reserve: options.reserve)
         print(report(check, free: free, jobs: jobs, key: options.key, need: options.need))
         exit(check.exitCode)
     }
     guard !options.rest.isEmpty else { fail("run needs a command after --") }
     // Check and reserve in one step, so two jobs starting together each see the other.
-    let (check, said, id): (StorageJobs.Check, String, UUID?) = try ledger.update { jobs in
+    _ = jobsOrStop()
+    let (check, said, id): (StorageJobs.Check, String, UUID?)
+    do {
+      (check, said, id) = try ledger.update { jobs in
         let check = jobs.check(options.key, stated: options.need, free: free, reserve: options.reserve)
         // Said as it stood before this job reserved anything.
         let said = report(check, free: free, jobs: jobs, key: options.key, need: options.need)
@@ -121,6 +138,10 @@ case "check", "run":
         let id = jobs.start(options.key, free: free, stated: options.need, pid: getpid(), forced: check.exitCode != 0,
                             every: options.every)
         return (check, said, id)
+      }
+    } catch {
+        FileHandle.standardError.write(Data("maclounge-job: \(error); nothing was started\n".utf8))
+        exit(5)
     }
     FileHandle.standardError.write(Data(("maclounge-job: " + said + "\n").utf8))
     guard let id else {

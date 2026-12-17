@@ -310,7 +310,10 @@ final class MacLink: ObservableObject {
         var runsOut: TimeInterval?
         if case let .runsOut(seconds, _, _) = storageTrend.outlook(now: now) { runsOut = seconds }
         let absolute = storageWatch.openSuggestion == nil ? nil : storageWatch.threshold
-        if runningJobs.map({ now - $0.read >= 5 }) ?? true { runningJobs = (now, storageJobs.read()) }
+        if runningJobs.map({ now - $0.read >= 5 }) ?? true {
+            // A jobs file that cannot be read gives no job reason; the share, the trend and the level still apply.
+            runningJobs = (try? storageJobs.read()).map { (now, $0) }
+        }
         // What jobs under way still expect to use: their reservation against what is free, or unknown when one runs
         // with nothing known about it.
         var job: UInt64??

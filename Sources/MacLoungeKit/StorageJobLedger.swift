@@ -21,11 +21,32 @@ public struct StorageJobLedger: Sendable {
         kill(pid, 0) == 0 || errno == EPERM
     }
 
-    /// The jobs as saved, without runs whose process is gone. Reading takes no lock: a save replaces the file whole.
-    public func read() -> StorageJobs {
+    /// The file is there but cannot be read as jobs: cut short, another format, or not readable. It is left as it is.
+    public struct Unreadable: Error, CustomStringConvertible {
+        public let url: URL
+        public let reason: String
+        public var description: String { "the jobs file at \(url.path) cannot be read (\(reason)); it was left unchanged" }
+    }
+
+    /// The jobs as saved, without runs whose process is gone; none when nothing was saved yet. Reading takes no lock: a
+    /// save replaces the file whole.
+    public func read() throws -> StorageJobs {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return StorageJobs()
+        } catch {
+            throw Unreadable(url: url, reason: "\(error.localizedDescription)")
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        var jobs = (try? Data(contentsOf: url)).flatMap { try? decoder.decode(StorageJobs.self, from: $0) } ?? StorageJobs()
+        var jobs: StorageJobs
+        do {
+            jobs = try decoder.decode(StorageJobs.self, from: data)
+        } catch {
+            throw Unreadable(url: url, reason: "not a jobs file this version reads")
+        }
         jobs.prune(alive: Self.alive)
         return jobs
     }
@@ -38,7 +59,8 @@ public struct StorageJobLedger: Sendable {
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileLocking) }
         defer { flock(fd, LOCK_UN) }
-        var jobs = read()
+        // A file that cannot be read stops here, before anything is written over it.
+        var jobs = try read()
         let result = try body(&jobs)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
