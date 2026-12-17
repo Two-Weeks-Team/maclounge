@@ -192,6 +192,32 @@ final class StorageJobLedgerTests: XCTestCase {
         XCTAssertEqual(try ledger().read(), StorageJobs())
     }
 
+    func testFieldsThisVersionDoesNotKnowAreNeverWrittenOver() throws {
+        let file = try ledger()
+        try file.update { jobs in
+            let id = jobs.start(key, free: 60_000_000_000, stated: 1_000_000_000, pid: getpid())
+            jobs.end(id, free: 59_000_000_000, exitCode: 0)
+        }
+        // A change that changes nothing (a check, a refused job) leaves the bytes as they were.
+        let saved = try Data(contentsOf: file.url)
+        try file.update { _ in }
+        XCTAssertEqual(try Data(contentsOf: file.url), saved)
+        let plain = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        var nested = plain
+        var run = try XCTUnwrap((plain["done"] as? [[String: Any]])?.first)
+        run["otherRunData"] = "preserve-me"
+        nested["done"] = [run]
+        for changed in [plain.merging(["version": 99]) { $1 }, plain.merging(["otherData": "preserve-me"]) { $1 }, nested] {
+            let body = try JSONSerialization.data(withJSONObject: changed)
+            try body.write(to: file.url)
+            XCTAssertNoThrow(try file.read(), "still read for a check")
+            try file.update { _ in }
+            XCTAssertEqual(try Data(contentsOf: file.url), body, "nothing changed, nothing written")
+            XCTAssertThrowsError(try file.update { $0.start(key, free: 1, pid: getpid()) })
+            XCTAssertEqual(try Data(contentsOf: file.url), body, "a real change stops instead of dropping the field")
+        }
+    }
+
     func testAJobRunningWithNothingKnownLeavesTheNextCheckUnknown() {
         var jobs = StorageJobs()
         jobs.start(key, free: 50_000_000_000, pid: getpid(), forced: true)

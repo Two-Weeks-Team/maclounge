@@ -168,6 +168,9 @@ public struct StorageJobs: Codable, Equatable, Sendable {
         }
     }
 
+    /// The format this version writes; a file with another is read but never written over.
+    public static let format = 1
+    public private(set) var version = StorageJobs.format
     public private(set) var done: [StorageJobRun] = []
     public private(set) var running: [StorageJobRun] = []
     /// Runs whose process went away before they ended. They are not used to expect anything.
@@ -175,10 +178,11 @@ public struct StorageJobs: Codable, Equatable, Sendable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case done, running, abandoned }
+    private enum CodingKeys: String, CodingKey { case version, done, running, abandoned }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? Self.format
         done = try container.decode([StorageJobRun].self, forKey: .done)
         running = try container.decode([StorageJobRun].self, forKey: .running)
         abandoned = try container.decodeIfPresent([StorageJobRun].self, forKey: .abandoned) ?? []
