@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MacFreeSpace
 import MacLoungeHost
 import MacLoungeKit
 import OSLog
@@ -77,6 +78,34 @@ final class MacLink: ObservableObject {
     private var lounge = MacLoungeKeeper(file: .applicationSupport("Lounge.json", folder: "org.maclounge.mac"))
     private let overlay = VisitOverlay()
     private var storageWatch = StorageWatch()
+    /// Counted test simulators for the phone, read every ten minutes off the main thread; nil when the list or the
+    /// job record could not be read.
+    private var simulatorSummary: SimulatorSummary?
+    private var simulatorsReadAt: TimeInterval?
+    private var readingSimulators = false
+
+    private func refreshSimulators() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !readingSimulators, simulatorsReadAt.map({ now - $0 >= 600 }) ?? true else { return }
+        readingSimulators = true
+        Task.detached(priority: .utility) {
+            let summary: SimulatorSummary? = {
+                guard let devices = try? SimulatorCleanup.list(nil), let record = try? SimulatorLedger.standard.read()
+                else { return nil }
+                let rows = Simulators.classify(devices, set: SimulatorCleanup.userSet, owners: record.owners, failures: Set(record.failures),
+                                               runningJobs: record.runningJobs(alive: SimulatorLedger.alive), now: Date())
+                let ready = rows.filter { $0.status == .ready }
+                return SimulatorSummary(candidates: ready.count,
+                                        candidateBytes: ready.compactMap(\.device.dataBytes).reduce(0, +),
+                                        kept: rows.count - ready.count)
+            }()
+            await MainActor.run {
+                self.simulatorSummary = summary
+                self.simulatorsReadAt = ProcessInfo.processInfo.systemUptime
+                self.readingSimulators = false
+            }
+        }
+    }
     private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
     private var storagePressure = StoragePressure()
     private var storageTrend = StorageTrend()
@@ -405,9 +434,11 @@ final class MacLink: ObservableObject {
         // Without sharing, only what happened to a move the phone already started is sent.
         storageSession.sharing = sharesDiskSpace
         let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
+        if sharesDiskSpace { refreshSimulators() }
         let storage = storageSession.outbound(
             notice: storageWatch.notice, noticeAge: noticeAge, pressure: storageAlert,
-            pressureAge: storageRaisedAt.map { ProcessInfo.processInfo.systemUptime - $0 })
+            pressureAge: storageRaisedAt.map { ProcessInfo.processInfo.systemUptime - $0 },
+            simulators: simulatorSummary)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         // Rooms go only to a phone that said it reads them, and never push the poll past what the wire carries.
         let roomFrame = phoneReadsRooms ? BridgeClient.started?.roomFrame() : nil

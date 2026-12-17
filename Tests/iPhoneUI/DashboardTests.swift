@@ -1803,11 +1803,22 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Disk Space Critical"].waitForExistence(timeout: 10))
             let summary = app.descendants(matching: .any)["storageSummary"]
             XCTAssertTrue(summary.label.contains("At or under 2% of the disk"), summary.label)
+            // Test simulators the Mac's Disk Space offers show as a count, pointing back at the Mac.
+            host.setStorageSimulators(SimulatorSummary(candidates: 3, candidateBytes: 7_200_000_000, kept: 5))
+            let simulators = app.staticTexts["storageSimulators"]
+            XCTAssertTrue(simulators.waitForExistence(timeout: 10))
+            XCTAssertTrue(simulators.label.contains("3 could go (7.2 GB)"), simulators.label)
+            XCTAssertTrue(simulators.label.contains("can’t be undone"), simulators.label)
             saveScreenshot(app, named: "Storage - Disk Stage")
             // The Mac ends the episode and resolves its older suggestion, as it does once space comes back.
             host.setStoragePressure(nil)
             host.setStorageNotice(StorageNotice(id: notice.id, threshold: notice.threshold, resolved: true))
             XCTAssertTrue(app.staticTexts["Disk Space Recovered"].waitForExistence(timeout: 10))
+            XCTAssertTrue(simulators.exists, "the count stays while sharing is on")
+            host.setSharesDiskSpace(false)
+            let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: simulators)
+            wait(for: [gone], timeout: 10)
+            XCTAssertFalse(simulators.exists, "without sharing the phone keeps no count")
         }
         XCTAssertNil(host.state.withLock { $0.failure })
     }
@@ -1835,6 +1846,7 @@ final class DashboardTests: XCTestCase {
             /// The storage suggestion the Mac sends, if any.
             var storageNotice: StorageNotice?
             var storagePressure: StorageAlert?
+            var storageSimulators: SimulatorSummary?
             /// Storage requests in the order the phone sent them, repeats included.
             var storageRequests: [StorageRequest] = []
             /// Replies the Mac sends until the phone acknowledges them.
@@ -1889,6 +1901,8 @@ final class DashboardTests: XCTestCase {
         func setStorageNotice(_ notice: StorageNotice?) { state.withLock { $0.storageNotice = notice } }
         func setStoragePressure(_ alert: StorageAlert?) { state.withLock { $0.storagePressure = alert } }
 
+        func setStorageSimulators(_ summary: SimulatorSummary?) { state.withLock { $0.storageSimulators = summary } }
+
         func setSharesDiskSpace(_ shares: Bool) { state.withLock { $0.sharesDiskSpace = shares } }
 
         /// Waits until the phone has answered this many more polls.
@@ -1911,7 +1925,8 @@ final class DashboardTests: XCTestCase {
             // StorageSession.outbound also sends a storage field before the first alert when sharing is on.
             return MacStorage(notice: log.storageNotice, reply: log.storageReplies.first,
                               noticeAge: log.storageNotice == nil ? nil : 5, reviewID: log.reviewID,
-                              pressure: log.storagePressure, pressureAge: log.storagePressure == nil ? nil : 5)
+                              pressure: log.storagePressure, pressureAge: log.storagePressure == nil ? nil : 5,
+                              simulators: log.storageSimulators)
         }
 
         /// Waits until the cat is home again on the Mac side: nothing is drawing or showing.

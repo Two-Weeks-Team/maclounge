@@ -33,6 +33,7 @@ struct SimulatorReview: View {
         case .running: return t("실행 중", "Running")
         case .unknownOwner: return t("만든 작업 기록 없음", "No job recorded making it")
         case .ownerAmbiguous: return t("여러 작업이 만든 것으로 기록됨", "Recorded by more than one job")
+        case .ownerUnproven: return t("작업이 만든 증거(이름 표시·묶음)가 없음", "No proof a job made it (name tag and set)")
         case .failureEvidence: return t("실패한 작업이 남긴 증거", "Left by a failed job")
         case .ownerJobRunning: return t("만든 작업이 실행 중", "Its job is running")
         case .recentlyUsed: return t("최근 24시간 안에 사용", "Used in the last 24 hours")
@@ -70,7 +71,7 @@ struct SimulatorReview: View {
             let problem = facts == nil ? t("작업 기록을 읽지 못해 모든 기기를 보존합니다.", "The job record could not be read, so every device is kept.") : nil
             let record = facts ?? SimulatorRecord()
             let result = devices.map {
-                Simulators.classify($0, owners: record.owners, failures: Set(record.failures),
+                Simulators.classify($0, set: set, owners: record.owners, failures: Set(record.failures),
                                     runningJobs: record.runningJobs(alive: SimulatorLedger.alive), now: Date())
             }
             DispatchQueue.main.async {
@@ -120,8 +121,14 @@ struct SimulatorReview: View {
         }
     }
 
-    private func command(_ words: [String]) -> String {
-        words.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ")
+    private func command(_ words: [String]) -> String { SimulatorCleanup.shellLine(words) }
+
+    /// Guidance lasts as long as its approval: past it, the commands close and the device has to be checked again.
+    private func expireIfDue(_ now: Date = Date()) {
+        guard let approval, !approval.valid(at: now), guidance != nil, receipt == nil else { return }
+        guidance = nil
+        self.approval = nil
+        message = t("승인한 지 10분이 지나 명령을 닫았습니다. 다시 확인하세요.", "The approval expired after 10 minutes, so the command was closed. Check again.")
     }
 
     private func row(_ c: SimulatorCandidate) -> some View {
@@ -193,6 +200,9 @@ struct SimulatorReview: View {
             Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(t("복사", "Copy")) {
+                // Copying is the same act as reading the command: not after the approval ran out.
+                expireIfDue()
+                guard guidance != nil else { return }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
             }
@@ -235,5 +245,6 @@ struct SimulatorReview: View {
             Spacer(minLength: 0)
         }.padding(34).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .onAppear(perform: refresh)
+            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { expireIfDue($0) }
     }
 }

@@ -15,9 +15,10 @@ import MacLoungeKit
 // with --force (never on 5), and then exits with the command's own code. A job already running is
 // never stopped. Records go to MACLOUNGE_JOB_LEDGER, or next to the Mac app's files.
 //
-// run also notes the simulators that appeared while the job ran (in the person's own set, or --simulator-set DIR) and
-// credits them to the job, as failure evidence when it failed; devices that appeared while another job ran are
-// credited to no one. Simulator records go to MACLOUNGE_SIMULATOR_LEDGER, or next to the Mac app's files.
+// run also gives the job MACLOUNGE_SIMULATOR_TAG and MACLOUNGE_SIMULATOR_SET: a simulator the job makes in that set
+// (the person's own, or --simulator-set DIR) with the tag in its name is recorded as the job's. Devices that appear
+// without the tag may be Xcode's own, so they are credited to no one; every device that appears during a failed run is
+// kept as evidence. Simulator records go to MACLOUNGE_SIMULATOR_LEDGER, or next to the Mac app's files.
 
 struct Options {
     var command = ""
@@ -159,10 +160,19 @@ case "check", "run":
     let simulators = SimulatorLedger.standard
     let jobName = [options.key.project, options.key.tool].joined(separator: " · ")
     let simulatorsBefore = (try? SimulatorCleanup.list(options.simulatorSet)).map { Set($0.map(\.udid)) }
+    let simulatorSet = options.simulatorSet ?? SimulatorCleanup.userSet
     let simulatorRun = simulatorsBefore == nil ? nil
-        : try? simulators.update { $0.begin(jobName, pid: getpid(), now: Date()) }
+        : try? simulators.update { $0.begin(jobName, pid: getpid(), set: simulatorSet, now: Date()) }
+    let simulatorTag = simulatorRun.flatMap { id in (try? simulators.read())?.tag(of: id) }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    if let simulatorTag {
+        var environment = ProcessInfo.processInfo.environment
+        environment["MACLOUNGE_SIMULATOR_TAG"] = simulatorTag
+        environment["MACLOUNGE_SIMULATOR_SET"] = simulatorSet.path
+        process.environment = environment
+        FileHandle.standardError.write(Data("maclounge-job: simulators this job makes count as its own when their name has \(simulatorTag)\n".utf8))
+    }
     process.arguments = options.rest
     try process.run()
     var lowest = free
@@ -193,7 +203,7 @@ case "check", "run":
                 FileHandle.standardError.write(Data("maclounge-job: simulators made by this job: \(credited.count)\(process.terminationStatus == 0 ? "" : ", kept as failure evidence")\n".utf8))
             }
             if !uncredited.isEmpty {
-                FileHandle.standardError.write(Data("maclounge-job: \(uncredited.count) simulators appeared while another job ran; credited to neither\n".utf8))
+                FileHandle.standardError.write(Data("maclounge-job: \(uncredited.count) simulators appeared without this job's tag; not credited\n".utf8))
             }
         }
     }

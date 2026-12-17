@@ -590,12 +590,13 @@ public final class StorageSession {
     /// The storage part of the next poll.
     /// The disk stage goes only while disk space is shared: a phone that is not shared it keeps no numbers.
     public func outbound(notice: StorageNotice?, noticeAge: TimeInterval?, pressure: StorageAlert? = nil,
-                         pressureAge: TimeInterval? = nil) -> MacStorage {
+                         pressureAge: TimeInterval? = nil, simulators: SimulatorSummary? = nil) -> MacStorage {
         guard sharing else {
             return MacStorage(notice: nil, reply: pendingReply?.withheld, working: active?.id, withheld: true)
         }
         return MacStorage(notice: notice, reply: pendingReply, working: active?.id, noticeAge: noticeAge,
-                          reviewID: reviewID, pressure: pressure, pressureAge: pressure == nil ? nil : pressureAge)
+                          reviewID: reviewID, pressure: pressure, pressureAge: pressure == nil ? nil : pressureAge,
+                          simulators: simulators)
     }
 
     public func receive(_ storage: PhoneStorage?, respondingTo pollID: UUID? = nil) {

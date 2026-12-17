@@ -16,12 +16,14 @@ final class SimulatorReviewPictureTests: XCTestCase {
                             isAvailable: true, dataBytes: bytes, dataPath: nil,
                             lastBootedAt: now.addingTimeInterval(-3 * 86_400))
         }
-        let ready = device("ML UI 18.5")
-        let owner = SimulatorOwner(udid: ready.udid, job: "maclounge · xcodebuild", createdAt: now.addingTimeInterval(-5 * 86_400))
+        let ready = device("ML UI 18.5 mlj-3f9a1c2e")
+        let owner = SimulatorOwner(udid: ready.udid, job: "maclounge · xcodebuild", createdAt: now.addingTimeInterval(-5 * 86_400),
+                                   set: "/tmp/synthetic-set", tag: "mlj-3f9a1c2e")
         let rows = [
             SimulatorCandidate(device: ready, status: .ready, owner: owner),
             SimulatorCandidate(device: device("ML UI 26.5", "Booted"), status: .keep([.running, .recentlyUsed]), owner: owner),
             SimulatorCandidate(device: device("iPhone 17"), status: .keep([.unknownOwner]), owner: nil),
+            SimulatorCandidate(device: device("Clone 1 of iPhone SE"), status: .keep([.ownerUnproven]), owner: nil),
             SimulatorCandidate(device: device("ML UI failed"), status: .keep([.failureEvidence]), owner: owner),
         ]
         let set = URL(fileURLWithPath: "/tmp/synthetic-set")

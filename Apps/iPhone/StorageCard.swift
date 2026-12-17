@@ -45,6 +45,14 @@ struct StorageCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 header.id(ScrollTarget.summary)
+                if !flow.withheld, let sims = flow.simulators, sims.candidates > 0 {
+                    // Counted only, and never started from here: removing a simulator cannot be undone.
+                    Text("Test simulators: \(sims.candidates) could go (\(Self.capacity(UInt64(max(0, sims.candidateBytes))))). Review them in Disk Space on your Mac; removing one can’t be undone.")
+                        .font(.caption)
+                        .foregroundStyle(DeviceFinish.screenInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("storageSimulators")
+                }
                 if flow.reviewChanged {
                     Text("The file list has changed. Review files again to see your Mac’s current favorite folder.")
                         .font(.caption)

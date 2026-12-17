@@ -308,10 +308,14 @@ public struct MacStorage: Codable, Equatable, Sendable {
     public let pressure: StorageAlert?
     /// How long ago the Mac raised that stage, by the Mac's own clock; unknown after the Mac restarted.
     public let pressureAge: TimeInterval?
+    /// Test simulators the Mac's Disk Space offers, counted only: no names or paths. Only while disk space is
+    /// shared; absent on older Macs or when the Mac could not read its list or job record.
+    public let simulators: SimulatorSummary?
 
     public init(notice: StorageNotice?, reply: StorageReply?, working: UUID? = nil, noticeAge: TimeInterval? = nil,
                 withheld: Bool? = nil, reviewID: UUID? = nil, pressure: StorageAlert? = nil,
-                pressureAge: TimeInterval? = nil) {
+                pressureAge: TimeInterval? = nil, simulators: SimulatorSummary? = nil) {
+        self.simulators = simulators
         self.pressure = pressure
         self.pressureAge = pressureAge
         self.notice = notice
@@ -320,6 +324,20 @@ public struct MacStorage: Codable, Equatable, Sendable {
         self.noticeAge = noticeAge
         self.withheld = withheld
         self.reviewID = reviewID
+    }
+}
+
+/// How many test simulators may go and how much they hold, and how many stay. Removing one cannot be undone, so the
+/// phone only points at the Mac's Disk Space; nothing here can start it.
+public struct SimulatorSummary: Codable, Equatable, Sendable {
+    public let candidates: Int
+    public let candidateBytes: Int64
+    public let kept: Int
+
+    public init(candidates: Int, candidateBytes: Int64, kept: Int) {
+        self.candidates = candidates
+        self.candidateBytes = candidateBytes
+        self.kept = kept
     }
 }
 

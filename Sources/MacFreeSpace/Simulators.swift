@@ -34,16 +34,28 @@ public struct SimulatorDevice: Codable, Equatable, Sendable {
     }
 }
 
-/// Who made a simulator: the job recorded when it was created. A device nobody recorded is never offered.
+/// Who made a simulator, and the proof: the set it was made in, and the tag the job was given (MACLOUNGE_SIMULATOR_TAG)
+/// that the device's name carries. A device that only appeared while a job ran may be Xcode's own, so it is not
+/// proven; nor is a record from before sets and tags were kept. Only proven devices are ever offered.
 public struct SimulatorOwner: Codable, Equatable, Sendable {
     public let udid: String
     public let job: String
     public let createdAt: Date
+    public let set: String?
+    public let tag: String?
 
-    public init(udid: String, job: String, createdAt: Date) {
+    public init(udid: String, job: String, createdAt: Date, set: String? = nil, tag: String? = nil) {
         self.udid = udid
         self.job = job
         self.createdAt = createdAt
+        self.set = set
+        self.tag = tag
+    }
+
+    /// This record proves this device in this set.
+    public func proves(_ device: SimulatorDevice, in set: String) -> Bool {
+        guard let tag, !tag.isEmpty, let mine = self.set else { return false }
+        return udid == device.udid && mine == set && device.name.contains(tag)
     }
 }
 
@@ -58,7 +70,7 @@ public struct SimulatorCandidate: Equatable, Sendable {
     }
 
     public enum Reason: String, Codable, Sendable {
-        case running, unknownOwner, ownerAmbiguous, ownerJobRunning, failureEvidence, recentlyUsed, unavailable, sizeUnknown
+        case running, unknownOwner, ownerAmbiguous, ownerUnproven, ownerJobRunning, failureEvidence, recentlyUsed, unavailable, sizeUnknown
     }
 
     public let device: SimulatorDevice
@@ -103,19 +115,24 @@ public enum Simulators {
 
     /// What may be done with each device. Running, unrecorded, failure evidence, a running owner job and recent use
     /// all keep a device; only a recorded, idle, shut down and measured one is ready.
-    public static func classify(_ devices: [SimulatorDevice], owners: [SimulatorOwner], failures: Set<String>,
+    public static func classify(_ devices: [SimulatorDevice], set: URL, owners: [SimulatorOwner], failures: Set<String>,
                                 runningJobs: Set<String>, now: Date,
                                 idle: TimeInterval = 24 * 3600) -> [SimulatorCandidate] {
         let byUDID = Dictionary(grouping: owners, by: \.udid)
+        let here = set.standardizedFileURL.path
         return devices.map { device in
-            let claims = byUDID[device.udid] ?? []
+            // Claims from another set are about another device that shares the id.
+            let claims = (byUDID[device.udid] ?? []).filter { $0.set == nil || $0.set == here }
+            let proven = claims.filter { $0.proves(device, in: here) }
             // One job, however often it was recorded; two jobs claiming one device is no owner at all.
-            let owner = Set(claims.map(\.job)).count == 1 ? claims.max { $0.createdAt < $1.createdAt } : nil
+            let owner = Set(claims.map(\.job)).count == 1 && !proven.isEmpty
+                ? proven.max { $0.createdAt < $1.createdAt } : nil
             var keep: [SimulatorCandidate.Reason] = []
             var review: [SimulatorCandidate.Reason] = []
             if device.state != "Shutdown" { keep.append(.running) }
             if claims.isEmpty { keep.append(.unknownOwner) }
-            if claims.count > 0 && owner == nil { keep.append(.ownerAmbiguous) }
+            else if Set(claims.map(\.job)).count > 1 { keep.append(.ownerAmbiguous) }
+            else if proven.isEmpty { keep.append(.ownerUnproven) }
             if failures.contains(device.udid) { keep.append(.failureEvidence) }
             if claims.contains(where: { runningJobs.contains($0.job) }) { keep.append(.ownerJobRunning) }
             let lastUse = device.lastBootedAt ?? owner?.createdAt
@@ -154,6 +171,9 @@ public struct SimulatorApproval: Codable, Equatable, Sendable {
         self.set = set.standardizedFileURL.path
         expires = now.addingTimeInterval(lifetime)
     }
+
+    /// The approval, and the guidance shown under it, count only before it expires.
+    public func valid(at now: Date) -> Bool { now < expires }
 }
 
 /// What the person is shown for an approved simulator once it is checked again: the supported command that removes
@@ -185,6 +205,17 @@ public struct SimulatorReceipt: Codable, Equatable, Sendable {
 }
 
 public enum SimulatorCleanup {
+    /// One line a shell reads back as exactly these words: a word with anything but plain letters, digits and
+    /// `@%+=:,./_-` is single-quoted, with each quote inside written as '\''.
+    public static func shellLine(_ words: [String]) -> String {
+        words.map { word in
+            let plain = !word.isEmpty && word.unicodeScalars.allSatisfy {
+                CharacterSet.alphanumerics.contains($0) && $0.isASCII || "@%+=:,./_-".unicodeScalars.contains($0)
+            }
+            return plain ? word : "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }.joined(separator: " ")
+    }
+
     public enum Held: Error, Equatable {
         case expired, wrongSet, gone, changed, notReady([SimulatorCandidate.Reason]), listFailed
     }
@@ -192,12 +223,12 @@ public enum SimulatorCleanup {
     /// Checks the approved device again, right before showing what to run; anything changed holds it.
     public static func prepare(_ approval: SimulatorApproval, set: URL, list: () throws -> [SimulatorDevice], owners: [SimulatorOwner], failures: Set<String>,
                                runningJobs: Set<String>, now: Date, free: (URL) -> Int64?) -> Result<SimulatorGuidance, Held> {
-        guard now < approval.expires else { return .failure(.expired) }
+        guard approval.valid(at: now) else { return .failure(.expired) }
         guard approval.set == set.standardizedFileURL.path else { return .failure(.wrongSet) }
         guard let devices = try? list() else { return .failure(.listFailed) }
         guard let device = devices.first(where: { $0.udid == approval.udid }) else { return .failure(.gone) }
         guard device.fingerprint == approval.fingerprint else { return .failure(.changed) }
-        let candidate = Simulators.classify([device], owners: owners, failures: failures, runningJobs: runningJobs,
+        let candidate = Simulators.classify([device], set: set, owners: owners, failures: failures, runningJobs: runningJobs,
                                             now: now)[0]
         switch candidate.status {
         case let .keep(why), let .review(why): return .failure(.notReady(why))
@@ -254,6 +285,28 @@ public struct SimulatorRecord: Codable, Equatable, Sendable {
         public let pid: Int32
         public let startedAt: Date
         public var endedAt: Date?
+        public var set: String = ""
+        public var tag: String = ""
+
+        init(id: UUID, job: String, pid: Int32, startedAt: Date, set: String, tag: String) {
+            self.id = id
+            self.job = job
+            self.pid = pid
+            self.startedAt = startedAt
+            self.set = set
+            self.tag = tag
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(UUID.self, forKey: .id)
+            job = try c.decode(String.self, forKey: .job)
+            pid = try c.decode(Int32.self, forKey: .pid)
+            startedAt = try c.decode(Date.self, forKey: .startedAt)
+            endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
+            set = try c.decodeIfPresent(String.self, forKey: .set) ?? ""
+            tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? ""
+        }
     }
 
     public var version = 1
@@ -268,32 +321,37 @@ public struct SimulatorRecord: Codable, Equatable, Sendable {
         Set(runs.filter { $0.endedAt == nil && alive($0.pid) }.map(\.job))
     }
 
-    public mutating func begin(_ job: String, pid: Int32, now: Date) -> UUID {
+    /// Starts a run in a set; its tag is what the job puts in the names of the simulators it makes.
+    public mutating func begin(_ job: String, pid: Int32, set: URL, now: Date) -> UUID {
         let id = UUID()
-        runs.append(Run(id: id, job: job, pid: pid, startedAt: now))
+        let tag = "mlj-" + id.uuidString.prefix(8).lowercased()
+        runs.append(Run(id: id, job: job, pid: pid, startedAt: now, set: set.standardizedFileURL.path, tag: tag))
         return id
     }
 
+    public func tag(of run: UUID) -> String? { runs.first { $0.id == run }?.tag }
+
     /// Credits the devices that appeared during this run to its job, and marks them as evidence when it failed. A
     /// device that appeared while another run overlapped this one stays unrecorded, so it is kept.
+    /// Credits the devices that appeared during this run and carry its tag to its job, in its set. A device that
+    /// appeared without the tag may be Xcode's own or another run's, so it is not credited; when the run failed, every
+    /// device that appeared is kept as evidence.
     @discardableResult
     public mutating func end(_ id: UUID, before: Set<String>, after: [SimulatorDevice], exitCode: Int32, now: Date,
                              alive: (Int32) -> Bool) -> (credited: [String], uncredited: [String]) {
         guard let index = runs.firstIndex(where: { $0.id == id }) else { return ([], []) }
         runs[index].endedAt = now
         let run = runs[index]
-        let appeared = after.map(\.udid).filter { !before.contains($0) && !owners.map(\.udid).contains($0) }
-        let overlapped = runs.contains { other in
-            other.id != run.id && other.startedAt < now
-                && (other.endedAt.map { $0 > run.startedAt } ?? alive(other.pid))
+        let appeared = after.filter { !before.contains($0.udid) }
+        let tagged = appeared.filter { device in
+            !run.tag.isEmpty && device.name.contains(run.tag) && !owners.contains { $0.udid == device.udid && $0.set == run.set }
         }
-        if !overlapped {
-            owners += appeared.map { SimulatorOwner(udid: $0, job: run.job, createdAt: now) }
-            if exitCode != 0 { failures += appeared }
-        }
-        // Old finished runs are no longer needed once nothing can overlap them.
+        owners += tagged.map { SimulatorOwner(udid: $0.udid, job: run.job, createdAt: now, set: run.set, tag: run.tag) }
+        if exitCode != 0 { failures += appeared.map(\.udid).filter { !failures.contains($0) } }
+        // Old finished runs are no longer needed for the running list.
         runs = runs.filter { $0.endedAt == nil || now.timeIntervalSince($0.endedAt!) < 7 * 86_400 }
-        return overlapped ? ([], appeared) : (appeared, [])
+        let credited = tagged.map(\.udid)
+        return (credited, appeared.map(\.udid).filter { !credited.contains($0) })
     }
 
     /// Devices no longer listed are no longer anyone's.
@@ -323,9 +381,16 @@ public struct SimulatorLedger: Sendable {
         public var description: String { "the simulator record at \(url.path) cannot be read; it was left unchanged" }
     }
 
+    /// Dates keep their fractions; records from before, kept to the second, still read.
     private static let decoder: JSONDecoder = {
         let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
+        d.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            if let date = try? Date(text, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)) {
+                return date
+            }
+            return try Date(text, strategy: .iso8601)
+        }
         return d
     }()
 
@@ -348,7 +413,10 @@ public struct SimulatorLedger: Sendable {
         let out = try body(&record)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var c = encoder.singleValueContainer()
+            try c.encode(date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: true)))
+        }
         try encoder.encode(record).write(to: url, options: .atomic)
         return out
     }

@@ -57,4 +57,21 @@ final class StorageStageSyncTests: XCTestCase {
         XCTAssertEqual(back.pressure, alert(.caution))
         XCTAssertTrue(back.pressure!.name == "Disk Space Running Low")
     }
+
+    func testSimulatorCountsArriveWhileSharedAndLeaveWithoutSharing() throws {
+        var flow = StorageFlow()
+        let summary = SimulatorSummary(candidates: 3, candidateBytes: 7_200_000_000, kept: 5)
+        flow.receive(MacStorage(notice: nil, reply: nil, simulators: summary), now: 0)
+        XCTAssertEqual(flow.simulators, summary)
+        flow.receive(MacStorage(notice: nil, reply: nil), now: 1)
+        XCTAssertNil(flow.simulators, "a Mac that stops sending them clears them")
+        flow.receive(MacStorage(notice: nil, reply: nil, simulators: summary), now: 2)
+        flow.receive(MacStorage(notice: nil, reply: nil, withheld: true), now: 3)
+        XCTAssertNil(flow.simulators)
+        let old = #"{"notice":null,"reply":null}"#
+        XCTAssertNil(try JSONDecoder().decode(MacStorage.self, from: Data(old.utf8)).simulators)
+        let wire = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
+        let keys = Set((try JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any] ?? [:]).keys)
+        XCTAssertEqual(keys, ["candidates", "candidateBytes", "kept"], "counts only: no names or paths")
+    }
 }

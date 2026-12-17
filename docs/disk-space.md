@@ -49,13 +49,16 @@ maclounge-job run   --project maclounge --tool xcodebuild --need 15GB -- xcodebu
 
 ### Test simulators
 
-`maclounge-job run` also notes the simulators that appear while the job runs (in your own device set, or the one
-given with `--simulator-set DIR`) and records which job made them, as failure evidence when the job failed. Devices
-that appear while two jobs overlap are credited to neither. The record is
+`maclounge-job run` gives the job `MACLOUNGE_SIMULATOR_TAG` and `MACLOUNGE_SIMULATOR_SET` (your own device set, or
+the one given with `--simulator-set DIR`). A simulator the job makes in that set with the tag in its name, for example
+`xcrun simctl create "UI 18.5 $MACLOUNGE_SIMULATOR_TAG" ...`, is recorded as the job's. A device that only appears
+while the job runs may be Xcode's own, so it is credited to no one; every device that appears during a failed run is
+kept as evidence. The record is
 `~/Library/Application Support/org.maclounge.mac/Simulators.json` (or `MACLOUNGE_SIMULATOR_LEDGER`).
 
-Disk Space → Cleanup tools → Test simulators lists every device. Only a device a recorded job made, shut down, not
-failure evidence, unused for 24 hours and with no running job claiming it is offered; the rest show why they stay.
+Disk Space → Cleanup tools → Test simulators lists every device. Only a device a job is proven to have made (its tag,
+in the same set), claimed by that one job, shut down, not failure evidence, unused for 24 hours and with no running
+job claiming it is offered; the rest show why they stay. Older records without a tag prove nothing.
 Removing a simulator cannot be undone, so MacLounge never runs it: after checking the device again it shows the
 `xcrun simctl delete` command (and how to make an empty one like it), valid for ten minutes and that device only.
 Once you have run it, "Measure again" reads the list and free space again; the change is shown as measured, which can

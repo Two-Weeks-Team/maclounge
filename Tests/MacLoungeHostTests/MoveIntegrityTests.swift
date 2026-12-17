@@ -413,12 +413,15 @@ final class MoveIntegrityTests: XCTestCase {
                        "only the outcome of an accepted move leaves the Mac")
         let stage = StorageAlert(episode: UUID(), volume: "v", stage: .warning, reasons: [], policy: 1,
                                  free: 19_960_000_000, total: 994_660_000_000, date: Date())
-        XCTAssertNil(session.outbound(notice: nil, noticeAge: nil, pressure: stage, pressureAge: 1).pressure,
-                     "the disk stage stays on the Mac while disk space is not shared")
+        let sims = SimulatorSummary(candidates: 2, candidateBytes: 5_000_000_000, kept: 4)
+        let off = session.outbound(notice: nil, noticeAge: nil, pressure: stage, pressureAge: 1, simulators: sims)
+        XCTAssertNil(off.pressure, "the disk stage stays on the Mac while disk space is not shared")
+        XCTAssertNil(off.simulators, "so do the simulator counts")
         session.sharing = true
-        let shared = session.outbound(notice: nil, noticeAge: nil, pressure: stage, pressureAge: 1)
+        let shared = session.outbound(notice: nil, noticeAge: nil, pressure: stage, pressureAge: 1, simulators: sims)
         XCTAssertEqual(shared.pressure, stage)
         XCTAssertEqual(shared.pressureAge, 1)
+        XCTAssertEqual(shared.simulators, sims)
     }
 
     func testRevealThatFinderNeverAnswersEndsWithAReason() async throws {
