@@ -1846,6 +1846,23 @@ Python과 Rust 원장에서 각각 임시 파일을 이동하고 복원했다. �
 
 단톡방 10건 중 6건 실패다. 합성 답변을 방에 입력해 원장과 질문을 확인했다. 실제 세 앱의 응답이나 iPhone 13의 재접속 화면은 검증하지 않았다. 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-6313cc0/`의 `target-*.log`, `t08b-*.log`, `boundary.log`, `test_body.py`, `body.log`, `test_room_edges.py`, `room.log`, `replay.out`, `steps.txt`, `verification.sha`다.
 
+### T08 모델 선택과 하루 한도
+
+**F 수용 보류.** 2026-12-18 KST · `945bd41207f458ffc4decf3df4938f1ee7167a71`의 별도 사본으로 [알림 계획 F](../docs/superpowers/plans/2026-12-16-lounge-notifications.md)를 검수했다. 기본 설정과 `LOUNGE_REF=1`에서 F 등록 시험은 각각 28건 통과했다. 구현 탭의 전체 시험 기록은 설정별 1,413건 통과, 14건 건너뜀이다. 원장을 직접 지정하는 시험이 있어 합산하지 않는다.
+
+이름과 가격을 다르게 준 합성 모델을 실시간 판단 경로에 연결했다. 하루 5회 한도에서 경량 3회 뒤 정밀 2회로 한 번 승격했다. 같은 입력에서 하루 4회로 줄여도 5회 호출했다. 경로를 고를 때는 하루 사용량을 검사하지만, 모델을 부르는 시점의 Guard는 해당 실행의 한도만 검사했다.
+
+| 추가 조건 | Rust와 Python 참조 원장에서 각각 확인한 결과 |
+|---|---|
+| 단일 작업의 하루 호출 한도 | 0회면 호출 없이 수동 보류했다. 1·2·3·4회로 설정하면 모두 4회 호출했다. |
+| 두 작업의 당일 누계 | 4회 한도에서 4→4회, 5회 한도에서 4→8회, 8회 한도에서 4→8회였다. |
+| 승격 한도 | 하루 3회 한도에서 승격은 막혔지만 경량 모델을 총 5회 호출했다. |
+| 당일 입력 한도 | 100·434·435·436바이트에서 모두 원장에 435바이트가 기록됐다. 1바이트 부족해도 마지막 호출을 막지 못했다. |
+| 설정 오류 | 문자열·null 호출 한도, 숫자 경로는 예외 후 판정이 없었다. 소수 호출 한도, 불리언 가격, 지원하지 않는 Apple 모델명은 합성 모델 생성까지 진행했다. |
+| 메일 본문 | `payload.body`에만 있는 검토 요청과 링크가 모두 경량으로 분류됐다. |
+
+추가 시험은 두 원장을 합쳐 50건 중 18건 통과, 32건 실패다. 외부 호출을 막은 추가 시험의 Python 감사 훅에서 네트워크 시도는 0건이었다. 위 입력량은 제품 원장의 집계이며 실제 공급자의 과금량·가격·지연은 미측정이다. 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-945bd41/`의 `target-*.log`, `f-*.log`, `test_route_edges.py`, `test_daily.py`, `test_byte_limit.py`, `edge.log`, `daily.log`, `byte.log`, `steps.txt`, `verification.sha`다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
