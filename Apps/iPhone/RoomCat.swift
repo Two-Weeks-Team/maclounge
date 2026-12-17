@@ -2,6 +2,7 @@ import MacLoungeKit
 import SwiftUI
 
 struct RoomCat: View {
+    @Environment(\.roomScale) private var roomScale
     let visit: PhoneVisit
     let reduceMotion: Bool
     let cpu, water: BowlReading?
@@ -33,7 +34,7 @@ struct RoomCat: View {
                 .frame(width: 54, height: 28)
                 .rotationEffect(.degrees(rolling ? 18 : 0))
                 .offset(x: rolling ? (lastRoll < 0 ? 26 : 12) * (floor.toy > 300 ? -1 : 1) : 0)
-                .frame(width: 54, height: 44)
+                .frame(width: max(54, RoomScaleKey.touch(roomScale)), height: RoomScaleKey.touch(roomScale))
                 .contentShape(Rectangle())
                 .onTapGesture(perform: tapToy)
                 .allowsHitTesting(visit.stage == .home)

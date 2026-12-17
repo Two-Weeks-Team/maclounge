@@ -49,6 +49,7 @@ struct LivingRoomView<Header: View>: View {
                     VStack(spacing: 8) {
                         if headerAbove { captions }
                         room
+                            .environment(\.roomScale, scale)
                             .frame(width: 390, height: 844)
                             .scaleEffect(scale, anchor: .top)
                             .frame(width: 390 * scale, height: 844 * scale)
@@ -119,7 +120,8 @@ struct LivingRoomView<Header: View>: View {
 
     private var television: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
+            // Each control keeps 44 points on screen however far the room is scaled down to fit.
+            RoomTouch { touch in HStack(spacing: 0) {
                 Menu {
                     ForEach(Self.displays, id: \.0) { key, title in
                         Button {
@@ -135,7 +137,7 @@ struct LivingRoomView<Header: View>: View {
                             .font(.system(size: 10))
                     }
                     .font(.system(size: 14, weight: .semibold))
-                    .frame(height: 44)
+                    .frame(height: touch)
                     .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Graph")
@@ -150,13 +152,13 @@ struct LivingRoomView<Header: View>: View {
                             .font(.system(size: 12, weight: .medium))
                             .frame(width: 40, height: 24)
                             .background(.white.opacity(item == range ? 0.15 : 0), in: Capsule())
-                            .frame(width: 44, height: 44)
+                            .frame(width: touch, height: touch)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(item.displayName)
                     .accessibilityAddTraits(item == range ? .isSelected : [])
                 }
-            }
+            } }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let now = ProcessInfo.processInfo.systemUptime
                 let samples = link.metricsHistory.samples(in: range, at: now)
@@ -371,4 +373,28 @@ struct ThemeWash: View {
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }
+}
+
+/// How much the drawn room is scaled to fit the screen, so controls inside it can keep their touch size.
+struct RoomScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1
+
+    /// The side, in the room's own points, of a control that is 44 points on screen at this scale.
+    /// Rounded up with a point to spare, since the screen snaps the scaled frame to its pixels.
+    static func touch(_ scale: CGFloat) -> CGFloat { scale >= 1 ? 44 : (44 / max(scale, 0.1)).rounded(.up) + 1 }
+}
+
+extension EnvironmentValues {
+    var roomScale: CGFloat {
+        get { self[RoomScaleKey.self] }
+        set { self[RoomScaleKey.self] = newValue }
+    }
+}
+
+/// Hands its content the side, in the drawn room's points, that a control needs to measure 44 points on screen.
+struct RoomTouch<Content: View>: View {
+    @Environment(\.roomScale) private var scale
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    var body: some View { content(RoomScaleKey.touch(scale)) }
 }

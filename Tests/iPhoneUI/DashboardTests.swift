@@ -2085,7 +2085,14 @@ final class DashboardTests: XCTestCase {
     private func tapMenuItem(_ title: String, in app: XCUIApplication, screenshot: String? = nil) {
         let item = app.buttons[title]
         quietly {
-            XCTAssertTrue(item.waitForExistence(timeout: 10), "\(title) should be listed.")
+            // At the largest text a long menu lists only the rows that fit; the rest come in as it scrolls. Scroll only
+            // an open menu, so a row the menu never offers still fails here.
+            var scrolls = 0
+            while !item.waitForExistence(timeout: scrolls == 0 ? 4 : 2), scrolls < 4, app.collectionViews.firstMatch.exists {
+                app.collectionViews.firstMatch.swipeUp(velocity: .slow)
+                scrolls += 1
+            }
+            XCTAssertTrue(item.waitForExistence(timeout: 4), "\(title) should be listed.")
             guard let center = settledCenter(of: item, in: app) else {
                 XCTFail("\(title) is not reachable: no settled, hittable frame on screen.")
                 return
@@ -2116,10 +2123,12 @@ final class DashboardTests: XCTestCase {
             let values = [frame.origin.x, frame.origin.y, frame.width, frame.height]
             let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
             if usable, frame == previous {
-                let center = CGPoint(x: frame.midX, y: frame.midY)
+                // The middle of the part of the row on screen: at the largest text the menu can run past the bottom of the
+                // screen, and a row whose top 44 points show can be tapped there.
+                let center = CGPoint(x: frame.midX, y: (frame.minY + min(frame.maxY, screen.maxY)) / 2)
                 // At large text sizes a row can lie below the menu's visible edge while its frame is still on screen,
                 // so a tap at its center lands on whatever covers it. Scroll the menu until the row itself is hittable.
-                let below = frame.maxY > screen.maxY - 16
+                let below = frame.minY > screen.maxY - 44
                 let hittable = !below && element.isHittable
                 covered = below || hittable ? 0 : covered + 1
                 if below || covered >= 4, scrolls < 3, element.exists {
@@ -2182,19 +2191,52 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
     }
 
+    /// Scrolls until the element is on screen and can take a tap. A list builds only the rows near the screen, so an
+    /// element that is not built yet is looked for below first and then above.
     private func reveal(_ element: XCUIElement, in app: XCUIApplication, checkHitPoint: Bool = true) {
         let viewport = app.frame.insetBy(dx: 0, dy: 16)
-        for _ in 0..<6 {
+        // A row off screen can report where it was last laid out, so when a scroll leaves its frame where it was,
+        // the other direction is tried.
+        var flipped = false
+        var last: CGRect?
+        for step in 0..<14 {
             if element.exists {
                 let frame = element.frame
-                if !frame.isEmpty && viewport.contains(frame) && (!checkHitPoint || element.isHittable) { return }
-                if !frame.isEmpty && frame.minY < viewport.minY {
-                    app.swipeDown(velocity: .slow)
+                let keys = app.keyboards.firstMatch.exists
+                let visible = CGRect(x: viewport.minX, y: viewport.minY, width: viewport.width,
+                                     height: keyboardTop(in: app) - (keys ? 44 : 0) - viewport.minY)
+                if !frame.isEmpty && visible.contains(frame) && (!checkHitPoint || element.isHittable) { return }
+                if !frame.isEmpty {
+                    if frame == last { flipped.toggle() }
+                    last = frame
+                    scroll(towardEnd: (frame.minY >= viewport.minY) != flipped, in: app)
                     continue
                 }
             }
-            app.swipeUp(velocity: .slow)
+            last = nil
+            scroll(towardEnd: step < 6, in: app)
         }
+    }
+
+    /// Where the keyboard starts, or the bottom of the screen when there is none.
+    private func keyboardTop(in app: XCUIApplication) -> CGFloat {
+        let keyboard = app.keyboards.firstMatch
+        return keyboard.exists && !keyboard.frame.isEmpty ? keyboard.frame.minY : app.frame.maxY
+    }
+
+    /// One slow drag over the part of the screen the keyboard leaves free. A plain swipe on the app starts low on
+    /// the screen, on the keys when the keyboard is up, and then moves nothing.
+    private func scroll(towardEnd: Bool, in app: XCUIApplication) {
+        // The keyboard's frame leaves out the bar above the keys, so the drag starts well clear of it.
+        let top = app.frame.minY + 100, bottom = keyboardTop(in: app) - (app.keyboards.firstMatch.exists ? 64 : 24)
+        guard bottom - top > 60 else {
+            return towardEnd ? app.swipeUp(velocity: .slow) : app.swipeDown(velocity: .slow)
+        }
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let low = origin.withOffset(CGVector(dx: app.frame.midX, dy: bottom - 8))
+        let high = origin.withOffset(CGVector(dx: app.frame.midX, dy: top + 8))
+        let (from, to) = towardEnd ? (low, high) : (high, low)
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
     private func registerTestMac(in app: XCUIApplication) throws -> Data {
@@ -2548,6 +2590,13 @@ extension DashboardTests {
             }
             XCTAssertTrue(element(containing: "초안입니다", in: app).waitForExistence(timeout: 8))
             XCTAssertTrue(wait { task.label.contains("답변 도착") }, task.label)
+            // The copy notice belonged to the step before: it goes once the answer is in.
+            XCTAssertTrue(wait { !copied.exists }, "the copy notice goes once the answer is in")
+            // The answer is also named next to the message field, where a small screen with the keyboard up still shows it.
+            let arrived = app.descendants(matching: .any)["roomArrived"].firstMatch
+            XCTAssertTrue(wait { revealed(arrived, in: app) }, "the new answer is named by the message field")
+            XCTAssertTrue(arrived.descendants(matching: .staticText)
+                .matching(NSPredicate(format: "label CONTAINS %@", "초안입니다")).firstMatch.exists)
             // The chosen promise is corrected while the user writes again: the choice is dropped and the reason shown.
             reveal(field, in: app)
             field.tap()
@@ -2584,7 +2633,8 @@ extension DashboardTests {
     /// reveal(_:in:checkHitPoint:) so that calls to that one, which scroll both ways, never resolve to this.
     private func revealed(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         reveal(element, in: app)
-        return element.exists && element.isHittable
+        // A row the list has not laid out has no frame, and asking whether it can be tapped would fail the test.
+        return element.exists && !element.frame.isEmpty && element.isHittable
     }
 
     private func element(containing text: String, in app: XCUIApplication) -> XCUIElement {

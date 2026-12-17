@@ -53,12 +53,25 @@ struct RoomScreen: View {
     @State private var apps: Set<String> = []
     @State private var team = false
     @FocusState private var typing: Bool
+    /// The latest line an app or a teammate wrote since the room opened, shown by the message field until it is looked
+    /// at. The user's own lines and the lounge's notes are not announced.
+    @State private var arrived: RoomLine?
 
     private var room: RoomInbox.Room? { link.rooms.rooms.first { $0.id == roomID } }
 
     var body: some View {
         ScrollViewReader { proxy in
-            form
+            form(proxy)
+                .onChange(of: room?.lines.last?.seq) { old, _ in
+                    // A line from someone else arrives while the user may be far down, often with the keyboard up:
+                    // it is named next to the message field and read out, without moving the screen.
+                    guard let old, let line = room?.lines.last, line.seq > old, !["나", "라운지"].contains(line.author) else {
+                        return
+                    }
+                    arrived = line
+                    keepComposeInView(proxy)
+                    AccessibilityNotification.Announcement("\(line.author)의 새 메시지: \(line.text)").post()
+                }
                 .onChange(of: link.loungeRefused) { _, notice in
                     // A refusal answers what the user just did, often with the keyboard up and the notice off screen.
                     // Bring it into view and read it out.
@@ -69,12 +82,23 @@ struct RoomScreen: View {
         }
     }
 
-    private var form: some View {
+    private static let sendRow = "roomSendRow"
+
+    /// A notice added above the message field pushes the field down, and on a small screen with the keyboard up it
+    /// slides under the keyboard. While the user is writing, keep the field, the notices next to it and the send button
+    /// above the keyboard.
+    private func keepComposeInView(_ proxy: ScrollViewProxy) {
+        guard typing else { return }
+        // Not flush with the bottom: the bar above the keys covers the last few dozen points the Form thinks are free.
+        DispatchQueue.main.async { withAnimation { proxy.scrollTo(Self.sendRow, anchor: UnitPoint(x: 0.5, y: 0.85)) } }
+    }
+
+    private func form(_ proxy: ScrollViewProxy) -> some View {
         Form {
             if let room {
                 Section("대화") {
                     if room.lines.isEmpty { Text("아직 메시지가 없어요.").foregroundStyle(.secondary) }
-                    ForEach(room.lines) { line in RoomLineRow(line: line) }
+                    ForEach(room.lines) { line in RoomLineRow(line: line).id(line.seq) }
                 }
                 if let tasks = room.info?.tasks, !tasks.isEmpty {
                     Section {
@@ -123,6 +147,21 @@ struct RoomScreen: View {
                         .accessibilityIdentifier("roomMention-" + app.key)
                     }
                     Toggle("팀 전체", isOn: $team).accessibilityIdentifier("roomTeam")
+                    if let arrived, room.lines.contains(where: { $0.seq == arrived.seq }) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: "새 메시지 · \(arrived.author)" + (arrived.label.isEmpty ? "" : " · \(arrived.label)"))
+                                .font(.footnote.weight(.semibold))
+                            Text(verbatim: arrived.text).lineLimit(3)
+                            Button("대화에서 보기") {
+                                typing = false
+                                withAnimation { proxy.scrollTo(arrived.seq, anchor: .top) }
+                                self.arrived = nil
+                            }
+                            .accessibilityIdentifier("roomArrivedShow")
+                        }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("roomArrived")
+                    }
                     TextField("메시지", text: $text, axis: .vertical)
                         .focused($typing)
                         .lineLimit(2...6)
@@ -142,6 +181,7 @@ struct RoomScreen: View {
                     }
                     .disabled(goal == nil || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("roomSend")
+                    .id(Self.sendRow)
                     if link.rooms.pending > 0 {
                         ProgressView("Mac에 보내는 중 \(link.rooms.pending)건").accessibilityIdentifier("roomPending")
                     }
@@ -154,6 +194,9 @@ struct RoomScreen: View {
                 }
             }
         }
+        // Room below the send button: with the keyboard up the Form's keyboard inset leaves out the bar above the keys,
+        // so on a small screen the last row could not be scrolled above it.
+        .contentMargins(.bottom, 64, for: .scrollContent)
         .navigationTitle(room?.name ?? "")
         .onAppear {
             if goal == nil, let key = room?.info?.preselected, let item = room?.info?.goals.first(where: { $0.key == key }) {
@@ -170,7 +213,8 @@ struct RoomScreen: View {
             let notice = now.map { "고른 약속이 판본 \(chosenRevision)에서 \($0.revision ?? 0)로 바뀌었어요. 대화에서 바뀐 내용을 확인하고 다시 골라 주세요." }
                 ?? "고른 약속이 목록에서 빠졌어요. 다시 골라 주세요."
             changed = notice
-            // Said out loud without moving the screen: the user may be in the middle of typing.
+            keepComposeInView(proxy)
+            // Said out loud as well, without taking the user away from what they are writing.
             AccessibilityNotification.Announcement("보내기를 멈췄어요. " + notice).post()
         }
     }

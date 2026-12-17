@@ -701,6 +701,12 @@ final class PhoneLink: ObservableObject {
                     askedHandoffs = []
                     copiedHandoff = nil
                 }
+                if let copied = copiedHandoff,
+                   let task = rooms.rooms.lazy.compactMap({ $0.info?.tasks.first { $0.id == copied.task } }).first,
+                   !RoomTaskAction.handoff.fits(task), !RoomTaskAction.paste.fits(task) {
+                    // The task moved on (its answer came, or it stopped): the copy notice no longer applies.
+                    copiedHandoff = nil
+                }
                 if frame.kind == .handoff, let task = frame.taskID, askedHandoffs.remove(task) != nil {
                     // Only a copy the user asked for on this phone, in this session, touches the clipboard.
                     if let text = frame.text { UIPasteboard.general.string = text }
