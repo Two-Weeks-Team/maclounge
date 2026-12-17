@@ -97,8 +97,11 @@ guest: cleaning inside a guest cannot be undone from here, so it only lists the 
 with `docker builder prune`), and only once **Record before** read the guest well enough to compare afterwards.
 **Record before** and **Measure after** read which programs hold the disk open: the machine counts as on only when the
 owning tool's process (for Virtualization-framework machines, Apple's Virtualization service) holds its own disk, and
-as off when nothing does. Docker is asked for its image and container IDs and `docker system df` only when its Docker
-Desktop disk is on and the Docker CLI points at Docker Desktop's socket. The result is **kept** only when the same
+as off when nothing does; a disk also held by anything else (qemu-img, rsync) leaves power unknown. Docker is asked for
+its image and container IDs and `docker system df` only about Docker Desktop's own disk for the person using the Mac,
+while it is on, its socket `~/.docker/run/docker.sock` is theirs, and the Docker CLI's context names exactly that
+socket; every command, and the `docker builder prune` step shown, carries `-H unix://…/docker.sock` so a context
+changed meanwhile cannot send it elsewhere. A disk file replaced after it was chosen is not compared: find it again. The result is **kept** only when the same
 Docker disk was on both times with the same images and containers; anything seen to differ is **changed**, and a closed
 Docker, an unknown owner, a guest that cannot be listed or a Docker that did not answer stay **unknown**, with a warning
 in place of the cleanup steps. Size and free space changes are shown only for the same disk on the same volume; other

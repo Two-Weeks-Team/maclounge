@@ -40,8 +40,9 @@ struct VMReview: View {
         case .docker:
             return [t("Docker에서 실행 중인 빌드·시험이 없는지 확인하고 ‘정리 전 기록’을 누릅니다.",
                       "Check that no build or test runs in Docker, then press Record before."),
-                    t("이미지와 컨테이너는 두고 빌드 캐시만 정리합니다: docker builder prune",
-                      "Clean only the build cache, keeping images and containers: docker builder prune"),
+                    t("이미지와 컨테이너는 두고 빌드 캐시만 정리합니다. 이 디스크의 Docker를 가리키도록 소켓을 지정한 명령: ",
+                      "Clean only the build cache, keeping images and containers, with the command pinned to this disk's Docker: ")
+                        + "docker " + GuestCheck.Desktop.current.host.joined(separator: " ") + " builder prune",
                     t("Docker Desktop이 비운 블록을 호스트에 돌려줄 때까지 잠시 기다립니다.",
                       "Wait a little while Docker Desktop hands the freed blocks back to the Mac."),
                     t("처음과 같은 전원 상태로 두고 ‘정리 후 측정’을 누릅니다.", "Leave it on or off as it was, then press Measure after.")]
@@ -104,7 +105,12 @@ struct VMReview: View {
 
     /// The cleanup steps are shown only once the guest was read well enough to compare afterwards.
     private func blocked(_ d: VMDisk) -> String? {
-        guard let before, before.disk?.path == d.path else { return nil }
+        guard let before else { return nil }
+        if before.replaced || after?.replaced == true {
+            return t("선택한 뒤 이 위치의 디스크 파일이 다른 파일로 바뀌었습니다. 비교하지 않으니 ‘폴더에서 찾기’로 다시 고르세요.",
+                     "The disk file here was replaced after it was chosen. Nothing is compared; find it again.")
+        }
+        guard before.disk?.path == d.path else { return nil }
         if d.tool == .docker && before.listsFailed {
             return t("Docker가 이미지나 컨테이너 목록을 주지 않았습니다. 정리하지 말고 Docker 상태부터 확인하세요.",
                      "Docker did not list its images or containers. Do not clean anything; check Docker first.")

@@ -68,7 +68,7 @@ final class VMDiskTests: XCTestCase {
         lazy var run: GuestCheck.Runner = { [unowned self] tool, args in
             asked.append([tool] + args)
             if tool.hasSuffix("lsof") { return holder.isEmpty ? (1, "") : (0, "p4242\nc\(holder)\n") }
-            switch args.dropFirst().first {
+            switch args.dropFirst(args.count > 2 && args[1] == "-H" ? 3 : 1).first {
             case "context": return (0, endpoint + "\n")
             case "image": return images.map { (0, $0) } ?? (1, "Error response from daemon: input/output error")
             case "ps": return containers.map { (0, $0) } ?? (1, "error")
@@ -76,7 +76,7 @@ final class VMDiskTests: XCTestCase {
             default: return (1, "")
             }
         }
-        var dockerAsked: Bool { asked.contains { $0.count > 1 && $0[1] == "docker" && $0[2] != "context" } }
+        var dockerAsked: Bool { asked.contains { $0.count > 2 && $0[1] == "docker" && $0[2] != "context" } }
     }
 
     func testSnapshotsOnlyReadAndCompareWhatTheGuestKept() throws {
@@ -84,17 +84,25 @@ final class VMDiskTests: XCTestCase {
         let vm = VMDisk(tool: .docker, name: "Docker Desktop", path: raw.path, logical: 8_000_000_000,
                         allocated: 0, identity: try XCTUnwrap(VMDisks.read(raw, tool: .docker, name: "x")).identity)
         let fake = Fake()
-        let before = GuestCheck.snapshot(vm, runner: fake.run)
+        let socket = "/Users/someone/.docker/run/docker.sock"
+        var desktop = GuestCheck.Desktop(socket: socket, disk: raw.path)
+        var socketThere = true
+        func snap(_ d: VMDisk) -> GuestSnapshot {
+            GuestCheck.snapshot(d, runner: fake.run, desktop: desktop, socketCheck: { $0 == socket && socketThere })
+        }
+        let before = snap(vm)
         XCTAssertEqual(before.running, true)
         XCTAssertEqual(before.openBy, ["com.docker.krun"])
         XCTAssertEqual(before.images, ["sha256:a", "sha256:b"])
         XCTAssertEqual(before.containers, ["c1"])
         XCTAssertEqual(before.usage?.first, ["Images", "5.2GB", "3.1GB (59%)"])
-        // Nothing asked can change the guest: lsof, and docker's context and listing commands only.
+        // Nothing asked can change the guest, and every Docker read is pinned to Docker Desktop's own socket.
         let allowed: Set<String> = ["image ls -a -q --no-trunc", "ps -a -q --no-trunc"]
         for a in fake.asked where !a[0].hasSuffix("lsof") {
-            let words = a.dropFirst(2).joined(separator: " ")
-            XCTAssertTrue(allowed.contains(words) || words.hasPrefix("system df --format") || words.hasPrefix("context inspect"), words)
+            if a[2] == "context" { XCTAssertEqual(a.dropFirst(2).prefix(2), ["context", "inspect"]); continue }
+            XCTAssertEqual(Array(a[2...3]), ["-H", "unix://" + socket], a.joined(separator: " "))
+            let words = a.dropFirst(4).joined(separator: " ")
+            XCTAssertTrue(allowed.contains(words) || words.hasPrefix("system df --format"), words)
         }
 
         // The person cleans the build cache in the guest: same images, containers and power; the disk shrank.
@@ -102,63 +110,90 @@ final class VMDiskTests: XCTestCase {
         try h.truncate(atOffset: 0)
         try h.truncate(atOffset: 8_000_000_000)
         try h.close()
-        let kept = GuestCheck.compare(before, GuestCheck.snapshot(vm, runner: fake.run))
+        let kept = GuestCheck.compare(before, snap(vm))
         XCTAssertEqual(kept.verdict, .kept)
         XCTAssertLessThan(try XCTUnwrap(kept.allocatedChange), 0)
         XCTAssertNotNil(kept.freeChange, "same disk, same volume")
 
         // Docker on but unable to list: unknown, never kept.
         fake.images = nil
-        let unread = GuestCheck.snapshot(vm, runner: fake.run)
+        let unread = snap(vm)
         XCTAssertTrue(unread.listsFailed)
         XCTAssertEqual(GuestCheck.compare(before, unread).verdict, .unknown)
         fake.images = "sha256:a\n"
-        XCTAssertEqual(GuestCheck.compare(before, GuestCheck.snapshot(vm, runner: fake.run)).verdict, .changed, "an image gone")
+        XCTAssertEqual(GuestCheck.compare(before, snap(vm)).verdict, .changed, "an image gone")
         fake.images = "sha256:a\nsha256:b\n"
 
         // A closed Docker is not asked and its cleanup is not called kept.
         fake.holder = ""
         fake.asked = []
-        let closed = GuestCheck.snapshot(vm, runner: fake.run)
+        let closed = snap(vm)
         XCTAssertEqual(closed.running, false)
         XCTAssertFalse(fake.dockerAsked)
-        XCTAssertEqual(GuestCheck.compare(closed, GuestCheck.snapshot(vm, runner: fake.run)).verdict, .unknown)
+        XCTAssertEqual(GuestCheck.compare(closed, snap(vm)).verdict, .unknown)
         XCTAssertEqual(GuestCheck.compare(before, closed).verdict, .changed, "left off")
 
-        // Held open by something that is not Docker, or a CLI pointing elsewhere: not asked, power not claimed.
-        fake.holder = "rsync"
-        fake.asked = []
-        let other = GuestCheck.snapshot(vm, runner: fake.run)
-        XCTAssertNil(other.running)
-        XCTAssertEqual(other.openBy, ["rsync"])
-        XCTAssertFalse(fake.dockerAsked)
+        // Held open by something that is not the machine (qemu-img only reads disk files), alone or beside it:
+        // power not claimed, nothing asked.
+        for holders in ["rsync", "qemu-img", "com.docker.krun\ncqemu-img"] {
+            fake.holder = holders
+            fake.asked = []
+            let other = snap(vm)
+            XCTAssertNil(other.running, holders)
+            XCTAssertFalse(fake.dockerAsked, holders)
+            XCTAssertEqual(GuestCheck.compare(other, snap(vm)).verdict, .unknown, holders)
+        }
         fake.holder = "com.docker.krun"
-        fake.endpoint = "unix:///var/run/docker.sock"
+
+        // The Docker CLI pointed anywhere but exactly this person's Desktop socket, the socket missing, or a disk that
+        // is not Docker Desktop's own: nothing asked, never kept.
+        for endpoint in ["unix:///var/run/docker.sock", "unix:///Users/other/.docker/run/docker.sock",
+                         "unix://" + socket + ".old", "ssh://demo@example.invalid" + socket, "tcp://127.0.0.1:2375"] {
+            fake.endpoint = endpoint
+            fake.asked = []
+            let s = snap(vm)
+            XCTAssertNil(s.images, endpoint)
+            XCTAssertFalse(fake.dockerAsked, endpoint)
+            XCTAssertEqual(GuestCheck.compare(s, snap(vm)).verdict, .unknown, endpoint)
+        }
+        fake.endpoint = "unix://" + socket
+        socketThere = false
         fake.asked = []
-        XCTAssertNil(GuestCheck.snapshot(vm, runner: fake.run).images)
-        XCTAssertFalse(fake.dockerAsked)
-        fake.endpoint = "unix:///Users/someone/.docker/run/docker.sock"
+        XCTAssertNil(snap(vm).images)
+        XCTAssertFalse(fake.dockerAsked, "no socket of this person's")
+        socketThere = true
+        desktop = GuestCheck.Desktop(socket: socket, disk: "/Users/someone/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw")
+        fake.asked = []
+        XCTAssertNil(snap(vm).images)
+        XCTAssertFalse(fake.dockerAsked, "a copy of Docker.raw elsewhere is not the disk Docker Desktop runs")
+        desktop = GuestCheck.Desktop(socket: socket, disk: raw.path)
 
         // An owner not known is measured only: never kept, never asked.
         let unknown = VMDisk(tool: .unknown, name: "Docker.raw", path: raw.path, logical: 0, allocated: 0, identity: vm.identity)
         fake.asked = []
-        let u1 = GuestCheck.snapshot(unknown, runner: fake.run), u2 = GuestCheck.snapshot(unknown, runner: fake.run)
+        let u1 = snap(unknown), u2 = snap(unknown)
         XCTAssertNil(u1.running)
         XCTAssertFalse(fake.dockerAsked)
         XCTAssertEqual(GuestCheck.compare(u1, u2).verdict, .unknown)
 
-        // Another file in the disk's place: changed, and no size or free space change across two disks.
+        // Another file in the disk's place after it was chosen, even before the first record: not read, not asked,
+        // never kept; the screen asks to find it again.
         try FileManager.default.removeItem(at: raw)
         try disk("d/Docker.raw", logical: 8_000_000_000)
-        let replaced = GuestCheck.compare(before, GuestCheck.snapshot(vm, runner: fake.run))
-        XCTAssertEqual(replaced.verdict, .changed)
+        fake.asked = []
+        let swapped = snap(vm)
+        XCTAssertTrue(swapped.replaced)
+        XCTAssertNil(swapped.disk)
+        XCTAssertFalse(fake.dockerAsked)
+        XCTAssertEqual(GuestCheck.compare(swapped, snap(vm)).verdict, .unknown)
+        let replaced = GuestCheck.compare(before, snap(vm))
+        XCTAssertEqual(replaced.verdict, .unknown)
         XCTAssertNil(replaced.allocatedChange)
         XCTAssertNil(replaced.freeChange)
         try FileManager.default.removeItem(at: raw)
-        XCTAssertNil(GuestCheck.snapshot(vm, runner: fake.run).disk, "no disk, no answer")
+        XCTAssertNil(snap(vm).disk, "no disk, no answer")
     }
 
-    /// The checker's cases: a linked folder on the way, and a Docker.raw found in a backup folder.
     func testOwnersComeOnlyFromTheirOwnPlaces() throws {
         try disk("outside/disk.img", logical: 2_000_000_000)
         try FileManager.default.createDirectory(at: home.appendingPathComponent(".tart/vms"), withIntermediateDirectories: true)

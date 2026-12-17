@@ -137,11 +137,14 @@ public struct GuestSnapshot: Codable, Equatable, Sendable {
     /// Free bytes on the volume holding the disk, and which volume it is.
     public let free: Int64?
     public let volume: String?
+    /// The file at the chosen place is no longer the disk that was chosen: find it again before comparing.
+    public let replaced: Bool
 
     public init(taken: Date, disk: VMDisk?, running: Bool?, openBy: [String]? = nil, images: [String]?, containers: [String]?,
-                usage: [[String]]?, listsFailed: Bool = false, free: Int64?, volume: String? = nil) {
+                usage: [[String]]?, listsFailed: Bool = false, free: Int64?, volume: String? = nil, replaced: Bool = false) {
         self.taken = taken; self.disk = disk; self.running = running; self.openBy = openBy; self.images = images
         self.containers = containers; self.usage = usage; self.listsFailed = listsFailed; self.free = free; self.volume = volume
+        self.replaced = replaced
     }
 }
 
@@ -158,11 +161,15 @@ public struct GuestComparison: Equatable, Sendable {
     public let allocatedChange: Int64?
     /// Free space on the disk's volume, after minus before, on the same volume. Other work there moves this too.
     public let freeChange: Int64?
+    /// Both readings found the chosen disk where it was chosen.
+    public let bothRead: Bool
 
     /// Kept only when shown: the same Docker disk, on both times, with the same images and containers read both
     /// times. Anything seen to differ is changed; everything else (a closed Docker, an owner not known, a guest the
     /// app cannot list) is unknown.
     public var verdict: Verdict {
+        // A disk not read, or not the one chosen, says nothing either way.
+        if !bothRead { return .unknown }
         if images == .different || containers == .different || power == .different || !sameDisk { return .changed }
         if images == .same && containers == .same && power == .same { return .kept }
         return .unknown
@@ -179,17 +186,50 @@ public enum GuestCheck {
     /// Programs that hold a tool's disk while its machine runs. Machines on Apple's Virtualization framework are
     /// held by its service (lsof cuts the name to com.apple.Virtualization.Virtua); the disk's place, read from the
     /// tool's own settings or folder, says whose machine it is.
-    static let virtualization = "com.apple.Virtualization"
+    /// A name ending in * matches by its start; others match whole. qemu-img and other tools that only open a disk
+    /// file are not machines.
+    static let virtualization = "com.apple.Virtualization*"
     static let ownHolders: [VMDisk.Tool: [String]] = [
-        .docker: [virtualization, "com.docker", "krun", "qemu"], .tart: [virtualization, "tart"],
-        .lima: [virtualization, "limactl", "qemu"], .utm: [virtualization, "QEMU", "UTM"],
+        .docker: [virtualization, "com.docker.*", "krun", "qemu-system-*"], .tart: [virtualization, "tart"],
+        .lima: [virtualization, "limactl", "qemu-system-*"], .utm: [virtualization, "QEMULauncher", "qemu-system-*"],
     ]
+    static func matches(_ name: String, _ pattern: String) -> Bool {
+        pattern.hasSuffix("*") ? name.hasPrefix(pattern.dropLast()) : name == pattern
+    }
+
+    /// Docker Desktop's socket for the person using the Mac, and the disk Docker Desktop keeps for them.
+    public struct Desktop: Equatable, Sendable {
+        public let socket: String
+        public let disk: String?
+        public init(socket: String, disk: String?) { self.socket = socket; self.disk = disk }
+
+        public static var current: Desktop {
+            let home = BuildCaches.realRoot(FileManager.default.homeDirectoryForCurrentUser)?.path
+                ?? FileManager.default.homeDirectoryForCurrentUser.path
+            return Desktop(socket: home + "/.docker/run/docker.sock",
+                           disk: VMDisks.known(home: URL(fileURLWithPath: home)).first { $0.tool == .docker }?.path)
+        }
+        /// "-H unix://…": every Docker command is pinned to this socket, whatever context is chosen meanwhile.
+        public var host: [String] { ["-H", "unix://" + socket] }
+    }
+
+    /// A Unix socket owned by the person using the Mac.
+    public static func ownSocket(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFSOCK && st.st_uid == getuid()
+    }
 
     /// Reads the guest without changing it. Nothing here starts, stops or prunes anything; Docker is asked only for
     /// its Docker Desktop disk, held open by Docker's own process, while the Docker CLI points at Docker Desktop.
-    public static func snapshot(_ disk: VMDisk?, now: Date = Date(), runner: Runner = system) -> GuestSnapshot {
+    public static func snapshot(_ disk: VMDisk?, now: Date = Date(), runner: Runner = system, desktop: Desktop = .current,
+                                socketCheck: (String) -> Bool = ownSocket) -> GuestSnapshot {
         guard let disk, let current = VMDisks.read(URL(fileURLWithPath: disk.path), tool: disk.tool, name: disk.name) else {
             return GuestSnapshot(taken: now, disk: nil, running: nil, images: nil, containers: nil, usage: nil, free: nil)
+        }
+        // Another file now stands where the chosen disk was: nothing about it is compared.
+        guard current.identity.split(separator: ":").prefix(2) == disk.identity.split(separator: ":").prefix(2) else {
+            return GuestSnapshot(taken: now, disk: nil, running: nil, images: nil, containers: nil, usage: nil, free: nil,
+                                 replaced: true)
         }
         let (code, out) = runner("/usr/sbin/lsof", ["-F", "c", disk.path])
         var openBy: [String]?
@@ -198,19 +238,23 @@ public enum GuestCheck {
         }
         var running: Bool?
         if let openBy, let own = ownHolders[disk.tool] {
+            // On only when every holder is the tool's own machine; anything else holding it leaves power unknown.
             if openBy.isEmpty { running = false }
-            else if openBy.contains(where: { name in own.contains { name.contains($0) } }) { running = true }
+            else if openBy.allSatisfy({ name in own.contains { matches(name, $0) } }) { running = true }
         }
         var images: [String]?, containers: [String]?, usage: [[String]]?, failed = false
-        if disk.tool == .docker, running == true, talksToDesktop(runner) {
+        // Docker is asked only about Docker Desktop's own disk for this person, on, through its own socket, which the
+        // Docker CLI's current context also names (so steps typed by hand reach the same Docker).
+        if disk.tool == .docker, running == true, disk.path == desktop.disk, socketCheck(desktop.socket),
+           talksTo(desktop, runner) {
             func ids(_ args: [String]) -> [String]? {
-                let (c, o) = runner("/usr/bin/env", ["docker"] + args)
+                let (c, o) = runner("/usr/bin/env", ["docker"] + desktop.host + args)
                 guard c == 0 else { return nil }
                 return Array(Set(o.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })).sorted()
             }
             images = ids(["image", "ls", "-a", "-q", "--no-trunc"])
             containers = ids(["ps", "-a", "-q", "--no-trunc"])
-            let (c, o) = runner("/usr/bin/env", ["docker", "system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}"])
+            let (c, o) = runner("/usr/bin/env", ["docker"] + desktop.host + ["system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}"])
             if c == 0 { usage = o.split(separator: "\n").map { $0.split(separator: "\t").map(String.init) } }
             failed = images == nil || containers == nil
         }
@@ -222,10 +266,10 @@ public enum GuestCheck {
                              volume: volume)
     }
 
-    /// The Docker CLI's current endpoint is Docker Desktop's own socket.
-    static func talksToDesktop(_ runner: Runner) -> Bool {
+    /// The Docker CLI's current endpoint is exactly this person's Docker Desktop socket.
+    static func talksTo(_ desktop: Desktop, _ runner: Runner) -> Bool {
         let (c, o) = runner("/usr/bin/env", ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
-        return c == 0 && o.contains("/.docker/run/docker.sock")
+        return c == 0 && o.trimmingCharacters(in: .whitespacesAndNewlines) == "unix://" + desktop.socket
     }
 
     public static func compare(_ before: GuestSnapshot, _ after: GuestSnapshot) -> GuestComparison {
@@ -243,6 +287,7 @@ public enum GuestCheck {
             images: same(before.images, after.images), containers: same(before.containers, after.containers),
             power: same(before.running, after.running), sameDisk: sameDisk,
             allocatedChange: sameDisk ? after.disk!.allocated - before.disk!.allocated : nil,
-            freeChange: sameVolume ? before.free.flatMap { b in after.free.map { $0 - b } } : nil)
+            freeChange: sameVolume ? before.free.flatMap { b in after.free.map { $0 - b } } : nil,
+            bothRead: before.disk != nil && after.disk != nil)
     }
 }
