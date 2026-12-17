@@ -258,4 +258,38 @@ final class DedupTests: XCTestCase {
         XCTAssertEqual(why(s, b), [.linksUnknown])
         XCTAssertEqual(s.groups.first?.expected ?? 0, 0)
     }
+
+    /// The supervisor's case: the same weights under a/ and b/, b beside config.json and tokenizer_config.json. b is
+    /// for review only; plain copies are still made clones.
+    func testWeightsBesideTheirSettingsAreForReviewOnly() throws {
+        _ = try file("a/models/embed/model.safetensors")
+        let b = try file("b/models/embed/model.safetensors")
+        for name in ["config.json", "tokenizer_config.json"] {
+            try Data("{}".utf8).write(to: files.appendingPathComponent("b/models/embed/" + name))
+        }
+        let plain = try file("c/model.safetensors")
+        let s = scan()
+        XCTAssertEqual(why(s, b), [.modelFolder])
+        XCTAssertEqual(ready(s), [plain])
+        XCTAssertEqual(s.groups.first?.expected, Int64(data.count))
+    }
+
+    /// Settings added after the approval leave the copy as it is.
+    func testSettingsAddedAfterTheApprovalLeaveTheWeights() throws {
+        _ = try file("a/model.safetensors")
+        let b = try file("b/model.safetensors")
+        let parts = Data(repeating: 7, count: 2 << 20)
+        _ = try file("c/model.bin.part", parts)
+        let other = try file("d/model.bin.part", parts)
+        let s = scan()
+        XCTAssertEqual(Set(ready(s)), [b, other])
+        try Data("{}".utf8).write(to: files.appendingPathComponent("b/config.json"))
+        // A file that is not weights is not held back by settings beside it.
+        try Data("{}".utf8).write(to: files.appendingPathComponent("d/config.json"))
+        guard case let .success(r) = Dedup.apply(DedupApproval(s), now: Date(), spent: spent(), open: { _ in false }, mover: mover()) else {
+            return XCTFail("refused")
+        }
+        XCTAssertEqual(r.done.map(\.path), [other])
+        XCTAssertEqual(r.left.map(\.path), [b])
+    }
 }

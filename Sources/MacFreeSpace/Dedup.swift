@@ -26,6 +26,9 @@ public struct DedupFile: Equatable, Sendable {
         case environment
         /// Some folders were not read (too deep, unreadable, or the scan stopped), so a link there may point at it.
         case linksUnknown
+        /// Model weights beside the model's own settings (config.json and the like): a set an app may load as it is,
+        /// so it is for review only and not counted.
+        case modelFolder
     }
     public enum Status: Equatable, Sendable { case keeper, ready, keep([Reason]) }
 
@@ -170,6 +173,18 @@ public enum Dedup {
         links.contains(path) || links.contains { path.hasPrefix($0 + "/") }
     }
 
+    static let weightKinds: Set<String> = ["safetensors", "bin", "gguf", "ggml", "pt", "pth", "ckpt", "onnx", "h5", "tflite", "mlmodel", "npz", "msgpack"]
+    static let modelSettings = ["config.json", "tokenizer_config.json", "tokenizer.json", "generation_config.json", "model_index.json",
+                                "adapter_config.json", "preprocessor_config.json", "params.json", "modelfile", "Modelfile"]
+
+    /// Weights sitting with the settings of the model they belong to. Checked again right before a swap, so settings
+    /// added after the approval count.
+    static func modelFolder(_ path: String) -> Bool {
+        guard weightKinds.contains((path as NSString).pathExtension.lowercased()) else { return false }
+        let dir = (path as NSString).deletingLastPathComponent
+        return modelSettings.contains { Compression.lstatOf(dir + "/" + $0) != nil }
+    }
+
     /// Inside a Python virtual environment, a Conda environment or site-packages: something may load it. Folders above
     /// the one chosen count too, so choosing a folder inside an environment does not hide it.
     static func environment(_ path: String, root: String = "") -> Bool {
@@ -239,6 +254,7 @@ public enum Dedup {
                     if now.timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) < quiet { why.append(.recentlyChanged) }
                     if recoveryCopy(p) { why.append(.recoveryCopy) }
                     if environment(p, root: root) { why.append(.environment) }
+                    if modelFolder(p) { why.append(.modelFolder) }
                     if !linksKnown { why.append(.linksUnknown) }
                     let file = { (status: DedupFile.Status) in
                         DedupFile(path: p, size: size, allocated: Int64(s.st_blocks) * 512, alone: alone, status: status, identity: id,
@@ -304,7 +320,7 @@ public enum Dedup {
                 guard !referenced(path, by: now.targets) else { skip("a link now points at it"); continue }
             }
             guard Compression.identity(path) == item.identity, let s = Compression.lstatOf(path), let k = Compression.lstatOf(item.keeper),
-                  stamp(s) == item.stamp, !recoveryCopy(path), !environment(path),
+                  stamp(s) == item.stamp, !recoveryCopy(path), !environment(path), !modelFolder(path),
                   s.st_nlink == 1, s.st_dev == k.st_dev,
                   now.timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) >= quiet,
                   let alone = Compression.privateSize(path), alone >= Int64(s.st_blocks) * 512,
