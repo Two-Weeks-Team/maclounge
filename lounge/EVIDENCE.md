@@ -1148,6 +1148,24 @@ g1 원본을 두 번 격리 복제하고 각각 다른 후보를 `choose_recipie
 - 구현 측 `.local32/logs/s08b-red.log`는 이전 코드에 새 속성이 없어 컴파일에 실패한 기록이다. 변경 뒤 `s08b-kit.log` 29건, `s08b-swift-all.log` 328+92+24건 통과, `s08b-mac.log` Mac 빌드 성공을 확인했다. 독립 사본에서 같은 Swift 선별 시험은 29/29, 종료 0이었다.
 - 검수 사본과 커밋에서 추출한 입력 파일 113개의 해시를 대조했다. `~/orca/worktree-transfer/ml32-supervise-20261216/storage-7c0fbdb-recheck/`의 `commit-check.log`, `steps.txt`, `main.swift`, `probe.log`, `replay.log`, `replay.exit`, `verification.sha`에 기록했다.
 
+### S08 빌드 이력과 사전 검사
+
+2026-12-17 KST · `c63c29fd68bdad59d2611f47efd08dea1d177dd3` · **빌드 두 건의 실행 이력과 동시 예약 계산을 확인했다. 원장 보존과 예상량 판정 문제로 제품 인수는 보류한다.**
+
+- `.local32/jobs/StorageJobs.json`에 기록된 두 Mac 빌드의 시작·최저·종료 여유는 각각 55.21→54.85→54.85GB, 54.85→54.49→54.49GB였다. 시작 대비 최저점의 차이는 364,187,648바이트와 358,223,872바이트다. 첫 빌드는 강제 실행, 둘째는 예상 15GB를 지정했다. 모두 종료 0이다. 실행 중 0건, 중단 이력 1건을 확인했다. 1초 미만의 변화와 경로별 할당 증가량은 측정하지 않았다.
+- `.local32/logs/s08c-`로 시작하는 `jobC-build.log`, `jobH-build.log`, `jobs-e2e.log`, `jobs-conc.log`를 원장과 대조했다. 같은 접두사의 `kit.log`는 34건, `swift-all.log`는 333+92+24건 통과했다. `mac.log`와 `ios.log`는 Mac·iOS 시뮬레이터 빌드 성공 기록이다.
+- 별도 `git archive` 사본에서 저장 공간 관련 `swift test` 34/34, 종료 0이다. 기존 `fbf869e`에서 두 작업이 같은 여유 감소분 5GB를 각각 차감했다. 동일한 입력을 재생하니 총 30GB 중 25GB가 예약으로 남았다. 새 작업 12GB와 예비 10GB를 더한 47GB가 현재 여유 45GB를 초과하여 정확히 부족으로 판정했다.
+
+독립 실행기는 임시 폴더마다 `MACLOUNGE_JOB_LEDGER`를 분리했다. 이력 없음과 1,000GB 요청은 각각 종료 4와 3으로 명령 실행을 막았다. 강제 실행한 명령의 종료 7을 그대로 반환했고 진행 중인 2GB 예약도 확인했다. 아래 세 문제는 별도 검증에서 발견했다.
+
+| 조건 | 관측 | 재검증 기준 |
+|---|---|---|
+| 잘린 JSON 또는 해석할 수 없는 형식의 기존 원장 | 작업 실행을 거부해도 두 파일 모두 빈 원장으로 교체됐다. | 원본 바이트를 보존하고 읽기 실패를 알린다. |
+| 필요량을 모르는 작업이 강제로 시작된 상태 | 새 1GB 작업을 검사할 때 기존 예약을 0으로 계산해 충분하다고 답했다. | 동시 작업의 필요량이 미상임을 반영한다. |
+| 유일한 이력이 실행 직후 종료 7로 실패 | 다음 검사에서 예상량을 0.00GB로 표시하고 통과시켰다. | 실패 기록을 보존하되 성공 이력이나 명시한 예상량이 없으면 판단을 보류한다. |
+
+검수 사본은 `~/orca/worktree-transfer/ml32-supervise-20261216/jobs-c63c29f/`에 있다. `target`, `steps.txt`, `replay.log`, `replay.exit`, `main.swift`, `concurrent.log`, `probe.py`, `probe-cli.log`, `verification.sha`에 환경·명령·결과·해시를 기록했다. 기존 사용자 원장은 변경하지 않았다. 실제 Mac 경고 표시와 기존 검증 스크립트의 실행기 연동은 확인하지 않았다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
