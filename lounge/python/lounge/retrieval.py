@@ -286,11 +286,96 @@ def reads(claim, sentence):
     return None
 
 
+def event_of(c, event):
+    rows = c.data("SELECT data FROM events WHERE id=?", event)
+    return rows[0] if rows else None
+
+
+def ancestors(c, x, account, limit=50):
+    """The message ids this mail answers, following in_reply_to within the same account."""
+    out, seen = [], set()
+    while x and limit:
+        p = x.get("payload", {})
+        parent = p.get("in_reply_to")
+        if not parent or parent in seen:
+            break
+        seen.add(parent)
+        out.append(parent)
+        rows = c.data(
+            "SELECT data FROM events WHERE json_extract(data,'$.payload.message_id')=? ORDER BY rowid DESC",
+            parent,
+        )
+        x = next((r for r in rows if account_of(r) == account), None)
+        limit -= 1
+    return out
+
+
+def bare_subject(x):
+    return re.sub(
+        r"^(?:\s*(?:re|fw|fwd|회신|답장|전달)\s*:\s*)+",
+        "",
+        str(x.get("subject") or ""),
+        flags=re.I,
+    ).strip()
+
+
+def linked(c, a, b):
+    """Whether two records of one account are about the same thread of work, on evidence the records carry: the same
+    item key, the same thread with the same subject, or one answering the other. Two records with no such link are
+    not taken for the same work, however alike their words."""
+    if not a or not b or account_of(a) != account_of(b):
+        return False
+    pa, pb = a.get("payload", {}), b.get("payload", {})
+    ka, kb = (
+        pa.get("external_id") or a.get("url"),
+        pb.get("external_id") or b.get("url"),
+    )
+    if ka and ka == kb:
+        return True
+    ta, tb = pa.get("thread_id"), pb.get("thread_id")
+    if ta and ta == tb and bare_subject(a) == bare_subject(b):
+        return True
+    account = account_of(a)
+    ma, mb = pa.get("message_id"), pb.get("message_id")
+    return bool(
+        (mb and mb in ancestors(c, a, account))
+        or (ma and ma in ancestors(c, b, account))
+    )
+
+
+def newer_says_otherwise(c, claim, cited, quote):
+    """For an approval: the newest record linked to the cited one that states the same value about the same work. A
+    later cancellation or refusal there stands over the earlier approval; a later approval again restores it."""
+    said = facts(str(claim.get("value") or ""))
+    work = subject(quote) - SORT_WORDS
+    latest = None
+    for x in c.data("SELECT data FROM events ORDER BY rowid"):
+        if x["id"] == cited["id"] or str(x.get("ts") or "") <= str(
+            cited.get("ts") or ""
+        ):
+            continue
+        if not linked(c, cited, x):
+            continue
+        p = x.get("payload", {})
+        text = str(p.get("text") or "")
+        for s, q in sentences(text):
+            if (
+                q
+                or (said and not said <= facts(s))
+                or not (work & (subject(s) - SORT_WORDS))
+            ):
+                continue
+            if latest is None or str(x.get("ts") or "") >= latest[0]:
+                latest = (str(x.get("ts") or ""), s)
+    return latest is not None and reads(claim, latest[1]) is not None
+
+
 def check_claims(c, eid, evidence_ids, claims):
     """Each claim must quote evidence it cites, from the sender's own words, and the whole sentence around the quote
     must say what the claim says: the same date, amount and time, the same direction, and an approval only when the
     sentence says it was given. Returns (kept, problems)."""
     kept, problems = [], []
+    here = event_of(c, eid)
 
     def thread(event):
         rows = c.q("SELECT data FROM events WHERE id=?", event)
@@ -315,6 +400,16 @@ def check_claims(c, eid, evidence_ids, claims):
         if own_thread[1] and theirs[1] and theirs != own_thread:
             problems.append(dict(claim=claim, reason="another thread"))
             continue
+        cited = event_of(c, item["event"]) if item else None
+        if (
+            claim.get("kind") == "approval"
+            and cited
+            and cited["id"] != eid
+            and not linked(c, here, cited)
+        ):
+            # An approval from another record counts only when that record is linked to this work.
+            problems.append(dict(claim=claim, reason="not linked to this work"))
+            continue
         around = [
             (s, q)
             for s, q in sentences(json.loads(rows[0][0])["excerpt"])
@@ -330,6 +425,13 @@ def check_claims(c, eid, evidence_ids, claims):
         why = [reads(claim, s) for s in own]
         if all(why):
             problems.append(dict(claim=claim, reason=why[0]))
+        elif (
+            claim.get("kind") == "approval"
+            and claim.get("polarity", "positive") != "negative"
+            and cited
+            and newer_says_otherwise(c, claim, cited, quote)
+        ):
+            problems.append(dict(claim=claim, reason="a newer record says otherwise"))
         else:
             kept.append(dict(claim, quote=quote))
 

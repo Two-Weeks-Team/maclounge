@@ -958,6 +958,32 @@ def build_agent(c, state, p, mode):
         """Read previous verdicts and completed actions for the current document or meeting."""
         key = e["payload"].get("external_id") or e.get("url")
         old = []
+        if not key:
+            # No item key: the same work is what the records link themselves to, by a reply or by the same thread under
+            # the same subject. Another subject in the thread is another promise.
+            mine_only = retrieval.scope(e)["account"]
+            for x in c.data(
+                "SELECT data FROM events WHERE id!=? AND json_extract(data,'$.source')=? ORDER BY rowid DESC",
+                eid,
+                e.get("source"),
+            ):
+                if retrieval.account_of(x) != mine_only or not retrieval.linked(
+                    c, e, x
+                ):
+                    continue
+                if len(old) < 20:
+                    old.append(x)
+                    continue
+                t = c.trace(x["id"])
+                if (
+                    t["verdicts"]
+                    and t["verdicts"][-1]["decision"] in ("ask", "hold")
+                    and not t["receipts"]
+                    and not t["approval_decisions"]
+                ):
+                    old.append(x)
+                    if len(old) >= 30:
+                        break
         if key:
             same_key = "SELECT data FROM events WHERE id!=? AND coalesce(json_extract(data,'$.payload.external_id'),json_extract(data,'$.url'))=? ORDER BY rowid DESC"
             mine_only = retrieval.scope(e)["account"]

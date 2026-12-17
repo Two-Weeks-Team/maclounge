@@ -1490,3 +1490,130 @@ def test_context_preserves_changed_obligation(c, plan):
     assert len(prior) == 21
     assert prior[-1]["verdicts"] == ["ask"]
     assert sum(1 for p in prior if p["verdicts"] == ["ask"]) == 1
+
+
+LINKS = [
+    # (cited thread, this mail's thread, how the records relate, expected decision)
+    (THREAD, THREAD, "same thread", "ask"),
+    ("t-other", THREAD, "other thread", "hold"),
+    (None, THREAD, "cited has no thread", "hold"),
+    ("t-other", None, "this has no thread", "hold"),
+    (None, None, "neither has a thread", "hold"),
+    (THREAD, THREAD, "cancelled later, unlinked", "hold"),
+    (THREAD, THREAD, "cancelled later, as a reply", "hold"),
+    (THREAD, THREAD, "approved again after the cancel", "ask"),
+    (THREAD, THREAD, "another item cancelled", "ask"),
+]
+
+
+@pytest.mark.parametrize("src,dst,how,want", LINKS)
+def test_an_approval_from_another_record_needs_a_link_and_the_latest_word(
+    c, plan, src, dst, how, want
+):
+    """An approval quoted from another record stands only when that record is linked to this work (same item, the
+    same thread and subject, or a reply) and no newer linked record about the same value says otherwise."""
+    quote = (
+        "제안서 900만원이 승인되었습니다."
+        if src == dst == THREAD
+        else "다른 프로젝트 900만원이 승인되었습니다."
+    )
+    mail(c, "x1", quote, days=3, thread=src)
+    if how.startswith("cancelled later") or how.startswith("approved again"):
+        reply = (
+            dict(in_reply_to="x1")
+            if how.endswith("as a reply") or how.startswith("approved again")
+            else {}
+        )
+        mail(
+            c,
+            "x2",
+            "제안서 900만원 승인은 취소되었습니다.",
+            days=2,
+            thread=src,
+            **reply,
+        )
+    if how.startswith("approved again"):
+        mail(c, "x3", quote, days=1, thread=src, in_reply_to="x2")
+    if how == "another item cancelled":
+        mail(c, "x2", "출장비 100만원 승인은 취소되었습니다.", days=2, thread=src)
+    plan[:] = [
+        ["read_prior_state", {}],
+        ["read_source", {}],
+        ["search_records", dict(kind="mail", question="900만원")],
+        submit(
+            "ask",
+            lambda a: a.source(),
+            lambda a: [claim("approval", "900만원", quote, a.found(quote))],
+            question=f"{quote} 이대로 회신할까요?",
+        ),
+    ]
+    e = mail(c, "m9", SOURCE, thread=dst)
+    c.q("UPDATE events SET processed=0 WHERE id=?", e["id"])
+    cycle(c, "replay")
+    t, shown = surfaces(c, e)
+    v = t["verdicts"][-1]
+    assert v["decision"] == want, (how, v.get("claim_problems"))
+    if want == "hold":
+        assert "900만원" not in shown
+
+
+@pytest.mark.parametrize("link", ["reply chain", "same thread and subject"])
+def test_prior_handling_without_an_item_key_follows_the_records_links(c, plan, link):
+    """A mail with only a message id and a thread: earlier handling is read through replies, or the same thread under
+    the same subject. Another subject in the thread is another promise and stays out."""
+    first = mail(c, "k0", "제안서 검토 부탁드립니다.", days=10)
+    ev = c.add_evidence(
+        dict(
+            event_id=first["id"], source_ref="mail", excerpt="제안서 검토 부탁드립니다."
+        )
+    )
+    c.record_verdict(
+        dict(
+            event_id=first["id"],
+            evidence_ids=[ev["id"]],
+            decision="ask",
+            reason_code="eligible_due_soon",
+            rationale="시험",
+            question="검토해서 회신할까요?",
+        )
+    )
+    reply = (
+        (lambda n: dict(in_reply_to=f"k{n - 1}"))
+        if link == "reply chain"
+        else (lambda n: {})
+    )
+    for n in range(1, 22):
+        mail(c, f"k{n}", f"제안서 {n}번째 수정본입니다.", days=5 - n / 10, **reply(n))
+    _, other = c.ingest(
+        dict(
+            source="mail",
+            kind="mail_received",
+            subject="견적서",
+            payload=dict(
+                source_account=ACCOUNT,
+                thread_id=THREAD,
+                message_id="q1",
+                text="견적서는 따로 보냅니다.",
+            ),
+        )
+    )
+    c.q("UPDATE events SET processed=1 WHERE id=?", other["id"])
+    seen = []
+    plan[:] = [
+        ["read_prior_state", {}],
+        submit(
+            "hold",
+            lambda a: seen.extend(a.json("read_prior_state")) or [],
+            lambda a: [],
+        ),
+    ]
+    e = mail(
+        c, "k99", "제안서 최종본입니다.", **reply(22) if link == "reply chain" else {}
+    )
+    c.q("UPDATE events SET processed=0 WHERE id=?", e["id"])
+    cycle(c, "replay")
+    (got,) = seen
+    assert len(got["history"]) == 21 and got["history"][-1]["verdicts"] == ["ask"]
+    assert not retrieval.linked(
+        c, retrieval.event_of(c, e["id"]), retrieval.event_of(c, other["id"])
+    )
