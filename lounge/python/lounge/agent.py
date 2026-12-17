@@ -1140,7 +1140,12 @@ def build_agent(c, state, p, mode):
         for (x,) in c.q("SELECT data FROM evidence WHERE event=?", eid):
             item = json.loads(x)
             by_ref[item.get("source_ref")] = item.get("excerpt") or ""
-        return by_ref.get("read_disk_pressure"), by_ref.get("read_storage_jobs")
+        pressure_text, jobs = (
+            by_ref.get("read_disk_pressure"),
+            by_ref.get("read_storage_jobs"),
+        )
+        read = "\n".join(x for x in (pressure_text, jobs) if x)
+        return read, storage_report.jobs_known(jobs, e.get("payload"))
 
     def submit_verdict(
         decision: Literal["act", "ask", "silent", "hold"],
@@ -1206,19 +1211,28 @@ def build_agent(c, state, p, mode):
         if e["kind"] == "storage_pressure":
             # The card shows the rationale as written, so on a disk report it is held to the numbers read, as a
             # draft is.
+            read, known = storage_read()
             storage_wrong = storage_report.problems(
-                rationale + "\n" + (question or ""), *storage_read()
+                rationale + "\n" + (question or ""), read, known
             )
             if storage_wrong and storage_retry["left"]:
                 storage_retry["left"] -= 1
                 raise ToolException(
-                    "판정 이유가 읽은 수치·기록과 맞지 않는다: "
+                    "판정 이유가 근거와 맞지 않는다: "
                     + ", ".join(storage_wrong)
-                    + ". 읽은 문장의 수치를 같은 뜻으로만 쓰고, 읽지 않은 작업을 원인으로 쓰지 않는다."
-                    " 고쳐서 submit_verdict를 다시 호출한다."
+                    + ". 숫자는 쓰지 않는다: 카드 제목에 Mac이 잰 단계·여유·비율이 있다."
+                    " 읽지 않은 작업을 원인으로 쓰지 않고, 지우기·비우기를 권하지 않는다. 고쳐서 submit_verdict를 다시 호출한다."
                 )
             if storage_wrong:
-                rationale = "읽은 수치와 맞지 않는 이유라 표시하지 않습니다."
+                rationale = "근거와 맞지 않는 이유라 표시하지 않습니다."
+            if decision == "act" and not known:
+                # Without a readable job record no cause is settled: the skill holds and looks again.
+                decision, question, recheck_at = "hold", None, None
+                reason_code = "info_missing"
+                rationale = (
+                    "작업 기록이 미상이라 원인을 정하지 않고 다시 확인합니다. "
+                    + rationale
+                )
         with c.tx():
             require(not current(), "already judged")
             # A claim names the evidence it quotes: that is citing it. It still has to be evidence this run read.

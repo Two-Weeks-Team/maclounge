@@ -1,79 +1,55 @@
-"""What a disk report may say: each size and share in the role the Mac gave it, run-out hours the Mac stated, no job
-named or blamed that was not read, and no advice to delete anything."""
+"""What a disk report may say. The card's title is the Mac's own reading (stage, free space, share), so the model's
+words carry no numbers at all: they name a cause the records read support and what to look at, never a job the
+record does not know, and never advice to delete or empty anything."""
 
 import re
 
-SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(TB|GB|MB)(?![A-Za-z])", re.I)
-SCALE = {"tb": 1e12, "gb": 1e9, "mb": 1e6}
-# A share given as a line ("5% 이하") is a limit; any other share is how much is free now.
-PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*(이하|이상|미만|초과|선)?")
-HOURS = re.compile(r"(\d+(?:\.\d+)?)\s*시간\s*(?:뒤|후|안에|이내|내)")
-# The words that say what a size is: free, whole disk, used, expected, left, most, falling, needed.
-ROLES = ("여유", "전체", "사용", "예상", "남은", "최대", "감소", "필요")
+# Amounts, shares and times are the Mac's to state, on the card's title.
+NUMBER = re.compile(r"\d+")
+# The words of the product and the devices, which every report may use.
+OWN = {"mac", "iphone", "maclounge"}
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*")
-UNITS = {"gb", "tb", "mb"}
 CAUSE = re.compile(r"원인|때문|탓")
 JOB = re.compile(r"작업|빌드|컴파일|build", re.I)
-REMOVE = re.compile(r"휴지통|삭제|지우|지워|비우|비워|초기화|영구")
-NOT = re.compile(r"않|말고|마세요|금지|없습니다")
+# Removing or emptying anything is never advised; only "do not" right after the verb keeps it out.
+REMOVE = re.compile(r"(휴지통|비우|비워|초기화|영구|삭제|지우|지워)")
+KEPT = re.compile(r"\s*(?:하|해)?\s*지\s*(?:마|않)")
 UNKNOWN = "읽지 못함"
 
 
-def segments(text):
-    for line in text.splitlines():
-        # A decimal point is part of a number, not a break.
-        # A role word before a colon names the value after it ("여유: 19.96GB").
-        for part in re.split(r"[,/()]|(?<!\d)\.(?!\d)|\.(?=\s|$)", line):
-            if part.strip():
-                yield part
+def jobs_known(jobs, payload):
+    """True only when the job record was read in this run and the Mac could read it."""
+    return (
+        bool(jobs) and UNKNOWN not in jobs and (payload or {}).get("jobs") != "unknown"
+    )
 
 
-def sizes(text):
-    """Each size stated, with the role words beside it in the same clause."""
+def problems(content, read, known):
+    """Why these words may not be shown, or nothing. `read` is what this run read; `known` whether the job record
+    was read and readable."""
     out = []
-    for part in segments(text):
-        roles = {r for r in ROLES if r in part}
-        for n, unit in SIZE.findall(part):
-            out.append((round(float(n) * SCALE[unit.lower()] / 1e7), roles))
-    return out
-
-
-def shares(text):
-    current, limits = set(), set()
-    for n, limit in PERCENT.findall(text):
-        (limits if limit else current).add(round(float(n) * 10))
-    return current, limits
-
-
-def problems(content, pressure, jobs):
-    """Why this report may not be shown, or nothing. `pressure` and `jobs` are what this run read, or None."""
-    read = "\n".join(x for x in (pressure, jobs) if x)
-    out = []
-    known = sizes(read)
-    for value, roles in sizes(content):
-        same = [r for v, r in known if v == value]
-        if not same:
-            out.append("size not read")
-        elif roles and not any(roles & r for r in same):
-            out.append("size in another role")
-    current, limits = shares(read)
-    said, said_limits = shares(content)
-    if not said <= current:
-        out.append("share not read")
-    if not said_limits <= limits:
-        out.append("limit not read")
-    if {float(h) for h in HOURS.findall(content)} - {
-        float(h) for h in HOURS.findall(read)
-    }:
-        out.append("hours not read")
-    names = {w.lower() for w in NAME.findall(read)}
-    written = {w.lower() for w in NAME.findall(content) if len(w) >= 3}
-    if written - names - UNITS:
+    names = {w.lower() for w in NAME.findall(read)} | OWN
+    # A version stays with the name it was read with ("xcodebuild 26"); alone it would read as an amount.
+    versions = {
+        (m.group(1).lower(), m.group(2))
+        for m in re.finditer(r"([A-Za-z][\w.-]*)\s*(?:·\s*)?(\d+)(?!\d|[.,]\d)", read)
+    }
+    left = re.sub(
+        r"([A-Za-z][\w.-]*)\s*(?:·\s*)?(\d+)(?!\d|[.,]\d)",
+        lambda m: (
+            m.group(1) if (m.group(1).lower(), m.group(2)) in versions else m.group(0)
+        ),
+        content,
+    )
+    if NUMBER.search(left):
+        out.append("number in text")
+    if {w.lower() for w in NAME.findall(content) if len(w) >= 3} - names:
         out.append("name not read")
-    jobs_known = bool(jobs) and UNKNOWN not in jobs
     for sentence in re.split(r"(?<=[.!?。])\s+|\n", content):
-        if not jobs_known and CAUSE.search(sentence) and JOB.search(sentence):
+        if not known and CAUSE.search(sentence) and JOB.search(sentence):
             out.append("job blamed unread")
-        if REMOVE.search(sentence) and not NOT.search(sentence):
+        for m in REMOVE.finditer(sentence):
+            if m.group(1) in ("삭제", "지우", "지워") and KEPT.match(sentence, m.end()):
+                continue
             out.append("removal advice")
     return sorted(set(out))

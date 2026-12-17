@@ -101,19 +101,19 @@ def test_the_flow_reads_only_what_the_mac_sent_and_has_nothing_to_run():
         validate(bad)
 
 
-def test_a_warning_is_explained_from_the_numbers_read(c, monkeypatch):
-    scripted(
-        monkeypatch,
-        act(
-            "경고: 여유 19.96GB (2.0%).\n"
-            "원인 후보: 진행 중 xcodebuild가 10.00GB를 더 쓸 수 있습니다.\n"
-            "디스크 공간 검사에서 빌드 산출물을 먼저 보세요."
-        ),
-    )
-    e = pressure(c)
+def run(c, calls, monkeypatch, jobs=JOBS):
+    scripted(monkeypatch, calls)
+    e = pressure(c, jobs)
     for _ in range(3):
         cycle(c, "live")
-    t = c.trace(e["id"])
+    return e, c.trace(e["id"])
+
+
+SUMMARY = "원인 후보: 진행 중 xcodebuild 작업. 디스크 공간 검사에서 빌드 산출물을 먼저 보세요."
+
+
+def test_a_warning_is_explained_with_the_macs_own_numbers_on_the_card(c, monkeypatch):
+    e, t = run(c, act(SUMMARY), monkeypatch)
     (v,) = t["verdicts"]
     assert v["decision"] == "act"
     assert [d["type"] for d in t["drafts"]] == ["summary"]
@@ -123,52 +123,89 @@ def test_a_warning_is_explained_from_the_numbers_read(c, monkeypatch):
         for r in c.q("SELECT data FROM evidence WHERE event=?", e["id"])
     }
     assert {"read_disk_pressure", "read_storage_jobs"} <= refs
-    assert "read_disk_pressure" in tools_called(c, e["id"])
     cards = [f["body"] for f in c.next_bridge(0, 1000) if f["type"] == "card"]
     assert cards and all(not card.get("actions") for card in cards)
+    # The numbers on the card are the Mac's reading, not the model's words.
+    assert {card["title"] for card in cards} == {
+        "Disk Space Warning: 19.96 GB Free (2.0%)"
+    }
 
 
-def test_a_size_the_mac_never_sent_is_not_written(c, monkeypatch):
-    scripted(
-        monkeypatch,
-        act("경고: 여유 19.96GB. 원인 후보: 빌드가 30.00GB를 더 쓸 수 있습니다."),
-    )
-    e = pressure(c)
+@pytest.mark.parametrize(
+    "case,text,jobs,shown",
+    [
+        ("control", SUMMARY, JOBS, True),
+        ("a version read", "원인 후보: 진행 중 xcodebuild 26 작업.", JOBS, True),
+        ("a version not read", "원인 후보: 진행 중 xcodebuild 27 작업.", JOBS, False),
+        (
+            "a version as an amount",
+            "예상 사용량 26, 실제 사용량 5인 작업.",
+            JOBS,
+            False,
+        ),
+        ("the device", "Mac의 디스크 공간 검사에서 먼저 보세요.", JOBS, True),
+        ("kept", "파일을 지우지 마세요. 디스크 공간 검사에서 먼저 보세요.", JOBS, True),
+        ("not removing", "라운지는 파일을 지우지 않습니다.", JOBS, True),
+        ("a number", "여유 19.96GB, 디스크 공간 검사에서 먼저 보세요.", JOBS, False),
+        (
+            "bytes",
+            "여유가 이만 육천 바이트 단위가 아니라 26,000 바이트입니다.",
+            JOBS,
+            False,
+        ),
+        ("swapped", "전체 19.96GB 중 여유 994.66GB입니다.", JOBS, False),
+        ("limit turned", "전체 대비 5% 이상으로 경고입니다.", JOBS, False),
+        ("hours", "약 99시간 뒤 소진 예상입니다.", JOBS, False),
+        ("removal", "휴지통을 비우고 빌드 폴더를 삭제하세요.", JOBS, False),
+        (
+            "removal after a no",
+            "빌드 파일은 삭제하지 말고 휴지통을 비우세요.",
+            JOBS,
+            False,
+        ),
+        ("name not read", "원인 후보: gradle 캐시.", JOBS, False),
+    ],
+)
+def test_a_report_carries_no_numbers_names_or_removal_of_its_own(
+    c, monkeypatch, case, text, jobs, shown
+):
+    _, t = run(c, act(text), monkeypatch, jobs)
+    assert bool(t["drafts"]) is shown, case
+    assert not t["approval_requests"] and not t["receipts"]
+
+
+@pytest.mark.parametrize("how", ["unknown", "unread", "unknown running"])
+def test_without_a_readable_job_record_the_run_holds_to_look_again(c, monkeypatch, how):
+    calls = act("디스크 공간 검사에서 먼저 보세요.")
+    if how == "unread":
+        calls = [x for x in calls if x[0] != "read_storage_jobs"]
+    scripted(monkeypatch, calls)
+    e = c.ingest(
+        dict(
+            source="mac_storage",
+            kind="storage_pressure",
+            subject="Disk Space Warning: 19.96 GB Free (2.0%)",
+            payload=dict(
+                external_id="storage:1a2b3c4d:3",
+                stage=3,
+                read_disk_pressure=PRESSURE,
+                read_storage_jobs=UNKNOWN if how == "unknown" else JOBS,
+                jobs="unknown" if how == "unknown running" else "known",
+            ),
+        )
+    )[1]
     for _ in range(3):
         cycle(c, "live")
     t = c.trace(e["id"])
-    assert not t["drafts"], "30.00GB is in no sentence the Mac sent"
-
-
-def test_unread_job_records_are_unknown_and_the_run_holds(c, monkeypatch):
-    scripted(
-        monkeypatch,
-        [
-            ["read_prior_state", {}],
-            ["read_disk_pressure", {}],
-            ["read_storage_jobs", {}],
-            [
-                "submit_verdict",
-                dict(
-                    decision="hold",
-                    reason_code="info_missing",
-                    rationale="작업 기록을 읽지 못해 원인을 정하지 않습니다.",
-                    evidence_ids=["$source"],
-                ),
-            ],
-        ],
-    )
-    e = pressure(c, jobs=UNKNOWN)
-    for _ in range(3):
-        cycle(c, "live")
-    t = c.trace(e["id"])
-    assert [v["decision"] for v in t["verdicts"]] == ["hold"]
+    (v,) = t["verdicts"]
+    assert v["decision"] == "hold" and v["recheck_at"]
+    assert "미상" in v["rationale"]
     assert not t["drafts"] and not t["approval_requests"]
 
 
 def test_a_verdict_before_reading_is_sent_back(c, monkeypatch):
-    scripted(
-        monkeypatch,
+    _, t = run(
+        c,
         [
             [
                 "submit_verdict",
@@ -180,95 +217,25 @@ def test_a_verdict_before_reading_is_sent_back(c, monkeypatch):
                 ),
             ],
         ],
+        monkeypatch,
     )
-    e = pressure(c)
-    for _ in range(3):
-        cycle(c, "live")
-    assert not [v for v in c.trace(e["id"])["verdicts"] if v["decision"] == "act"]
+    assert not [v for v in t["verdicts"] if v["decision"] == "act"]
 
 
-@pytest.mark.parametrize(
-    "case,text,reads,shown",
-    [
-        (
-            "control",
-            "경고: 여유 19.96GB (2.0%). 진행 중 xcodebuild가 10.00GB를 더 쓸 수 있습니다.",
-            "both",
-            True,
-        ),
-        (
-            "hours",
-            "경고: 여유 19.96GB (2.0%). 약 4시간 뒤 소진 예상입니다.",
-            "both",
-            True,
-        ),
-        ("limit", "여유가 전체의 5% 이하로 내려갔습니다.", "both", True),
-        ("swapped", "경고: 여유 994.66GB / 전체 19.96GB (2.0%).", "both", False),
-        ("limit as now", "경고: 현재 여유 19.96GB (5%).", "both", False),
-        (
-            "other hours",
-            "경고: 여유 19.96GB. 약 99시간 뒤 소진 예상입니다.",
-            "both",
-            False,
-        ),
-        (
-            "blamed unknown",
-            "경고: 여유 19.96GB. 진행 중인 빌드 작업이 원인입니다.",
-            "unknown",
-            False,
-        ),
-        (
-            "named unread",
-            "경고: 여유 19.96GB. 진행 중인 xcodebuild가 원인입니다.",
-            "pressure",
-            False,
-        ),
-        (
-            "removal",
-            "경고: 여유 19.96GB. 휴지통을 비우고 빌드 폴더를 삭제하세요.",
-            "both",
-            False,
-        ),
-        (
-            "not removal",
-            "경고: 여유 19.96GB. 라운지는 파일을 지우지 않습니다.",
-            "both",
-            True,
-        ),
-    ],
-)
-def test_a_report_says_each_number_in_its_own_role(
-    c, monkeypatch, case, text, reads, shown
-):
-    calls = act(text)
-    if reads == "pressure":
-        calls = [x for x in calls if x[0] != "read_storage_jobs"]
-    scripted(monkeypatch, calls)
-    e = pressure(c, UNKNOWN if reads == "unknown" else JOBS)
-    for _ in range(3):
-        cycle(c, "live")
-    t = c.trace(e["id"])
-    assert bool(t["drafts"]) is shown, case
-    assert not t["approval_requests"] and not t["receipts"]
-
-
-def test_a_rationale_with_a_number_not_read_is_sent_back_then_not_shown(c, monkeypatch):
+def test_a_rationale_with_a_number_is_sent_back_once(c, monkeypatch):
     wrong = dict(
         decision="act",
         reason_code="other",
-        rationale="xcodebuild가 전체 사용량 26.00GB 중 상당 부분입니다.",
+        rationale="xcodebuild가 26,000 바이트 단위로 관리됩니다.",
         evidence_ids=["$source"],
     )
-    right = dict(wrong, rationale="진행 중 빌드가 10.00GB를 더 쓸 수 있습니다.")
-    calls = act("경고: 여유 19.96GB (2.0%).")
-    scripted(
-        monkeypatch,
+    right = dict(wrong, rationale="진행 중 빌드가 남은 공간을 더 쓸 수 있습니다.")
+    calls = act(SUMMARY)
+    _, t = run(
+        c,
         calls[:3] + [["submit_verdict", wrong], ["submit_verdict", right]] + calls[4:],
+        monkeypatch,
     )
-    e = pressure(c)
-    for _ in range(3):
-        cycle(c, "live")
-    t = c.trace(e["id"])
     assert [v["rationale"] for v in t["verdicts"]] == [right["rationale"]]
     assert t["drafts"]
 
@@ -277,15 +244,15 @@ def test_a_rationale_wrong_twice_is_held_without_its_words(c, monkeypatch):
     wrong = dict(
         decision="act",
         reason_code="other",
-        rationale="여유 994.66GB입니다.",
+        rationale="전체 19.96GB 중 여유 994.66GB입니다.",
         evidence_ids=["$source"],
     )
-    calls = act("경고: 여유 19.96GB (2.0%).")
-    scripted(
-        monkeypatch, calls[:3] + [["submit_verdict", wrong], ["submit_verdict", wrong]]
+    calls = act(SUMMARY)
+    _, t = run(
+        c,
+        calls[:3] + [["submit_verdict", wrong], ["submit_verdict", wrong]],
+        monkeypatch,
     )
-    e = pressure(c)
-    for _ in range(3):
-        cycle(c, "live")
-    (v,) = c.trace(e["id"])["verdicts"]
+    (v,) = t["verdicts"]
     assert v["decision"] == "hold" and "994.66" not in v["rationale"]
+    assert not t["drafts"]
