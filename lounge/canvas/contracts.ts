@@ -192,3 +192,54 @@ export function sameFlow(
 ) {
   return versions.every((v) => v.flow_id === flow) && spec.id === flow;
 }
+
+// Each person's notification rule (notify_policy on the host): a version, its rule and what a preview measured.
+export const Rule = z.strictObject({
+  timezone: z.string().min(1),
+  quiet: z.tuple([
+    z.string().regex(/^\d{2}:\d{2}$/),
+    z.string().regex(/^\d{2}:\d{2}$/),
+  ]),
+  max_per_day: z.number().int().nonnegative(),
+  min_gap_minutes: z.number().int().nonnegative(),
+  digest_at: z.string().regex(/^\d{2}:\d{2}$/),
+  important_override: z.boolean(),
+});
+export const RuleVersion = z.looseObject({
+  person: z.string().min(1),
+  version: z.number().int().nonnegative(),
+  policy: Rule,
+});
+export const RuleState = z.looseObject({
+  current: RuleVersion,
+  versions: z.array(RuleVersion),
+});
+const share = z.number().min(0).max(1).nullable();
+export const Measures = z.looseObject({
+  interventions: z.number().int().nonnegative(),
+  per_day: z.number().nonnegative().nullable(),
+  fatigue: share,
+  missed_before_due: share,
+  unnecessary: share,
+  judged: z.number().int().nonnegative(),
+});
+export const RulePreview = z.looseObject({
+  person: z.string(),
+  base_version: z.number().int().nonnegative(),
+  kind: z.literal("expected"),
+  events: z.number().int().nonnegative(),
+  changed: z.array(
+    z.looseObject({ event_id: id, before: z.string(), after: z.string() }),
+  ),
+  important_lost: z.array(z.string()),
+  before: Measures,
+  after: Measures,
+  rejected_before: z.array(z.looseObject({ id, reason: z.string() })),
+});
+export const RuleProposal = z.looseObject({
+  id,
+  person: z.string(),
+  base_version: z.number().int().nonnegative(),
+  status: z.enum(["pending", "approved", "rejected", "stale", "blocked"]),
+  policy: Rule,
+});

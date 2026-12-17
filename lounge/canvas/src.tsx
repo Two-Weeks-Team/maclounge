@@ -675,4 +675,256 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("app")).render(<App />);
+// Each person's notification rule: the current version, a preview on past events beside the current rule, and saves,
+// proposals and restores that name the version they were made from. A preview changes nothing.
+const PEOPLE = ["민지", "도윤"];
+const MEASURES = [
+  ["interventions", "개입 수"],
+  ["per_day", "하루 평균"],
+  ["fatigue", "피로 표시 / 평가한 알림"],
+  ["missed_before_due", "기한 뒤 알림 / 알려야 했던 업무"],
+  ["unnecessary", "불필요 / 판정된 개입"],
+];
+const STATUS = {
+  pending: "결정 대기",
+  approved: "승인됨",
+  rejected: "거절됨",
+  stale: "이전 판본 기준이라 적용 안 됨",
+  blocked: "중요 약속이 밀려 막힘",
+};
+const shownValue = (v) =>
+  v === null || v === undefined ? "미측정" : String(v);
+function Notifications() {
+  const [person, choose] = useState(PEOPLE[0]),
+    [state, setState] = useState<any>(),
+    [draft, setDraft] = useState<any>(),
+    [view, setView] = useState<any>(),
+    [items, setItems] = useState([]),
+    [error, fail] = useState<any>({});
+  const base = "/people/" + encodeURIComponent(person) + "/policy";
+  // A person chosen while another's rule is still being read: the later answer for the earlier person is dropped.
+  const latest = useRef(person);
+  latest.current = person;
+  async function load(who = person) {
+    const at = "/people/" + encodeURIComponent(who) + "/policy";
+    const [s, p] = await Promise.all([
+      api(at, "GET", undefined, C.RuleState),
+      api(at + "/proposals", "GET", undefined, z.array(C.RuleProposal)),
+    ]);
+    if (latest.current !== who) return;
+    setState(s);
+    setDraft(s.current.policy);
+    setItems(p);
+    setView(null);
+  }
+  useEffect(() => {
+    setState(null);
+    setDraft(null);
+    load(person).catch(fail);
+  }, [person]);
+  const run = (f) => async () => {
+    try {
+      fail({});
+      await f();
+    } catch (e) {
+      fail(
+        e.code === "stale"
+          ? { code: "다른 기기에서 먼저 바뀌었습니다. 다시 읽어 주세요" }
+          : e,
+      );
+    }
+  };
+  if (!state || !draft) return <h2>{error.code || "규칙 읽는 중"}</h2>;
+  const v = state.current.version;
+  const field = (k, label, type = "text") => (
+    <label>
+      {label}
+      <input
+        aria-label={label}
+        type={type}
+        value={draft[k]}
+        onChange={(e) =>
+          setDraft({
+            ...draft,
+            [k]: type === "number" ? Number(e.target.value) : e.target.value,
+          })
+        }
+      />
+    </label>
+  );
+  return (
+    <div className="notifications">
+      <nav>
+        {PEOPLE.map((p) => (
+          <button key={p} aria-pressed={p === person} onClick={() => choose(p)}>
+            {p}
+          </button>
+        ))}
+      </nav>
+      <h2>
+        {state.current.person}의 알림 규칙 · v{v}
+      </h2>
+      {field("timezone", "시간대")}
+      <label>
+        조용한 시간 시작
+        <input
+          aria-label="조용한 시간 시작"
+          value={draft.quiet[0]}
+          onChange={(e) =>
+            setDraft({ ...draft, quiet: [e.target.value, draft.quiet[1]] })
+          }
+        />
+      </label>
+      <label>
+        조용한 시간 끝
+        <input
+          aria-label="조용한 시간 끝"
+          value={draft.quiet[1]}
+          onChange={(e) =>
+            setDraft({ ...draft, quiet: [draft.quiet[0], e.target.value] })
+          }
+        />
+      </label>
+      {field("max_per_day", "하루 최대", "number")}
+      {field("min_gap_minutes", "최소 간격(분)", "number")}
+      <label>
+        중요 약속은 바로
+        <input
+          aria-label="중요 약속은 바로"
+          type="checkbox"
+          checked={draft.important_override}
+          onChange={(e) =>
+            setDraft({ ...draft, important_override: e.target.checked })
+          }
+        />
+      </label>
+      <div>
+        <button
+          onClick={run(async () =>
+            setView(
+              await api(
+                base + "/preview",
+                "POST",
+                { policy: draft },
+                C.RulePreview,
+              ),
+            ),
+          )}
+        >
+          미리보기
+        </button>
+        <button
+          onClick={run(async () => {
+            await api(base, "PUT", { policy: draft, base_version: v });
+            await load();
+          })}
+        >
+          저장
+        </button>
+        <button
+          onClick={run(async () => {
+            await api(base + "/proposals", "POST", { policy: draft });
+            await load();
+          })}
+        >
+          제안으로 남기기
+        </button>
+        <select
+          aria-label="복원할 판본"
+          value=""
+          onInput={(e) => {
+            const to = Number((e.target as HTMLSelectElement).value);
+            run(async () => {
+              await api(base + "/restore", "POST", {
+                to_version: to,
+                base_version: v,
+              });
+              await load();
+            })();
+          }}
+        >
+          <option value="">판본 복원</option>
+          {state.versions.slice(0, -1).map((x) => (
+            <option key={x.version} value={x.version}>
+              v{x.version}
+            </option>
+          ))}
+        </select>
+      </div>
+      {error.code && <p role="alert">{error.code}</p>}
+      {view && (
+        <section aria-label="미리보기">
+          <p>
+            과거 사례 {view.events}건 중 {view.changed.length}건이 바뀝니다
+            (예상치, 실제 관측 아님)
+          </p>
+          {view.important_lost.length > 0 && (
+            <p role="alert">
+              중요 약속 {view.important_lost.length}건이 기한 뒤로 밀립니다
+            </p>
+          )}
+          {view.rejected_before.length > 0 && (
+            <p>앞서 거절한 제안 {view.rejected_before.length}건</p>
+          )}
+          <table>
+            <thead>
+              <tr>
+                <th>측정</th>
+                <th>지금</th>
+                <th>바꾸면</th>
+              </tr>
+            </thead>
+            <tbody>
+              {MEASURES.map(([k, label]) => (
+                <tr key={k} data-measure={k}>
+                  <td>{label}</td>
+                  <td>{shownValue(view.before[k])}</td>
+                  <td>{shownValue(view.after[k])}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+      <ul aria-label="제안">
+        {items.map((p) => (
+          <li key={p.id} data-status={p.status}>
+            v{p.base_version} 기준 · {STATUS[p.status]}
+            {p.status === "pending" && (
+              <>
+                <button
+                  disabled={p.base_version !== v}
+                  onClick={run(async () => {
+                    await api(
+                      "/policy-proposals/" + p.id + "/decision",
+                      "POST",
+                      { decision: "approve" },
+                    );
+                    await load();
+                  })}
+                >
+                  승인
+                </button>
+                <button
+                  onClick={run(async () => {
+                    await api(
+                      "/policy-proposals/" + p.id + "/decision",
+                      "POST",
+                      { decision: "reject" },
+                    );
+                    await load();
+                  })}
+                >
+                  거절
+                </button>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+createRoot(document.getElementById("app")).render(
+  location.pathname.includes("/notifications") ? <Notifications /> : <App />,
+);
