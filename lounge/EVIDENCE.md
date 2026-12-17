@@ -1558,6 +1558,19 @@ Swift 기본 시험 517건 중 509건 통과, 8건 제외다. 제외된 화면 �
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/compress-bcd5875/`의 `target`, `steps.txt`, `probe.log`, `late.log`, `inplace.log`, `contents.log`, `binary.log`, `symbol.log`, `dsym.sha`, `*-uuid.log`, `swift.log`, `mask-*.log`, `pictures.log`, `s05d-*.log`, `verification.sha`에 있다.
 
+### S06 중복 표본과 교체 직전 검사
+
+**실제 파일 교체 보류.** `d41575a688ed00481978818d6ec08f12ebea2448`을 추출해 Swift 기본 시험 521건 중 512건 통과, 9건 제외를 확인했다. 제외된 화면 시험 6건은 따로 통과했다. 중복 시험 3건은 `umask 077`과 `022`에서 각각 통과했다. 구현 측 Mac 빌드는 성공했다.
+
+기존 비공개 기록 `~/.local/share/macos-system-audits/storage-run-20261217.E56CxG/models.json`을 집계했다. 129개·35종의 표시 크기 합은 49,283,086,748바이트다. 69.27GB는 조사 폴더 전체의 표시량이다. 가중치 49개는 2종이고 독점 할당이 있는 4개의 합은 3,139,387,392바이트다. 이 값을 회수 가능량으로 잡지 않았다.
+
+원본 파일을 다시 해시하지 않고 기록의 해시별로 같은 64KiB 시험 파일을 만들었다. 단일 폴더에서는 129개를 조사해 중복 24그룹 118개를 찾았다. 11개는 단독 파일이다. 같은 자료를 공통 상위 폴더 아래의 원래 깊이에 배치하면 4단계 탐색 제한으로 2개만 조사했고 중복 그룹은 0개였다.
+
+- 최초 검사 시 직접 링크가 있는 파일은 보존했다. 검사 후 링크를 추가하면 재검사에서는 후보에서 빠졌지만 기존 승인으로 실행하면 교체됐다. 디렉터리 링크 아래 파일, 복구용 하위 폴더와 가상 환경 구조의 파일도 교체됐다. 환경 구조는 합성이며 실제 실행 중인 모델은 사용하지 않았다.
+- 승인 뒤 숨김 속성을 추가하면 다시 조사할 때는 제외되지만 기존 승인으로 실행하면 새 파일에서 속성이 사라졌다. 기본 크기 조건과 실제 열림 검사를 사용한 51MiB 사본 두 개로도 재현했다. 원래 경로의 플래그는 32768에서 0이 됐고 이동 대역의 원본에만 32768이 남았다.
+
+실제 모델·휴지통 변경, 다른 볼륨에서의 교체 시험, 휴지통을 비운 뒤의 여유량 측정은 하지 않았다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-d41575a/`의 `target`, `steps.txt`, `history.sha`, `history.log`, `replay.log`, `main.swift`, `probe.log`, `large/main.swift`, `large.log`, `swift.log`, `mask-*.log`, `pictures.log`, `s06-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
