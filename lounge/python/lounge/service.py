@@ -215,7 +215,7 @@ def attend(c):
                 title=f"집중하는 동안 {len(held) + len(kept)}건을 미뤄 두었어요",
                 one_line=" · ".join(subjects + [str(x["title"]) for x in kept]),
                 held=[event for _, event in held],
-                digest=kept,
+                items=kept,
             ),
         )
         c.enqueue_bridge("cat_state", dict(state="bring", key="focus-" + held[0][0]))

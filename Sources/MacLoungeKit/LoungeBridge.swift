@@ -96,6 +96,51 @@ public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
   }
 }
 extension LoungeCard {
+  /// The most a card may take on the phone link, encoded.
+  public static let phoneLimit = 1700
+
+  /// Fields for a card that gathers several kept questions (the host's `items`): each keeps its own title, question,
+  /// evidence and first draft under its number, so the Mac shows every one, not only the summary line.
+  public static func itemFields(_ items: [[String: Any]]) -> [String: String] {
+    var fields: [String: String] = [:]
+    // Zero-padded to the widest number, so the Mac lists them in order however many there are.
+    let width = max(2, String(items.count).count)
+    for (n, item) in items.enumerated() {
+      let digits = String(n + 1)
+      let number = String(repeating: "0", count: width - digits.count) + digits
+      fields[number + " 제목"] = item["title"] as? String
+      fields[number + " 질문"] = item["question"] as? String
+      fields[number + " 근거"] = (item["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
+        .joined(separator: ", ")
+      fields[number + " 초안"] = (item["drafts"] as? [String])?.first
+    }
+    return fields.filter { !$0.value.isEmpty }
+  }
+
+  /// What the phone gets: the card itself when it fits the link. A card with nothing to decide that is too long (a
+  /// gathered card of many questions) goes as its title and a short line pointing to the Mac, keeping its id, kind,
+  /// digest and generation, so it is never dropped. A card with a decision on it is never shortened: one that does not
+  /// fit stays on the Mac, where its whole content is shown before anyone decides.
+  public func forPhone(limit: Int = LoungeCard.phoneLimit) -> LoungeCard? {
+    func fits(_ card: LoungeCard) -> Bool { ((try? JSONEncoder().encode(card))?.count ?? .max) <= limit }
+    var card = self
+    if card.wording != nil, !fits(card) {
+      // Wording too long for the phone link: the phone still gets the receipt and its undo; the change is made on
+      // the Mac.
+      card.wording = nil
+    }
+    if fits(card) { return card }
+    guard card.phoneChoices.isEmpty else { return nil }
+    // The title already says how many; the line only says where to read each one.
+    let gathered = fields.keys.contains { $0.hasSuffix(" 질문") || $0.hasSuffix(" 제목") }
+    let line = gathered ? "건별 질문·근거·초안은 Mac에서 확인하세요." : "내용이 길어 Mac에서 확인하세요."
+    var short = LoungeCard(id: id, kind: kind, title: String(title.prefix(60)), digest: digest, fields: ["one_line": line])
+    short.generation = generation
+    return fits(short) ? short : nil
+  }
+}
+
+extension LoungeCard {
   /// What a receipt update leaves on screen. Only a receipt inside its undo window can be cancelled;
   /// a stopped or unverified run stays visible so it never disappears without a reason.
   public static func receipt(id: String, state: String?, reason: String? = nil, undoUntil: String? = nil)

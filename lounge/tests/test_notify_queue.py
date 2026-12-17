@@ -105,9 +105,7 @@ def test_cards_due_together_go_as_one(c, count):
     (shown,) = cards(c)
     if count > 1:
         # Each waiting question keeps its own verdict and evidence in the one card.
-        assert [x["verdict_id"] for x in shown["digest"]] == [
-            v["id"] for _, v in asked_
-        ]
+        assert [x["verdict_id"] for x in shown["items"]] == [v["id"] for _, v in asked_]
     else:
         assert shown["verdict_id"] == asked_[0][1]["id"]
 
@@ -145,4 +143,28 @@ def test_focus_holds_kept_cards_until_it_ends_and_tells_once(c, monkeypatch, whe
     cycle(again, "live")
     assert sent(c) == sent(again) == 1
     (shown,) = [f["body"] for f in frames(again, 0) if f["type"] == "card"]
-    assert [x["verdict_id"] for x in shown["digest"]] == [v["id"]]
+    assert [x["verdict_id"] for x in shown["items"]] == [v["id"]]
+
+
+def test_the_gathered_card_the_mac_reads_matches_what_release_sends(c):
+    # tests/fixtures/gathered_cards.json is what the Mac's tests read (GatheredCardTests); it must keep this shape.
+    from pathlib import Path
+
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures" / "gathered_cards.json").read_text()
+    )
+    later = (p.when(stamp()) + timedelta(hours=2)).strftime("%H:%M")
+    p.save(
+        c,
+        "나",
+        dict(quiet=["00:00", "00:00"], timezone="UTC", max_per_day=0, digest_at=later),
+        0,
+    )
+    for i in range(2):
+        put(c, *asked(c, "g" + str(i)))
+    p.release(c, stamp(hours=3))
+    (shown,) = cards(c)
+    assert set(shown) == set(fixture["2"])
+    assert [set(x) for x in shown["items"]] == [set(x) for x in fixture["2"]["items"]]
+    assert shown["title"] == fixture["2"]["title"] == "미결 2건을 모아 알려드려요"
+    assert set(fixture["focus"]) >= {"id", "title", "one_line", "held", "items"}

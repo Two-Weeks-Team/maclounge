@@ -82,16 +82,7 @@ final class BridgeClient: ObservableObject {
     default: return nil
     }
   }
-  var phoneCard: LoungeCard? {
-    guard var card = cards.last else { return nil }
-    if card.wording != nil, (try? JSONEncoder().encode(card))?.count ?? .max > 1700 {
-      // Wording too long for the phone link: the phone still gets the receipt and its undo, and the change is made
-      // on the Mac.
-      card.wording = nil
-    }
-    guard let data = try? JSONEncoder().encode(card), data.count <= 1700 else { return nil }
-    return card
-  }
+  var phoneCard: LoungeCard? { cards.last?.forPhone() }
   init(home: URL) {
     directory = home
     try? FileManager.default.createDirectory(
@@ -465,6 +456,10 @@ final class BridgeClient: ObservableObject {
     fields["근거"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
       .joined(separator: ", ")
     fields["초안"] = (b["drafts"] as? [String])?.first
+    if let items = b["items"] as? [[String: Any]] {
+      // A card gathering several kept questions: each keeps its own question, evidence and draft on the Mac.
+      fields.merge(LoungeCard.itemFields(items)) { $1 }
+    }
     cards.removeAll { $0.id == id }
     // The host replays its queue on every connection. A card the ledger refused a decision on comes back as the
     // same notice, never with its choices again.

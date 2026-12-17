@@ -603,7 +603,7 @@ def release(c, now=None, focused=False):
             id=key,
             title=f"미결 {len(items)}건을 모아 알려드려요",
             one_line=" · ".join(str(x["title"]) for x in items),
-            digest=items,
+            items=items,
         ),
         first["id"],
     )
