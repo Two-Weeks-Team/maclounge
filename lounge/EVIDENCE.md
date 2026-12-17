@@ -1068,6 +1068,20 @@ h1·h2의 `calls=[]`는 모의 MCP 호출 목록이다. 두 실행의 `trace.jso
 
 원본은 `.local32/logs/t05o-{rust,ref,coord}.log`, `.local32/logs/t05r-live.log`, `.local32/ui/se-{2,12}-selected.{log,xcresult,mov}`다. 녹화는 메타데이터·해시를 점검했고 위 화면 검수에는 Xcode 첨부 이미지를 사용했다. 비공개 검수 사본 `~/orca/worktree-transfer/ml32-supervise-20261216/tyri/t05-priority80/b53cba9/`의 `target`, `steps.txt`, `inputs.sha256`, `verification.sha`, `qa.log`, `extra.log`, `edge.log`, `state.log`, `test_cal.py`, `cal.log`, `cross*.log`, `word.log`, `model/checked-cases.log`, `model/out10/`, `ui/ui.log`, `ui/attachments/`에 실행과 대조 근거를 남겼다.
 
+### T06 iPhone 13 본앱 복원과 실제 USB 연결
+
+2026-12-17 KST · iPhone 13의 `org.maclounge.phone` 빌드 150과 실제 Mac의 `org.maclounge.mac` 빌드 149. **본앱 업데이트 후 전경 복원과 USB 지표 갱신을 확인했다.** 기기 시험 담당자가 남긴 원본을 검수했다. 동일 확인을 위한 재설치나 기기 조작은 하지 않았다.
+
+| 확인 항목 | 대조 결과 |
+|---|---|
+| iPhone 후보 | `39b46b7e10cc1712497fc355d532053f40defedb`의 앱·소스·테스트·지원 파일과 빌드 설정 217개가 빌드 사본과 일치했다. Release 앱과 기기 설치 목록 모두 빌드 150이다. 실행 중인 Mac 앱의 설치본은 149다. |
+| 정리와 업데이트 | 정리 전과 직후 본앱은 148이었다. 해당 QA 앱과 MacLounge 시험 러너 2개의 삭제 결과가 성공이고 정리 후 목록에서 사라졌다. 본앱은 같은 식별자로 150이 됐다. 기존 등록을 유지했다는 인계 내용과 업데이트 직후의 연결 기록이 일치한다. 전체 저장 데이터의 전후 동일성은 별도 검증 대상이다. |
+| 실제 연결 | 실행 기록의 프로세스와 전경 기록 4건이 일치했다. 모두 USB 연결 상태다. 10시 17분 59초, 10시 18분 05초, 10시 18분 43초의 CPU 표시는 각각 83%, 93%, 100%였다. 같은 구간에 메모리는 86%에서 87%로 바뀌었다. |
+
+설치·실행 도구의 결과는 성공이다. 빌드 로그에는 Metal 도구 재마운트 경고가 있고 원래 빌드 명령의 종료 코드는 보존된 로그로 확인할 수 없다. 이번 확인은 [실기기 시험 종료 절차](../docs/superpowers/plans/2026-12-17-iphone-living-room.md#5-같은-후보에서-독립-검증한다)의 복원 기록이다. 모의 Mac 승인 시험, 실제 기기의 수정·재승인, 수동 VoiceOver, T10 최종 후보 판정과 구분한다.
+
+비공개 원본은 `~/.local/share/maclounge-device-checks/20261217.ImQyxw/`다. `head`, `apps-{before,cleaned,after}.json`, `uninstall-org.maclounge.phone*.json`, `install-150.json`, `launch-150.json`, `restore.json`, `status-150.txt`, `phone-build.log` 12개의 SHA-256을 확인했다. 검수 명령과 결과는 `~/orca/worktree-transfer/ml32-supervise-20261216/iphone-restore-39b46b7/`의 `inspect.sh`, `selected.sha256`, `checked.log`, `verify.log`에 보관했다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
