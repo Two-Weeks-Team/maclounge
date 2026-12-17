@@ -399,12 +399,18 @@ final class MacLink: ObservableObject {
     /// The answer to "how is the disk doing?" right now, from the readings kept here: free now and an hour ago, the
     /// person's own goal, the rate and time to run out, what running jobs still expect and, for a job named, the room it
     /// leaves, judged as `maclounge-job check` does. Nothing is asked of a model.
-    func storageAnswer(korean: Bool, next: StorageJobKey? = nil, stated: UInt64? = nil) -> [String] {
+    /// With no job chosen, a need typed is checked as a first run of a new job.
+    func storageAnswer(korean: Bool, next: StorageJobKey? = nil, need: String = "") -> [String] {
         let now = ProcessInfo.processInfo.systemUptime
         let jobs = try? storageJobs.read()
+        let typed = DiskNowPanel.need(need)
+        var stated: UInt64?
+        if case let .bytes(n) = typed { stated = n }
+        let job = next ?? (typed == .empty ? nil : .firstRun)
         return StorageAnswer.make(trend: storageTrend, now: now, free: metrics?.diskFree, total: metrics?.diskTotal,
-                                  target: storagePressure.policy.target, jobs: jobs, next: next, stated: stated,
-                                  volume: sampler.volume, reserve: storagePressure.policy.jobReserve).lines(korean: korean)
+                                  target: storagePressure.policy.target, jobs: jobs, next: job, stated: stated,
+                                  statedInvalid: typed == .invalid, volume: sampler.volume,
+                                  reserve: storagePressure.policy.jobReserve).lines(korean: korean)
     }
 
     /// Jobs that have run before, for choosing the next one; the record is only read.

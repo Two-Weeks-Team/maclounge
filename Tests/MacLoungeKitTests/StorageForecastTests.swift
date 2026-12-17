@@ -195,26 +195,77 @@ final class StorageForecastTests: XCTestCase {
         XCTAssertEqual(DiskNowPanel.bytes(gigabytes: " 20 "), 20_000_000_000)
     }
 
+    /// The supervisor's inputs: 60 GB free, a past peak of 10 GB, 10 GB reserve. Typed needs are read with their unit,
+    /// a wrong one gives no judgement, and jobs that differ only by recording are named apart.
+    func testTypedNeedsAndJobsThatDifferOnlyByRecording() {
+        let gb: UInt64 = 1_000_000_000
+        var jobs = StorageJobs()
+        let off = StorageJobKey(project: "fixture", tool: "xcodebuild", version: "26", capture: "off")
+        let on = StorageJobKey(project: "fixture", tool: "xcodebuild", version: "26", capture: "on")
+        for (k, cost) in [(off, 10 * gb), (on, 90 * gb)] {
+            let id = jobs.start(k, free: 200 * gb)
+            jobs.observe(id, free: 200 * gb - cost)
+            jobs.end(id, free: 200 * gb)
+        }
+        func last(_ key: StorageJobKey, _ typed: String) -> String {
+            let need = DiskNowPanel.need(typed)
+            var stated: UInt64?
+            if case let .bytes(n) = need { stated = n }
+            return StorageAnswer.make(trend: StorageTrend(), now: 0, free: 60 * gb, total: total, target: nil, jobs: jobs, next: key,
+                                      stated: stated, statedInvalid: need == .invalid).lines(korean: true).last!
+        }
+        XCTAssertEqual(DiskNowPanel.need(""), .empty)
+        XCTAssertEqual(DiskNowPanel.need("80"), .bytes(80 * gb))
+        XCTAssertEqual(DiskNowPanel.need("80GB"), .bytes(80 * gb))
+        XCTAssertEqual(DiskNowPanel.need(" 80 gb "), .bytes(80 * gb))
+        XCTAssertEqual(DiskNowPanel.need("80,5"), .bytes(80_500_000_000))
+        XCTAssertEqual(DiskNowPanel.need("1.5TB"), .bytes(1_500 * gb))
+        for bad in ["-2", "0", "abc", "80MB", "8,0,0", "GB"] { XCTAssertEqual(DiskNowPanel.need(bad), .invalid, bad) }
+        XCTAssertEqual(last(off, ""), "다음 작업 예상 필요 20.00GB (예비 포함) · 끝난 뒤 여유 약 40.00GB")
+        XCTAssertEqual(last(off, "80"), "다음 작업 예상 필요 90.00GB (예비 포함) · 30.00GB 부족할 수 있음")
+        XCTAssertEqual(last(off, "80GB"), "다음 작업 예상 필요 90.00GB (예비 포함) · 30.00GB 부족할 수 있음")
+        XCTAssertEqual(last(off, "-2"), "필요량 입력을 해석할 수 없어 다음 작업 여유를 판단하지 않음 (예: 80, 80GB, 1.5TB)")
+        XCTAssertEqual(last(on, ""), "다음 작업 예상 필요 100.00GB (예비 포함) · 40.00GB 부족할 수 있음")
+        // A first job with no history, checked by its need alone.
+        XCTAssertEqual(last(.firstRun, "20"), "다음 작업 예상 필요 30.00GB (예비 포함) · 끝난 뒤 여유 약 30.00GB")
+        XCTAssertEqual(last(.firstRun, ""), "다음 작업은 이력과 명시한 필요량이 없어 미상")
+        let names = DiskNowPanel.labels([off, on, StorageJobKey(project: "other", tool: "swift")], korean: true)
+        XCTAssertEqual(names[off], "fixture · xcodebuild · 26 (녹화 끔)")
+        XCTAssertEqual(names[on], "fixture · xcodebuild · 26 (녹화 켬)")
+        XCTAssertEqual(names[StorageJobKey(project: "other", tool: "swift")], "other · swift")
+        let byPath = DiskNowPanel.labels([StorageJobKey(project: "a", tool: "t", path: "/Users/x/secret/one"),
+                                          StorageJobKey(project: "a", tool: "t", path: "/Users/x/secret/two")], korean: true)
+        XCTAssertEqual(Set(byPath.values), ["a · t (위치 1)", "a · t (위치 2)"])
+        XCTAssertFalse(byPath.values.contains { $0.contains("secret") })
+    }
+
     /// Draws the panel as the Mac settings show it, from synthetic lines, when MACLOUNGE_PICTURES names a folder.
     @MainActor func testDrawsDiskNow() throws {
         guard let out = ProcessInfo.processInfo.environment["MACLOUNGE_PICTURES"] else { throw XCTSkip("set MACLOUNGE_PICTURES") }
+        let gb: UInt64 = 1_000_000_000
         var jobs = StorageJobs()
-        let key = StorageJobKey(project: "app", tool: "xcodebuild", version: "26")
-        let id = jobs.start(key, free: 200_000_000_000)
-        jobs.observe(id, free: 170_000_000_000)
-        jobs.end(id, free: 195_000_000_000)
+        let off = StorageJobKey(project: "app", tool: "xcodebuild", version: "26", capture: "off")
+        let on = StorageJobKey(project: "app", tool: "xcodebuild", version: "26", capture: "on")
+        for (k, cost) in [(off, 10 * gb), (on, 90 * gb)] {
+            let id = jobs.start(k, free: 200 * gb)
+            jobs.observe(id, free: 200 * gb - cost)
+            jobs.end(id, free: 200 * gb)
+        }
         var trend = StorageTrend()
-        for i in 0...60 { trend.add(StorageSample(volume: "a", total: total, free: UInt64(120 - i) * 1_000_000_000, now: Double(i * 60))) }
-        for (name, korean) in [("disk-now-ko", true), ("disk-now-en", false)] {
-            let lines = StorageAnswer.make(trend: trend, now: 3600, free: 60_000_000_000, total: total, target: 150_000_000_000, jobs: jobs,
-                                           next: key, stated: nil, volume: "a").lines(korean: korean)
-            let view = DiskNowPanel(korean: korean, lines: lines, goal: .constant(150_000_000_000), jobs: [key], job: .constant(key),
-                                    need: .constant(""))
-                .padding(20).frame(width: 640, height: 260, alignment: .topLeading).background(Color.white)
+        for i in 0...60 { trend.add(StorageSample(volume: "a", total: total, free: UInt64(120 - i) * gb, now: Double(i * 60))) }
+        for (name, korean, typed) in [("disk-now-ko", true, "80GB"), ("disk-now-en", false, "80GB"), ("disk-now-invalid-ko", true, "-2")] {
+            let need = DiskNowPanel.need(typed)
+            var stated: UInt64?
+            if case let .bytes(n) = need { stated = n }
+            let lines = StorageAnswer.make(trend: trend, now: 3600, free: 60 * gb, total: total, target: 150 * gb, jobs: jobs,
+                                           next: off, stated: stated, statedInvalid: need == .invalid, volume: "a").lines(korean: korean)
+            let view = DiskNowPanel(korean: korean, lines: lines, goal: .constant(150 * gb), jobs: [off, on], job: .constant(off),
+                                    need: .constant(typed))
+                .padding(20).frame(width: 640, height: 300, alignment: .topLeading).background(Color.white)
             // Drawn by AppKit offscreen, so the native stepper and text field show as they do in the settings.
             let host = NSHostingView(rootView: view)
             host.appearance = NSAppearance(named: .aqua)
-            host.frame = NSRect(x: 0, y: 0, width: 640, height: 260)
+            host.frame = NSRect(x: 0, y: 0, width: 640, height: 300)
             host.layoutSubtreeIfNeeded()
             let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)

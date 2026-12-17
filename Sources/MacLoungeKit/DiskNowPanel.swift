@@ -27,10 +27,61 @@ public struct DiskNowPanel: View {
         [key.project, key.tool, key.version].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    /// The stated need in bytes, from what was typed in gigabytes; nil when empty or not a number above zero.
+    /// Names for a list of jobs: project, tool and version, and where two share those, the conditions that tell them
+    /// apart (system, model, isolation, recording). Different paths are told apart by number only, never shown.
+    public static func labels(_ keys: [StorageJobKey], korean: Bool) -> [StorageJobKey: String] {
+        var out: [StorageJobKey: String] = [:]
+        let groups = Dictionary(grouping: keys, by: label)
+        for (name, same) in groups {
+            guard same.count > 1 else { out[same[0]] = name; continue }
+            let paths = Array(Set(same.map(\.path))).sorted()
+            for key in same {
+                var parts: [String] = []
+                func differs(_ f: (StorageJobKey) -> String) -> Bool { Set(same.map(f)).count > 1 }
+                if differs(\.os) { parts.append(key.os.isEmpty ? "OS -" : key.os) }
+                if differs(\.model) { parts.append(key.model.isEmpty ? (korean ? "모델 -" : "model -") : key.model) }
+                if differs(\.isolation) { parts.append(key.isolation.isEmpty ? (korean ? "격리 -" : "isolation -") : key.isolation) }
+                if differs(\.capture) {
+                    let v = key.capture.lowercased()
+                    parts.append(korean ? "녹화 " + (v == "on" ? "켬" : v == "off" ? "끔" : v.isEmpty ? "-" : v)
+                                        : "recording " + (v.isEmpty ? "-" : v))
+                }
+                if differs(\.path), let i = paths.firstIndex(of: key.path) { parts.append((korean ? "위치 " : "location ") + "\(i + 1)") }
+                out[key] = name + " (" + parts.joined(separator: ", ") + ")"
+            }
+        }
+        return out
+    }
+
+    /// What was typed as the need.
+    public enum Need: Equatable, Sendable {
+        case empty
+        case bytes(UInt64)
+        case invalid
+    }
+
+    /// Reads a need typed in gigabytes: a plain number is gigabytes; GB, G, TB and T are read as written; a comma may be
+    /// the decimal mark. Anything else, zero or less, is invalid and gives no judgement.
+    public static func need(_ text: String) -> Need {
+        var s = text.trimmingCharacters(in: .whitespaces).uppercased()
+        if s.isEmpty { return .empty }
+        var scale = 1e9
+        for (suffix, value) in [("TB", 1e12), ("GB", 1e9), ("T", 1e12), ("G", 1e9)] where s.hasSuffix(suffix) {
+            s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+            scale = value
+            break
+        }
+        if s.filter({ $0 == "," }).count == 1, !s.contains(".") { s = s.replacingOccurrences(of: ",", with: ".") }
+        guard !s.isEmpty, s.allSatisfy({ $0.isNumber || $0 == "." }), let value = Double(s), value > 0, value * scale < 1e15 else {
+            return .invalid
+        }
+        return .bytes(UInt64(value * scale))
+    }
+
+    /// The stated need in bytes; nil when empty or invalid.
     public static func bytes(gigabytes text: String) -> UInt64? {
-        guard let value = Double(text.trimmingCharacters(in: .whitespaces)), value > 0, value < 1e6 else { return nil }
-        return UInt64(value * 1e9)
+        if case let .bytes(n) = need(text) { return n }
+        return nil
     }
 
     public var body: some View {
@@ -43,12 +94,16 @@ public struct DiskNowPanel: View {
                     Text(t("목표 ", "Goal ") + String(format: "%.0fGB", Double(current) / 1e9)).monospacedDigit()
                 }
             }
+            let names = Self.labels(jobs, korean: korean)
             Picker(t("다음 작업", "Next Job"), selection: $job) {
-                Text(t("선택 안 함", "None")).tag(StorageJobKey?.none)
-                ForEach(jobs, id: \.self) { key in Text(Self.label(key)).tag(StorageJobKey?.some(key)) }
+                Text(t("새 작업 (이력 없음, 필요량으로 확인)", "New job (no history, by its need)")).tag(StorageJobKey?.none)
+                ForEach(jobs, id: \.self) { key in Text(names[key] ?? Self.label(key)).tag(StorageJobKey?.some(key)) }
             }
-            TextField(t("필요량 GB (선택)", "Need in GB (optional)"), text: $need)
-                .disabled(job == nil)
+            TextField(t("필요량 GB (예: 80, 80GB)", "Need in GB (e.g. 80, 80GB)"), text: $need)
+            if Self.need(need) == .invalid {
+                Text(t("필요량을 해석할 수 없습니다. 숫자와 GB 또는 TB로 적어 주세요.", "The need cannot be read. Use a number with GB or TB."))
+                    .font(.footnote).foregroundStyle(.red)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(lines, id: \.self) { line in
                     Text(line).font(.footnote).monospacedDigit().fixedSize(horizontal: false, vertical: true)

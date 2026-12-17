@@ -24,7 +24,7 @@ struct LowSpaceSettings: View {
             DisclosureGroup("Disk Now") {
                 let korean = Locale.current.language.languageCode?.identifier == "ko"
                 DiskNowPanel(korean: korean,
-                             lines: link.storageAnswer(korean: korean, next: nextJob, stated: DiskNowPanel.bytes(gigabytes: need)),
+                             lines: link.storageAnswer(korean: korean, next: nextJob, need: need),
                              goal: Binding(get: { link.storageTarget }, set: { link.setStorageTarget($0) }),
                              jobs: link.storageJobKeys, job: $nextJob, need: $need)
             }

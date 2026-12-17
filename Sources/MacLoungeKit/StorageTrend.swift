@@ -140,6 +140,9 @@ public struct StorageTrend: Codable, Equatable, Sendable {
 public struct StorageJobKey: Codable, Hashable, Sendable {
     public var project, tool, version, os, model, isolation, capture, path: String
 
+    /// A job with no past run, checked only against the need stated for it.
+    public static let firstRun = StorageJobKey(project: "", tool: "")
+
     public init(project: String, tool: String, version: String = "", os: String = "", model: String = "",
                 isolation: String = "", capture: String = "", path: String = "") {
         (self.project, self.tool, self.version, self.os) = (project, tool, version, os)
@@ -313,6 +316,8 @@ public struct StorageAnswer: Equatable, Sendable {
         case runningUnknown
         /// No finished run of this job and no need stated.
         case noHistory
+        /// A need was typed but could not be read as an amount: no judgement is made from it.
+        case invalidNeed
     }
 
     public let free: UInt64?
@@ -337,8 +342,8 @@ public struct StorageAnswer: Equatable, Sendable {
     public let stated: UInt64?
 
     public static func make(trend: StorageTrend, now: TimeInterval, free: UInt64?, total: UInt64?, target: UInt64?,
-                            jobs: StorageJobs?, next: StorageJobKey? = nil, stated: UInt64? = nil, volume: String? = nil,
-                            reserve: UInt64 = StoragePolicy().jobReserve) -> StorageAnswer {
+                            jobs: StorageJobs?, next: StorageJobKey? = nil, stated: UInt64? = nil, statedInvalid: Bool = false,
+                            volume: String? = nil, reserve: UInt64 = StoragePolicy().jobReserve) -> StorageAnswer {
         // Readings of another volume, or none now, give no rate for this one.
         let sameVolume = volume == nil || trend.volume == volume
         let usable = free != nil && sameVolume
@@ -347,7 +352,8 @@ public struct StorageAnswer: Equatable, Sendable {
         var check: StorageJobs.Check?
         var why: NextUnknown?
         if let next {
-            if free == nil { why = .noReading }
+            if statedInvalid { why = .invalidNeed }
+            else if free == nil { why = .noReading }
             else if jobs == nil { why = .ledgerUnreadable }
             else if jobs!.runningUnknown { why = .runningUnknown }
             if why == nil, let jobs, let free {
@@ -437,6 +443,7 @@ public struct StorageAnswer: Equatable, Sendable {
         case .ledgerUnreadable?: out.append(t("작업 기록을 읽을 수 없어 진행 중 작업을 몰라 다음 작업 여유는 미상", "The job record cannot be read: room for the next job unknown") + said)
         case .runningUnknown?: out.append(t("필요량을 모르는 작업이 진행 중이라 다음 작업 여유는 미상", "A job of unknown need is running: room for the next job unknown") + said)
         case .noHistory?: out.append(t("다음 작업은 이력과 명시한 필요량이 없어 미상", "Next job: no history or stated need, unknown"))
+        case .invalidNeed?: out.append(t("필요량 입력을 해석할 수 없어 다음 작업 여유를 판단하지 않음 (예: 80, 80GB, 1.5TB)", "The need typed cannot be read: no judgement of room (e.g. 80, 80GB, 1.5TB)"))
         case nil: break
         }
         switch next {
