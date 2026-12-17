@@ -1437,6 +1437,22 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/cache-9d98078/`의 `target`, `steps.txt`, `main.swift`, `probe.log`, `package-probe/main.swift`, `refs.log`, `package.log`, `*.exit`, `verification.sha`에 있다.
 
+### S03 Git 자료 보존 재시험
+
+2026-12-17 KST · `978977023f1819ff886786e741639159b9ea3983` · **이전 Git 자료 보존 3건과 기존 캐시 보호 6건을 다시 확인해 모두 통과했다.** 임시 Git 저장소의 분류만 검사했으며 실제 사용자 패키지와 휴지통은 변경하지 않았다.
+
+| 독립 시험 | 결과 |
+|---|---|
+| SwiftPM 폴더 구조 5건 | 로컬 태그만 있는 커밋, 무시된 소스, stash, 일반 미추적 파일을 각각 보존했다. 깨끗한 대조군만 후보였다. |
+| Xcode SourcePackages 폴더 구조 5건 | 로컬 저장소에서 하드 링크 없이 복제했다. 로컬 태그·무시된 소스·stash·로컬 브랜치의 변경을 보존했고 깨끗한 대조군만 후보였다. |
+| 이전 캐시 검사 7건 | 링크 경유 3건을 제외했고 쓰기 불가 원장·패키지 소스·내부 시험 결과에서 이동 요청이 없었다. 정상 대조군은 이동·기록·복원됐다. |
+
+구현 측 `s03c-realgit.log`의 실제 SwiftPM 의존 패키지는 Git 검사에 통과했지만 공유 파일이 있어 보존됐다. 원격 추적 참조는 현재 로컬 저장소의 정보다. 네트워크로 원격 서버의 가용성이나 재다운로드 성공을 확인하지 않았다. 실제 Xcode가 받은 패키지와 과거 267개 경로의 대조, Sparkle·React Native 캐시는 남아 있다.
+
+해당 커밋만 추출한 Swift 기본 시험은 504건 중 498건 통과(Kit 344·Host 92·FreeSpace 62), 6건 제외다. 렌더링 3건은 별도로 통과했다. 구현 측 `s03c-unit.log`에서 실제 표본을 포함한 캐시 시험 11건이 통과했다. 시뮬레이터·시험 결과 사본 2건은 동일 소스와 시험인 `fee3592`의 근거를 유지했다. 구현 측 전체 시험 `s03c-swift.log`에는 이 커밋에 없는 S04 VM 시험 3건과 그림 1건이 포함돼 따로 구분했다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/cache-9789770/`의 `target`, `steps.txt`, `probe.log`, `package.log`, `refs.log`, `xcode.log`, `*.exit`, `swift.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
