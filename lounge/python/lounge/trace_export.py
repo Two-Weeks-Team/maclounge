@@ -223,16 +223,42 @@ def wire(item):
     ).encode()
 
 
+def sendable(c, item, event_id):
+    """Why a queued trace may not be sent now, or None. Checked right before each send against what holds now: the
+    opt-in, the project it was queued for still being the current and an allowed one, and its event still there and
+    synthetic. A trace queued under an earlier setting is never sent under a later one."""
+    why = push_allowed()
+    if why:
+        return why
+    if item.get("project") != os.getenv("LOUNGE_TRACE_PROJECT"):
+        return "project changed"
+    rows = c.q("SELECT data FROM events WHERE id=?", event_id) if event_id else []
+    if not rows:
+        return "event gone"
+    e = json.loads(rows[0][0])
+    if (e.get("payload") or {}).get("synthetic") is not True and os.getenv(
+        "LOUNGE_TRACE_SYNTHETIC_LEDGER"
+    ) != str(c.path):
+        return "not synthetic"
+    return None
+
+
 def flush(c, transport):
-    """Hand each queued trace to the transport once. A failure keeps it queued with what kind of failure; bytes that
-    fail the final check are blocked and never handed over."""
+    """Hand each queued trace to the transport once. Each is checked again right before it goes: one no longer allowed
+    is withheld and never sent; a failure while allowed keeps it queued with what kind of failure, and it goes once
+    when the transport works again; bytes that fail the final check are blocked and never handed over."""
     sent = []
     by_run = {m["run"]: m["event_id"] for m in items(c, MAP)}
     for item in items(c, OUTBOX):
         if item["status"] not in ("pending", "failed"):
             continue
+        event_id = by_run.get(item["run"])
+        why = sendable(c, item, event_id)
+        if why:
+            put(c, OUTBOX, item["run"], dict(item, status="withheld", withheld=why))
+            continue
         data = wire(item)
-        why = clean(c, by_run[item["run"]], data)
+        why = clean(c, event_id, data)
         if why:
             put(c, OUTBOX, item["run"], dict(item, status="blocked", blocked=why))
             continue

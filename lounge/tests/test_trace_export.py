@@ -171,3 +171,84 @@ def test_eval_push_is_refused_without_an_explicit_setting(c, monkeypatch):
     monkeypatch.setenv("LOUNGE_TRACE_PROJECT", "anything")
     with pytest.raises(ValueError, match="push refused: project not allowed"):
         execute(c, a)
+
+
+def test_a_retry_goes_only_where_sending_is_allowed_now(c, opted_in, monkeypatch):
+    eid = synthetic(c)
+    monkeypatch.setenv("LOUNGE_TRACE_PROJECT", "qa-one")
+    monkeypatch.setenv("LOUNGE_TRACE_PROJECTS", "qa-one")
+    first = trace_export.export(c, eid)
+
+    def offline(run, data):
+        raise OSError("offline")
+
+    trace_export.flush(c, offline)
+    # The allowed project is replaced: what was queued for the old one is withheld, never sent there.
+    monkeypatch.setenv("LOUNGE_TRACE_PROJECT", "qa-two")
+    monkeypatch.setenv("LOUNGE_TRACE_PROJECTS", "qa-two")
+    second = trace_export.export(c, eid)
+    got = []
+    trace_export.flush(c, lambda run, data: got.append(json.loads(data)["project"]))
+    assert got == ["qa-two"]
+    by_run = {i["run"]: i for i in trace_export.items(c, trace_export.OUTBOX)}
+    assert by_run[first["run"]]["status"] == "withheld"
+    assert by_run[first["run"]]["withheld"] == "project changed"
+    assert by_run[second["run"]]["status"] == "sent"
+    # Nothing withheld goes later, even when the old project is allowed again.
+    monkeypatch.setenv("LOUNGE_TRACE_PROJECT", "qa-one")
+    monkeypatch.setenv("LOUNGE_TRACE_PROJECTS", "qa-one,qa-two")
+    assert trace_export.flush(c, lambda run, data: got.append(run)) == []
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        (lambda m: m.delenv("LOUNGE_TRACE_EXPORT"), "not opted in"),
+        (lambda m: m.setenv("LOUNGE_TRACE_PROJECTS", "other"), "project not allowed"),
+    ],
+)
+def test_a_queued_trace_is_not_sent_once_consent_is_gone(
+    c, opted_in, monkeypatch, change, why
+):
+    eid = synthetic(c)
+    item = trace_export.export(c, eid)
+    change(monkeypatch)
+    got = []
+    assert trace_export.flush(c, lambda run, data: got.append(run)) == []
+    assert got == []
+    (left,) = trace_export.items(c, trace_export.OUTBOX)
+    assert (
+        left["run"] == item["run"]
+        and left["status"] == "withheld"
+        and left["withheld"] == why
+    )
+
+
+def test_a_trace_of_an_event_no_longer_synthetic_or_gone_is_withheld(c, opted_in):
+    eid = synthetic(c)
+    trace_export.export(c, eid)
+    c.q(
+        "UPDATE events SET data=json_remove(data,'$.payload.synthetic') WHERE id=?",
+        eid,
+    )
+    got = []
+    assert trace_export.flush(c, lambda run, data: got.append(run)) == []
+    assert trace_export.status(c)["counts"] == {"withheld": 1}
+
+
+def test_a_failure_while_allowed_is_kept_and_sent_once(c, opted_in):
+    eid = synthetic(c)
+    item = trace_export.export(c, eid)
+    calls = []
+
+    def flaky(run, data):
+        calls.append(run)
+        if len(calls) == 1:
+            raise TimeoutError("slow")
+
+    assert trace_export.flush(c, flaky) == []
+    assert trace_export.flush(c, flaky) == [item["run"]]
+    assert trace_export.flush(c, flaky) == []
+    assert calls == [item["run"], item["run"]]
+    (left,) = trace_export.items(c, trace_export.OUTBOX)
+    assert left["status"] == "sent" and left["attempts"] == 2
