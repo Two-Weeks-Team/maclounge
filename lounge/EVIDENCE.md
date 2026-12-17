@@ -1585,6 +1585,18 @@ Swift 기본 시험 531건 중 522건 통과, 9건 제외다. 화면 시험 6건
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-615f45f/`의 `target`, `steps.txt`, `history.sha`, `probe.log`, `large.log`, `batch/main.swift`, `batch.log`, `swift.log`, `mask-*.log`, `pictures.log`, `s06b-*.log`, `verification.sha`에 있다.
 
+### S06 일괄 처리와 모델 보호
+
+**이전 세 사례 통과, 모델 교체 보류.** 2026-12-17 KST에 `116784a9c6d1beaad087cb0c9dfef82a707e6a7b`을 별도 폴더에 추출해 `615f45f`와 같은 시험을 실행했다. 일반 사본은 2개 모두 처리했다. 첫 사본 처리 후 두 번째 사본에 링크를 추가하면 첫 사본만 처리했다. 선택한 폴더 위에 가상 환경 표시가 있거나 33단계 아래의 링크를 확인할 수 없을 때는 후보와 이동이 모두 0개였다. 한 폴더와 중첩 구조에 각각 재현한 129개·35종 합성 표본에서 중복 24그룹 118개를 찾았다. 51MiB 사본의 숨김 속성 변경도 보존했다.
+
+이전 조사 기록의 129개 경로는 현재도 크기가 같았다. 가중치 49개 모두 가상 환경 표시가 없었다. 그중 과거 단독 할당량이 있었던 4개는 현재도 합계 3,139,387,392바이트를 단독으로 사용하며 각 폴더에 `config.json`과 `tokenizer_config.json`이 있었다. 검사 순간 열린 파일이나 각 모델 폴더 안의 링크는 확인되지 않았다. 이 정보만으로 사용 중인 모델인지 판단할 수 없어 회수량에 포함하지 않았다. 실제 모델 내용은 읽지 않았고 교체 가능 여부도 실제 파일로 시험하지 않았다.
+
+가상 환경 밖에 같은 내용의 1MiB 합성 파일을 2개 두고 두 번째 파일 옆에 두 설정 파일을 만들었다. 최소 크기를 1KiB로 낮춰 검사하자 두 번째 파일이 승인 후보에 포함됐다. 이 시험에서는 교체를 실행하지 않았다. 모든 이동 시험은 임시 폴더에서 수행했고 실제 휴지통과 다른 볼륨은 사용하지 않았다.
+
+중복 시험 10건은 `umask 077`과 `022`에서 각각 통과했다. 화면 시험 6건도 별도로 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 538건 중 528건 통과, 10건 제외다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-116784a/`의 `target`, `steps.txt`, `history.sha`, `probe.log`, `large.log`, `batch.log`, `metadata.log`, `layout.log`, `weights/main.swift`, `weights.log`, `mask-*.log`, `pictures.log`, `s06c-*.log`, `verification.sha`에 있다.
+
 ### S08 예측과 측정 누락
 
 `e5fa50a8747b6bb3fe1963fff692bfb50348aae2`을 추출해 저장 공간 시험 94건(Kit 82·Host 12)을 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 527건 중 518건 통과, 9건 제외다. 개인 목표 기본값은 비어 있고 150GB는 선택한 시험 입력이다.
