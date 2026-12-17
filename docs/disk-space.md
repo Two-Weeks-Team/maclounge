@@ -99,6 +99,18 @@ compare them: images, containers and power state the same, the same disk file, a
 Docker that cannot list its images or containers is flagged and never counts as an unchanged cleanup. Free space on the
 volume also moves with other work.
 
+### Lossless compression
+
+Disk Space → Cleanup tools → Lossless compression lists files of 1 MB or more in a folder you choose (without following
+links) and keeps those that are open, already compressed, hard-linked, changed in the last ten minutes, carry a resource
+fork or cannot be read. **Sample** compresses copies of up to five files next to them (`ditto --hfsCompression
+--noclone`: on APFS ditto otherwise clones, and a clone is never compressed), measures them and removes the copies;
+**Compress all** is offered only when the sample saved 10% or more. Each approved file, still the one shown, is copied
+compressed and the copy checked for the same SHA-256, permissions, owner, modification time, extended attributes and,
+for Mach-O files, the same `codesign -v --strict` result; it then takes the file's place in one `renamex_np` swap and is
+checked again where it is. Any mismatch swaps the original back. The uncompressed file goes to the Trash, so free space
+grows once the Trash is emptied. APFS clones share blocks the app cannot see; compressing one gives its own copy.
+
 ### Test simulators
 
 `maclounge-job run` gives the job `MACLOUNGE_SIMULATOR_TAG` and `MACLOUNGE_SIMULATOR_SET` (your own device set, or

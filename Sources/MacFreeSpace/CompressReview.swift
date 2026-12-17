@@ -1,0 +1,148 @@
+import AppKit
+import SwiftUI
+
+/// Lossless compression of files in a folder the person picks: a sample first, the rest only when the sample saved
+/// 10% or more, each file checked before and after it is swapped in, the uncompressed one moved to the Trash.
+struct CompressReview: View {
+    let korean: Bool
+    let done: () -> Void
+    var setMoving: (Bool) -> Void = { _ in }
+    var preset: (URL, [CompressionCandidate], [CompressionTrial], CompressionReceipt?)?
+
+    @State private var folder: URL?
+    @State private var rows: [CompressionCandidate] = []
+    @State private var trials: [CompressionTrial] = []
+    @State private var receipt: CompressionReceipt?
+    @State private var message: String?
+    @State private var busy = false
+
+    static let sampleSize = 5
+
+    private func t(_ ko: String, _ en: String) -> String { korean ? ko : en }
+    private func amount(_ n: Int64?) -> String { n.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—" }
+    private func name(_ path: String) -> String { (path as NSString).lastPathComponent }
+
+    func reason(_ r: CompressionCandidate.Reason) -> String {
+        switch r {
+        case .alreadyCompressed: return t("이미 압축됨", "Already compressed")
+        case .hardLinked: return t("하드 링크로 공유됨", "Shared through a hard link")
+        case .openFile: return t("열려 있음", "Open")
+        case .recentlyChanged: return t("10분 안에 바뀜", "Changed in the last 10 minutes")
+        case .resourceFork: return t("리소스 포크가 있음", "Has a resource fork")
+        case .unreadable: return t("읽거나 확인할 수 없음", "Cannot be read or checked")
+        case .tooSmall: return t("너무 작음", "Too small")
+        }
+    }
+
+    private var ready: [String] { rows.filter { $0.status == .ready }.map(\.path) }
+    private var saving: Double? { Compression.saving(trials) }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = t("검사", "Inspect")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        folder = url; trials = []; receipt = nil; message = nil
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = Compression.scan(url)
+            DispatchQueue.main.async { rows = found; busy = false }
+        }
+    }
+
+    private func sample() {
+        let picked = Array(ready.prefix(Self.sampleSize))
+        busy = true; message = nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Compression.trial(picked)
+            DispatchQueue.main.async { trials = result; busy = false }
+        }
+    }
+
+    private func apply() {
+        guard let folder else { return }
+        let approval = CompressionApproval(ready, now: Date())
+        busy = true; setMoving(true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Compression.apply(approval, now: Date())
+            let fresh = Compression.scan(folder)
+            DispatchQueue.main.async {
+                busy = false; setMoving(false); rows = fresh
+                switch result {
+                case let .success(r): receipt = r
+                case .failure(.expired): message = t("확인한 지 10분이 지났습니다. 다시 시험하세요.", "The check is over 10 minutes old. Sample again.")
+                case .failure(.alreadyUsed): message = t("이 승인은 이미 사용했습니다.", "This approval was already used.")
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Button(action: done) { Label(t("돌아가기", "Back"), systemImage: "chevron.left") }.disabled(busy)
+                Spacer()
+                Label("Disk Space  /  Developer", systemImage: "archivebox").foregroundStyle(.secondary)
+            }
+            Divider()
+            Text(t("무손실 압축", "Lossless compression")).font(.largeTitle.bold())
+            Text(t("고른 폴더의 1MB 이상 파일을 APFS 투명 압축합니다. 내용·권한·소유자·시간·확장 속성·서명이 같은지 사본에서 확인한 뒤 한 번에 맞바꾸고, 압축 전 파일은 휴지통으로 옮깁니다. 열린 파일, 이미 압축된 파일, 하드 링크, 최근 변경된 파일은 그대로 둡니다.",
+                   "Compresses files of 1 MB or more in a folder with APFS. A copy is checked for the same content, permissions, owner, times, extended attributes and signature, then swapped in at once; the uncompressed file goes to the Trash. Open, already compressed, hard-linked and recently changed files stay."))
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(folder == nil ? t("폴더 선택…", "Choose folder…") : t("다른 폴더…", "Another folder…"), action: choose).disabled(busy)
+                if let folder { Text(folder.path).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                if busy { ProgressView().controlSize(.small) }
+            }
+            if let message { Text(message).foregroundStyle(.orange) }
+            if folder != nil {
+                Text(t("압축할 수 있음 \(ready.count)개 · 보존 \(rows.count - ready.count)개", "Can compress: \(ready.count) · Kept: \(rows.count - ready.count)"))
+                    .font(.headline)
+                ForEach(rows, id: \.path) { r in
+                    HStack {
+                        Text(name(r.path)).fontWeight(.medium)
+                        if case let .keep(why) = r.status {
+                            Text(why.map(reason).joined(separator: ", ")).font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(amount(r.allocated)).monospacedDigit()
+                    }
+                }
+                HStack {
+                    Button(t("표본 \(min(Self.sampleSize, ready.count))개 시험(사본만)", "Sample \(min(Self.sampleSize, ready.count)) (copies only)"), action: sample)
+                        .disabled(busy || ready.isEmpty)
+                    Button(t("모두 압축", "Compress all"), action: apply)
+                        .disabled(busy || (saving ?? 0) < Compression.minimumSaving || receipt != nil)
+                }
+            }
+            if !trials.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(trials, id: \.path) { tr in
+                        Text(name(tr.path) + "  " + amount(tr.before) + " → " + (tr.after.map(amount) ?? (t("실패: ", "failed: ") + (tr.problem ?? ""))))
+                            .monospacedDigit()
+                    }
+                    let s = saving
+                    Text(s.map { t("표본 절감 \(Int(($0 * 100).rounded()))%", "Sample saved \(Int(($0 * 100).rounded()))%") } ?? t("표본에 실패가 있습니다", "The sample had failures"))
+                        .font(.headline)
+                    Text((s ?? 0) >= Compression.minimumSaving ? t("10% 이상이라 나머지도 압축할 수 있습니다.", "10% or more: the rest may be compressed.")
+                         : t("10% 미만이라 더 진행하지 않습니다.", "Under 10%: nothing more is compressed."))
+                        .foregroundStyle((s ?? 0) >= Compression.minimumSaving ? Color.accentColor : .orange)
+                }.padding(12).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
+            if let receipt {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(t("압축함 \(receipt.done.count)개 · 할당 감소 ", "Compressed \(receipt.done.count) · allocation down ") + amount(receipt.saved),
+                          systemImage: "archivebox").font(.headline)
+                    Text(t("압축 전 파일은 휴지통에 있습니다. 비우기 전에는 여유 공간이 늘지 않습니다.",
+                           "The uncompressed files are in the Trash; free space grows once it is emptied.")).foregroundStyle(.secondary)
+                    ForEach(receipt.left, id: \.path) { l in
+                        Text(name(l.path) + ": " + t("그대로 둠", "left as it was") + " (" + l.why + ")").foregroundStyle(.orange)
+                    }
+                }.padding(12).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
+            Spacer(minLength: 0)
+        }.padding(34).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .onAppear { if let (f, r, tr, rc) = preset { folder = f; rows = r; trials = tr; receipt = rc } }
+    }
+}

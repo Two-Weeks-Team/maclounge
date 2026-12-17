@@ -53,6 +53,7 @@ struct ContentView: View {
     @State private var reviewResults = false
     @State private var reviewCaches = false
     @State private var reviewVMs = false
+    @State private var reviewCompression = false
     @State private var coverage = false
     @State private var live = DiskUsage.current()
     @State private var hovered: String?
@@ -755,7 +756,7 @@ struct ContentView: View {
         } else { start }
     }
     func returnFromCleanup() {
-        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false; reviewCaches = false; reviewVMs = false
+        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false; reviewCaches = false; reviewVMs = false; reviewCompression = false
         live = DiskUsage.current()
     }
 
@@ -770,6 +771,8 @@ struct ContentView: View {
             BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewDownloads {
             DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewCompression {
+            CompressReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewVMs {
             VMReview(korean: model.korean, done: returnFromCleanup).tint(accent)
         } else if reviewCaches {
@@ -822,6 +825,10 @@ struct ContentView: View {
                 actionRow("shippingbox", t("가상 머신 디스크", "Virtual machine disks"),
                           t("Docker·Tart·Lima·UTM 디스크를 읽기만 하고, 게스트 정리 전후의 이미지·전원·실측 변화를 비교합니다.",
                             "Reads Docker, Tart, Lima and UTM disks and compares images, power and measured space around a guest cleanup.")) { reviewVMs = true }
+                Divider()
+                actionRow("archivebox", t("무손실 압축", "Lossless compression"),
+                          t("표본을 먼저 사본으로 압축해 보고, 10% 이상 줄 때만 내용·서명을 확인하며 제자리에서 압축합니다.",
+                            "Tries a sample on copies first; only at 10% or more saved are files compressed in place, each checked.")) { reviewCompression = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 12) {
                 Label(t("복원 불가 · 명령 안내만 · 개발자용", "Cannot be undone · Guidance only · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)

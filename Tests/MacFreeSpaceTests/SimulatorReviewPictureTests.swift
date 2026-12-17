@@ -125,4 +125,25 @@ final class SimulatorReviewPictureTests: XCTestCase {
             .representation(using: .png, properties: [:]))
         try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("vms-ko.png"))
     }
+
+    func testDrawsCompression() throws {
+        guard let out = ProcessInfo.processInfo.environment["MACLOUNGE_PICTURES"] else {
+            throw XCTSkip("set MACLOUNGE_PICTURES to a folder to draw the compression window")
+        }
+        let rows = [
+            CompressionCandidate(path: "/synthetic/out/maclounge-job", size: 11_852_144, allocated: 11_853_824, status: .ready),
+            CompressionCandidate(path: "/synthetic/out/MacFreeSpaceTests", size: 9_334_624, allocated: 9_334_784, status: .ready),
+            CompressionCandidate(path: "/synthetic/out/App.dSYM.zip", size: 40_000_000, allocated: 40_001_536, status: .keep([.openFile])),
+            CompressionCandidate(path: "/synthetic/out/Frameworks.bin", size: 7_000_000, allocated: 2_000_000, status: .keep([.alreadyCompressed])),
+        ]
+        let trials = [CompressionTrial(path: rows[0].path, before: 11_853_824, after: 3_567_616, problem: nil),
+                      CompressionTrial(path: rows[1].path, before: 9_334_784, after: 2_789_376, problem: nil)]
+        let view = CompressReview(korean: true, done: {}, preset: (URL(fileURLWithPath: "/synthetic/out"), rows, trials, nil))
+            .frame(width: 1_000, height: 760).background(Color.white).environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1.5
+        let png = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(renderer.nsImage?.tiffRepresentation))?
+            .representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("compress-ko.png"))
+    }
 }
