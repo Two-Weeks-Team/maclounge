@@ -86,6 +86,19 @@ it moves and where it lands, all of it or none, once per approval; the receipt k
 and "Put back" returns it. Moved folders are recorded in `BuildCaches.json` (or `MACLOUNGE_CACHE_LEDGER`): a cache the
 tool made again is marked as such and each folder counts once toward what was moved.
 
+### Virtual machine disks
+
+Disk Space → Cleanup tools → Virtual machine disks reads, and only reads, the disks Docker Desktop (where its settings'
+`DataFolder` puts `Docker.raw`), Tart (`~/.tart/vms/*/disk.img`), Lima and Colima (`diffdisk`) and UTM keep, and disk
+images of 1 GB or more in a folder you choose. Each shows the owning tool, the size the guest sees and what the Mac
+holds. The app never changes or moves a disk file and never starts, stops or cleans a guest: cleaning inside a guest
+cannot be undone from here, so it lists the steps (for Docker, only the build cache with `docker builder prune`).
+**Record before** and **Measure after** read whether a process has the disk open (the machine is on), for a running
+Docker its image and container IDs and `docker system df`, the disk's allocation and the volume's free space, and
+compare them: images, containers and power state the same, the same disk file, and the change on the Mac. A running
+Docker that cannot list its images or containers is flagged and never counts as an unchanged cleanup. Free space on the
+volume also moves with other work.
+
 ### Test simulators
 
 `maclounge-job run` gives the job `MACLOUNGE_SIMULATOR_TAG` and `MACLOUNGE_SIMULATOR_SET` (your own device set, or

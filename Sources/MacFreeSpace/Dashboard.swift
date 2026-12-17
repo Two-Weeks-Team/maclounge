@@ -52,6 +52,7 @@ struct ContentView: View {
     @State private var reviewSimulators = false
     @State private var reviewResults = false
     @State private var reviewCaches = false
+    @State private var reviewVMs = false
     @State private var coverage = false
     @State private var live = DiskUsage.current()
     @State private var hovered: String?
@@ -754,7 +755,7 @@ struct ContentView: View {
         } else { start }
     }
     func returnFromCleanup() {
-        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false; reviewCaches = false
+        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false; reviewCaches = false; reviewVMs = false
         live = DiskUsage.current()
     }
 
@@ -769,6 +770,8 @@ struct ContentView: View {
             BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewDownloads {
             DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewVMs {
+            VMReview(korean: model.korean, done: returnFromCleanup).tint(accent)
         } else if reviewCaches {
             CacheReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewResults {
@@ -815,6 +818,10 @@ struct ContentView: View {
                 actionRow("hammer", t("빌드 캐시", "Build caches"),
                           t("Cargo·SwiftPM·Xcode 캐시를 도구 표지로 찾아, 사용 중인 것은 두고 다시 만들 수 있는 것만 옮깁니다.",
                             "Finds Cargo, SwiftPM and Xcode caches by their own marks; ones in use stay.")) { reviewCaches = true }
+                Divider()
+                actionRow("shippingbox", t("가상 머신 디스크", "Virtual machine disks"),
+                          t("Docker·Tart·Lima·UTM 디스크를 읽기만 하고, 게스트 정리 전후의 이미지·전원·실측 변화를 비교합니다.",
+                            "Reads Docker, Tart, Lima and UTM disks and compares images, power and measured space around a guest cleanup.")) { reviewVMs = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 12) {
                 Label(t("복원 불가 · 명령 안내만 · 개발자용", "Cannot be undone · Guidance only · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)

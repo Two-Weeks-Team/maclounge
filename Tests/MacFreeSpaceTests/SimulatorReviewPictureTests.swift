@@ -99,4 +99,30 @@ final class SimulatorReviewPictureTests: XCTestCase {
             .representation(using: .png, properties: [:]))
         try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("caches-ko.png"))
     }
+
+    func testDrawsVirtualMachineDisks() throws {
+        guard let out = ProcessInfo.processInfo.environment["MACLOUNGE_PICTURES"] else {
+            throw XCTSkip("set MACLOUNGE_PICTURES to a folder to draw the virtual machine window")
+        }
+        let gb: Int64 = 1_000_000_000
+        let docker = VMDisk(tool: .docker, name: "Docker Desktop", path: "/synthetic/DockerDesktop/Docker.raw", logical: 64 * gb,
+                            allocated: 21_210_000_000, identity: "1:2:3:4")
+        let tart = VMDisk(tool: .tart, name: "qa", path: "/synthetic/.tart/vms/qa/disk.img", logical: 50 * gb, allocated: 9 * gb,
+                          identity: "1:5:6:7")
+        let usage = [["Images", "9.8GB", "2.1GB (21%)"], ["Build Cache", "6.4GB", "6.4GB"]]
+        let images = (1...17).map { "sha256:\($0)" }
+        let before = GuestSnapshot(taken: Date(), disk: docker, running: true, images: images, containers: ["c1"], usage: usage,
+                                   free: 54_240_000_000)
+        let afterDisk = VMDisk(tool: .docker, name: "Docker Desktop", path: docker.path, logical: 64 * gb, allocated: 14_910_000_000,
+                               identity: "1:2:9:9")
+        let after = GuestSnapshot(taken: Date(), disk: afterDisk, running: true, images: images, containers: ["c1"],
+                                  usage: [["Images", "9.8GB", "2.1GB (21%)"], ["Build Cache", "0B", "0B"]], free: 60_530_000_000)
+        let view = VMReview(korean: true, done: {}, preset: ([docker, tart], before, after))
+            .frame(width: 1_000, height: 1_020).background(Color.white).environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1.5
+        let png = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(renderer.nsImage?.tiffRepresentation))?
+            .representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("vms-ko.png"))
+    }
 }
