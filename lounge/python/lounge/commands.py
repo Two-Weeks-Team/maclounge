@@ -62,6 +62,8 @@ def parser(sub):
     p = sub.add_parser("eval")
     p.add_argument("--out", type=Path)
     p.add_argument("--add")
+    # Send the checked traces of synthetic events to the allowed LangSmith project; refused without an explicit opt-in.
+    p.add_argument("--push", action="store_true")
     # langsmith-local: fix R01-R09 results in one process, score them with AgentEvals in another, uploading nothing.
     p.add_argument(
         "--engine",
@@ -168,6 +170,26 @@ def execute(c, a):
                     print(canonical(row), flush=True)
             time.sleep(0.5)
     if cmd == "eval":
+        if getattr(a, "push", False):
+            from . import trace_export
+
+            why = trace_export.push_allowed()
+            require(why is None, f"push refused: {why}")
+            from langsmith import Client
+
+            queued, refused = [], {}
+            for (eid,) in c.q("SELECT id FROM events ORDER BY rowid"):
+                try:
+                    queued.append(trace_export.export(c, eid)["run"])
+                except trace_export.Refused as r:
+                    refused[r.code] = refused.get(r.code, 0) + 1
+            sent = trace_export.flush(c, trace_export.langsmith_transport(Client()))
+            return dict(
+                queued=len(queued),
+                sent=len(sent),
+                refused=refused,
+                status=trace_export.status(c),
+            )
         if a.add:
             from .quality import observe
 
