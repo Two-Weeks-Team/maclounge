@@ -1628,6 +1628,24 @@ Swift 기본 시험 531건 중 522건 통과, 9건 제외다. 화면 시험 6건
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-b2633db/`의 `target`, `steps.txt`, `normalSize.log`, `finalCheck/main.swift`, `finalCheck.log`, `cases.log`, `batch.log`, `swift.log`, `mask-022.log`, `pictures.log`, `s06e-*.log`, `verification.sha`에 있다.
 
+### S07 저장 공간 영수증과 승인 경로
+
+**H2 저장 공간 통합 보류.** 2026-12-17 KST에 `21e7ad00fe905b6f0a265ed0c4e9fe1c960e3d94`의 `lounge`를 별도로 추출했다. 작업 트리에서 복사한 Rust 확장 모듈이 로컬 디버그 빌드와 바이트 단위로 일치함을 확인했다. 두 원장을 사용하는 `test_storage_actions.py` 39건은 모두 통과했다. 독립적으로 추가한 다음 세 사례는 Python과 Rust 양쪽에서 각각 실패했다.
+
+| 합성 시험 | 관측 결과 | 재시험 기준 |
+|---|---|---|
+| 이동 계획 기록 직후 보관 목적지에 같은 이름의 다른 파일을 생성 | 기존 보관 파일을 덮어쓰고 성공으로 기록했다. | 두 파일을 그대로 보존하고 충돌을 알린다. |
+| 허용 폴더 두 곳에 내용이 다른 같은 상대 경로의 파일을 생성 | 첫 폴더의 파일을 승인 대상으로 제안했다. 이 시험은 승인하거나 이동하지 않았다. | 대상을 특정할 수 없으면 제안을 보류한다. |
+| 검사 중 볼륨의 여유량을 50GB에서 52GB로 모의 변경 | 쓰기 0건인데 `freed_measured`가 2GB로 기록됐다. | 볼륨 증감과 작업의 회수 실적을 분리한다. |
+
+`Apps`, `Sources`, `Scripts`에서 확인한 Mac 발행 이벤트는 `storage_pressure`다. `storage-cleanup` 흐름을 시작하는 `storage_candidate` 발행은 확인되지 않았다. 임시 폴더의 그래프 시험과 Mac 앱에서 승인·복원까지 이어지는 시험을 분리한다. 실제 사용자 폴더나 휴지통에서 실행하지 않았다.
+
+구현 측 Rust 전체 시험은 1,291건 통과, 14건 제외다. Python 참조 원장의 첫 전체 시험은 1,288건 통과, 14건 제외, 3건 실패였다. 흐름 수와 예제를 수정한 뒤 구현 측 선별 시험 150건과 독립 재실행한 실패 사례 3건이 통과했다. 수정 후 참조 원장 전체 재실행은 남았다. 캔버스 시험은 구현 측 로그에서 17건 통과를 확인했다.
+
+H3 시작점으로 `test_trajectory.py`와 `test_claims.py` 43건을 독립 실행해 통과했다. 이 커밋에 계획한 `evaluation.py`와 `test_local_evaluation.py`는 없다. 독립 평가기와 경로 채점의 통과 판정은 남아 있다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-receipts-21e7ad0/`의 `target`, `steps.txt`, `storage.log`, `test_review.py`, `review.log`, `ref.log`, `eval.log`, `mac-route.log`, `h3-files.log`, `sa-*.log`, `verification.sha`에 있다.
+
 ### S08 예측과 측정 누락
 
 `e5fa50a8747b6bb3fe1963fff692bfb50348aae2`을 추출해 저장 공간 시험 94건(Kit 82·Host 12)을 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 527건 중 518건 통과, 9건 제외다. 개인 목표 기본값은 비어 있고 150GB는 선택한 시험 입력이다.
