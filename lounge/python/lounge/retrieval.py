@@ -409,11 +409,12 @@ def check_claims(c, eid, evidence_ids, claims):
             # An approval from another record counts only when that record is linked to this work.
             problems.append(dict(claim=claim, reason="not linked to this work"))
             continue
-        around = [
-            (s, q)
-            for s, q in sentences(json.loads(rows[0][0])["excerpt"])
-            if quote in s
-        ]
+        excerpt = json.loads(rows[0][0])["excerpt"]
+        around = [(s, q) for s, q in sentences(excerpt) if quote in s]
+        if not around and quote in " ".join(str(excerpt).split()):
+            # A quote of several whole sentences, word for word: each sentence it holds is read on its own, and the
+            # claim stands only if one of them says what it says.
+            around = [(s, q) for s, q in sentences(excerpt) if s in quote]
         if not around:
             problems.append(dict(claim=claim, reason="quote not in evidence"))
             continue

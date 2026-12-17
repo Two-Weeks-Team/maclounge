@@ -1,0 +1,172 @@
+{
+ "note": "Synthetic cases the on-device model did not pass (T05 fixed diagnosis q09, q14, q50). No real person, address or account.",
+ "cases": {
+  "q50": {
+   "id": "q50",
+   "event": {
+    "source": "mail",
+    "kind": "mail_received",
+    "subject": "상영 시간표",
+    "payload": {
+     "source_account": "gmail:work",
+     "thread_id": "schedule",
+     "message_id": "ask",
+     "text": "상영 시간표 제출 기한을 다시 알려 주세요.",
+     "from": "planner@example.invalid"
+    }
+   },
+   "history": [
+    [
+     6,
+     {
+      "source": "mail",
+      "kind": "mail_received",
+      "subject": "상영 시간표",
+      "payload": {
+       "source_account": "gmail:work",
+       "thread_id": "schedule",
+       "message_id": "first",
+       "text": "상영 시간표를 12월 17일까지 드리겠습니다.",
+       "from": "planner@example.invalid"
+      }
+     }
+    ],
+    [
+     2,
+     {
+      "source": "mail",
+      "kind": "mail_received",
+      "subject": "상영 시간표",
+      "payload": {
+       "source_account": "gmail:work",
+       "thread_id": "schedule",
+       "message_id": "change",
+       "text": "상영 시간표 제출 기한이 12월 25일로 변경됐습니다.",
+       "from": "planner@example.invalid"
+      }
+     }
+    ],
+    [
+     1,
+     {
+      "source": "mail",
+      "kind": "mail_received",
+      "subject": "상영 시간표",
+      "payload": {
+       "source_account": "gmail:personal",
+       "thread_id": "schedule",
+       "message_id": "other",
+       "text": "상영 시간표 제출일은 12월 28일입니다.",
+       "from": "planner@example.invalid"
+      }
+     }
+    ]
+   ]
+  },
+  "q09": {
+   "id": "q09",
+   "event": {
+    "source": "mail",
+    "kind": "mail_received",
+    "subject": "상영 시간표",
+    "payload": {
+     "source_account": "gmail:work",
+     "thread_id": "schedule",
+     "message_id": "ask",
+     "text": "상영 시간표 제출 기한을 다시 알려 주세요.",
+     "from": "planner@example.invalid"
+    }
+   },
+   "history": [
+    [
+     6,
+     {
+      "source": "mail",
+      "kind": "mail_received",
+      "subject": "상영 시간표",
+      "payload": {
+       "source_account": "gmail:work",
+       "thread_id": "schedule",
+       "message_id": "first",
+       "text": "상영 시간표를 12월 17일까지 드리겠습니다.",
+       "from": "planner@example.invalid"
+      }
+     }
+    ],
+    [
+     2,
+     {
+      "source": "mail",
+      "kind": "mail_received",
+      "subject": "상영 시간표",
+      "payload": {
+       "source_account": "gmail:work",
+       "thread_id": "schedule",
+       "message_id": "change",
+       "text": "최종 일정을 첨부합니다.",
+       "from": "planner@example.invalid",
+       "attachments": [
+        {
+         "name": "일정표.txt",
+         "text": "상영 시간표 최종 제출일은 12월 26일입니다."
+        }
+       ]
+      }
+     }
+    ],
+    [
+     1,
+     {
+      "source": "mail",
+      "kind": "mail_received",
+      "subject": "상영 시간표",
+      "payload": {
+       "source_account": "gmail:personal",
+       "thread_id": "schedule",
+       "message_id": "other",
+       "text": "상영 시간표 제출일은 12월 28일입니다.",
+       "from": "planner@example.invalid"
+      }
+     }
+    ]
+   ]
+  },
+  "q14": {
+   "id": "q14",
+   "event": {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "번역본 교정",
+    "payload": {
+     "external_id": "book",
+     "source_version": 2,
+     "source_account": "gmail:demo",
+     "attendees": [
+      "reader@example.invalid"
+     ],
+     "external_attendees": 1,
+     "internal_attendees": 1
+    }
+   },
+   "prior": {
+    "source": "calendar",
+    "kind": "calendar.ended",
+    "subject": "번역본 교정",
+    "payload": {
+     "external_id": "book",
+     "source_version": 1,
+     "source_account": "gmail:demo",
+     "attendees": [
+      "reader@example.invalid"
+     ],
+     "external_attendees": 1,
+     "internal_attendees": 1
+    }
+   },
+   "mcp": {
+    "cal": "12월 16일 오전 10시에 번역본 교정 회의를 마쳤습니다.",
+    "mail": "합의한 내용입니다. 서윤 담당자가 12월 27일까지 교정표를 전달하기로 했습니다."
+   }
+  }
+ }
+}

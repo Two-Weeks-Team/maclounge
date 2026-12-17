@@ -137,7 +137,13 @@ def spent_today(c):
         ):
             calls += 1
             size += int(r.get("input_bytes") or 0)
-    return dict(calls=calls, input_bytes=size)
+    # Requests sent to a provider outside this Mac today, from any run: retries and failures count too.
+    from .model_journal import spent
+
+    sent = spent()
+    return dict(
+        calls=max(calls, sent["calls"]), input_bytes=max(size, sent["input_bytes"])
+    )
 
 
 def choose(c, e, path=None):

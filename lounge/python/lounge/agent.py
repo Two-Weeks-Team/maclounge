@@ -29,7 +29,8 @@ MAIN = """너는 라운지다. read_prior_state 후 원문 도구를 호출한�
 원문만으로 날짜·금액·승인 여부가 확실하지 않으면 search_records로 이 계정의 스레드·메일·일정·첨부를 필요한 만큼만 찾는다.
 가장 최근 기록을 따르고, 근거 문장에 없는 날짜·금액·승인은 질문과 초안에 쓰지 않는다. 근거가 모자라면 hold. 집중 여부는 라운지가 정한다.
 할 일이 있으면 act, 사용자만 아는 조건은 ask, 충돌·정보 부족은 hold, 중복·목표 밖이면 silent.
-act이면 write_draft로 근거 있는 준비물을 쓴 뒤 허용된 외부 행동만 제안한다. 수신자는 참석자만 허용한다.
+목표 밖(silent·ineligible)은 광고·단순 안내처럼 사용자가 할 일이 없을 때만 쓴다. 상대가 사용자에게 직접 묻거나 다시 알려 달라고 한 일, 회의에서 합의한 후속 약속·마감은 목표와 무관해 보여도 목표 밖이 아니다. 답할 날짜·기한이 원문에 없으면 search_records로 같은 계정의 정정 메일과 첨부까지 찾아 가장 최근 값을 쓴다.
+act이면 write_draft로 근거 있는 준비물을 쓴 뒤 허용된 외부 행동만 제안한다. 수신자는 참석자만 허용한다: 메시지 끝 '허용된 받는 사람'의 주소를 쓰고, 그 주소가 있으면 수신자를 묻지 않는다.
 순서: read_prior_state → 원문 도구 → 필요하면 search_records → submit_verdict(claims에 근거 문장 인용). 근거는 evidence_id로만 가리킨다."""
 
 
@@ -692,6 +693,15 @@ class Guard(AgentMiddleware):
             if self.precise is None:
                 self.precise = live_model(self.promoted["model"])
             request = request.override(model=self.precise)
+            # The precise path answers the refused verdict with a verdict, not with prose: until one is accepted the
+            # model is asked for a tool call.
+            if not any(
+                r["name"] == "submit_verdict"
+                and r.get("phase") == "return"
+                and r.get("status") == "success"
+                for r in trajectory.rows(self.c, self.e, self.run)
+            ):
+                request = request.override(tool_choice="required")
         sizes = [len(text_of(m).encode()) for m in request.messages]
         last = max(
             (i for i, m in enumerate(request.messages) if isinstance(m, AIMessage)),
@@ -789,7 +799,10 @@ class Guard(AgentMiddleware):
                     {},
                     dict(evidence_id=ev["id"]),
                 )
-                return self.refuse(call, "정밀 경로로 한 번 다시 판단합니다")
+                return self.refuse(
+                    call,
+                    "정밀 경로로 한 번 다시 판단합니다. 읽은 근거와 가장 최근 기록을 다시 비교해 submit_verdict를 다시 호출하세요",
+                )
         if call["name"] == "submit_verdict" and self.unsourced:
             return self.refuse(
                 call,
@@ -1484,6 +1497,21 @@ def build_agent(c, state, p, mode):
                         for x in kept
                     ],
                     claim_problems=[x["reason"] for x in problems],
+                    # What each refused claim said and cited, so a refusal can be read back later.
+                    rejected_claims=[
+                        dict(
+                            reason=x["reason"],
+                            kind=(x.get("claim") or {}).get("kind"),
+                            evidence_id=(x.get("claim") or {}).get("evidence_id"),
+                            value=scrub(str((x.get("claim") or {}).get("value") or ""))[
+                                0
+                            ],
+                            quote=scrub(str((x.get("claim") or {}).get("quote") or ""))[
+                                0
+                            ],
+                        )
+                        for x in problems
+                    ],
                     stale_evidence=old,
                     lookups=looked,
                     later_records=sorted(set(newer)),

@@ -1618,3 +1618,42 @@ def test_prior_handling_without_an_item_key_follows_the_records_links(c, plan, l
     assert not retrieval.linked(
         c, retrieval.event_of(c, e["id"]), retrieval.event_of(c, other["id"])
     )
+
+
+def test_a_quote_of_two_whole_sentences_is_read_sentence_by_sentence(tmp_path):
+    from lounge.retrieval import check_claims
+
+    for backend in ("ref", "rust"):
+        c = Core(tmp_path / f"{backend}.db", backend)
+        seed(c)
+        _, e = c.ingest(
+            dict(
+                source="calendar",
+                kind="calendar.ended",
+                subject="번역본 교정",
+                payload=dict(source_account="gmail:demo", external_id="book"),
+            )
+        )
+        text = "합의한 내용입니다. 서윤 담당자가 12월 27일까지 교정표를 전달하기로 했습니다."
+        ev = c.add_evidence(
+            dict(event_id=e["id"], source_ref="read_mail", excerpt=text)
+        )
+        claim = dict(
+            kind="deadline",
+            value="12월 27일",
+            evidence_id=ev["id"],
+            quote=text,
+            polarity="positive",
+        )
+        kept, problems = check_claims(c, e["id"], [ev["id"]], [claim])
+        assert [k["value"] for k in kept] == ["12월 27일"] and not problems
+        # Not word for word, or a value no sentence of the quote holds: still refused.
+        for bad in (
+            dict(
+                claim,
+                quote="합의한 내용입니다. 서윤 담당자가 12월 28일까지 교정표를 전달하기로 했습니다.",
+            ),
+            dict(claim, value="12월 28일"),
+        ):
+            kept, problems = check_claims(c, e["id"], [ev["id"]], [bad])
+            assert not kept and problems

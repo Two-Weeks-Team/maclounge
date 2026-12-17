@@ -67,7 +67,16 @@ def live_model(override=None):
 
         require(name == "apple:foundation", "apple:foundation only")
         return FoundationChatModel()
-    return init_chat_model(name)
+    if name.partition(":")[0] in ("ollama",):
+        return init_chat_model(name)
+    # A provider outside this Mac: no hidden retries, and every request it sends is counted against the day's budget
+    # before it leaves (model_journal).
+    from .model_journal import clients
+
+    sync, async_ = clients(name)
+    return init_chat_model(
+        name, max_retries=0, http_client=sync, http_async_client=async_
+    )
 
 
 def download(client, url):
