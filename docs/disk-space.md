@@ -53,18 +53,27 @@ Disk Space → Cleanup tools → Test results and recordings reads a folder you 
 files that share a name into runs: `name.xcresult`, `name.mov`/`.mp4`, `name.log`/`.txt` and a recorder's
 `name.recpid`. `xcresulttool` says whether each run passed and which tests on which device it held. These stay, with
 the reason shown: a run still recording (its recorder process is alive), a failed run, a run whose result is missing
-or unreadable, a run another text file in the folder (or one level down) names, the newest passing run of each test on
-each device, anything changed in the last ten minutes, and anything that shares a file through a hard or symbolic
-link. Only an older passing run can go: the folder is read again right before, the run must be exactly as it was
-shown within ten minutes, and all its files go to the Trash or none do. The receipt lists each file's place in the
-Trash, its allocated size and free space before and after (nothing is freed until the Trash is emptied), and "Put
-back" returns each file unless something has taken its place.
+or unreadable, a run another text file in the folder (or one level down) names by any path other than the run's own files, every
+run while any such text file cannot be read through, the newest passing run of each test on each device, the newest
+recording or log of a test and device when that newest pass has none, a file that is not what its name says (a
+folder named .mov, a result without Info.plist), anything changed in the last ten minutes, and anything that shares
+a file through a hard or symbolic link. Only an older passing run can go: the folder is read again right before,
+each file is checked again just before it moves and again where it lands, and all its files go to the Trash or none
+do. One approval moves once, recorded in `SpentResultApprovals.json` (or `MACLOUNGE_RESULT_APPROVALS`), also after
+a restore or a relaunch. The receipt lists each file's place in the Trash, its allocated size and free space before
+and after (nothing is freed until the Trash is emptied). "Put back" returns a file only if it is still the file that
+moved and its place is free; any that cannot go back stay listed with where they are and why, with "Try putting back
+again".
 
 ### Test simulators
 
 `maclounge-job run` gives the job `MACLOUNGE_SIMULATOR_TAG` and `MACLOUNGE_SIMULATOR_SET` (your own device set, or
 the one given with `--simulator-set DIR`). A simulator the job makes in that set with the tag in its name, for example
-`xcrun simctl create "UI 18.5 $MACLOUNGE_SIMULATOR_TAG" ...`, is recorded as the job's. A device that only appears
+`xcrun simctl create "UI 18.5 $MACLOUNGE_SIMULATOR_TAG" ...`, is recorded as the job's. Inside a job,
+`maclounge-job device --runtime RUNTIME --type DEVICE-TYPE [--name LABEL] [--keep-state]` prints a device to use:
+one this job made before (proven, same runtime and type, shut down, not failure evidence, not in use by another run of
+it), erased first unless `--keep-state`, or else a new one carrying the run's tag. `Scripts/ui-test.sh` runs one UI
+test that way and records the screen only with `--record`, for first-screen and failure reproductions. A device that only appears
 while the job runs may be Xcode's own, so it is credited to no one; every device that appears during a failed run is
 kept as evidence. The record is
 `~/Library/Application Support/org.maclounge.mac/Simulators.json` (or `MACLOUNGE_SIMULATOR_LEDGER`).

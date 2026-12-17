@@ -155,6 +155,25 @@ public enum Simulators {
         }
     }
 
+    /// A device this job made before that it can use again: proven its own in this set, of the same runtime and type,
+    /// available, shut down, not failure evidence and claimed by no other running job. The oldest such device, so one
+    /// stays in use.
+    public static func reusable(_ devices: [SimulatorDevice], set: URL, record: SimulatorRecord, job: String, runtime: String,
+                                deviceType: String, excludingRun run: UUID?, alive: (Int32) -> Bool) -> SimulatorDevice? {
+        let here = set.standardizedFileURL.path
+        let others = SimulatorRecord.runningJobs(record.runs.filter { $0.id != run }, alive: alive)
+        return devices.filter { d in
+            let claims = record.owners.filter { $0.udid == d.udid && ($0.set == nil || $0.set == here) }
+            return d.runtime == runtime && d.deviceType == deviceType && d.isAvailable && d.state == "Shutdown"
+                && !record.failures.contains(d.udid) && !claims.isEmpty && claims.allSatisfy { $0.job == job }
+                && claims.contains { $0.proves(d, in: here) } && !claims.contains { others.contains($0.job) }
+        }.min { (a, b) in
+            let ca = record.owners.first { $0.udid == a.udid }?.createdAt ?? .distantFuture
+            let cb = record.owners.first { $0.udid == b.udid }?.createdAt ?? .distantFuture
+            return (ca, a.udid) < (cb, b.udid)
+        }
+    }
+
     public static func growth(before: [SimulatorDevice], after: [SimulatorDevice]) -> SimulatorGrowth {
         let old = Dictionary(before.map { ($0.udid, $0) }, uniquingKeysWith: { a, _ in a })
         let fresh = after.filter { old[$0.udid] == nil }
@@ -328,9 +347,13 @@ public struct SimulatorRecord: Codable, Equatable, Sendable {
     public init() {}
 
     /// Jobs whose run is still going: a run with no end whose process is alive.
-    public func runningJobs(alive: (Int32) -> Bool) -> Set<String> {
+    public func runningJobs(alive: (Int32) -> Bool) -> Set<String> { Self.runningJobs(runs, alive: alive) }
+
+    static func runningJobs(_ runs: [Run], alive: (Int32) -> Bool) -> Set<String> {
         Set(runs.filter { $0.endedAt == nil && alive($0.pid) }.map(\.job))
     }
+
+    public func run(_ id: UUID) -> Run? { runs.first { $0.id == id } }
 
     /// Starts a run in a set; its tag is what the job puts in the names of the simulators it makes.
     public mutating func begin(_ job: String, pid: Int32, set: URL, now: Date) -> UUID {

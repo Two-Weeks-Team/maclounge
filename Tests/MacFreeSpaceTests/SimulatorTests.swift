@@ -96,6 +96,37 @@ final class SimulatorTests: XCTestCase {
         XCTAssertEqual(rows[1].status, .ready, "never booted, made five days ago")
     }
 
+    /// A job uses again only a device it is proven to have made, of the same runtime and type, shut down, available,
+    /// not evidence and claimed by no other running job; the oldest one, so one stays in use.
+    func testAJobReusesOnlyItsOwnIdleDeviceOfTheSameKind() {
+        func d(_ id: String, _ name: String, runtime: String = "R18", type: String = "T", state: String = "Shutdown",
+               available: Bool = true) -> SimulatorDevice {
+            SimulatorDevice(udid: id, name: name, runtime: runtime, deviceType: type, state: state, isAvailable: available,
+                            dataBytes: 1, dataPath: "/tmp/set/\(id)/data", lastBootedAt: nil)
+        }
+        func own(_ id: String, job: String = "ml · ui", tag: String = "mlj-a", at: TimeInterval = 0) -> SimulatorOwner {
+            SimulatorOwner(udid: id, job: job, createdAt: now.addingTimeInterval(at), set: "/tmp/set", tag: tag)
+        }
+        var record = SimulatorRecord()
+        record.owners = [own("OLD", at: -100), own("NEW", at: -10), own("BOOT"), own("FAIL"), own("OTHER", job: "other"),
+                         own("NOTAG"), own("R26"), own("TWO"), own("TWO", job: "other")]
+        record.failures = ["FAIL"]
+        let devices = [d("NEW", "UI mlj-a"), d("OLD", "UI mlj-a"), d("BOOT", "UI mlj-a", state: "Booted"),
+                       d("FAIL", "UI mlj-a"), d("OTHER", "UI mlj-a"), d("NOTAG", "UI"), d("R26", "UI mlj-a", runtime: "R26"),
+                       d("TWO", "UI mlj-a"), d("STRAY", "UI mlj-a")]
+        let me = record.begin("ml · ui", pid: 1, set: here, now: now)
+        func pick(_ r: SimulatorRecord = record, runtime: String = "R18") -> String? {
+            Simulators.reusable(devices, set: here, record: r, job: "ml · ui", runtime: runtime, deviceType: "T",
+                                excludingRun: me, alive: { _ in true })?.udid
+        }
+        XCTAssertEqual(pick(), "OLD", "its own running run does not keep it from its own devices")
+        XCTAssertEqual(pick(runtime: "R26"), "R26")
+        XCTAssertNil(pick(runtime: "R99"))
+        var busy = record
+        _ = busy.begin("ml · ui", pid: 2, set: here, now: now)
+        XCTAssertNil(pick(busy), "another run of the same job is using its devices")
+    }
+
     func testUnavailableOrUnmeasuredDevicesNeedALookFirst() {
         let result = Simulators.classify([device("A", available: false), device("B", bytes: nil)], set: here,
                                          owners: [owner("A"), owner("B")], failures: [], runningJobs: [], now: now)

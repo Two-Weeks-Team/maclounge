@@ -9,6 +9,7 @@ import MacLoungeKit
 //                       [--need BYTES|NGB] [--reserve NGB]
 //   maclounge-job run   (same options) [--force] [--every SECONDS] -- command args...
 //   maclounge-job list
+//   maclounge-job device --runtime RUNTIME-ID --type DEVICE-TYPE-ID [--name LABEL] [--keep-state]   (inside run)
 //
 // check prints what it found and exits 0 (should fit), 3 (may not fit), 4 (nothing known, or a job running with nothing
 // known) or 5 (the jobs file cannot be read; it is left unchanged). run starts the command only when check says 0, or
@@ -29,6 +30,10 @@ struct Options {
     var every: TimeInterval = 1
     var rest: [String] = []
     var simulatorSet: URL?
+    var runtime: String?
+    var deviceType: String?
+    var deviceName: String?
+    var keepState = false
 }
 
 func bytes(_ text: String) -> UInt64? {
@@ -61,6 +66,10 @@ func parse(_ arguments: [String]) -> Options {
             options.force = true
             continue
         }
+        if arg == "--keep-state" {
+            options.keepState = true
+            continue
+        }
         guard let value = args.popFirst() else { fail("\(arg) needs a value") }
         switch arg {
         case "--project": options.key.project = value
@@ -72,6 +81,9 @@ func parse(_ arguments: [String]) -> Options {
         case "--capture": options.key.capture = value
         case "--path": options.key.path = value
         case "--simulator-set": options.simulatorSet = URL(fileURLWithPath: value)
+        case "--runtime": options.runtime = value
+        case "--type": options.deviceType = value
+        case "--name": options.deviceName = value
         case "--need": options.need = need(bytes(value), "--need takes bytes or a number with GB")
         case "--reserve": options.reserve = need(bytes(value), "--reserve takes bytes or a number with GB")
         case "--every": options.every = need(TimeInterval(value), "--every takes seconds")
@@ -119,6 +131,44 @@ func jobsOrStop() -> StorageJobs {
 let volume = options.key.path.isEmpty ? NSHomeDirectory() : options.key.path
 
 switch options.command {
+case "device":
+    // Inside a job started by run: a simulator of this runtime and type the job made before and can use again
+    // (erased first, so no state carries over, unless --keep-state), or a new one carrying the run's tag.
+    let env = ProcessInfo.processInfo.environment
+    guard let tag = env["MACLOUNGE_SIMULATOR_TAG"], let setPath = env["MACLOUNGE_SIMULATOR_SET"],
+          let job = env["MACLOUNGE_JOB_NAME"], let runtime = options.runtime, let type = options.deviceType
+    else { fail("device runs inside maclounge-job run and needs --runtime and --type") }
+    let set = URL(fileURLWithPath: setPath)
+    func simctl(_ args: [String]) -> (Int32, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        p.arguments = ["simctl"] + (set.standardizedFileURL.path == SimulatorCleanup.userSet.standardizedFileURL.path ? [] : ["--set", set.path]) + args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.standardError
+        guard (try? p.run()) != nil else { return (127, "") }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    guard let devices = try? SimulatorCleanup.list(set), let record = try? SimulatorLedger.standard.read() else {
+        fail("could not read the simulators or their record; nothing was made")
+    }
+    if let again = Simulators.reusable(devices, set: set, record: record, job: job, runtime: runtime, deviceType: type,
+                                       excludingRun: env["MACLOUNGE_SIMULATOR_RUN"].flatMap(UUID.init(uuidString:)),
+                                       alive: SimulatorLedger.alive) {
+        if !options.keepState {
+            guard simctl(["erase", again.udid]).0 == 0 else { fail("could not erase \(again.udid); not used") }
+        }
+        FileHandle.standardError.write(Data("maclounge-job: using \(again.name) again\(options.keepState ? "" : ", erased")\n".utf8))
+        print(again.udid)
+    } else {
+        let name = (options.deviceName ?? job) + " " + tag
+        let (code, udid) = simctl(["create", name, type, runtime])
+        guard code == 0, !udid.isEmpty else { fail("simctl create failed") }
+        FileHandle.standardError.write(Data("maclounge-job: made \(name)\n".utf8))
+        print(udid)
+    }
 case "list":
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -170,6 +220,8 @@ case "check", "run":
         var environment = ProcessInfo.processInfo.environment
         environment["MACLOUNGE_SIMULATOR_TAG"] = simulatorTag
         environment["MACLOUNGE_SIMULATOR_SET"] = simulatorSet.path
+        environment["MACLOUNGE_SIMULATOR_RUN"] = simulatorRun?.uuidString
+        environment["MACLOUNGE_JOB_NAME"] = jobName
         process.environment = environment
         FileHandle.standardError.write(Data("maclounge-job: simulators this job makes count as its own when their name has \(simulatorTag)\n".utf8))
     }
