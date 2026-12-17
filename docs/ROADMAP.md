@@ -29,7 +29,7 @@ H2에서는 [T04 패키지 설치와 복원](../lounge/EVIDENCE.md#t04-실제-�
 | H0 | T01 | 등록·권리 상태와 기준 사례를 고정합니다. |
 | H1 | T02 → T03 | Sandbox로 실행을 격리하고 Middleware로 권한과 기록을 검사한 뒤 MCP로 허용된 자료를 읽습니다. |
 | H2 | T04 → T05 → T06 | Agent Skills를 선택하고 Deep Agents가 LangChain과 Agentic RAG로 근거를 찾습니다. LangGraph가 승인을 기다리고 Zod가 캔버스 입력을 검사합니다. T06에서 [iPhone 클래식 제거와 라운지 통합](superpowers/plans/2026-12-17-iphone-living-room.md)을 완료하고 기능 보존을 확인합니다. |
-| H3 | T07 | AgentEvals로 도구 경로를, LangSmith 로컬 평가와 원장으로 결과를 검증합니다. |
+| H3 | T07 | [로컬 평가 검수](../lounge/EVIDENCE.md#t07-재생-평가와-원장-대조)에서 두 원장 각각 27건을 재현했습니다. 관측 기록과 원장이 달라도 통과하는 사례가 있어 정책 비교에 쓰기 전 판정을 보류합니다. |
 | H4 | T08 → T09 | 개인화 전후를 비교하고 복원합니다. LangSmith 원격 검증은 별도 판정합니다. |
 | H5 | T10 | 같은 후보의 기록과 제출물을 재현합니다. 공식 마감은 12월 21일 20시 KST입니다. |
 

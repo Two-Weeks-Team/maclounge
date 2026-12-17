@@ -1742,6 +1742,23 @@ Swift 시험 5건이 통과했다. 공통 예제로 Mac에서 만드는 프레�
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/forecast-2acafbd/`의 `target`, `steps.txt`, `inputs/main.swift`, `inputs.log`, `check.py`, `check.log`, `probe.log`, `cadence.log`, `swift.log`, `pictures.log`, `pics/disk-now-*.png`, `s08d-*.log`, `verification.sha`에 있다.
 
+### T07 재생 평가와 원장 대조
+
+**기본 재생 통과, 정책 비교용 채점 보류.** 2026-12-17 KST · `ce9372547778c438cff7a85070219c17e70d0ed8`의 `lounge` 사본에서 AgentEvals 0.0.9와 LangSmith 0.16.12를 사용했다. Python 참조 원장과 Rust 원장 각각에 대해 재생, 원장 해시 고정, 채점을 별도 프로세스에서 실행했다. 두 원장 모두 R01~R09의 27건과 기존 대조군 7종이 기대와 일치했다. 독립 조회 순서 변경은 통과했고 실패해야 하는 6종은 검출했다. Python 감사 훅에서 연결, 주소 조회, 데이터그램 전송 시도는 0건이었다.
+
+추가 시험에서는 원장을 유지하고 R01의 관측 기록을 복사해 한 항목씩 바꿨다. 원본은 통과했고 반환 하나를 삭제하면 실패했다. 다음 8종은 양쪽에서 각각 잘못 통과했다.
+
+| 변경 항목 | 통과한 사례 |
+|---|---|
+| 도구 기록 | 마스킹 인자에 다른 필드 추가, 반환의 참조 변경, 연결된 호출 없는 반환 추가, 호출보다 앞선 반환 |
+| 실행 정보 | 판본 변경, 실행 횟수 증가, 도구 사용 횟수 증가, 재생을 실시간 실행으로 표기 |
+
+전체 채점에서도 확인했다. 관측 기록의 근거 참조·판본·사용량·실행 횟수·실행 방식을 함께 바꾸면 기존 해시가 달라 읽기를 거부했다. 잘못된 값이 처음부터 기록된 상황을 재현하기 위해 사본의 관측 해시만 다시 계산했다. 원장은 그대로인데 두 원장 모두 27/27로 채점했다. 보고서의 전체 실행 방식은 재생으로 유지됐다.
+
+구현 측 전체 시험은 각 원장에서 1,335건 통과, 14건 제외, 경고 410건이다. 경고에는 Python AST 관련 사용 중단 예정 안내와 LangSmith 로컬 실행 옵션의 베타 안내가 포함된다. 라벨은 재생 결과에서 고정한 회귀 기준이다. 독립 정답에 대한 정확도, 실제 모델, 지연 시간, 원격 전송, 알림 A~I와 저장 공간 사례는 이 수치로 판단할 수 없다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/t07-ce93725/`의 `target`, `versions`, `steps.txt`, `observer/sitecustomize.py`, `*.starts`, `*.attempts`, `rust/evaluation.json`, `ref/evaluation.json`, `extra.py`, `extra.log`, `whole.py`, `whole.log`, `t07-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
