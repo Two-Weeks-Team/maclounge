@@ -42,8 +42,25 @@ setargs=()
 simctl() { xcrun simctl "${setargs[@]}" "$@"; }
 
 udid=$("$job" device --runtime "$runtime" --type "$type" --name "MacLounge UI") || exit $?
+
+# Choosing a device takes time; something may have written an output since the check above. Each output is opened
+# without clobbering, so one that appeared meanwhile stops the run and is left as it is.
+set -o noclobber
+if ! { exec 3> "$out.log"; } 2>/dev/null; then
+  echo "ui-test: $out.log appeared while the device was chosen; it was left as it is (nothing was run)" >&2
+  exit 73
+fi
+own_recpid=0
+# The empty log this run just made goes again if it stops before running anything.
+drop_log() { exec 3>&-; [ -s "$out.log" ] || rm -f "$out.log"; }
+if [ -e "$out.xcresult" ] || [ -L "$out.xcresult" ]; then
+  echo "ui-test: $out.xcresult appeared while the device was chosen; it was left as it is (nothing was run)" >&2
+  drop_log; exit 73
+fi
 recorder= test_pid=
 # The recorder stops on SIGINT; if it has not finished in 20 seconds it is ended and the recording counts as failed.
+# Removes the recorder file only if this run made it.
+forget_recpid() { [ "$own_recpid" = 1 ] && rm -f "$out.recpid"; own_recpid=0; }
 stop_recording() {
   [ -n "$recorder" ] || return 0
   kill -INT "$recorder" 2>/dev/null
@@ -56,7 +73,7 @@ stop_recording() {
     wait "$recorder"; code=$?
   fi
   recorder=
-  rm -f "$out.recpid"
+  forget_recpid
   return $code
 }
 interrupted() {
@@ -69,25 +86,34 @@ interrupted() {
 trap interrupted INT TERM HUP
 
 if [ "$record" = 1 ]; then
+  if ! { : > "$out.recpid"; } 2>/dev/null; then
+    echo "ui-test: $out.recpid appeared while the device was chosen; another recording may be using it (nothing was run)" >&2
+    drop_log; exit 73
+  fi
+  own_recpid=1
+  if [ -e "$out.mov" ] || [ -L "$out.mov" ]; then
+    echo "ui-test: $out.mov appeared while the device was chosen; it was left as it is (nothing was run)" >&2
+    forget_recpid; drop_log; exit 73
+  fi
   simctl boot "$udid" 2>/dev/null
   # A background command in a script ignores SIGINT unless job control is on; the recorder must be its own
   # process, reachable by SIGINT, so the recording can be closed.
   set -m
   xcrun simctl "${setargs[@]}" io "$udid" recordVideo "$out.mov" & recorder=$!
   set +m
-  echo "$recorder" > "$out.recpid"
+  echo "$recorder" >| "$out.recpid"
   sleep 2
   if ! kill -0 "$recorder" 2>/dev/null; then
     wait "$recorder"
     echo "ui-test: the recording did not start; the test was not run" >&2
-    recorder=; rm -f "$out.recpid"
+    recorder=; forget_recpid; drop_log
     simctl shutdown "$udid" 2>/dev/null
     exit 70
   fi
 fi
 
 xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -destination "id=$udid" \
-  -resultBundlePath "$out.xcresult" -only-testing:"$test" test > "$out.log" 2>&1 & test_pid=$!
+  -resultBundlePath "$out.xcresult" -only-testing:"$test" test >&3 2>&3 & test_pid=$!
 wait "$test_pid"; status=$?
 test_pid=
 
