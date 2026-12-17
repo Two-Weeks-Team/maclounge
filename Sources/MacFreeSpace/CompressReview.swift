@@ -84,6 +84,27 @@ struct CompressReview: View {
         }
     }
 
+    /// Where each kept version is and what to do with it: nothing kept is ever described as something to put back
+    /// over a newer file.
+    func recovery(_ l: CompressionReceipt.Left) -> [String] {
+        var out: [String] = []
+        if let at = l.originalAt {
+            if l.newerInPlace {
+                out.append(t("다른 앱이 새로 저장한 파일이 제자리에 있습니다. 이전 내용은 여기 따로 보관했으니 새 파일을 덮어쓰지 말고, 필요하면 다른 이름으로 꺼내세요: ",
+                             "Another app's newer save is in place. The earlier version is kept here; do not put it over the new file, take it out under another name if needed: ") + at)
+            } else if l.changedAt == l.path {
+                out.append(t("제자리 파일은 압축 중 내용이 바뀌었습니다(손상인지 다른 앱의 저장인지 알 수 없음). 원래 내용은 여기 있습니다. 제자리 파일을 열어 확인한 뒤, 필요할 때만 다른 이름으로 꺼내 쓰세요: ",
+                             "The file in place changed during compression (a fault or another app's save; it cannot be told). The original content is here; check the file in place first, and take this out under another name only if needed: ") + at)
+            } else {
+                out.append(t("압축 전 원본이 여기 있습니다. Finder에서 원래 이름으로 되돌리세요: ", "The original is kept here; rename it back in Finder: ") + at)
+            }
+        } else if let at = l.changedAt, at != l.path {
+            out.append(t("원본은 제자리에 있습니다. 압축 중 바뀐 내용(손상 또는 다른 앱의 저장)은 지우지 않고 여기 따로 보관했습니다: ",
+                         "The original is in place. Content that changed during compression (a fault or another app's save) is kept here: ") + at)
+        }
+        return out
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -147,17 +168,10 @@ struct CompressReview: View {
                     }
                     ForEach(receipt.left, id: \.path) { l in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(name(l.path) + ": " + (l.originalAt == nil ? t("그대로 둠", "left as it was") : t("일부 실패", "partly failed"))
+                            Text(name(l.path) + ": " + (l.originalAt == nil && l.changedAt == nil ? t("그대로 둠", "left as it was") : t("일부 실패", "partly failed"))
                                  + " (" + l.why + ")").foregroundStyle(.orange)
-                            if let at = l.originalAt {
-                                if l.newerInPlace {
-                                    Text(t("다른 앱이 새로 저장한 파일이 제자리에 있습니다. 이전 내용은 여기 따로 보관했으니 새 파일을 덮어쓰지 말고, 필요하면 다른 이름으로 꺼내세요: ",
-                                           "Another app's newer save is in place. The earlier version is kept here; do not put it over the new file, take it out under another name if needed: ") + at)
-                                        .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                                } else {
-                                    Text(t("압축 전 원본이 여기 있습니다. Finder에서 원래 이름으로 되돌리세요: ", "The original is kept here; rename it back in Finder: ") + at)
-                                        .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                                }
+                            ForEach(recovery(l), id: \.self) { line in
+                                Text(line).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
                             }
                         }
                     }

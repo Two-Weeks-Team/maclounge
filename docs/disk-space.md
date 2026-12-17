@@ -122,9 +122,12 @@ space; it then takes the file's place in one `renamex_np` swap and is checked ag
 the uncompressed file, swaps the original back. The file must still be the same, with one name and not open, right
 before the swap, and afterwards each of the two files is checked by inode to be where it belongs. When another app saved
 the file at that moment, its new save stays in place (swapped back if needed), nothing goes to the Trash, and the earlier
-version, if it survived, is kept and named as such, not to be renamed over the new save. A copy is removed only when it
-is checked by inode to be this run's compressed duplicate: if putting the original back fails, the hidden copy holding
-it stays and the receipt names it, to be renamed back.
+version, if it survived, is kept and named as such, not to be renamed over the new save. Content written into the original
+itself (same inode) is a save too, since nothing but another app writes it; it goes back in place. A change to the
+compressed file after the swap cannot be told from a fault: the original goes back and the changed version is kept and
+named. A copy is removed only when it is this run's compressed duplicate (inode), still holds exactly the original
+content, and the original content is whole at its own path; every other version stays, and the receipt says where each
+is and whether to rename it back or take it out under another name.
 
 ### Test simulators
 

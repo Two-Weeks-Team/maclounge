@@ -153,7 +153,9 @@ final class SimulatorReviewPictureTests: XCTestCase {
             left: [.init(path: rows[1].path, why: "check after swap; could not put the original back",
                          originalAt: "/synthetic/out/.maclounge-compress-B9DD5D65"),
                    .init(path: "/synthetic/out/App.log", why: "saved by another app during compression; the new save is in place and the earlier version is kept",
-                         originalAt: "/synthetic/out/.maclounge-compress-41C07A2E", newerInPlace: true)])
+                         originalAt: "/synthetic/out/.maclounge-compress-41C07A2E", newerInPlace: true),
+                   .init(path: "/synthetic/out/Run.log", why: "check after swap",
+                         changedAt: "/synthetic/out/.maclounge-compress-7D2E11F0")])
         let view = CompressReview(korean: true, done: {}, preset: (URL(fileURLWithPath: "/synthetic/out"), rows, trials, receipt))
             .frame(width: 1_000, height: 940).background(Color.white).environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: view)

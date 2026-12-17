@@ -149,17 +149,23 @@ final class CompressionTests: XCTestCase {
         XCTAssertEqual(Compression.facts(log), original)
         XCTAssertEqual(hidden(), [])
 
-        // Spoiled after the swap, and put back.
+        // Spoiled after the swap, and put back: the original is in place, and the spoiled version (a fault or another
+        // app's write, which cannot be told apart) is kept and named rather than removed.
         guard case let .success(r2) = apply(shown(), swap: tamperingSwap(failBack: false)) else { return XCTFail() }
         XCTAssertEqual(r2.left.map(\.why), ["check after swap"])
         XCTAssertNil(r2.left.first?.originalAt)
         XCTAssertEqual(Compression.facts(log), original)
-        XCTAssertEqual(hidden(), [])
+        let spoiled = try XCTUnwrap(r2.left.first?.changedAt)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: spoiled)), Data("spoiled".utf8))
+        XCTAssertEqual(hidden(), [(spoiled as NSString).lastPathComponent])
+        try FileManager.default.removeItem(atPath: spoiled)
 
         // Spoiled after the swap, and the swap back fails too: the original stays in the hidden copy, which is named.
         guard case let .success(r3) = apply(shown(), swap: tamperingSwap(failBack: true)) else { return XCTFail() }
         let kept = try XCTUnwrap(r3.left.first?.originalAt)
         XCTAssertEqual(Compression.facts(kept), original, "the original is whole where the receipt says")
+        XCTAssertEqual(r3.left.first?.changedAt, log, "the file in place is named as changed, not as a newer save")
+        XCTAssertEqual(r3.left.first?.newerInPlace, false)
         XCTAssertEqual(intact(), [kept])
         XCTAssertEqual(r3.done, [])
         // Put it back by hand as the screen says, and the next checks start clean.
@@ -189,6 +195,58 @@ final class CompressionTests: XCTestCase {
         XCTAssertEqual(shelved(), [], "nothing reached the Trash")
     }
 
+    /// Another app writing into the file itself (same inode, no atomic save) while it is compressed: the newest
+    /// content is never sent to the Trash or removed, and every version kept is named.
+    func testAnotherAppWritingIntoTheFileIsKept() throws {
+        let log = try file("build.log", text)
+        // As long as the file, so writing it over in place leaves exactly the new content.
+        let edit = Data(repeating: 67, count: text.count)
+        func writeIn(_ p: String) {
+            guard let h = FileHandle(forWritingAtPath: p) else { return XCTFail("open") }
+            try? h.seek(toOffset: 0); try? h.write(contentsOf: edit); try? h.synchronize(); try? h.close()
+        }
+        func contents(_ p: String) -> Data? { try? Data(contentsOf: URL(fileURLWithPath: p)) }
+
+        // Written into the original just before the swap: the written file goes back in place; the earlier content
+        // is kept beside it.
+        var swaps = 0
+        guard case let .success(r1) = apply(shown(), swap: { a, b in
+            swaps += 1
+            if swaps == 1 { writeIn(log) }
+            return renamex_np(a, b, UInt32(RENAME_SWAP)) == 0
+        }) else { return XCTFail() }
+        XCTAssertEqual(r1.done, [])
+        XCTAssertEqual(contents(log), edit)
+        XCTAssertEqual(r1.left.first?.newerInPlace, true)
+        XCTAssertEqual(contents(try XCTUnwrap(r1.left.first?.originalAt)), text)
+        XCTAssertEqual(shelved(), [])
+        for h in hidden() { try FileManager.default.removeItem(at: files.appendingPathComponent(h)) }
+
+        // Written into the compressed file in place right after the swap: the original goes back, and the written
+        // version is kept and named (it cannot be told from a fault).
+        try file("build.log", text)
+        swaps = 0
+        guard case let .success(r2) = apply(shown(), swap: { a, b in
+            swaps += 1
+            let ok = renamex_np(a, b, UInt32(RENAME_SWAP)) == 0
+            if swaps == 1 { writeIn(b) }
+            return ok
+        }) else { return XCTFail() }
+        XCTAssertEqual(r2.done, [])
+        XCTAssertEqual(contents(log), text)
+        XCTAssertEqual(contents(try XCTUnwrap(r2.left.first?.changedAt)), edit)
+        for h in hidden() { try FileManager.default.removeItem(at: files.appendingPathComponent(h)) }
+
+        // Written while the Trash refuses the uncompressed file: same, the written version survives.
+        try file("build.log", text)
+        guard case let .success(r3) = apply(shown(), mover: { _ in writeIn(log); throw CocoaError(.fileWriteUnknown) })
+        else { return XCTFail() }
+        XCTAssertEqual(r3.done, [])
+        XCTAssertEqual(contents(log), text)
+        XCTAssertEqual(contents(try XCTUnwrap(r3.left.first?.changedAt)), edit)
+        XCTAssertEqual(shelved(), [])
+    }
+
     /// Another app saving the same file while it is compressed, as opposed to a spoiled copy: its new save is never
     /// moved away or removed, and the earlier version is kept wherever it ends up.
     func testAnotherAppsSaveDuringCompressionIsKept() throws {
@@ -208,8 +266,12 @@ final class CompressionTests: XCTestCase {
         XCTAssertEqual(r1.left.map(\.why), ["saved by another app during compression; the new save is in place"])
         XCTAssertEqual(contents(log), edit)
         XCTAssertFalse(Compression.compressedPath(log))
-        XCTAssertEqual(hidden(), [])
+        // The compressed copy of the earlier content is kept as the earlier version, beside the new save.
+        let earlier1 = try XCTUnwrap(r1.left.first?.originalAt)
+        XCTAssertEqual(r1.left.first?.newerInPlace, true)
+        XCTAssertEqual(contents(earlier1), text)
         XCTAssertEqual(shelved(), [])
+        try FileManager.default.removeItem(atPath: earlier1)
 
         // Saved right after the swap: the new save stays, and the earlier version is kept and named, not removed.
         try file("build.log", text)
@@ -223,6 +285,7 @@ final class CompressionTests: XCTestCase {
         }) else { return XCTFail() }
         XCTAssertEqual(r2.done, [])
         XCTAssertEqual(swaps, 1, "the new save is not swapped away")
+        _ = original
         XCTAssertEqual(contents(log), edit)
         let earlier = try XCTUnwrap(r2.left.first?.originalAt)
         XCTAssertTrue(try XCTUnwrap(r2.left.first?.newerInPlace))

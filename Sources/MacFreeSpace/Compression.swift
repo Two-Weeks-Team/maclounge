@@ -92,9 +92,13 @@ public struct CompressionReceipt: Equatable, Sendable {
         /// Another app saved a newer file at `path`: that file stays, and `originalAt` holds the earlier version,
         /// not something to rename back over it.
         public let newerInPlace: Bool
+        /// A version that changed while this run held it, and it cannot be told whether by a fault or by another app's
+        /// write: kept where it is (possibly `path` itself) rather than removed.
+        public let changedAt: String?
 
-        public init(path: String, why: String, originalAt: String? = nil, newerInPlace: Bool = false) {
+        public init(path: String, why: String, originalAt: String? = nil, newerInPlace: Bool = false, changedAt: String? = nil) {
             self.path = path; self.why = why; self.originalAt = originalAt; self.newerInPlace = newerInPlace
+            self.changedAt = changedAt
         }
     }
     public let done: [Done]
@@ -187,13 +191,19 @@ public enum Compression {
         return [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca].contains(magic)
     }
 
-    public static func facts(_ path: String) -> FileFacts? {
+    /// The SHA-256 of a regular file's content, read without following links.
+    public static func sha256(_ path: String) -> String? {
         guard let s = lstatOf(path), (s.st_mode & S_IFMT) == S_IFREG, let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
         var hash = SHA256()
         do {
             while let chunk = try h.read(upToCount: 4 << 20), !chunk.isEmpty { hash.update(data: chunk) }
         } catch { return nil }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func facts(_ path: String) -> FileFacts? {
+        guard let s = lstatOf(path), let digest = sha256(path) else { return nil }
         guard let x = xattrs(path) else { return nil }
         var signature: Bool?
         if machO(path) {
@@ -204,7 +214,7 @@ public enum Compression {
             default: return nil
             }
         }
-        return FileFacts(sha256: hash.finalize().map { String(format: "%02x", $0) }.joined(), mode: s.st_mode, uid: s.st_uid,
+        return FileFacts(sha256: digest, mode: s.st_mode, uid: s.st_uid,
                          gid: s.st_gid, modified: s.st_mtimespec.tv_sec, modifiedNanos: s.st_mtimespec.tv_nsec, xattrs: x,
                          signatureValid: signature)
     }
@@ -329,56 +339,63 @@ public enum Compression {
             }
             guard let packedNode = lstatOf(copy)?.st_ino else { skip("copy"); continue }
             func node(_ p: String) -> ino_t? { lstatOf(p)?.st_ino }
-            /// Removes this run's own compressed copy, and only that file: checked by inode right before unlinking.
-            func discard() { if node(copy) == packedNode { _ = unlink(copy) } }
-            guard let packed = allocated(copy), packed < before else { discard(); skip("no saving"); continue }
+            func content(_ p: String) -> String? { lstatOf(p) == nil ? nil : sha256(p) }
+            /// Removes this run's compressed copy only when it is that file (inode), still holds exactly the original
+            /// content, and the original content is whole at its own path. Anything else is a version someone may need.
+            func discard() -> Bool {
+                guard node(copy) == packedNode, content(copy) == f.sha256, content(path) == f.sha256 else { return false }
+                return unlink(copy) == 0
+            }
+            /// Says what is where once this run stops touching the file: every version not removed is named.
+            func settle(_ why: String, newer: Bool = false) {
+                if discard() || lstatOf(copy) == nil { skip(why); return }
+                let here = content(path), there = content(copy)
+                if here == f.sha256 {
+                    // The original is in place; the other file changed during the run (a fault or another app's write).
+                    left.append(.init(path: path, why: why, changedAt: copy))
+                } else if there == f.sha256 {
+                    // The original content is beside; what is in place is a newer save, or a change of unknown origin.
+                    left.append(.init(path: path, why: why, originalAt: copy, newerInPlace: newer, changedAt: newer ? nil : path))
+                } else {
+                    left.append(.init(path: path, why: why, changedAt: copy))
+                }
+            }
+            guard let packed = allocated(copy), packed < before else { settle("no saving"); continue }
             // Every reason to keep it, once more right before the swap: the same file, still one name, not open.
             guard identity(path) == expected, let s2 = lstatOf(path), s2.st_nlink == 1, open(path) == false else {
-                discard(); skip("changed before the swap; left as it was"); continue
+                settle("changed before the swap; left as it was"); continue
             }
-            guard swap(copy, path) else {
-                // A failed swap may have moved nothing or something: look at what is where.
-                if node(path) == originalNode, node(copy) == packedNode { discard(); skip("swap failed") }
-                else { skip("swap failed; both files kept", node(copy) == originalNode ? copy : nil) }
-                continue
-            }
-            // `path` should now hold the compressed copy and `copy` the original. Anything else means another app
-            // saved the file at the same moment.
+            guard swap(copy, path) else { settle("swap failed"); continue }
+            /// Swaps the two back when each is the file this run put there.
+            func swapBack() -> Bool { node(path) == packedNode && node(copy) == originalNode && swap(copy, path) }
+            // `path` should now hold the compressed copy and `copy` the original. Another inode in either place means
+            // another app saved the file at that moment: its save goes, or stays, in place.
             if node(copy) != originalNode {
-                // A newer save was swapped out instead of the original: swap it back and drop the compressed copy.
-                if node(path) == packedNode, swap(copy, path), node(copy) == packedNode {
-                    discard(); skip("saved by another app during compression; the new save is in place")
-                } else {
-                    skip("saved by another app during compression; the new save is kept here", copy, newer: true)
-                }
+                if node(path) == packedNode, swap(copy, path) {}
+                settle("saved by another app during compression; the new save is in place", newer: true)
                 continue
             }
             if node(path) != packedNode {
-                // Saved again after the swap: the new save stays in place, the original is kept beside it.
-                skip("saved by another app during compression; the new save is in place and the earlier version is kept",
-                     copy, newer: true)
+                settle("saved by another app during compression; the new save is in place", newer: true)
                 continue
             }
-            /// Puts the original back at `path`; true when it is checked whole there and the compressed copy removed.
-            func putBack() -> Bool {
-                guard node(copy) == originalNode, node(path) == packedNode, swap(copy, path),
-                      node(path) == originalNode, facts(path) == f else { return false }
-                discard()
-                return true
+            // Nothing but this run renames the original, and nothing writes it: different content there is a save made
+            // by another app to the file itself. It goes back in place.
+            if content(copy) != f.sha256 {
+                _ = swapBack()
+                settle("written by another app during compression; the new content is in place", newer: true)
+                continue
             }
-            // The original must still have no other name, and the copy must match it.
+            // The original must still have no other name, and the copy in place must match it.
             guard lstatOf(copy)?.st_nlink == 1, let placed = facts(path), mismatch(f, placed) == nil, compressedPath(path) else {
-                if putBack() { skip("check after swap") }
-                else if node(path) != packedNode && node(path) != originalNode {
-                    skip("saved by another app during compression; the new save is in place and the earlier version is kept",
-                         copy, newer: true)
-                } else { skip("check after swap; could not put the original back", node(copy) == originalNode ? copy : nil) }
+                if swapBack() { settle("check after swap") }
+                else { settle("check after swap; could not put the original back") }
                 continue
             }
-            // Last look before the uncompressed file goes: still our two files, each where it belongs.
-            guard node(path) == packedNode, node(copy) == originalNode else {
-                skip("saved by another app during compression; the new save is in place and the earlier version is kept",
-                     copy, newer: true)
+            // Last look before the uncompressed file goes: still our two files, each holding what it should.
+            guard node(path) == packedNode, node(copy) == originalNode, content(copy) == f.sha256 else {
+                if node(copy) == originalNode, node(path) == packedNode { _ = swapBack() }
+                settle("written by another app during compression; the new content is in place", newer: true)
                 continue
             }
             do {
@@ -386,8 +403,8 @@ public enum Compression {
                 done.append(.init(path: path, before: before, after: allocated(path) ?? before, original: away.path))
             } catch {
                 // Not in the Trash: the original goes back where it was rather than stay hidden.
-                if putBack() { skip("could not move to the Trash; left as it was") }
-                else { skip("could not move to the Trash; the compressed file is checked and the original is kept", copy) }
+                if swapBack() { settle("could not move to the Trash; left as it was") }
+                else { settle("could not move to the Trash; the original is kept") }
             }
         }
         return .success(CompressionReceipt(done: done, left: left))
