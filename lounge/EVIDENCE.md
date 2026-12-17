@@ -1904,6 +1904,18 @@ Python과 Rust 원장에서 각각 임시 파일을 이동하고 복원했다. �
 
 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-8ae1e94/`의 `target-*.log`, `h-check.log`, `h-notifications.png`, `test_policy_edges.py`, `policy.log`, `test_policy_api.py`, `api.log`, `steps.txt`, `verification.sha`다.
 
+### T08 세 앱의 답변 순서와 재전송
+
+**I의 원문 대조와 호스트 재전송 통과.** 2026-12-18 KST · `660c145c75c42d5a5f0c19ab82e2700b4e1ae9e8`의 별도 사본에서 방·메시지·목표·명령행·검색 시험을 실행했다. 기본 설정과 `LOUNGE_REF=1`에서 각각 292건 통과했다. 원장을 직접 지정하는 시험이 포함돼 합산하지 않는다.
+
+| Rust와 Python 참조 원장의 합성 시험 | 결과 |
+|---|---|
+| 보존한 두 시험 파일 34건 | 모두 통과했다. 원문에 적힌 계약금으로 잔금을 확정하지 않았고 제안서 전달일로 입금일을 확정하지 않았다. 원문과 첫 답이 같은 계약금은 세 번째 답이 달라도 다시 묻지 않았다. |
+| 금액 순서 6가지 × 쟁점 2개 × 원장 2종 | 24건 통과했다. 두 번째 답까지 원문과 같은 계약금이 있으면 질문 0회였다. 두 답 모두 원문과 다르면 그때 질문 1회가 남았다. 이후 세 번째 답과 중복 전송은 질문을 늘리지 않았다. |
+| 호스트 수신함과 기기 전달 대기열 | 4건 통과했다. 방에 쓴 요청과 세 앱의 수동 전달·답변 프레임을 처리한 뒤 상태 갱신과 재전송 2회를 거쳤다. 계약금 질문 0회, 잔금 질문 1회였고 방·순번·본문이 유지됐다. 다른 방의 금액 노출과 실행 영수증은 0건이었다. |
+
+이 검수에서는 실제 앱이나 모델에 요청을 보내지 않았다. 합성 시험의 Python 감사 훅에 잡힌 네트워크 시도는 0건이었다. iPhone 13 화면에서 재접속 후 표시가 중복되는지는 미확인이다. 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-660c145/`의 `target-*.log`, `room.log`, `test_order.py`, `orders.log`, `test_feed_conflicts.py`, `feed.log`, `steps.txt`, `verification.sha`다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
