@@ -76,7 +76,9 @@ it), erased first unless `--keep-state`, or else a new one carrying the run's ta
 test that way and records the screen only with `--record`, for first-screen and failure reproductions. It never writes
 over an earlier output: an existing `OUT.xcresult`, `.log`, `.mov` or `.recpid` stops it (exit 73) before a
 device is chosen, as does a missing option (64); after the device is chosen each output is opened without clobbering,
-so one another run wrote meanwhile stops it (73) and stays as it is, and only a recorder file this run made is removed. A recording that does not start stops it before the test, and one
+so one another run wrote meanwhile stops it (73) and stays as it is, with or without `--record`. A recorder file or
+log is written to or removed only while it is still the very file this run made (same device and inode); one another
+run put in its place stays. A recording that does not start stops it before the test, and one
 that fails or comes out empty turns a passing test into exit 70; an interruption closes the recording and exits 130.
 The device a run was handed is linked to it before it is erased, so a failed or broken-off run keeps that device as
 evidence: it is not handed out again or offered for removal, and a retry gets a new one. A newest pass whose
