@@ -170,6 +170,9 @@ def improve(c, flow="meeting", *, defer=False):
         # The preview needs an isolated job. The proposal waits for a host that can run one.
         return
     patch = proposal_patch(base)
+    if c.rejected_recently(flow, patch):
+        # The same change was rejected: the same question is not asked again.
+        return
     audit = []
     result = {}
 

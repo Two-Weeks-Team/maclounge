@@ -18,43 +18,43 @@
  "ok": {
   "events": [
    {
-    "id": "01a283db-3de8-7053-997c-f79e54149bb1",
+    "id": "01a2851d-58fc-73bb-86d2-b699a5721ce3",
     "subject": "시안 검토 9"
    },
    {
-    "id": "01a283db-3d60-7861-a8cc-cd4c54f52779",
+    "id": "01a2851d-5888-761c-ab70-92da550bdcfb",
     "subject": "시안 검토 8"
    },
    {
-    "id": "01a283db-3ce7-7936-96ff-bbd835b37d25",
+    "id": "01a2851d-5810-7480-b70a-00753da63078",
     "subject": "시안 검토 7"
    },
    {
-    "id": "01a283db-3c5c-731d-a9a8-dc943e7a70f7",
+    "id": "01a2851d-5797-7630-a6a5-64a64d75ea6a",
     "subject": "시안 검토 6"
    },
    {
-    "id": "01a283db-3b8d-7132-bf45-5e8c7f7d3a72",
+    "id": "01a2851d-56ca-7600-9df7-73e26bf2128a",
     "subject": "시안 검토 5"
    },
    {
-    "id": "01a283db-3a87-77af-9901-33930a4e8a33",
+    "id": "01a2851d-55b2-7bcf-b275-1b86ca2bf9cd",
     "subject": "시안 검토 4"
    },
    {
-    "id": "01a283db-39c5-7789-a007-137b5fe97073",
+    "id": "01a2851d-54ee-7570-82e0-4266bbc67afe",
     "subject": "시안 검토 3"
    },
    {
-    "id": "01a283db-3953-78df-bf9f-401c43bc9d00",
+    "id": "01a2851d-547d-78a2-ad2a-4ade1fad21bf",
     "subject": "시안 검토 2"
    },
    {
-    "id": "01a283db-3891-7d57-a4b3-522fea7a98cd",
+    "id": "01a2851d-53be-70f3-9c9d-5eb309d526f2",
     "subject": "시안 검토 1"
    },
    {
-    "id": "01a283db-380e-7849-9784-15383dc7c9d2",
+    "id": "01a2851d-5356-712d-bef2-590a0f08a55e",
     "subject": "시안 검토"
    }
   ],
@@ -348,6 +348,7 @@
      ]
     }
    },
+   "base_version": 1,
    "before": {
     "edges": [
      {
@@ -491,20 +492,20 @@
      ]
     }
    },
-   "created_at": "2026-12-17T11:55:23.394Z",
+   "created_at": "2026-12-17T17:47:12.322Z",
    "evidence_ids": [
-    "01a283db-39fe-7395-bf57-162a593879ba",
-    "01a283db-3a06-746f-9e0b-aa140b4c5179",
-    "01a283db-3a0f-7407-bbb4-65d2a5d0366a",
-    "01a283db-3ac7-725f-9bd4-f93f43175c85",
-    "01a283db-3ad5-70e8-a25e-fcb9d9c86608",
-    "01a283db-3ade-764b-a240-7ab141d7bc19",
-    "01a283db-3bcc-733d-963a-d74a094b4211",
-    "01a283db-3bd4-7041-a2f5-ee1f617da32c",
-    "01a283db-3bdd-713a-87dd-8efdd13110cf"
+    "01a2851d-5526-726e-9a82-cb7ee6f23fdf",
+    "01a2851d-552e-77a2-a1dc-5d327cacd17e",
+    "01a2851d-5537-7322-8e88-f3e34294dd14",
+    "01a2851d-5623-7453-aa22-57f2805a9a0c",
+    "01a2851d-562a-77a7-8f0a-be04d7801160",
+    "01a2851d-5635-75e1-ae81-a2c429b05266",
+    "01a2851d-5708-734d-b9e4-747eeedad874",
+    "01a2851d-570f-757a-99b6-9c1b2f71b8e3",
+    "01a2851d-571b-73ab-88f7-fbb9d6c7fdd9"
    ],
    "flow_id": "meeting",
-   "id": "01a283db-6582-7ee9-b4c8-6abd34eb4cda",
+   "id": "01a2851d-7e42-7642-95a9-59e8299c6065",
    "langsmith_compare_url": null,
    "patch": {
     "base_hash": "a4ec922c6057476219b44005e328d58a3cd79239e6509494ec1fdef758efabae",
@@ -577,18 +578,18 @@
    },
    "patch_hash": "2ed265d544c2ca469ad76aaf67d98eaa16fd301b647eda7a55b7f0238910d20e",
    "rationale": "후속 메일을 3번 거절했습니다. 지난 2주 초안 9개 중 7개가 메모로 바뀝니다. 고객 약속이 있는 회의 0건은 그대로 준비하고, 사라지는 약속은 0건입니다.",
-   "run_id": "01a283db-6580-7a77-91d9-8b9b12a32c5e",
+   "run_id": "01a2851d-7e41-7f6a-a659-8761b8795bc8",
    "signal_ids": [
-    "01a283db-3a37-7062-87dd-e22b9ce11f8f",
-    "01a283db-3b0c-716d-a849-7d3990432558",
-    "01a283db-3c0b-70d6-83a7-0cffb07de8e4"
+    "01a2851d-5569-7752-b5c3-3f43449c6605",
+    "01a2851d-5668-7604-afc5-861a843c2964",
+    "01a2851d-574b-758a-9cb2-3693a1ac664a"
    ],
    "simulation": {
     "changed": [
      {
       "after": "note",
       "before": "email",
-      "event_id": "01a283db-39c5-7789-a007-137b5fe97073",
+      "event_id": "01a2851d-54ee-7570-82e0-4266bbc67afe",
       "new_path": [
        "t",
        "when",
@@ -605,7 +606,7 @@
      {
       "after": "note",
       "before": "email",
-      "event_id": "01a283db-3a87-77af-9901-33930a4e8a33",
+      "event_id": "01a2851d-55b2-7bcf-b275-1b86ca2bf9cd",
       "new_path": [
        "t",
        "when",
@@ -622,7 +623,7 @@
      {
       "after": "note",
       "before": "email",
-      "event_id": "01a283db-3b8d-7132-bf45-5e8c7f7d3a72",
+      "event_id": "01a2851d-56ca-7600-9df7-73e26bf2128a",
       "new_path": [
        "t",
        "when",
@@ -639,7 +640,7 @@
      {
       "after": "note",
       "before": "email",
-      "event_id": "01a283db-3c5c-731d-a9a8-dc943e7a70f7",
+      "event_id": "01a2851d-5797-7630-a6a5-64a64d75ea6a",
       "new_path": [
        "t",
        "when",
@@ -656,7 +657,7 @@
      {
       "after": "note",
       "before": "email",
-      "event_id": "01a283db-3ce7-7936-96ff-bbd835b37d25",
+      "event_id": "01a2851d-5810-7480-b70a-00753da63078",
       "new_path": [
        "t",
        "when",
@@ -673,7 +674,7 @@
      {
       "after": "note",
       "before": "email",
-      "event_id": "01a283db-3d60-7861-a8cc-cd4c54f52779",
+      "event_id": "01a2851d-5888-761c-ab70-92da550bdcfb",
       "new_path": [
        "t",
        "when",
@@ -690,7 +691,7 @@
      {
       "after": "note",
       "before": "email",
-      "event_id": "01a283db-3de8-7053-997c-f79e54149bb1",
+      "event_id": "01a2851d-58fc-73bb-86d2-b699a5721ce3",
       "new_path": [
        "t",
        "when",
@@ -920,6 +921,7 @@
       ]
      }
     },
+    "base_version": 1,
     "before": {
      "edges": [
       {
@@ -1063,20 +1065,20 @@
       ]
      }
     },
-    "created_at": "2026-12-17T11:55:23.394Z",
+    "created_at": "2026-12-17T17:47:12.322Z",
     "evidence_ids": [
-     "01a283db-39fe-7395-bf57-162a593879ba",
-     "01a283db-3a06-746f-9e0b-aa140b4c5179",
-     "01a283db-3a0f-7407-bbb4-65d2a5d0366a",
-     "01a283db-3ac7-725f-9bd4-f93f43175c85",
-     "01a283db-3ad5-70e8-a25e-fcb9d9c86608",
-     "01a283db-3ade-764b-a240-7ab141d7bc19",
-     "01a283db-3bcc-733d-963a-d74a094b4211",
-     "01a283db-3bd4-7041-a2f5-ee1f617da32c",
-     "01a283db-3bdd-713a-87dd-8efdd13110cf"
+     "01a2851d-5526-726e-9a82-cb7ee6f23fdf",
+     "01a2851d-552e-77a2-a1dc-5d327cacd17e",
+     "01a2851d-5537-7322-8e88-f3e34294dd14",
+     "01a2851d-5623-7453-aa22-57f2805a9a0c",
+     "01a2851d-562a-77a7-8f0a-be04d7801160",
+     "01a2851d-5635-75e1-ae81-a2c429b05266",
+     "01a2851d-5708-734d-b9e4-747eeedad874",
+     "01a2851d-570f-757a-99b6-9c1b2f71b8e3",
+     "01a2851d-571b-73ab-88f7-fbb9d6c7fdd9"
     ],
     "flow_id": "meeting",
-    "id": "01a283db-6582-7ee9-b4c8-6abd34eb4cda",
+    "id": "01a2851d-7e42-7642-95a9-59e8299c6065",
     "langsmith_compare_url": null,
     "patch": {
      "base_hash": "a4ec922c6057476219b44005e328d58a3cd79239e6509494ec1fdef758efabae",
@@ -1149,18 +1151,18 @@
     },
     "patch_hash": "2ed265d544c2ca469ad76aaf67d98eaa16fd301b647eda7a55b7f0238910d20e",
     "rationale": "후속 메일을 3번 거절했습니다. 지난 2주 초안 9개 중 7개가 메모로 바뀝니다. 고객 약속이 있는 회의 0건은 그대로 준비하고, 사라지는 약속은 0건입니다.",
-    "run_id": "01a283db-6580-7a77-91d9-8b9b12a32c5e",
+    "run_id": "01a2851d-7e41-7f6a-a659-8761b8795bc8",
     "signal_ids": [
-     "01a283db-3a37-7062-87dd-e22b9ce11f8f",
-     "01a283db-3b0c-716d-a849-7d3990432558",
-     "01a283db-3c0b-70d6-83a7-0cffb07de8e4"
+     "01a2851d-5569-7752-b5c3-3f43449c6605",
+     "01a2851d-5668-7604-afc5-861a843c2964",
+     "01a2851d-574b-758a-9cb2-3693a1ac664a"
     ],
     "simulation": {
      "changed": [
       {
        "after": "note",
        "before": "email",
-       "event_id": "01a283db-39c5-7789-a007-137b5fe97073",
+       "event_id": "01a2851d-54ee-7570-82e0-4266bbc67afe",
        "new_path": [
         "t",
         "when",
@@ -1177,7 +1179,7 @@
       {
        "after": "note",
        "before": "email",
-       "event_id": "01a283db-3a87-77af-9901-33930a4e8a33",
+       "event_id": "01a2851d-55b2-7bcf-b275-1b86ca2bf9cd",
        "new_path": [
         "t",
         "when",
@@ -1194,7 +1196,7 @@
       {
        "after": "note",
        "before": "email",
-       "event_id": "01a283db-3b8d-7132-bf45-5e8c7f7d3a72",
+       "event_id": "01a2851d-56ca-7600-9df7-73e26bf2128a",
        "new_path": [
         "t",
         "when",
@@ -1211,7 +1213,7 @@
       {
        "after": "note",
        "before": "email",
-       "event_id": "01a283db-3c5c-731d-a9a8-dc943e7a70f7",
+       "event_id": "01a2851d-5797-7630-a6a5-64a64d75ea6a",
        "new_path": [
         "t",
         "when",
@@ -1228,7 +1230,7 @@
       {
        "after": "note",
        "before": "email",
-       "event_id": "01a283db-3ce7-7936-96ff-bbd835b37d25",
+       "event_id": "01a2851d-5810-7480-b70a-00753da63078",
        "new_path": [
         "t",
         "when",
@@ -1245,7 +1247,7 @@
       {
        "after": "note",
        "before": "email",
-       "event_id": "01a283db-3d60-7861-a8cc-cd4c54f52779",
+       "event_id": "01a2851d-5888-761c-ab70-92da550bdcfb",
        "new_path": [
         "t",
         "when",
@@ -1262,7 +1264,7 @@
       {
        "after": "note",
        "before": "email",
-       "event_id": "01a283db-3de8-7053-997c-f79e54149bb1",
+       "event_id": "01a2851d-58fc-73bb-86d2-b699a5721ce3",
        "new_path": [
         "t",
         "when",
@@ -1693,7 +1695,7 @@
    {
     "active": true,
     "author": "seed",
-    "created_at": "2026-12-17T11:55:10.104Z",
+    "created_at": "2026-12-17T17:47:00.035Z",
     "flow_id": "meeting",
     "parent": null,
     "proposal_id": null,
