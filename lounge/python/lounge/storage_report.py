@@ -15,6 +15,8 @@ JOB = re.compile(r"작업|빌드|컴파일|build", re.I)
 REMOVE = re.compile(r"(휴지통|비우|비워|초기화|영구|삭제|지우|지워)")
 KEPT = re.compile(r"\s*(?:하|해)?\s*지\s*(?:마|않)")
 UNKNOWN = "읽지 못함"
+RUNNING = re.compile(r"진행\s*중|실행\s*중|돌고\s*있")
+FINISHED = re.compile(r"완료|끝난|끝났|마친|마쳤")
 
 
 def jobs_known(jobs, payload):
@@ -61,7 +63,8 @@ def problems(content, read, known):
     was read and readable."""
     out = []
     # Reading the record is not finding a job in it: a cause is a job only when the record names one.
-    has_jobs = known and any(jobs_in(read))
+    running, done = jobs_in(read) if known else ([], [])
+    has_jobs = bool(running or done)
     names = {w.lower() for w in NAME.findall(read)} | OWN
     # A version stays with the name it was read with ("xcodebuild 26"); alone it would read as an amount.
     versions = {
@@ -82,6 +85,11 @@ def problems(content, read, known):
     for sentence in re.split(r"(?<=[.!?。])\s+|\n", content):
         if not has_jobs and CAUSE.search(sentence) and JOB.search(sentence):
             out.append("job blamed unread")
+        # A job's state is the record's: running only if one runs, finished only if one finished.
+        if JOB.search(sentence) and RUNNING.search(sentence) and not running:
+            out.append("running job not in record")
+        if JOB.search(sentence) and FINISHED.search(sentence) and not done:
+            out.append("finished job not in record")
         for m in REMOVE.finditer(sentence):
             if m.group(1) in ("삭제", "지우", "지워") and KEPT.match(sentence, m.end()):
                 continue

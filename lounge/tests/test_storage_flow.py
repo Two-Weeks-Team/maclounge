@@ -72,7 +72,7 @@ def act(summary):
             dict(
                 decision="act",
                 reason_code="other",
-                rationale="진행 중 빌드가 남은 공간을 더 쓸 수 있습니다.",
+                rationale="Mac 기록의 사유와 작업 기록을 읽고 판단했습니다.",
                 evidence_ids=["$source"],
             ),
         ],
@@ -293,6 +293,9 @@ def written(c, t):
         (NO_JOBS, "진행 중인 빌드가 원인입니다. 빌드 결과를 확인하세요.", False),
         (NO_JOBS, "Mac의 디스크 공간 검사에서 큰 폴더부터 보세요.", True),
         (JOBS, "진행 중인 xcodebuild 작업이 원인 후보입니다.", True),
+        (DONE_ONLY, "진행 중인 xcodebuild가 원인입니다.", False),
+        (DONE_ONLY, "최근 완료된 xcodebuild 작업의 산출물이 원인 후보입니다.", True),
+        (NO_JOBS, "최근 완료된 빌드 작업을 확인하세요.", False),
     ],
 )
 def test_a_record_read_with_no_job_in_it_blames_no_job(
