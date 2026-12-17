@@ -356,9 +356,8 @@ def newer_says_otherwise(c, claim, cited, quote):
             continue
         if not linked(c, cited, x):
             continue
-        p = x.get("payload", {})
-        text = str(p.get("text") or "")
-        for s, q in sentences(text):
+        # The same text a search reads: the message's text and body.
+        for s, q in sentences(body(x)):
             if (
                 q
                 or (said and not said <= facts(s))

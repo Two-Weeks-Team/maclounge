@@ -361,3 +361,56 @@ def test_conflict_asks_once(c, team):
     assert conflict_lines(c, team["b"]) == []
     assert not any("900만원" in m["body"] for m in rooms.messages(c, team["b"]))
     assert c.q("SELECT count(*) FROM receipts") in ([(0,)], [[0]])
+
+
+@pytest.mark.parametrize(
+    "claude,muse,asked",
+    [
+        ("회의는 10:00입니다", "회의는 11:00입니다", 1),
+        ("회의는 10시 반입니다", "회의는 10:30입니다", 0),
+        ("회의는 오전 3시입니다", "회의는 오후 3시입니다", 1),
+        ("회의는 오후 3시입니다", "회의는 15:00입니다", 0),
+        ("마감은 2026년 2월 9일입니다", "마감은 2027년 2월 9일입니다", 1),
+        ("계약금은 100만원이고 잔금은 900만원입니다", None, 0),
+        (
+            "계약금은 100만원이고 잔금은 900만원입니다",
+            "계약금은 100만원이고 잔금은 900만원입니다",
+            0,
+        ),
+        ("계약금은 100만원입니다", "잔금은 900만원입니다", 0),
+        ("견적은 900만원입니다", "견적은 800만원입니다", 1),
+        ("견적은 900만원입니다", "견적은 9,000,000원입니다", 0),
+    ],
+)
+def test_only_two_apps_saying_different_things_about_one_issue_ask(
+    c, team, claude, muse, asked
+):
+    """One app naming two things is no disagreement, nor are equal values written differently. A time keeps its
+    morning or afternoon, a date its year."""
+    handle(c, SCENES["promise_17"], "replay")
+    ids = team["ids"]
+    rev = rooms.ledger_revision(c, team["a"], KEY)
+    out = rooms.ask(
+        c,
+        team["a"],
+        "m1",
+        "다들 확인해 줘",
+        KEY,
+        mentions=["chatgpt", "claude", "muse"],
+    )
+    by = {
+        rooms.one(c, "SELECT recipient_id FROM assignments WHERE id=?", x)[0]: x
+        for x in out["assignments"]
+    }
+    for app, text in (("claude", claude), ("muse", muse)):
+        if text is not None:
+            assert (
+                rooms.post_result(c, by[ids[app]], "r1", ids[app], rev, text)
+                == "current"
+            )
+            assert (
+                rooms.post_result(c, by[ids[app]], "r1", ids[app], rev, text)
+                == "duplicate"
+            )
+    assert len(conflict_lines(c, team["a"])) == asked
+    assert conflict_lines(c, team["b"]) == []

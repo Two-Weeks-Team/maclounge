@@ -8,6 +8,7 @@ counts only from the app it was sent to, for the room and revision it was asked 
 
 import hashlib
 import json
+import re
 
 from cottage.core import canonical, require, stamp, uid
 from cottage.revisions import OWNER
@@ -463,46 +464,129 @@ def post_result(
 
 
 KIND_NAMES = dict(date="날짜가", money="금액이", time="시각이")
+CLAUSE = re.compile(r"(?:이고|이며|그리고|,(?!\d)|;|\.\s|\n)")
+DATE_V = re.compile(
+    r"(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일|(\d{4})-(\d{1,2})-(\d{1,2})"
+)
+TIME_V = re.compile(
+    r"(오전|오후|새벽|아침|낮|저녁|밤)?\s*(\d{1,2})(?::(\d{2})|\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?)"
+)
+LATE = ("오후", "저녁", "밤", "낮")
+VALUE_WORDS = re.compile(
+    r"^(?:\d|만원|천원|억|원|달러|시|분|오전|오후|새벽|아침|낮|저녁|밤)"
+)
 
 
-def said(value):
-    kind, *rest = value
+def values(text):
+    """Each clause's values and the words naming what they are about: (kind, issue, value). A time keeps its
+    morning or afternoon (오후 3시 is 15:00, 오전 3시 is 3:00) and a date keeps its year when one is given."""
+    from .retrieval import MONEY, UNITS, subject
+
+    out = []
+    for clause in CLAUSE.split(text):
+        if not clause.strip():
+            continue
+        issue = frozenset(w for w in subject(clause) if not VALUE_WORDS.match(w))
+        rest = clause
+        for m in DATE_V.finditer(clause):
+            y, mo, d = (
+                (m.group(1), m.group(2), m.group(3))
+                if m.group(2)
+                else (m.group(4), m.group(5), m.group(6))
+            )
+            if 1 <= int(mo) <= 12 and 1 <= int(d) <= 31:
+                out.append(("date", issue, (int(y) if y else None, int(mo), int(d))))
+        rest = DATE_V.sub(" ", rest)
+        for number, scale, currency in MONEY.findall(rest):
+            unit = "KRW" if currency == "원" else "USD"
+            out.append(
+                (
+                    "money",
+                    issue,
+                    (
+                        unit,
+                        round(float(number.replace(",", "")) * UNITS[scale or None]),
+                    ),
+                )
+            )
+        rest = MONEY.sub(" ", rest)
+        for half_day, hour, colon, minute, half in TIME_V.findall(rest):
+            h, mi = int(hour), int(colon or minute or (30 if half else 0))
+            if half_day in LATE and h < 12:
+                h += 12
+            elif half_day in ("오전", "새벽", "아침") and h == 12:
+                h = 0
+            if h <= 24 and mi < 60:
+                out.append(("time", issue, (h, mi)))
+    return out
+
+
+def same_value(kind, a, b):
     if kind == "date":
-        return f"{rest[0]}월 {rest[1]}일"
+        return a[1:] == b[1:] and (a[0] is None or b[0] is None or a[0] == b[0])
+    return a == b
+
+
+def same_issue(a, b):
+    return a == b or (a and b and (a <= b or b <= a))
+
+
+def said(kind, value):
+    if kind == "date":
+        y, m, d = value
+        return (f"{y}년 " if y else "") + f"{m}월 {d}일"
     if kind == "time":
-        return f"{rest[0]}:{rest[1]:02d}"
-    unit, amount = rest
+        return f"{value[0]}:{value[1]:02d}"
+    unit, amount = value
     return f"{amount:,}원" if unit == "KRW" else f"{amount:,}달러"
 
 
 def disagreement(c, room_id, goal_id, revision):
-    """This room's current answers for one revision that state different dates, amounts or times. When the
+    """Two different apps in this room, answering the same revision, give different values for the same thing (the
+    same kind of value about the same words: 견적, 회의, 계약금). One app giving two values for two things is no
+    disagreement, nor are equal values written differently (오후 3시 and 15:00, 900만원 and 9,000,000원). When the
     commitment's own current record states exactly one of the values, it settles the matter and nothing is asked.
-    Otherwise the room gets one neutral question per promise, revision and kind of value, however many answers or
-    resends follow. Only this room's answers are read or named; nothing runs from here."""
-    from .retrieval import facts as stated
-
-    found = {}
+    Otherwise the room gets one neutral question per promise, revision and issue, however many answers or resends
+    follow. Only this room's answers are read or named; nothing runs from here."""
+    found = []
     for r in results(c, room_id, goal_id, revision):
-        for f in stated(r["answer"]):
-            found.setdefault(f[0], set()).add(f)
+        found.extend((r["author_id"], k, i, v) for k, i, v in values(r["answer"]))
     source = facts(c, goal_id)
-    known = stated(
+    known = values(
         " ".join(str(source.get(k) or "") for k in ("due_at", "draft_context"))
     )
     asked = []
-    for kind, values in sorted(found.items()):
-        if len(values) < 2 or len(values & known) == 1:
+    for n, (who, kind, issue, value) in enumerate(found):
+        clash = [
+            (k, i, v)
+            for w, k, i, v in found[n + 1 :]
+            if w != who
+            and k == kind
+            and same_issue(i, issue)
+            and not same_value(kind, v, value)
+        ]
+        if not clash:
             continue
-        key = f"conflict:{goal_id}:{revision}:{kind}"
-        if one(
-            c,
-            "SELECT seq FROM messages WHERE room_id=? AND author_id='lounge' AND client_message_id=?",
-            room_id,
-            key,
+        sides = [value] + [v for _, _, v in clash]
+        stated = [
+            v
+            for v in sides
+            if any(k == kind and same_value(kind, v, s) for k, _, s in known)
+        ]
+        if len({said(kind, v) for v in stated}) == 1:
+            continue
+        key = f"conflict:{goal_id}:{revision}:{kind}:{','.join(sorted(issue))}"
+        if (
+            one(
+                c,
+                "SELECT seq FROM messages WHERE room_id=? AND author_id='lounge' AND client_message_id=?",
+                room_id,
+                key,
+            )
+            or key in asked
         ):
             continue
-        shown = ", ".join(sorted(said(v) for v in values))
+        shown = ", ".join(sorted({said(kind, v) for v in sides}))
         post(
             c,
             room_id,
@@ -512,7 +596,7 @@ def disagreement(c, room_id, goal_id, revision):
             goal_id=goal_id,
             revision=revision,
         )
-        asked.append(kind)
+        asked.append(key)
     return asked
 
 

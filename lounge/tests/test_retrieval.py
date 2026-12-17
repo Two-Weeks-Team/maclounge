@@ -1503,6 +1503,7 @@ LINKS = [
     (THREAD, THREAD, "cancelled later, as a reply", "hold"),
     (THREAD, THREAD, "approved again after the cancel", "ask"),
     (THREAD, THREAD, "another item cancelled", "ask"),
+    (THREAD, THREAD, "cancelled later, in the body", "hold"),
 ]
 
 
