@@ -1542,6 +1542,22 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 실제 사용자 파일과 휴지통은 사용하지 않았다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/compress-1b7240d/`의 `target`, `steps.txt`, `probe.log`, `late.log`, `inplace/main.swift`, `inplace.log`, `contents.log`, `swift.log`, `mask-*.log`, `pictures.log`, `s05c-*.log`, `verification.sha`에 있다.
 
+### S05 직접 쓰기 복구와 실제 빌드 사본
+
+**격리 재시험 통과.** `bcd5875835f61ae79e006ba2ee4f6d916d3662a2`에서 기존 12건을 같은 시험 코드로 재실행했다. 정상 처리, 복원과 이동 실패, 승인 뒤 파일 변경, 동시 저장과 하드 링크, 열림 상태를 확인했다. 동시 저장 5건은 각각 이전 내용과 최신 내용에 해당하는 SHA-256이 작업 폴더에 하나씩 남았고 휴지통 대역에는 없었다.
+
+- 새 파일로 교체한 두 경우와 교체 직전 직접 쓴 경우는 최신 내용이 제자리에 있고 이전 내용의 위치를 안내한다.
+- 교체 직후와 이동 실패 직전에 직접 쓴 경우는 이전 내용이 제자리에 있다. 손상과 새 저장을 구별할 수 없어 바뀐 파일도 숨김 사본으로 보관하고 위치를 안내한다. 압축 성공으로 집계하지 않는다.
+
+| 사본 | 압축 전 할당 | 압축 후 할당 | 대조 |
+| --- | ---: | ---: | --- |
+| 해당 커밋의 Mac 실행 파일 | 12,263,424 B | 4,296,704 B | 바이트와 파일 정보 일치, 코드 서명 검증 통과 |
+| 이전 iPhone 기기용 빌드의 MacLoungePhone 앱 디버그 심볼 | 8,548,352 B | 2,637,824 B | 바이트와 파일 정보 일치, arm64 UUID 동일, 압축 후 DWARF 정보 읽기 성공 |
+
+Swift 기본 시험 517건 중 509건 통과, 8건 제외다. 제외된 화면 시험 5건은 별도로 통과했다. 압축 시험 6건은 `umask 077`과 `022`에서 각각 통과했다. 구현 측 Mac 빌드도 성공했다. 실제 사용자 파일, 시스템 기기 심볼, 실제 휴지통에는 적용하지 않았다. 할당 감소는 호스트 여유 공간 증가량과 구별한다. 파일 검사와 교체 사이의 경합 가능성은 남아 있다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/compress-bcd5875/`의 `target`, `steps.txt`, `probe.log`, `late.log`, `inplace.log`, `contents.log`, `binary.log`, `symbol.log`, `dsym.sha`, `*-uuid.log`, `swift.log`, `mask-*.log`, `pictures.log`, `s05d-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
