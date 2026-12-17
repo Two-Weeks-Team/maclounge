@@ -1484,6 +1484,16 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 구현 측 초기 빌드는 인자 순서 오류로 실패했고 이후 Swift 기본 시험은 514건 중 506건 통과, 8건 제외였다. 최종 커밋을 별도로 추출해 VM 시험 4건, 화면 시험 5건과 Mac 앱 무서명 빌드를 통과했다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/vm-400b90f/`의 `target`, `steps.txt`, `edge.log`, `own.log`, `qa-path.log`, `lima.log`, `s04c-*.log`, `swift.log`, `pictures.log`, `mac.log`, `verification.sha`에 있다.
 
+### S04 Lima 탐색과 기존 운영 기록
+
+**탐색과 측정 통과.** `fbea165ab4187d23a15f85f8d0432633a62c84ff`에서 이전 시험을 반복했다. 합성 Lima 폴더의 `disk`와 `diffdisk`가 자동·수동 탐색에서 각각 1건씩 나왔다. 추가로 Lima와 Colima에서 설정 파일 누락, 설정 파일 링크, 설정 이름의 디렉터리, 디스크 링크를 각각 두 탐색 방식 모두에서 제외했다. 기존 Docker 모의 시험 10건도 통과했다.
+
+실제 QA 폴더에 앱의 폴더 탐색 함수를 적용해 `qa` 디스크 1개를 확인했다. 소유 도구는 미상으로 두고 크기만 측정했다. 논리 34,359,738,368바이트, 할당 14,910,545,920바이트이며 전후 파일 식별 정보와 크기가 일치했다. 구현 측 VM 시험 5건 통과, Swift 기본 시험 516건 중 508건 통과, 8건 제외다.
+
+이전 관리 작업의 `images.before`, `images.after`, `images.restart`는 18행씩 동일했다. 이미지 17행과 컨테이너 1행이다. 시작 전과 종료 후 상태는 모두 정지였고 재기동 뒤 Docker 29.1.3 응답이 기록됐다. 이 기록은 이전 수동 작업의 근거다. 이번 앱 검수에서는 VM을 기동하거나 정리하지 않았으며 앱을 통한 게스트 내부 보존은 미검증이다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/vm-fbea165/`의 `target`, `steps.txt`, `lima.log`, `direct.log`, `own.log`, `history.log`, `history.sha`, `s04d-*.log`, `verification.sha`에 있다. 이전 기록 원본은 `~/.local/share/macos-system-audits/storage-run-20261217.E56CxG/`에 있다.
+
 ### S05 교체와 복원 실패
 
 **실제 파일 적용 보류.** `0af4fce79eae8e934415b235188ab152addb63af`을 추출해 임시 폴더와 격리된 이동 목적지에서 검증했다. 2MiB 합성 파일의 표본 할당량은 99.22% 감소했다. 실제 사용자 파일과 휴지통에는 적용하지 않았다.
