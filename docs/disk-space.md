@@ -47,5 +47,20 @@ maclounge-job check --project maclounge --tool xcodebuild --version 26 --os macO
 maclounge-job run   --project maclounge --tool xcodebuild --need 15GB -- xcodebuild ... build
 ```
 
+### Test simulators
+
+`maclounge-job run` also notes the simulators that appear while the job runs (in your own device set, or the one
+given with `--simulator-set DIR`) and records which job made them, as failure evidence when the job failed. Devices
+that appear while two jobs overlap are credited to neither. The record is
+`~/Library/Application Support/org.maclounge.mac/Simulators.json` (or `MACLOUNGE_SIMULATOR_LEDGER`).
+
+Disk Space → Cleanup tools → Test simulators lists every device. Only a device a recorded job made, shut down, not
+failure evidence, unused for 24 hours and with no running job claiming it is offered; the rest show why they stay.
+Removing a simulator cannot be undone, so MacLounge never runs it: after checking the device again it shows the
+`xcrun simctl delete` command (and how to make an empty one like it), valid for ten minutes and that device only.
+Once you have run it, "Measure again" reads the list and free space again; the change is shown as measured, which can
+include other work on the Mac.
+
+
 `check` compares the largest use of the last ten finished runs under the same conditions, or a stated `--need`, plus a 10 GB reserve and what jobs already running still expect, with what is free. It exits 0 when the job should fit, 3 when it may not, 4 when nothing is known (no successful past run and no stated need, or another job running with nothing known about it), and 5 when the jobs file cannot be read, which it leaves unchanged. Failed runs are kept but do not set the expected need on their own. `run` starts the command only on 0, or with `--force`, records free space when it started, the lowest it saw (one reading a second, so a shorter dip can be missed), and when it ended, and exits with the command's own code. A job already running is never stopped. Records go to `MACLOUNGE_JOB_LEDGER` when set, or to `StorageJobs.json` next to the Mac app's files; the Mac app reads them and counts what running jobs still expect as a reason to warn.
 

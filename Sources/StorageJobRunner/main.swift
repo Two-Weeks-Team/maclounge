@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MacFreeSpace
 import MacLoungeKit
 
 // maclounge-job: checks before a job starts whether it should fit on the disk, and records what it used.
@@ -13,6 +14,10 @@ import MacLoungeKit
 // known) or 5 (the jobs file cannot be read; it is left unchanged). run starts the command only when check says 0, or
 // with --force (never on 5), and then exits with the command's own code. A job already running is
 // never stopped. Records go to MACLOUNGE_JOB_LEDGER, or next to the Mac app's files.
+//
+// run also notes the simulators that appeared while the job ran (in the person's own set, or --simulator-set DIR) and
+// credits them to the job, as failure evidence when it failed; devices that appeared while another job ran are
+// credited to no one. Simulator records go to MACLOUNGE_SIMULATOR_LEDGER, or next to the Mac app's files.
 
 struct Options {
     var command = ""
@@ -22,6 +27,7 @@ struct Options {
     var force = false
     var every: TimeInterval = 1
     var rest: [String] = []
+    var simulatorSet: URL?
 }
 
 func bytes(_ text: String) -> UInt64? {
@@ -64,6 +70,7 @@ func parse(_ arguments: [String]) -> Options {
         case "--isolation": options.key.isolation = value
         case "--capture": options.key.capture = value
         case "--path": options.key.path = value
+        case "--simulator-set": options.simulatorSet = URL(fileURLWithPath: value)
         case "--need": options.need = need(bytes(value), "--need takes bytes or a number with GB")
         case "--reserve": options.reserve = need(bytes(value), "--reserve takes bytes or a number with GB")
         case "--every": options.every = need(TimeInterval(value), "--every takes seconds")
@@ -148,6 +155,12 @@ case "check", "run":
         FileHandle.standardError.write(Data("maclounge-job: not started; pass --force to start anyway\n".utf8))
         exit(check.exitCode)
     }
+    // Simulators before the job, so the ones it makes can be credited to it. A list that cannot be read records none.
+    let simulators = SimulatorLedger.standard
+    let jobName = [options.key.project, options.key.tool].joined(separator: " · ")
+    let simulatorsBefore = (try? SimulatorCleanup.list(options.simulatorSet)).map { Set($0.map(\.udid)) }
+    let simulatorRun = simulatorsBefore == nil ? nil
+        : try? simulators.update { $0.begin(jobName, pid: getpid(), now: Date()) }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     process.arguments = options.rest
@@ -169,6 +182,20 @@ case "check", "run":
     try ledger.update { jobs in
         jobs.observe(id, free: lowest)
         jobs.end(id, free: end, exitCode: process.terminationStatus)
+    }
+    if let simulatorRun, let simulatorsBefore {
+        let after = (try? SimulatorCleanup.list(options.simulatorSet)) ?? []
+        if let (credited, uncredited) = try? simulators.update({
+            $0.end(simulatorRun, before: simulatorsBefore, after: after, exitCode: process.terminationStatus,
+                   now: Date(), alive: SimulatorLedger.alive)
+        }) {
+            if !credited.isEmpty {
+                FileHandle.standardError.write(Data("maclounge-job: simulators made by this job: \(credited.count)\(process.terminationStatus == 0 ? "" : ", kept as failure evidence")\n".utf8))
+            }
+            if !uncredited.isEmpty {
+                FileHandle.standardError.write(Data("maclounge-job: \(uncredited.count) simulators appeared while another job ran; credited to neither\n".utf8))
+            }
+        }
     }
     FileHandle.standardError.write(Data(
         "maclounge-job: started \(gigabytes(free)), lowest \(gigabytes(lowest)), ended \(gigabytes(end)), peak \(gigabytes(free - min(lowest, free)))\n".utf8))

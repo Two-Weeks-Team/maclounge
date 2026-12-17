@@ -49,6 +49,7 @@ struct ContentView: View {
     @State private var showGroups = false
     @State private var reviewBuilds = false
     @State private var reviewDownloads = false
+    @State private var reviewSimulators = false
     @State private var coverage = false
     @State private var live = DiskUsage.current()
     @State private var hovered: String?
@@ -751,7 +752,7 @@ struct ContentView: View {
         } else { start }
     }
     func returnFromCleanup() {
-        showTools = false; reviewBuilds = false; reviewDownloads = false
+        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false
         live = DiskUsage.current()
     }
 
@@ -766,6 +767,8 @@ struct ContentView: View {
             BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewDownloads {
             DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewSimulators {
+            SimulatorReview(korean: model.korean, done: returnFromCleanup).tint(accent)
         } else if showTools {
             cleanupTools
         } else {
@@ -798,6 +801,12 @@ struct ContentView: View {
                 actionRow("hammer", t("테스트 빌드 정리", "Clean test builds"),
                           t("Disk Space 테스트 패턴과 일치하는 중복 임시 실행 파일을 검토합니다. 최신 사본은 보존합니다.",
                             "Review duplicate temporary binaries matching Disk Space test patterns. The newest stays in place.")) { reviewBuilds = true }
+            }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 12) {
+                Label(t("복원 불가 · 명령 안내만 · 개발자용", "Cannot be undone · Guidance only · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)
+                actionRow("iphone", t("테스트 시뮬레이터", "Test simulators"),
+                          t("작업 기록으로 만든 곳을 아는 꺼진 기기만 제안합니다. MacLounge는 지우지 않고 명령을 보여 줍니다.",
+                            "Offers only shut-down devices a recorded job made. MacLounge shows the command and removes nothing.")) { reviewSimulators = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             Spacer(minLength: 0)
         }.frame(maxWidth: 820, maxHeight: .infinity, alignment: .topLeading).padding(34)

@@ -58,6 +58,22 @@ final class SimulatorTests: XCTestCase {
         XCTAssertEqual(status["J"], .keep([.ownerJobRunning]))
     }
 
+    /// Two jobs claiming one device is no owner, in either order; one job recorded twice still owns it, and any
+    /// claiming job that is running keeps it.
+    func testConflictingOrRunningClaimsKeepTheDevice() {
+        let d = device("A")
+        let closed = SimulatorOwner(udid: "A", job: "closed", createdAt: now.addingTimeInterval(-9 * 86_400))
+        let active = SimulatorOwner(udid: "A", job: "active", createdAt: now.addingTimeInterval(-8 * 86_400))
+        for owners in [[closed, active], [active, closed]] {
+            XCTAssertEqual(Simulators.classify([d], owners: owners, failures: [], runningJobs: ["active"], now: now)[0].status,
+                           .keep([.ownerAmbiguous, .ownerJobRunning]))
+            XCTAssertEqual(Simulators.classify([d], owners: owners, failures: [], runningJobs: [], now: now)[0].status,
+                           .keep([.ownerAmbiguous]))
+        }
+        XCTAssertEqual(Simulators.classify([d], owners: [closed, closed], failures: [], runningJobs: [], now: now)[0].status,
+                       .ready)
+    }
+
     func testUnavailableOrUnmeasuredDevicesNeedALookFirst() {
         let result = Simulators.classify([device("A", available: false), device("B", bytes: nil)],
                                          owners: [owner("A"), owner("B")], failures: [], runningJobs: [], now: now)
@@ -79,14 +95,19 @@ final class SimulatorTests: XCTestCase {
         let set = URL(fileURLWithPath: "/tmp/set")
         let d = device("A", set: set.path)
         let approval = SimulatorApproval(device: d, set: set, now: now)
-        let guidance = try SimulatorCleanup.prepare(approval, set: set, defaultSet: false, list: { [d] },
+        let guidance = try SimulatorCleanup.prepare(approval, set: set, list: { [d] },
                                                     owners: [owner("A")], failures: [], runningJobs: [], now: now,
                                                     free: { _ in 100 }).get()
         XCTAssertEqual(guidance.remove, ["xcrun", "simctl", "--set", "/tmp/set", "delete", "A"])
         XCTAssertEqual(guidance.recreate, ["xcrun", "simctl", "--set", "/tmp/set", "create", "Sim A", d.deviceType!, d.runtime])
-        let own = try SimulatorCleanup.prepare(approval, set: set, defaultSet: true, list: { [d] }, owners: [owner("A")],
-                                               failures: [], runningJobs: [], now: now, free: { _ in nil }).get()
-        XCTAssertEqual(own.remove, ["xcrun", "simctl", "delete", "A"])
+        let user = SimulatorCleanup.userSet
+        let mine = device("A", set: user.path)
+        let own = try SimulatorCleanup.prepare(SimulatorApproval(device: mine, set: user, now: now), set: user,
+                                               list: { [mine] }, owners: [owner("A")], failures: [], runningJobs: [],
+                                               now: now, free: { _ in nil }).get()
+        XCTAssertEqual(own.remove, ["xcrun", "simctl", "delete", "A"], "only the person's own set goes without --set")
+        XCTAssertNil(SimulatorCleanup.verify(guidance, list: { [] }, set: user, now: now, free: { _ in 9_999 }),
+                     "a receipt is measured only in the set the guidance was for")
         let still = SimulatorCleanup.verify(guidance, list: { [d] }, set: set, now: now, free: { _ in 100 })
         XCTAssertEqual(still?.gone, false, "nothing was run, so nothing changed")
         let after = SimulatorCleanup.verify(guidance, list: { [] }, set: set, now: now, free: { _ in 1_100 })
@@ -100,7 +121,7 @@ final class SimulatorTests: XCTestCase {
         let approval = SimulatorApproval(device: d, set: set, now: now)
         func attempt(_ list: [SimulatorDevice], owners: [SimulatorOwner]? = nil, at: Date? = nil, in other: URL? = nil,
                      running: Set<String> = [], failures: Set<String> = []) -> SimulatorCleanup.Held? {
-            let r = SimulatorCleanup.prepare(approval, set: other ?? set, defaultSet: false, list: { list },
+            let r = SimulatorCleanup.prepare(approval, set: other ?? set, list: { list },
                                              owners: owners ?? [owner("A")], failures: failures, runningJobs: running,
                                              now: at ?? now, free: { _ in 0 })
             if case let .failure(why) = r { return why }
@@ -116,6 +137,44 @@ final class SimulatorTests: XCTestCase {
         XCTAssertEqual(attempt([d], failures: ["A"]), .notReady([.failureEvidence]))
         XCTAssertEqual(attempt([d], in: URL(fileURLWithPath: "/tmp/other")), .wrongSet)
         XCTAssertNil(attempt([d]))
+    }
+
+    func testARunCreditsOnlyWhatAppearedWhileNoOtherJobRan() throws {
+        var record = SimulatorRecord()
+        let t0 = now
+        let a = record.begin("maclounge · xcodebuild", pid: 1, now: t0)
+        let got = record.end(a, before: ["OLD"], after: [device("OLD"), device("NEW")], exitCode: 0,
+                             now: t0.addingTimeInterval(60), alive: { _ in false })
+        XCTAssertEqual(got.credited, ["NEW"])
+        XCTAssertEqual(record.owners.map(\.udid), ["NEW"])
+        // A failed run leaves its devices as evidence.
+        let b = record.begin("maclounge · xcodebuild", pid: 2, now: t0.addingTimeInterval(100))
+        record.end(b, before: ["OLD", "NEW"], after: [device("OLD"), device("NEW"), device("BAD")], exitCode: 65,
+                   now: t0.addingTimeInterval(160), alive: { _ in false })
+        XCTAssertEqual(record.failures, ["BAD"])
+        // Two runs at once: what appeared is credited to neither.
+        let c = record.begin("one", pid: 3, now: t0.addingTimeInterval(200))
+        let d = record.begin("two", pid: 4, now: t0.addingTimeInterval(210))
+        XCTAssertEqual(record.runningJobs(alive: { $0 == 3 || $0 == 4 }), ["one", "two"])
+        let mixed = record.end(c, before: ["OLD", "NEW", "BAD"], after: [device("X")], exitCode: 0,
+                               now: t0.addingTimeInterval(260), alive: { _ in true })
+        XCTAssertEqual(mixed.uncredited, ["X"])
+        record.end(d, before: [], after: [device("X")], exitCode: 0, now: t0.addingTimeInterval(270), alive: { _ in false })
+        XCTAssertFalse(record.owners.contains { $0.udid == "X" }, "the other run overlapped this one too")
+        // A run whose process died without ending does not count as running.
+        _ = record.begin("dead", pid: 5, now: t0.addingTimeInterval(300))
+        XCTAssertEqual(record.runningJobs(alive: { _ in false }), [])
+    }
+
+    func testTheRecordFileIsNeverWrittenOverWhenUnreadable() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sims-" + UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let ledger = SimulatorLedger(url: url)
+        try ledger.update { _ = $0.begin("a", pid: 1, now: now) }
+        XCTAssertEqual(try ledger.read().runs.count, 1)
+        try Data("{\"version\": 9}".utf8).write(to: url)
+        XCTAssertThrowsError(try ledger.update { _ = $0.begin("b", pid: 2, now: now) })
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "{\"version\": 9}")
     }
 
     /// Real simctl on a device set of its own: never the user's simulators. Runs only when asked, since it needs an
@@ -140,7 +199,7 @@ final class SimulatorTests: XCTestCase {
         XCTAssertEqual(result.first { $0.device.udid == owned }?.status, .ready)
         XCTAssertEqual(result.first { $0.device.udid == stray }?.status, .keep([.unknownOwner]))
         let approval = SimulatorApproval(device: devices.first { $0.udid == owned }!, set: set, now: later)
-        let guidance = try SimulatorCleanup.prepare(approval, set: set, defaultSet: false,
+        let guidance = try SimulatorCleanup.prepare(approval, set: set,
                                                     list: { try SimulatorCleanup.listSet(set) }, owners: owners,
                                                     failures: [], runningJobs: [], now: later,
                                                     free: SimulatorCleanup.freeBytes).get()
@@ -153,7 +212,7 @@ final class SimulatorTests: XCTestCase {
         XCTAssertNotNil(receipt.measuredChange)
         XCTAssertTrue(try SimulatorCleanup.listSet(set).contains { $0.udid == stray }, "the unrecorded device stays")
         // The same approval cannot be used again.
-        XCTAssertEqual(SimulatorCleanup.prepare(approval, set: set, defaultSet: false,
+        XCTAssertEqual(SimulatorCleanup.prepare(approval, set: set,
                                                 list: { try SimulatorCleanup.listSet(set) }, owners: owners,
                                                 failures: [], runningJobs: [], now: later,
                                                 free: SimulatorCleanup.freeBytes).failureValue, .gone)

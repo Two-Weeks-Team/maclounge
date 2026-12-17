@@ -58,7 +58,7 @@ public struct SimulatorCandidate: Equatable, Sendable {
     }
 
     public enum Reason: String, Codable, Sendable {
-        case running, unknownOwner, ownerJobRunning, failureEvidence, recentlyUsed, unavailable, sizeUnknown
+        case running, unknownOwner, ownerAmbiguous, ownerJobRunning, failureEvidence, recentlyUsed, unavailable, sizeUnknown
     }
 
     public let device: SimulatorDevice
@@ -106,15 +106,18 @@ public enum Simulators {
     public static func classify(_ devices: [SimulatorDevice], owners: [SimulatorOwner], failures: Set<String>,
                                 runningJobs: Set<String>, now: Date,
                                 idle: TimeInterval = 24 * 3600) -> [SimulatorCandidate] {
-        let byUDID = Dictionary(owners.map { ($0.udid, $0) }, uniquingKeysWith: { a, _ in a })
+        let byUDID = Dictionary(grouping: owners, by: \.udid)
         return devices.map { device in
-            let owner = byUDID[device.udid]
+            let claims = byUDID[device.udid] ?? []
+            // One job, however often it was recorded; two jobs claiming one device is no owner at all.
+            let owner = Set(claims.map(\.job)).count == 1 ? claims.max { $0.createdAt < $1.createdAt } : nil
             var keep: [SimulatorCandidate.Reason] = []
             var review: [SimulatorCandidate.Reason] = []
             if device.state != "Shutdown" { keep.append(.running) }
-            if owner == nil { keep.append(.unknownOwner) }
+            if claims.isEmpty { keep.append(.unknownOwner) }
+            if claims.count > 0 && owner == nil { keep.append(.ownerAmbiguous) }
             if failures.contains(device.udid) { keep.append(.failureEvidence) }
-            if let owner, runningJobs.contains(owner.job) { keep.append(.ownerJobRunning) }
+            if claims.contains(where: { runningJobs.contains($0.job) }) { keep.append(.ownerJobRunning) }
             let lastUse = device.lastBootedAt ?? owner?.createdAt
             if let lastUse, now.timeIntervalSince(lastUse) < idle { keep.append(.recentlyUsed) }
             if !device.isAvailable { review.append(.unavailable) }
@@ -159,7 +162,7 @@ public struct SimulatorApproval: Codable, Equatable, Sendable {
 /// listing a device that is not there.
 public struct SimulatorGuidance: Codable, Equatable, Sendable {
     public let device: SimulatorDevice
-    public let set: String?
+    public let set: String
     public let remove: [String]
     public let recreate: [String]?
     public let freeBefore: Int64?
@@ -187,9 +190,7 @@ public enum SimulatorCleanup {
     }
 
     /// Checks the approved device again, right before showing what to run; anything changed holds it.
-    /// `defaultSet` true when the set is the user's own (no `--set` in the commands).
-    public static func prepare(_ approval: SimulatorApproval, set: URL, defaultSet: Bool,
-                               list: () throws -> [SimulatorDevice], owners: [SimulatorOwner], failures: Set<String>,
+    public static func prepare(_ approval: SimulatorApproval, set: URL, list: () throws -> [SimulatorDevice], owners: [SimulatorOwner], failures: Set<String>,
                                runningJobs: Set<String>, now: Date, free: (URL) -> Int64?) -> Result<SimulatorGuidance, Held> {
         guard now < approval.expires else { return .failure(.expired) }
         guard approval.set == set.standardizedFileURL.path else { return .failure(.wrongSet) }
@@ -202,9 +203,11 @@ public enum SimulatorCleanup {
         case let .keep(why), let .review(why): return .failure(.notReady(why))
         case .ready: break
         }
-        let base = ["xcrun", "simctl"] + (defaultSet ? [] : ["--set", set.path])
+        // The commands name the set the approval was for; only the person's own set goes without --set.
+        let defaultSet = set.standardizedFileURL.path == userSet.standardizedFileURL.path
+        let base = ["xcrun", "simctl"] + (defaultSet ? [] : ["--set", set.standardizedFileURL.path])
         let recreate = device.deviceType.map { base + ["create", device.name, $0, device.runtime] }
-        return .success(SimulatorGuidance(device: device, set: defaultSet ? nil : set.path,
+        return .success(SimulatorGuidance(device: device, set: set.standardizedFileURL.path,
                                           remove: base + ["delete", device.udid], recreate: recreate,
                                           freeBefore: free(set), checkedAt: now))
     }
@@ -212,7 +215,8 @@ public enum SimulatorCleanup {
     /// Measures again from the same source once the person says they ran it.
     public static func verify(_ guidance: SimulatorGuidance, list: () throws -> [SimulatorDevice], set: URL,
                               now: Date, free: (URL) -> Int64?) -> SimulatorReceipt? {
-        guard let devices = try? list() else { return nil }
+        // Measured only in the set the guidance was for.
+        guard guidance.set == set.standardizedFileURL.path, let devices = try? list() else { return nil }
         return SimulatorReceipt(udid: guidance.device.udid,
                                 gone: !devices.contains { $0.udid == guidance.device.udid },
                                 freeBefore: guidance.freeBefore, freeAfter: free(set), at: now)
@@ -238,5 +242,141 @@ public enum SimulatorCleanup {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Simulators.Failure.unreadable }
         return try Simulators.parse(data)
+    }
+}
+
+/// What maclounge-job saw about simulators: which job made which device, which of them a failed run left (failure
+/// evidence), and the runs themselves, so a device made while two jobs overlapped is credited to neither.
+public struct SimulatorRecord: Codable, Equatable, Sendable {
+    public struct Run: Codable, Equatable, Sendable {
+        public let id: UUID
+        public let job: String
+        public let pid: Int32
+        public let startedAt: Date
+        public var endedAt: Date?
+    }
+
+    public var version = 1
+    public var owners: [SimulatorOwner] = []
+    public var failures: [String] = []
+    public var runs: [Run] = []
+
+    public init() {}
+
+    /// Jobs whose run is still going: a run with no end whose process is alive.
+    public func runningJobs(alive: (Int32) -> Bool) -> Set<String> {
+        Set(runs.filter { $0.endedAt == nil && alive($0.pid) }.map(\.job))
+    }
+
+    public mutating func begin(_ job: String, pid: Int32, now: Date) -> UUID {
+        let id = UUID()
+        runs.append(Run(id: id, job: job, pid: pid, startedAt: now))
+        return id
+    }
+
+    /// Credits the devices that appeared during this run to its job, and marks them as evidence when it failed. A
+    /// device that appeared while another run overlapped this one stays unrecorded, so it is kept.
+    @discardableResult
+    public mutating func end(_ id: UUID, before: Set<String>, after: [SimulatorDevice], exitCode: Int32, now: Date,
+                             alive: (Int32) -> Bool) -> (credited: [String], uncredited: [String]) {
+        guard let index = runs.firstIndex(where: { $0.id == id }) else { return ([], []) }
+        runs[index].endedAt = now
+        let run = runs[index]
+        let appeared = after.map(\.udid).filter { !before.contains($0) && !owners.map(\.udid).contains($0) }
+        let overlapped = runs.contains { other in
+            other.id != run.id && other.startedAt < now
+                && (other.endedAt.map { $0 > run.startedAt } ?? alive(other.pid))
+        }
+        if !overlapped {
+            owners += appeared.map { SimulatorOwner(udid: $0, job: run.job, createdAt: now) }
+            if exitCode != 0 { failures += appeared }
+        }
+        // Old finished runs are no longer needed once nothing can overlap them.
+        runs = runs.filter { $0.endedAt == nil || now.timeIntervalSince($0.endedAt!) < 7 * 86_400 }
+        return overlapped ? ([], appeared) : (appeared, [])
+    }
+
+    /// Devices no longer listed are no longer anyone's.
+    public mutating func forget(missing devices: [SimulatorDevice]) {
+        let present = Set(devices.map(\.udid))
+        owners.removeAll { !present.contains($0.udid) }
+        failures.removeAll { !present.contains($0) }
+    }
+}
+
+/// The record file: MACLOUNGE_SIMULATOR_LEDGER, or next to the Mac app's files. Locked while it changes; a file this
+/// version cannot read is never written over.
+public struct SimulatorLedger: Sendable {
+    public let url: URL
+    public init(url: URL) { self.url = url }
+
+    public static var standard: SimulatorLedger {
+        if let path = ProcessInfo.processInfo.environment["MACLOUNGE_SIMULATOR_LEDGER"], !path.isEmpty {
+            return SimulatorLedger(url: URL(fileURLWithPath: path))
+        }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return SimulatorLedger(url: support.appendingPathComponent("org.maclounge.mac/Simulators.json"))
+    }
+
+    public struct Unreadable: Error, CustomStringConvertible {
+        public let url: URL
+        public var description: String { "the simulator record at \(url.path) cannot be read; it was left unchanged" }
+    }
+
+    private static let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
+
+    public func read() throws -> SimulatorRecord {
+        guard FileManager.default.fileExists(atPath: url.path) else { return SimulatorRecord() }
+        guard let data = try? Data(contentsOf: url), let record = try? Self.decoder.decode(SimulatorRecord.self, from: data),
+              record.version == 1
+        else { throw Unreadable(url: url) }
+        return record
+    }
+
+    public func update<T>(_ body: (inout SimulatorRecord) throws -> T) throws -> T {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(url.path + ".lock", O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw Unreadable(url: url) }
+        defer { close(fd) }
+        flock(fd, LOCK_EX)
+        defer { flock(fd, LOCK_UN) }
+        var record = try read()
+        let out = try body(&record)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(record).write(to: url, options: .atomic)
+        return out
+    }
+
+    public static func alive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
+}
+
+public extension SimulatorCleanup {
+    /// The person's own device set, the one Xcode uses.
+    static var userSet: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Developer/CoreSimulator/Devices")
+    }
+
+    /// `simctl list devices -j` for the person's own set, or one set given.
+    static func list(_ set: URL?) throws -> [SimulatorDevice] {
+        guard let set, set.standardizedFileURL.path != userSet.standardizedFileURL.path else {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.arguments = ["simctl", "list", "devices", "-j"]
+            let out = Pipe()
+            process.standardOutput = out
+            process.standardError = Pipe()
+            try process.run()
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw Simulators.Failure.unreadable }
+            return try Simulators.parse(data)
+        }
+        return try listSet(set)
     }
 }
