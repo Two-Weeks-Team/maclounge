@@ -1415,6 +1415,28 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/cache-3c58aa8/`의 `target`, `steps.txt`, `main.swift`, `fixtures/`, `probe.log`, `*.log`, `*.exit`, `pics/`, `verification.sha`에 있다.
 
+### S03 재시험과 패키지의 로컬 변경
+
+2026-12-17 KST · `9d980784a5d8cc1378788aaf916972b012149d4e` · **기존 6건 통과. 패키지 안에만 있는 자료 3종을 정리 후보로 표시해 실제 적용을 보류한다.**
+
+이전과 동일한 `main.swift`로 격리된 사본에서 재시험했다. 중간 폴더가 링크인 Cargo·SwiftPM·Xcode 세 경우는 목록에서 제외됐다. 원장에 쓸 수 없는 경우, 미추적 소스가 의심되는 패키지, 내부 시험 결과가 있는 캐시는 이동 함수를 호출하지 않았다. 정상 대조군은 한 건을 이동·기록하고 복원했다.
+
+독립 Swift 시험 504건 중 498건 통과(Kit 344·Host 92·FreeSpace 62), 6건 제외. 제외된 렌더링 3건은 별도 통과했다. 구현 측 `s03b-unit.log`에서 실제 빌드 산출물 시험을 포함한 캐시 11건 통과, `s03b-mac.log`에서 Mac 빌드 성공을 확인했다. 나머지 두 종단 시험은 관련 소스와 시험이 일치하는 `fee3592`의 결과를 유지했다.
+
+추가 검사는 임시 SwiftPM 배치의 Git 저장소 5개에 대해 활동이 없는 상태를 가정하고 분류만 실행했다. 외부 서버 연결이나 실제 패키지 이동은 없었다. 원격 추적 참조는 로컬에서 만들어 사용했다.
+
+| 입력 | 결과 |
+|---|---|
+| 깨끗한 체크아웃과 원격 추적 참조 | 후보 |
+| 일반 미추적 파일 | 보존 |
+| 원격 참조 없이 로컬 태그만 있는 커밋 | 후보 |
+| .gitignore에 적힌 미추적 소스 local.swift | 후보 |
+| refs/stash에만 있는 변경 | 후보 |
+
+마지막 세 경우는 현재 작업 폴더가 깨끗해 보여도 복원할 수 있다는 근거가 부족하다. 실제 Xcode가 받은 패키지, Sparkle·React Native 캐시, 과거 267개 경로 대조도 남아 있다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/cache-9d98078/`의 `target`, `steps.txt`, `main.swift`, `probe.log`, `package-probe/main.swift`, `refs.log`, `package.log`, `*.exit`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
