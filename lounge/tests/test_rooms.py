@@ -1,5 +1,7 @@
 """Two rooms follow the same promise. Goals, approvals, app answers and grants must stay with their own room."""
 
+import copy
+
 import pytest
 from cottage.core import Core, stamp
 from lounge import rooms
@@ -412,5 +414,80 @@ def test_only_two_apps_saying_different_things_about_one_issue_ask(
                 rooms.post_result(c, by[ids[app]], "r1", ids[app], rev, text)
                 == "duplicate"
             )
+    assert len(conflict_lines(c, team["a"])) == asked
+    assert conflict_lines(c, team["b"]) == []
+
+
+@pytest.mark.parametrize(
+    "source,answers,asked",
+    [
+        # The record says the deposit is 100: the deposit answers are settled by it.
+        (
+            "계약금은 100만원입니다.",
+            ["계약금은 100만원입니다", "계약금은 200만원입니다"],
+            0,
+        ),
+        (
+            "계약금은 100만원입니다.",
+            [
+                "계약금은 100만원입니다",
+                "계약금은 200만원입니다",
+                "계약금은 300만원입니다",
+            ],
+            0,
+        ),
+        # A value the record gives for the deposit settles nothing about the balance.
+        (
+            "계약금은 100만원입니다.",
+            ["잔금은 100만원입니다", "잔금은 200만원입니다"],
+            1,
+        ),
+        (
+            "",
+            [
+                "계약금은 100만원이고 잔금은 900만원입니다",
+                "계약금은 200만원이고 잔금은 800만원입니다",
+            ],
+            2,
+        ),
+        (
+            "",
+            [
+                "계약금은 100만원입니다",
+                "계약금은 200만원입니다",
+                "계약금은 300만원입니다",
+            ],
+            1,
+        ),
+        # The record's 17th is its delivery deadline: it settles the deadline, not a payment date.
+        ("", ["제안서 마감은 12월 17일입니다", "제안서 마감은 12월 18일입니다"], 0),
+        ("", ["입금일은 12월 17일입니다", "입금일은 12월 18일입니다"], 1),
+    ],
+)
+def test_every_answer_on_an_issue_is_weighed_with_the_record(
+    c, team, source, answers, asked
+):
+    scene = copy.deepcopy(SCENES["promise_17"])
+    if source:
+        scene["payload"]["read_mail"] += " " + source
+    c.ingest(scene)
+    ids = team["ids"]
+    rev = rooms.ledger_revision(c, team["a"], KEY)
+    out = rooms.ask(
+        c,
+        team["a"],
+        "m1",
+        "다들 확인해 줘",
+        KEY,
+        mentions=["chatgpt", "claude", "muse"],
+    )
+    by = {
+        rooms.one(c, "SELECT recipient_id FROM assignments WHERE id=?", x)[0]: x
+        for x in out["assignments"]
+    }
+    for app, text in zip(("claude", "muse", "chatgpt"), answers):
+        assert (
+            rooms.post_result(c, by[ids[app]], "r1", ids[app], rev, text) == "current"
+        )
     assert len(conflict_lines(c, team["a"])) == asked
     assert conflict_lines(c, team["b"]) == []

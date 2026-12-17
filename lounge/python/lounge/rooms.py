@@ -495,7 +495,18 @@ def values(text):
                 else (m.group(4), m.group(5), m.group(6))
             )
             if 1 <= int(mo) <= 12 and 1 <= int(d) <= 31:
-                out.append(("date", issue, (int(y) if y else None, int(mo), int(d))))
+                out.append(
+                    (
+                        "date",
+                        issue
+                        | (
+                            {"마감"}
+                            if clause[m.end() :].lstrip().startswith("까지")
+                            else set()
+                        ),
+                        (int(y) if y else None, int(mo), int(d)),
+                    )
+                )
         rest = DATE_V.sub(" ", rest)
         for number, scale, currency in MONEY.findall(rest):
             unit = "KRW" if currency == "원" else "USD"
@@ -544,38 +555,52 @@ def said(kind, value):
 def disagreement(c, room_id, goal_id, revision):
     """Two different apps in this room, answering the same revision, give different values for the same thing (the
     same kind of value about the same words: 견적, 회의, 계약금). One app giving two values for two things is no
-    disagreement, nor are equal values written differently (오후 3시 and 15:00, 900만원 and 9,000,000원). When the
-    commitment's own current record states exactly one of the values, it settles the matter and nothing is asked.
-    Otherwise the room gets one neutral question per promise, revision and issue, however many answers or resends
-    follow. Only this room's answers are read or named; nothing runs from here."""
-    found = []
+    disagreement, nor are equal values written differently (오후 3시 and 15:00, 900만원 and 9,000,000원). Every answer
+    about one issue is weighed together with the commitment's current record: when the record states exactly one value
+    for that same issue and an answer gives it, the record settles the issue and nothing is asked; a value the record
+    gives for another issue settles nothing. Otherwise the room gets one neutral question per promise, revision and
+    issue, however many answers or resends follow. Only this room's answers are read or named; nothing runs from here."""
+    groups = []
     for r in results(c, room_id, goal_id, revision):
-        found.extend((r["author_id"], k, i, v) for k, i, v in values(r["answer"]))
+        for kind, issue, value in values(r["answer"]):
+            g = next(
+                (
+                    g
+                    for g in groups
+                    if g["kind"] == kind and same_issue(g["issue"], issue)
+                ),
+                None,
+            )
+            if g is None:
+                groups.append(g := dict(kind=kind, issue=issue, said=[]))
+            g["said"].append((r["author_id"], value))
     source = facts(c, goal_id)
-    known = values(
-        " ".join(str(source.get(k) or "") for k in ("due_at", "draft_context"))
-    )
+    known = values(str(source.get("draft_context") or ""))
+    # The commitment's own deadline is about its deadline.
+    known += [
+        ("date", frozenset({"마감"}), v)
+        for k, _, v in values(str(source.get("due_at") or ""))
+        if k == "date"
+    ]
     asked = []
-    for n, (who, kind, issue, value) in enumerate(found):
-        clash = [
-            (k, i, v)
-            for w, k, i, v in found[n + 1 :]
-            if w != who
-            and k == kind
-            and same_issue(i, issue)
-            and not same_value(kind, v, value)
-        ]
-        if not clash:
+    for g in groups:
+        kind, said_ = g["kind"], g["said"]
+        if not any(
+            w != w2 and not same_value(kind, v, v2)
+            for w, v in said_
+            for w2, v2 in said_
+        ):
             continue
-        sides = [value] + [v for _, _, v in clash]
-        stated = [
-            v
-            for v in sides
-            if any(k == kind and same_value(kind, v, s) for k, _, s in known)
-        ]
-        if len({said(kind, v) for v in stated}) == 1:
+        stated = {
+            said(kind, v): v
+            for k, i, v in known
+            if k == kind and same_issue(i, g["issue"])
+        }
+        if len(stated) == 1 and any(
+            same_value(kind, v, s) for _, v in said_ for s in stated.values()
+        ):
             continue
-        key = f"conflict:{goal_id}:{revision}:{kind}:{','.join(sorted(issue))}"
+        key = f"conflict:{goal_id}:{revision}:{kind}:{','.join(sorted(g['issue']))}"
         if (
             one(
                 c,
@@ -586,7 +611,7 @@ def disagreement(c, room_id, goal_id, revision):
             or key in asked
         ):
             continue
-        shown = ", ".join(sorted({said(kind, v) for v in sides}))
+        shown = ", ".join(sorted({said(kind, v) for _, v in said_}))
         post(
             c,
             room_id,
