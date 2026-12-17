@@ -291,6 +291,13 @@ def check_claims(c, eid, evidence_ids, claims):
     must say what the claim says: the same date, amount and time, the same direction, and an approval only when the
     sentence says it was given. Returns (kept, problems)."""
     kept, problems = [], []
+
+    def thread(event):
+        rows = c.q("SELECT data FROM events WHERE id=?", event)
+        payload = json.loads(rows[0][0]).get("payload", {}) if rows else {}
+        return payload.get("source_account"), payload.get("thread_id")
+
+    own_thread = thread(eid)
     for claim in claims:
         ev = claim.get("evidence_id")
         quote = " ".join(str(claim.get("quote") or "").split())
@@ -303,6 +310,11 @@ def check_claims(c, eid, evidence_ids, claims):
             problems.append(dict(claim=claim, reason="not cited"))
             continue
         item = copied(c, ev)
+        # A record from another thread speaks about other work: true there, it is not a fact about this one.
+        theirs = thread(item["event"]) if item else own_thread
+        if own_thread[1] and theirs[1] and theirs != own_thread:
+            problems.append(dict(claim=claim, reason="another thread"))
+            continue
         around = [
             (s, q)
             for s, q in sentences(json.loads(rows[0][0])["excerpt"])

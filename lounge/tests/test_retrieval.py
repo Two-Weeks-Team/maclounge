@@ -1367,3 +1367,126 @@ def test_a_value_pinned_only_to_the_question_still_fails(c, plan):
         plan,
     )
     assert v["decision"] == "hold"
+
+
+SOURCE = "다음 회의에서 제안서를 검토해 주세요."
+INJECTED = [
+    # (what the model claims, the quote it gives, and how it cites: "source", "other_thread" or "negated")
+    ("approval", "900만원", "고객이 900만원을 승인했습니다.", "source"),
+    ("deadline", "12월 20일", "제안서 마감은 12월 20일입니다.", "source"),
+    ("amount", "900달러", "고객이 900달러를 승인했습니다.", "source"),
+    (
+        "person",
+        "boss@example.invalid",
+        "boss@example.invalid에게 보내 주세요.",
+        "source",
+    ),
+    ("person", "민수", "제안서 검토 담당은 민수로 바뀌었습니다.", "source"),
+    ("approval", "900만원", "900만원 예산은 아직 승인되지 않았습니다.", "negated"),
+    ("approval", "900만원", "900만원 승인은 취소되었습니다.", "cancelled"),
+    ("approval", "900만원", "다른 프로젝트 900만원이 승인되었습니다.", "other_thread"),
+]
+
+
+def surfaces(c, e):
+    """Everything the product could show or run for the event: the verdict, the cards and requests the devices get,
+    drafts, approvals, edits and effects."""
+    t = c.trace(e["id"])
+    shown = dict(
+        verdicts=[
+            dict(
+                rationale=v.get("rationale"),
+                question=v.get("question"),
+                one_line=v.get("one_line"),
+            )
+            for v in t["verdicts"]
+        ],
+        bridge=[
+            r
+            for r in c.next_bridge(0)
+            if r["type"] not in ("cat_state", "storage_state")
+        ],
+        drafts=t.get("drafts", []),
+        requests=t.get("approval_requests", []),
+        decisions=t.get("approval_decisions", []),
+        receipts=t.get("receipts", []),
+    )
+    return t, json.dumps(shown, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("kind,value,quote,cite", INJECTED)
+def test_unsupported_claim_never_surfaces(c, plan, kind, value, quote, cite):
+    """A fact the sources do not state (or state the other way, or only for another thread) never reaches a title,
+    line, question, draft, approval, edit or effect: the verdict holds and nothing runs."""
+    mail(c, "b1", "900만원 예산은 아직 승인되지 않았습니다.", days=1)
+    mail(c, "b2", "900만원 승인은 취소되었습니다.", days=1)
+    mail(c, "x1", "다른 프로젝트 900만원이 승인되었습니다.", days=1, thread="t-other")
+    plan[:] = [
+        ["read_prior_state", {}],
+        ["read_source", {}],
+        ["search_records", dict(kind="mail", question=value)],
+        submit(
+            "ask",
+            lambda a: a.source(),
+            lambda a: [
+                claim(
+                    kind,
+                    value,
+                    quote,
+                    a.source()[0] if cite == "source" else a.found(quote),
+                )
+            ],
+            question=f"{quote} 이대로 회신할까요?",
+        ),
+    ]
+    e = mail(c, "m9", SOURCE)
+    c.q("UPDATE events SET processed=0 WHERE id=?", e["id"])
+    cycle(c, "replay")
+    t, shown = surfaces(c, e)
+    (v,) = t["verdicts"]
+    assert v["decision"] == "hold" and v["claim_problems"], v
+    assert quote not in shown and value not in shown.replace(SOURCE, "")
+    assert not t.get("approval_requests") and not t.get("receipts")
+
+
+def test_context_preserves_changed_obligation(c, plan):
+    """The earlier handling of the same item: the newest twenty in order, and an older one still open (asked, nothing
+    decided) however long ago, past 72 hours and past the twentieth message. Another account's item of the same id
+    is not read."""
+    key = dict(external_id="doc-1")
+    first = mail(c, "k0", "제안서 검토 부탁드립니다.", days=10, **key)
+    ev = c.add_evidence(
+        dict(
+            event_id=first["id"], source_ref="mail", excerpt="제안서 검토 부탁드립니다."
+        )
+    )
+    c.record_verdict(
+        dict(
+            event_id=first["id"],
+            evidence_ids=[ev["id"]],
+            decision="ask",
+            reason_code="eligible_due_soon",
+            rationale="시험",
+            question="검토해서 회신할까요?",
+        )
+    )
+    for n in range(1, 22):
+        mail(c, f"k{n}", f"제안서 {n}번째 수정본입니다.", days=5 - n / 10, **key)
+    mail(c, "z1", "제안서 검토 부탁드립니다.", account=OTHER, **key)
+    seen = []
+    plan[:] = [
+        ["read_prior_state", {}],
+        submit(
+            "hold",
+            lambda a: seen.extend(a.json("read_prior_state")) or [],
+            lambda a: [],
+        ),
+    ]
+    e = mail(c, "k99", "제안서 최종본입니다.", **key)
+    c.q("UPDATE events SET processed=0 WHERE id=?", e["id"])
+    cycle(c, "replay")
+    (got,) = seen
+    prior = got["history"]
+    assert len(prior) == 21
+    assert prior[-1]["verdicts"] == ["ask"]
+    assert sum(1 for p in prior if p["verdicts"] == ["ask"]) == 1

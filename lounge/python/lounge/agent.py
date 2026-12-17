@@ -959,11 +959,26 @@ def build_agent(c, state, p, mode):
         key = e["payload"].get("external_id") or e.get("url")
         old = []
         if key:
-            old = c.data(
-                "SELECT data FROM events WHERE id!=? AND coalesce(json_extract(data,'$.payload.external_id'),json_extract(data,'$.url'))=? LIMIT 10",
-                eid,
-                key,
-            )
+            same_key = "SELECT data FROM events WHERE id!=? AND coalesce(json_extract(data,'$.payload.external_id'),json_extract(data,'$.url'))=? ORDER BY rowid DESC"
+            mine_only = retrieval.scope(e)["account"]
+            # This account's newest twenty, then any older one still waiting on the person (asked or held, nothing
+            # decided since): an open obligation stays in view however long ago it came.
+            for x in c.data(same_key, eid, key):
+                if retrieval.account_of(x) != mine_only:
+                    continue
+                if len(old) < 20:
+                    old.append(x)
+                    continue
+                t = c.trace(x["id"])
+                if (
+                    t["verdicts"]
+                    and t["verdicts"][-1]["decision"] in ("ask", "hold")
+                    and not t["receipts"]
+                    and not t["approval_decisions"]
+                ):
+                    old.append(x)
+                    if len(old) >= 30:
+                        break
         # Only this account's own handling counts: another account's item with the same id is another commitment.
         mine = retrieval.scope(e)["account"]
         here = revisions.identity(e)
