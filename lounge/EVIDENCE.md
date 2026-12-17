@@ -1251,6 +1251,23 @@ Mac 본앱부터 라운지까지의 실제 전달과 iPhone 표시는 별도 검
 
 두 검수의 비공개 사본은 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-c63f03f/`에 있다. `target`, `steps.txt`, `qa.log`, `plain.log`, `test_plain.py`, `checks.log`, `swift.log`, `main.swift`, `sync.log`, `legacy.log`, `ui/ui.log`, `*.exit`, `verification.sha`에 절차와 근거를 보존했다.
 
+### T05 작업 상태 재시험
+
+2026-12-17 KST · `2f89eb18be439072ad0ef9d2154f9b354c482955` · **빈 작업 이력 문제는 해소됐다. 완료 기록만 있을 때 모델이 진행 중이라고 쓴 요약은 그대로 표시됐다.**
+
+- `git archive`로 같은 커밋을 추출했다. 이전 후보와 Rust 코어·잠금 파일·Python 연결 코드가 일치해 해당 모듈을 재사용했다. 저장 공간 조사 59건, 이전 합성 입력 30건, 빈 이력 등을 포함한 대조 10건이 모두 통과했다. 합계 99건, 종료 0이다. 이전 입력 30건의 통과는 승인·실행 차단 등 관찰 항목에 한정된다. 전체 Python 회귀는 수정 전 `t05s5`와 구분하며, 이 검수 시점에 `t05s6`의 최종 결과는 확인하지 못했다.
+- 추가 대조는 원장별로 실제 진행 중인 작업, 최근 완료된 작업, 빈 기록에 맞춘 안내 3종이 통과했다. 완료된 기록만 주고 ‘진행 중인 xcodebuild 작업이 원인입니다’라는 문장을 재생하면 요약 아래에 ‘최근 완료’라는 근거가 붙었다. **6건 통과·2건 실패, 종료 1**이다. 여덟 건 모두 실행 버튼·승인 요청·영수증은 없었다.
+- 내장 모델의 작업 이력 제공 사례 3회를 `.local32/logs/t05s-storage-live10-{1,2,3}.log`와 SQLite 원장에서 확인했다. 1회차는 두 도구를 읽고 보류했고, 2회차는 작업 이력을 읽지 않고 보류했다. 3회차만 카드와 본문이 기록됐다. 본문 해시가 일치했고 Mac의 사유·추세, 진행 중인 xcodebuild와 다음 확인 대상인 빌드 산출물이 포함됐다. 세 번 모두 승인 요청·결정·영수증은 없었다. 합성 자료의 **1/3**이며 실제 사용자 작업의 성공률로 일반화하지 않는다.
+
+### T06 경고 완화 재시험
+
+같은 `2f89eb1`의 독립 사본에서 Swift 전체 459건(Kit 343·Host 92·FreeSpace 24)이 통과했다. `.local32/logs/t06s2-swift-all.log`와 수가 같았고 `t06s2-mac.log`에서 Mac 빌드 성공을 확인했다.
+
+- **처음부터 긴급인 경우**에 1TB 중 19GB에서 40GB로 회복하는 표본을 재생했다. 20초에 폰의 방문 기록을 다시 불러오고 121초에 경고로 낮아졌다. 카드의 단계는 바뀌었고 방문은 처음 한 번뿐이었다. 이전 2회에서 1회로 줄었다. Kit와 폰의 실제 방문 기록 코드를 사용해 두 앱의 표시 판단을 모사했다.
+- **경고에서 긴급으로 올라갔다가 경고로 돌아온 경우**는 iPhone 16 시뮬레이터 iOS 18.5·26.5에서 각 1건씩 통과했다. `.local32/ui/t06s2-ui{18,26}`의 결과 번들·로그와 소스의 시험 이름을 대조했다. 하향 이후 6초가 지나도 방문은 2회로 유지됐다. 새 후보에서 전체 UI 35건을 반복한 결과는 아니다. 잠금·집중과 실제 iPhone 13의 연결 및 복원 검증은 남았다.
+
+두 검수의 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-2f89eb1/`의 `target`, `steps.txt`, `qa.log`, `test_history.py`, `history.log`, `checks.log`, `swift.log`, `main.swift`, `sync.log`, `ui/ui.log`, `*.exit`, `verification.sha`에 보존했다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
