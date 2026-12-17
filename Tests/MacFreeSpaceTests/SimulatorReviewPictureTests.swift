@@ -49,7 +49,8 @@ final class SimulatorReviewPictureTests: XCTestCase {
             throw XCTSkip("set MACLOUNGE_PICTURES to a folder to draw the results window")
         }
         func file(_ name: String, _ kind: ResultFile.Kind, _ mb: Int64) -> ResultFile {
-            ResultFile(name: name, kind: kind, allocated: mb * 1_000_000, fingerprint: "x", modified: Date(), shared: false)
+            ResultFile(name: name, kind: kind, allocated: mb * 1_000_000, fingerprint: "x", modified: Date(), shared: false,
+                       wellFormed: true)
         }
         func bundle(_ id: String, _ outcome: ResultBundle.Outcome) -> ResultBundle {
             ResultBundle(id: id, files: [file(id + ".log", .log, 0), file(id + ".mov", .video, 210), file(id + ".xcresult", .result, 140)],

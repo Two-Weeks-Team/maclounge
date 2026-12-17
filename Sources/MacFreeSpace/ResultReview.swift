@@ -18,6 +18,8 @@ struct ResultReview: View {
     @State private var message: String?
     @State private var receipt: ResultReceipt?
     @State private var restored: Bool?
+    /// Files still away after a move stopped or a restore did not fully work: kept on screen until they are back.
+    @State private var away: [Unrestored] = []
 
     private func t(_ ko: String, _ en: String) -> String { korean ? ko : en }
     private func amount(_ n: Int64?) -> String {
@@ -30,6 +32,9 @@ struct ResultReview: View {
         case .failed: return t("실패한 실행의 증거", "Evidence of a failed run")
         case .outcomeUnknown: return t("결과 미확정", "Outcome undetermined")
         case .referenced: return t("다른 문서가 참조", "Named by another file")
+        case .referencesUnchecked: return t("참조 여부를 끝까지 확인하지 못함", "Could not finish checking whether a file names it")
+        case .onlyCopy: return t("이 시험·기기의 최신 녹화나 로그(최신 통과본에는 없음)", "Newest recording or log of this test and device (the newest pass has none)")
+        case .unexpectedKind: return t("이름과 다른 종류의 파일", "A file is not what its name says")
         case .representative: return t("이 시험·기기의 최신 통과본", "Newest pass of this test and device")
         case .recentlyChanged: return t("10분 안에 바뀜", "Changed in the last 10 minutes")
         case .shared: return t("다른 곳과 공유된 파일", "Shares a file with another place")
@@ -45,6 +50,10 @@ struct ResultReview: View {
         case let .notReady(why): return t("지금은 보존합니다: ", "Kept for now: ") + why.map(reason).joined(separator: ", ")
         case .moveFailed: return t("옮기지 못해 옮긴 파일을 되돌렸습니다.", "A file could not be moved; the ones moved were put back.")
         case .unreadable: return t("폴더를 읽지 못했습니다.", "Could not read the folder.")
+        case .alreadyUsed: return t("이 승인은 이미 사용했습니다. 다시 확인하세요.", "This approval was already used. Check again.")
+        case let .incomplete(first, _):
+            return held(first) + " " + t("다만 아래 파일은 되돌리지 못해 아직 휴지통에 있습니다.",
+                                         "But the files below could not be put back and are still in the Trash.")
         }
     }
 
@@ -59,9 +68,10 @@ struct ResultReview: View {
         refresh()
     }
 
+    /// Reads the folder again; the message about what just happened stays.
     private func refresh() {
         guard let folder else { return }
-        busy = true; message = nil
+        busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             let bundles = try? ResultBundles.scan(folder)
             let rows = bundles.map { ResultBundles.classify($0, in: folder, now: Date()) }
@@ -77,35 +87,60 @@ struct ResultReview: View {
         guard let folder else { return }
         // The approval is what was shown now; the move reads everything again first.
         let approval = ResultApproval(c.bundle, folder: folder, now: Date())
-        busy = true; setMoving(true)
+        busy = true; setMoving(true); message = nil
         DispatchQueue.global(qos: .userInitiated).async {
             let result = ResultCleanup.run(approval, folder: folder, now: Date())
             DispatchQueue.main.async {
                 busy = false; setMoving(false)
                 switch result {
                 case let .success(r): receipt = r; restored = nil
-                case let .failure(h): message = held(h)
+                case let .failure(h):
+                    message = held(h)
+                    if case let .incomplete(_, left) = h { away = left }
                 }
                 refresh()
             }
         }
     }
 
-    private func restore(_ r: ResultReceipt) {
-        busy = true
+    private func putBack(_ items: [ResultReceipt.Moved], receipt: Bool) {
+        busy = true; message = nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let left = ResultCleanup.restore(r.moved)
+            let left = ResultCleanup.restore(items)
             DispatchQueue.main.async {
                 busy = false
-                restored = left.isEmpty
-                if !left.isEmpty {
-                    message = t("되돌리지 못한 파일이 있습니다 (원래 자리에 다른 파일이 있거나 휴지통에서 사라짐): ",
-                                "Some files could not be put back (something is in their place, or they left the Trash): ")
-                        + left.map { URL(fileURLWithPath: $0.original).lastPathComponent }.joined(separator: ", ")
-                }
+                away = left
+                if receipt { restored = left.isEmpty }
+                message = left.isEmpty ? t("모두 원래 자리로 되돌렸습니다.", "All put back where they were.")
+                    : t("되돌리지 못한 파일이 있습니다. 아래에서 위치와 이유를 확인하고 다시 시도하세요.",
+                        "Some files could not be put back. See where they are and why below, then try again.")
                 refresh()
             }
         }
+    }
+
+    private func why(_ w: Unrestored.Why) -> String {
+        switch w {
+        case .occupied: return t("원래 자리에 다른 파일이 있음", "something else is at its original place")
+        case .missing: return t("휴지통에서 사라짐", "no longer in the Trash")
+        case .replaced: return t("휴지통의 파일이 옮긴 파일과 다름", "what is in the Trash is not the file that moved")
+        case .failed: return t("옮기지 못함", "could not be moved")
+        }
+    }
+
+    @ViewBuilder private func awayView() -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(t("아직 되돌리지 못한 파일 \(away.count)개", "\(away.count) files not yet put back"), systemImage: "exclamationmark.triangle")
+                .font(.headline).foregroundStyle(.orange)
+            ForEach(away, id: \.item.trashed) { u in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(u.item.original).font(.system(.callout, design: .monospaced))
+                    Text(t("지금 위치: ", "Now at: ") + u.item.trashed + " · " + why(u.why))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button(t("다시 되돌리기", "Try putting back again")) { putBack(away.map(\.item), receipt: false) }.disabled(busy)
+        }.padding(14).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func row(_ c: ResultCandidate) -> some View {
@@ -160,8 +195,8 @@ struct ResultReview: View {
                 .foregroundStyle(.secondary)
             if restored == true {
                 Text(t("원래 자리로 되돌렸습니다.", "Put back where it was.")).foregroundStyle(Color.accentColor)
-            } else {
-                Button(t("되돌리기", "Put back")) { restore(r) }.disabled(busy)
+            } else if restored == nil {
+                Button(t("되돌리기", "Put back")) { putBack(r.moved, receipt: true) }.disabled(busy)
             }
         }.padding(14).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -185,6 +220,7 @@ struct ResultReview: View {
             }
             if let message { Text(message).foregroundStyle(.orange) }
             if let receipt { receiptView(receipt) }
+            if !away.isEmpty { awayView() }
             if folder != nil {
                 let ready = candidates.filter { $0.status == .ready }
                 Text(t("옮길 수 있음 \(ready.count)개 · \(amount(ready.map(\.bundle.allocated).reduce(0, +))) · 보존 \(candidates.count - ready.count)개",
