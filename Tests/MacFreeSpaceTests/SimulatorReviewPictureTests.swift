@@ -164,4 +164,33 @@ final class SimulatorReviewPictureTests: XCTestCase {
             .representation(using: .png, properties: [:]))
         try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("compress-ko.png"))
     }
+
+    func testDrawsIdenticalModels() throws {
+        guard let out = ProcessInfo.processInfo.environment["MACLOUNGE_PICTURES"] else {
+            throw XCTSkip("set MACLOUNGE_PICTURES to a folder to draw the identical files window")
+        }
+        let base = "/synthetic/models/"
+        func f(_ p: String, _ alone: Int64?, _ s: DedupFile.Status) -> DedupFile {
+            DedupFile(path: base + p, size: 1_610_612_736, allocated: 1_610_612_736, alone: alone, status: s, identity: "")
+        }
+        let g1 = DedupGroup(sha256: "9f2c1e7a4b3d8e6f", size: 1_610_612_736, files: [
+            f("projectA/.venv/model.safetensors", 1_610_612_736, .keeper),
+            f("projectB/.venv/model.safetensors", 1_610_612_736, .ready),
+            f("hub/blobs/9f2c1e7a", 1_610_612_736, .keep([.referenced])),
+            f("projectC/model.safetensors", 0, .keep([.sharedBlocks])),
+            f("projectD/model.safetensors", 1_610_612_736, .keep([.openFile])),
+        ])
+        let g2 = DedupGroup(sha256: "41aa07c3e5d2b9f0", size: 268_435_456, files: [
+            DedupFile(path: base + "wheels/torch.whl", size: 268_435_456, allocated: 268_435_456, alone: 268_435_456, status: .keeper, identity: ""),
+            DedupFile(path: base + "wheels/torch.whl.bak", size: 268_435_456, allocated: 268_435_456, alone: 268_435_456, status: .keep([.recoveryCopy]), identity: ""),
+        ])
+        let scan = DedupScan(groups: [g1, g2], listed: 69_270_000_000, looked: 129, seen: Date())
+        let view = DedupReview(korean: true, done: {}, preset: (URL(fileURLWithPath: "/synthetic/models"), scan, nil))
+            .frame(width: 1_100, height: 780).background(Color.white).environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1.5
+        let png = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(renderer.nsImage?.tiffRepresentation))?
+            .representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("dedup-ko.png"))
+    }
 }

@@ -129,6 +129,21 @@ named. A copy is removed only when it is this run's compressed duplicate (inode)
 content, and the original content is whole at its own path; every other version stays, and the receipt says where each
 is and whether to rename it back or take it out under another name.
 
+### Identical models and packages
+
+Disk Space → Cleanup tools → Identical models and packages reads files of 50 MB or more in a folder you choose (four
+levels, links not followed) and groups them by size and SHA-256, each file hashed between two identical `lstat`
+readings so one that changes while read is left out. The folder's total is shown as listed sizes, not as what the disk
+holds. In each group the first readable file stays as it is; another copy is ready only when it has one name, holds all
+of its blocks alone (APFS private size equals its allocation), no link in the folder points at it, it is not open, has
+not changed in ten minutes, is not a recovery copy (in the Trash, `.bak`, `.orig`, `.backup`, `.maclounge-*`), is on
+the same volume and has the same permissions, owner, flags and extended attributes as the copy kept. **Make clones**
+approves exactly those copies as shown, for ten minutes, once. Right before each one the app checks both files again,
+makes an APFS clone of the kept copy beside it (`clonefile`), gives the clone the copy's own time and permissions,
+checks it has the same content, permissions, owner, time and attributes, and swaps it in with `renamex_np`; the
+replaced file goes to the Trash, and every version that changed meanwhile is kept and named, as for compression. What can
+come back is counted only from the bytes each copy held alone, and only once the Trash is emptied; it is then measured.
+
 ### Test simulators
 
 `maclounge-job run` gives the job `MACLOUNGE_SIMULATOR_TAG` and `MACLOUNGE_SIMULATOR_SET` (your own device set, or

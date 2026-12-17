@@ -54,6 +54,7 @@ struct ContentView: View {
     @State private var reviewCaches = false
     @State private var reviewVMs = false
     @State private var reviewCompression = false
+    @State private var reviewDedup = false
     @State private var coverage = false
     @State private var live = DiskUsage.current()
     @State private var hovered: String?
@@ -756,7 +757,7 @@ struct ContentView: View {
         } else { start }
     }
     func returnFromCleanup() {
-        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false; reviewCaches = false; reviewVMs = false; reviewCompression = false
+        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false; reviewCaches = false; reviewVMs = false; reviewCompression = false; reviewDedup = false
         live = DiskUsage.current()
     }
 
@@ -771,6 +772,8 @@ struct ContentView: View {
             BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewDownloads {
             DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewDedup {
+            DedupReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewCompression {
             CompressReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewVMs {
@@ -829,6 +832,9 @@ struct ContentView: View {
                 actionRow("archivebox", t("무손실 압축", "Lossless compression"),
                           t("표본을 먼저 사본으로 압축해 보고, 10% 이상 줄 때만 내용·서명을 확인하며 제자리에서 압축합니다.",
                             "Tries a sample on copies first; only at 10% or more saved are files compressed in place, each checked.")) { reviewCompression = true }
+                actionRow("square.on.square", t("같은 모델·패키지 파일", "Identical models and packages"),
+                          t("50MB 이상 같은 파일을 찾아, 링크·사용 중·복구용이 아닌 사본만 APFS 복제본으로 바꿉니다. 예상 회수량은 독점 할당만 셉니다.",
+                            "Finds identical files of 50 MB or more and turns only copies nothing links to, uses or keeps for recovery into APFS clones. Only bytes held alone are counted.")) { reviewDedup = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 12) {
                 Label(t("복원 불가 · 명령 안내만 · 개발자용", "Cannot be undone · Guidance only · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)
