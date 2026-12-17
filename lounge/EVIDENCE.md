@@ -1701,6 +1701,14 @@ Python과 Rust 원장에서 각각 임시 파일을 이동하고 복원했다. �
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-receipts-73c6c13/`의 `target`, `steps.txt`, `tests.log`, `swift.log`, `state/frames.py`, `state/main.swift`, `state.log`, `frames.log`, `m9-*.log`, `verification.sha`에 있다.
 
+### S07 철회 재시도
+
+**철회 오류 처리 통과.** 2026-12-17 KST · `4e2480635dee5b6fef50aebf35b96ff169526ffa`의 별도 사본에서 Python 87건과 Swift StorageCleanupTests 14건이 통과했다. Rust와 Python 참조 원장에 각각 합성 폴더를 두고 호스트가 철회 설정을 저장할 때 오류를 일으켰다. 호스트에는 이전 허용이 남았다. 이후 같은 선택을 다시 보내자 두 원장 모두 허용 목록이 비었다.
+
+두 원장의 응답을 Swift에서 재생했다. MacLink의 선택·재접속 처리와 BridgeClient의 응답 분기를 발췌했고 전송은 대역으로 바꿨다. 이동·철회·재허용·복원에 따라 복원 목록이 0→1→0→1→0으로 바뀌었다. 저장 실패 후 상태를 직렬화하고 다시 읽어도 재전송이 가능했고 새 제안은 막혔다. 이전 요청의 오류와 재전송 뒤 늦게 도착한 거절은 현재 상태를 바꾸지 않았다. 현재 요청의 거절 응답과 세대 만료 오류는 재시도를 허용했다. 적용 완료 뒤 재접속에서는 다시 보내지 않았다. 임시 폴더를 `/tmp`와 `/private/tmp`로 각각 선택해도 같은 실제 경로로 확인됐다.
+
+구현 탭의 Mac 빌드 성공과 Swift 전체 기록도 확인했다. Kit 369건 중 1건, FreeSpace 95건 중 9건을 건너뛰었고 Host 92건을 포함해 실패는 없었다. Mac 화면 조작과 실제 연결 해제·복구는 미실시다. 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-receipts-4e24806/`의 `steps.txt`, `tests.log`, `swift.log`, `frames.log`, `retry.log`, `state/`, `state.log`, `private.log`, `c23-*.log`, `verification.sha`에 보존했다.
+
 ### S08 예측과 측정 누락
 
 `e5fa50a8747b6bb3fe1963fff692bfb50348aae2`을 추출해 저장 공간 시험 94건(Kit 82·Host 12)을 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 527건 중 518건 통과, 9건 제외다. 개인 목표 기본값은 비어 있고 150GB는 선택한 시험 입력이다.
@@ -1796,6 +1804,18 @@ Python과 Rust 원장에서 각각 임시 파일을 이동하고 복원했다. �
 | S 저장 공간 | 6 | 71 | 보관 위치 대조, 실기기 확인, 세 가지 경고 정책 비교 |
 
 구현 측 전체 pytest는 각 원장 1,342건 통과, 14건 제외, 경고 842건이다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/t07-5b5329b/`의 `target`, `steps.txt`, `*.starts`, `*.attempts`, `rust/evaluation.json`, `ref/evaluation.json`, `extra.log`, `whole.log`, `measures.py`, `measures.log`, `compare.log`, `t07b-criteria.json`, `t07b-*.log`, `verification.sha`에 있다.
+
+### T07 측정 경로 재시험
+
+**저장 위치와 추가 파일 검출 통과.** 2026-12-17 KST · `06d325d2fedf3617ff5ba043798be5e3362aeb5e`의 별도 사본에서 Rust와 Python 참조 원장별로 합성 사례 33건과 대조군 15종이 기대와 일치했다. 로컬 평가 시험은 14건 통과했고 경고 926건이 기록됐다. 각 원장의 재생·해시 고정·채점 과정에서 Python 감사 훅에 잡힌 네트워크 시도는 0건이었다.
+
+| 원장 사본은 그대로 두고 바꾼 조건 | 두 원장 각각의 결과 |
+|---|---|
+| 검사 폴더에 같은 내용의 파일 추가, 이동 파일의 보관 경로 교체 | 측정 해시 갱신 전 읽기 거부, 갱신 후 해당 두 건만 실패해 31/33 |
+| 원본 해시와 측정된 모든 파일의 해시를 같은 다른 값으로 교체 | 저장 공간 6건 모두 실패해 27/33 |
+| 관찰 기록 한 건의 근거·모드·판본과 실행 집계 변경 | 해당 한 건 실패로 32/33. 별도로 분리한 오류 9종도 모두 검출 |
+
+실모델 성능과 저장 공간 경고 정책의 우열은 이 시험에서 판정할 수 없다. 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/t07-06d325d/`의 `steps.txt`, `unit.log`, `rust/`, `ref/`, `measures.log`, `origins.log`, `whole.log`, `extra.log`, `verification.sha`에 보존했다.
 
 ## H1 착수와 기반 버전 검수
 
