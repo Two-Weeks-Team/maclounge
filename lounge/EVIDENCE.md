@@ -1688,6 +1688,19 @@ Swift 시험 5건이 통과했다. 공통 예제로 Mac에서 만드는 프레�
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-receipts-ba1e898/`의 `target`, `steps.txt`, `tests.log`, `swift.log`, `state/main.swift`, `state.log`, `h2fix-*.log`, `verification.sha`에 있다.
 
+### S07 원장 기준 복원과 철회 오류
+
+**원장 기준 복원 목록 통과, 호스트 오류 후 재시도 보완 필요.** 2026-12-17 KST · `73c6c137866024475af3e371e31bf23e4cbaa99e` 사본에서 두 원장의 저장 공간 시험과 이전 독립 검수 사례를 합쳐 85건, Swift 정리 상태 시험 10건을 통과했다.
+
+Python과 Rust 원장에서 각각 임시 파일을 이동하고 복원했다. 호스트 응답을 파일로 저장하고, 별도 Swift 프로그램에서 `MacLink`의 폴더 선택·전송·응답·제안 메서드 원문과 `CleanupState`로 처리했다. 이동 요청만 대기열에 넣었을 때 목록은 비어 있었다. 허용 → 이동 완료 → 허용 해제 → 같은 폴더 재허용 → 복원 완료 순으로 목록은 0 → 1 → 0 → 1 → 0개였다. 복원 요청을 보낸 뒤 완료 전까지 기존 항목이 유지됐다.
+
+- **전송 실패**를 모의 처리하면 새 요청을 막고 재시도할 수 있었다.
+- **호스트 저장 실패**는 철회 프레임을 받은 뒤 설정 저장 함수에 오류를 주입해 재현했다. 호스트에는 이전 허용이 남았고 해당 프레임 ID를 가리키는 오류를 반환했다. `BridgeClient`는 일반 오류를 처리하지만 이 오류를 정리 상태에 전달하지 않는다. 같은 분기 조건으로 응답을 처리하고 상태를 직렬화한 뒤 다시 읽어도 두 원장 모두 `pending`이 남고 `needsSending`은 거짓이었다. 새 요청은 차단됐지만 재전송 버튼과 재접속 시 자동 재시도 조건이 충족되지 않았다.
+
+구현 측 관련 Python 시험은 원장별 109건 통과했다. Swift 기본 시험 552건 중 542건 통과, 10건 제외다. Mac 빌드는 성공했다. 이번 독립 검수에서 실제 앱 창과 실시간 소켓은 사용하지 않았다. 전체 Python 재실행은 다음 후보에서 확인한다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/storage-receipts-73c6c13/`의 `target`, `steps.txt`, `tests.log`, `swift.log`, `state/frames.py`, `state/main.swift`, `state.log`, `frames.log`, `m9-*.log`, `verification.sha`에 있다.
+
 ### S08 예측과 측정 누락
 
 `e5fa50a8747b6bb3fe1963fff692bfb50348aae2`을 추출해 저장 공간 시험 94건(Kit 82·Host 12)을 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 527건 중 518건 통과, 9건 제외다. 개인 목표 기본값은 비어 있고 150GB는 선택한 시험 입력이다.
