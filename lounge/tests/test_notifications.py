@@ -240,3 +240,48 @@ def test_api_saves_previews_restores_and_refuses_a_stale_edit(c, week, tmp_path)
     assert [
         v["version"] for v in api.get("/people/민지/policy").json()["versions"]
     ] == [1, 2, 3]
+
+
+DAY = dict(timezone="UTC", quiet=["00:00", "00:00"], max_per_day=1, digest_at="09:00")
+
+
+def at(c, id, ts):
+    e = event(c, id, 2, "공지")
+    e["ts"] = ts
+    c.q("UPDATE events SET data=? WHERE id=?", canonical(e), id)
+    return e
+
+
+@pytest.mark.parametrize("how", ["save", "restore", "approve"])
+def test_no_way_of_changing_the_rule_pushes_a_promise_past_its_deadline(c, how):
+    risky = dict(DAY, important_override=False, max_per_day=0)
+    if how == "restore":
+        policy.save(c, "민지", risky, 0)
+        policy.save(c, "민지", DAY, 1)
+    event(c, "due", 1, "고객 약속", important=True, due_at=stamp(hours=1))
+    before = policy.current(c, "민지")
+    with pytest.raises(ValueError):
+        if how == "save":
+            policy.save(c, "민지", risky, before["version"])
+        elif how == "restore":
+            policy.restore(c, "민지", 1, 2)
+        else:
+            p = policy.propose(c, "민지", risky)
+            assert policy.decide(c, p["id"], "approve")["status"] == "blocked"
+            raise ValueError("blocked")
+    assert policy.current(c, "민지") == before
+
+
+def test_a_repeated_event_keeps_its_first_record_and_the_days_count(c):
+    policy.save(c, "민지", DAY, 0)
+    e = at(c, "same", "2026-12-17T11:00:00Z")
+    first = policy.apply(c, "민지", e)
+    again = policy.apply(c, "민지", e)
+    assert first["outcome"] == "tell" and again["duplicate"] is True
+    assert policy.observed(c, "민지", 1)["interventions"] == 1
+    # A new version does not rewrite what the old one did, and saving the same rule again gives no new allowance.
+    policy.save(c, "민지", DAY, 1)
+    assert policy.apply(c, "민지", e)["duplicate"] is True
+    assert policy.observed(c, "민지", 1)["interventions"] == 1
+    b = at(c, "two", "2026-12-17T11:02:00Z")
+    assert policy.apply(c, "민지", b)["outcome"] == "digest"

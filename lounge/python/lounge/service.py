@@ -58,6 +58,10 @@ def cycle(c, mode):
             Command(resume=True),
         )
     recheck(c, mode)
+    # Cards the owner's notification rule kept go out when it says (see notify_policy).
+    from .notify_policy import release
+
+    release(c)
     for r in c.data(
         "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL AND json_extract(a.data,'$.expires_at')<=?",
         stamp(),

@@ -677,7 +677,8 @@ function App() {
 }
 // Each person's notification rule: the current version, a preview on past events beside the current rule, and saves,
 // proposals and restores that name the version they were made from. A preview changes nothing.
-const PEOPLE = ["민지", "도윤"];
+// The Mac's owner ("나") is the one whose cards the rule times; the others show how two rules differ.
+const PEOPLE = ["민지", "도윤", "나"];
 const MEASURES = [
   ["interventions", "개입 수"],
   ["per_day", "하루 평균"],
@@ -728,9 +729,11 @@ function Notifications() {
       await f();
     } catch (e) {
       fail(
-        e.code === "stale"
-          ? { code: "다른 기기에서 먼저 바뀌었습니다. 다시 읽어 주세요" }
-          : e,
+        e.code === "important_lost"
+          ? { code: "중요 약속이 기한 뒤로 밀려 저장하지 않았습니다" }
+          : e.code === "stale"
+            ? { code: "다른 기기에서 먼저 바뀌었습니다. 다시 읽어 주세요" }
+            : e,
       );
     }
   };
@@ -787,6 +790,7 @@ function Notifications() {
       </label>
       {field("max_per_day", "하루 최대", "number")}
       {field("min_gap_minutes", "최소 간격(분)", "number")}
+      {field("digest_at", "요약 시각")}
       <label>
         중요 약속은 바로
         <input

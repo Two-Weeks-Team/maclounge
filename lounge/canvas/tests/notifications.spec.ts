@@ -107,6 +107,9 @@ test("two people keep their own rules; preview, save, refuse a stale edit, rejec
     page.getByRole("heading", { name: "민지의 알림 규칙 · v2" }),
   ).toBeVisible();
 
+  // The digest time is part of the rule.
+  await expect(page.getByLabel("요약 시각")).toHaveValue("09:00");
+
   // Restore version 1 as version 3.
   await page.getByLabel("복원할 판본").selectOption("1");
   await expect(

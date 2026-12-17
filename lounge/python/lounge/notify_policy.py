@@ -39,6 +39,12 @@ class Stale(ValueError):
     code = "stale"
 
 
+class Unsafe(ValueError):
+    """The rule would tell an important promise after its deadline: it is not saved, however it is asked for."""
+
+    code = "important_lost"
+
+
 def clock(value):
     require(isinstance(value, str), "time")
     h, _, m = value.partition(":")
@@ -100,6 +106,9 @@ def save(c, person, policy, base_version, author="user", reason="", proposal_id=
         now = current(c, person)
         if base_version != now["version"]:
             raise Stale("stale")
+        # Saving, restoring and approving are held to the same protection: no important promise pushed past its due.
+        if preview(c, person, p)["important_lost"]:
+            raise Unsafe("important_lost")
         row = dict(
             person=person,
             version=now["version"] + 1,
@@ -168,6 +177,14 @@ def quiet_end(policy, at):
     return datetime.combine(day, end, at.tzinfo)
 
 
+def next_digest(p, at):
+    """The first digest time after at, by the person's clock, moved to the end of the quiet hours when it falls in them."""
+    nxt = datetime.combine(at.date(), clock(p["digest_at"]), at.tzinfo)
+    if nxt <= at:
+        nxt += timedelta(days=1)
+    return quiet_end(p, nxt) or nxt
+
+
 def one(p, e, told_on, last):
     """How rule p tells event e, given how many were told on each local day and the last one told."""
     zone = ZoneInfo(p["timezone"])
@@ -180,10 +197,7 @@ def one(p, e, told_on, last):
         last is not None
         and at - last.astimezone(zone) < timedelta(minutes=p["min_gap_minutes"])
     ):
-        nxt = datetime.combine(
-            at.date() + timedelta(days=1), clock(p["digest_at"]), zone
-        )
-        kind, notify = "digest", nxt
+        kind, notify = "digest", next_digest(p, at)
     else:
         kind, notify = "tell", at
     return dict(
@@ -377,22 +391,28 @@ def decide(c, proposal_id, decision, reason=""):
     raise Stale("stale", stale["id"])
 
 
-def apply(c, person, event):
-    """How the person's rule now tells one arriving event, given what that rule already told, recorded so what happens
-    after a change can be observed."""
-    rule = current(c, person)
-    told = [
-        r
-        for r in (
-            json.loads(d)
-            for (d,) in c.q(
-                "SELECT data FROM store_items WHERE ns=? AND key LIKE ?",
-                LOG,
-                person + ":%",
-            )
+def logged(c, person):
+    return [
+        json.loads(d)
+        for (d,) in c.q(
+            "SELECT data FROM store_items WHERE ns=? AND key LIKE ? ORDER BY rowid",
+            LOG,
+            person + ":%",
         )
-        if r["version"] == rule["version"] and r["outcome"] == "tell"
     ]
+
+
+def apply(c, person, event):
+    """How the person's rule now tells one arriving event, recorded so what happens after a change can be observed.
+    An event already decided for this person is not decided again: the first record stands (duplicate), whichever
+    version made it. The day's count and the gap are the person's, across every version: saving the same rule again
+    does not give the day a new allowance."""
+    rule = current(c, person)
+    rows = logged(c, person)
+    earlier = next((r for r in rows if r["event_id"] == event["id"]), None)
+    if earlier:
+        return dict(earlier, duplicate=True)
+    told = [r for r in rows if r["outcome"] == "tell"]
     told_on = {}
     for r in told:
         told_on[r["local_day"]] = told_on.get(r["local_day"], 0) + 1
@@ -404,28 +424,113 @@ def apply(c, person, event):
         at=stamp(),
     )
     c.q(
-        "INSERT OR REPLACE INTO store_items(ns,key,data) VALUES(?,?,?)",
+        "INSERT INTO store_items(ns,key,data) VALUES(?,?,?)",
         LOG,
-        f"{person}:{event['id']}",
+        f"{person}:{rule['version']:06d}:{event['id']}",
         canonical(row),
     )
     return row
 
 
 def observed(c, person, version):
-    """The measures of what one version actually did (kind observed), from the events it decided."""
-    rows = [
-        r
-        for r in (
-            json.loads(d)
-            for (d,) in c.q(
-                "SELECT data FROM store_items WHERE ns=? AND key LIKE ?",
-                LOG,
-                person + ":%",
-            )
-        )
-        if r["version"] == version
-    ]
+    """The measures of what one version actually decided (kind observed), from the events it decided."""
+    rows = [r for r in logged(c, person) if r["version"] == version]
     events = [c.get("events", r["event_id"]) for r in rows]
     _, labels = history(c, person, 3650)
     return dict(kind="observed", version=version, **metrics(rows, events, labels))
+
+
+# Delivery: a card for the person who owns this Mac goes out when their rule says, not before. Without a saved rule
+# nothing changes: every card goes out at once, as it always has.
+OUTBOX = "notify_outbox"
+
+
+def owner():
+    import os
+
+    return os.environ.get("LOUNGE_PERSON") or "나"
+
+
+def send(c, e, frames):
+    for kind, body in frames:
+        c.enqueue_bridge(kind, body, e["id"])
+
+
+def deliver(c, e, verdict, frames):
+    """Send a card now, or keep it until the owner's rule says. An urgent event or a direct question goes at once.
+    Returns how it went: now, kept (with when), or duplicate."""
+    person = owner()
+    direct = bool(e.get("urgent")) or (e.get("payload") or {}).get("direct") is True
+    if direct or not versions(c, person):
+        send(c, e, frames)
+        return dict(delivery="now")
+    row = apply(c, person, e)
+    if row.get("duplicate"):
+        return dict(delivery="duplicate")
+    item = dict(
+        event_id=e["id"],
+        verdict_id=verdict["id"],
+        person=person,
+        version=row["version"],
+        notify_at=row["notify_at"],
+        frames=frames,
+        status="kept",
+    )
+    if row["outcome"] == "tell":
+        send(c, e, frames)
+        item.update(status="sent", sent_at=stamp())
+    c.q(
+        "INSERT OR REPLACE INTO store_items(ns,key,data) VALUES(?,?,?)",
+        OUTBOX,
+        e["id"] + ":" + verdict["id"],
+        canonical(item),
+    )
+    return dict(
+        delivery="now" if item["status"] == "sent" else "kept",
+        notify_at=row["notify_at"],
+    )
+
+
+def outbox(c):
+    return [
+        json.loads(d)
+        for (d,) in c.q(
+            "SELECT data FROM store_items WHERE ns=? ORDER BY rowid", OUTBOX
+        )
+    ]
+
+
+def release(c, now=None):
+    """Kept cards whose time has come go out; one whose verdict was replaced or withdrawn meanwhile is dropped; one kept
+    under an older rule is timed again by the current one. Survives a restart: everything is in the ledger."""
+    now = now or stamp()
+    out = []
+    for item in outbox(c):
+        if item["status"] != "kept":
+            continue
+        e = c.get("events", item["event_id"])
+        verdicts = c.trace(item["event_id"])["verdicts"] if e else []
+        latest = verdicts[-1] if verdicts else None
+        if (
+            not latest
+            or latest["id"] != item["verdict_id"]
+            or latest["decision"] not in ("ask", "act")
+        ):
+            item.update(status="withdrawn", at=now)
+        else:
+            rule = current(c, item["person"])
+            if rule["version"] != item["version"]:
+                # The rule changed (a new time zone, other quiet hours): the same event is timed again by it.
+                fresh = one(rule["policy"], e, {}, None)
+                item.update(version=rule["version"], notify_at=fresh["notify_at"])
+            if when(item["notify_at"]) <= when(now):
+                send(c, e, [tuple(f) for f in item["frames"]])
+                item.update(status="sent", sent_at=now)
+        c.q(
+            "UPDATE store_items SET data=? WHERE ns=? AND key=?",
+            canonical(item),
+            OUTBOX,
+            item["event_id"] + ":" + item["verdict_id"],
+        )
+        out.append(item)
+    return out

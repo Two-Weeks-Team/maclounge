@@ -72,37 +72,41 @@ def flows_for(c, e):
 
 
 def card(c, s):
+    from .. import notify_policy
+
     v = s["verdict"]
     e = s["event"]
     t = c.trace(e["id"])
-    c.enqueue_bridge(
-        "card",
-        dict(
-            verdict_id=v["id"],
-            decision=v["decision"],
-            title=e["subject"],
-            one_line=v["rationale"],
-            question=v.get("question"),
-            evidence=[
-                dict(label=evidence_label(c, a), url=e.get("url"))
-                for a in t["evidence"]
-                if a["id"] in v["evidence_ids"]
-            ],
-            drafts=[d["path"] for d in t["drafts"] if d["verdict_id"] == v["id"]],
-            urgent=bool(e.get("urgent")),
+    frames = [
+        (
+            "card",
+            dict(
+                verdict_id=v["id"],
+                decision=v["decision"],
+                title=e["subject"],
+                one_line=v["rationale"],
+                question=v.get("question"),
+                evidence=[
+                    dict(label=evidence_label(c, a), url=e.get("url"))
+                    for a in t["evidence"]
+                    if a["id"] in v["evidence_ids"]
+                ],
+                drafts=[d["path"] for d in t["drafts"] if d["verdict_id"] == v["id"]],
+                urgent=bool(e.get("urgent")),
+            ),
         ),
-        e["id"],
-    )
-    # The cat and the card share the verdict as their key and say the same about urgency.
-    c.enqueue_bridge(
-        "cat_state",
-        dict(
-            state="wait" if v["decision"] == "ask" else "bring",
-            verdict_id=v["id"],
-            urgent=bool(e.get("urgent")),
+        # The cat and the card share the verdict as their key and say the same about urgency.
+        (
+            "cat_state",
+            dict(
+                state="wait" if v["decision"] == "ask" else "bring",
+                verdict_id=v["id"],
+                urgent=bool(e.get("urgent")),
+            ),
         ),
-        e["id"],
-    )
+    ]
+    # The owner's notification rule decides when the card reaches the Mac and the phone; without one it goes now.
+    return notify_policy.deliver(c, e, v, frames)
 
 
 def step(c, n, s, mode, config):
