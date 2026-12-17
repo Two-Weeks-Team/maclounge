@@ -289,3 +289,75 @@ def test_a_revoked_share_is_never_renewed(c, team):
     c.q("UPDATE grants SET until=? WHERE room_id=?", stamp(hours=-1), team["a"])
     assert len(rooms.renew(c, team["a"])) == 2
     assert not rooms.visible_fields(c, team["ids"]["claude"], team["a"])
+
+
+def conflict_lines(c, room):
+    return [
+        m["body"]
+        for m in rooms.messages(c, room)
+        if m["author_id"] == "lounge" and "서로 달라요" in m["body"]
+    ]
+
+
+def test_conflict_asks_once(c, team):
+    """Claude, ChatGPT and Muse answer about different revisions and values. An answer on the older revision does not
+    count; values the current record settles ask nothing; values it cannot settle ask one neutral question in this room
+    only, however many answers and resends follow. Nothing runs before the person settles it."""
+    handle(c, SCENES["promise_17"], "replay")
+    handle(c, SCENES["promise_18"], "replay")
+    ids = team["ids"]
+    rev = rooms.ledger_revision(c, team["a"], KEY)
+    assert rev == 2
+    out = rooms.ask(
+        c,
+        team["a"],
+        "m1",
+        "다들 확인해 줘",
+        KEY,
+        mentions=["chatgpt", "claude", "muse"],
+    )
+    by = {
+        rooms.one(c, "SELECT recipient_id FROM assignments WHERE id=?", x)[0]: x
+        for x in out["assignments"]
+    }
+    assert set(by) == set(ids.values())
+    # ChatGPT cites the first revision: kept apart as stale, it is no side of a disagreement.
+    assert (
+        rooms.post_result(
+            c, by[ids["chatgpt"]], "r1", ids["chatgpt"], 1, "마감은 12월 17일입니다"
+        )
+        == "stale"
+    )
+    # Claude and Muse disagree on the date; the current record says the 18th, which settles it.
+    rooms.post_result(
+        c, by[ids["claude"]], "r1", ids["claude"], rev, "마감은 12월 18일입니다"
+    )
+    rooms.post_result(
+        c, by[ids["muse"]], "r1", ids["muse"], rev, "마감은 12월 19일로 보입니다"
+    )
+    assert conflict_lines(c, team["a"]) == []
+    # An amount nobody's record states: one question.
+    rooms.post_result(
+        c, by[ids["claude"]], "r2", ids["claude"], rev, "견적은 900만원입니다"
+    )
+    rooms.post_result(
+        c, by[ids["muse"]], "r2", ids["muse"], rev, "견적은 1,000만원입니다"
+    )
+    assert conflict_lines(c, team["a"]) == [
+        "앱들의 답에서 금액이 서로 달라요 (10,000,000원, 9,000,000원). 원문에서 어느 쪽이 맞는지 확인해 주세요"
+    ]
+    # Resent, and a third value: still one question.
+    assert (
+        rooms.post_result(
+            c, by[ids["muse"]], "r2", ids["muse"], rev, "견적은 1,000만원입니다"
+        )
+        == "duplicate"
+    )
+    rooms.post_result(
+        c, by[ids["muse"]], "r3", ids["muse"], rev, "견적은 950만원일 수도 있어요"
+    )
+    assert len(conflict_lines(c, team["a"])) == 1
+    # The other room following the same promise hears nothing of it, and nothing ran.
+    assert conflict_lines(c, team["b"]) == []
+    assert not any("900만원" in m["body"] for m in rooms.messages(c, team["b"]))
+    assert c.q("SELECT count(*) FROM receipts") in ([(0,)], [[0]])

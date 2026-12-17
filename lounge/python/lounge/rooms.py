@@ -457,7 +457,63 @@ def post_result(
         revision=revision,
         label=label,
     )
+    if status == "current":
+        disagreement(c, a["room_id"], a["goal_id"], revision)
     return status
+
+
+KIND_NAMES = dict(date="날짜가", money="금액이", time="시각이")
+
+
+def said(value):
+    kind, *rest = value
+    if kind == "date":
+        return f"{rest[0]}월 {rest[1]}일"
+    if kind == "time":
+        return f"{rest[0]}:{rest[1]:02d}"
+    unit, amount = rest
+    return f"{amount:,}원" if unit == "KRW" else f"{amount:,}달러"
+
+
+def disagreement(c, room_id, goal_id, revision):
+    """This room's current answers for one revision that state different dates, amounts or times. When the
+    commitment's own current record states exactly one of the values, it settles the matter and nothing is asked.
+    Otherwise the room gets one neutral question per promise, revision and kind of value, however many answers or
+    resends follow. Only this room's answers are read or named; nothing runs from here."""
+    from .retrieval import facts as stated
+
+    found = {}
+    for r in results(c, room_id, goal_id, revision):
+        for f in stated(r["answer"]):
+            found.setdefault(f[0], set()).add(f)
+    source = facts(c, goal_id)
+    known = stated(
+        " ".join(str(source.get(k) or "") for k in ("due_at", "draft_context"))
+    )
+    asked = []
+    for kind, values in sorted(found.items()):
+        if len(values) < 2 or len(values & known) == 1:
+            continue
+        key = f"conflict:{goal_id}:{revision}:{kind}"
+        if one(
+            c,
+            "SELECT seq FROM messages WHERE room_id=? AND author_id='lounge' AND client_message_id=?",
+            room_id,
+            key,
+        ):
+            continue
+        shown = ", ".join(sorted(said(v) for v in values))
+        post(
+            c,
+            room_id,
+            "lounge",
+            key,
+            f"앱들의 답에서 {KIND_NAMES[kind]} 서로 달라요 ({shown}). 원문에서 어느 쪽이 맞는지 확인해 주세요",
+            goal_id=goal_id,
+            revision=revision,
+        )
+        asked.append(kind)
+    return asked
 
 
 def results(c, room_id, goal_id, revision):
