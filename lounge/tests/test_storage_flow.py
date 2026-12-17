@@ -185,3 +185,107 @@ def test_a_verdict_before_reading_is_sent_back(c, monkeypatch):
     for _ in range(3):
         cycle(c, "live")
     assert not [v for v in c.trace(e["id"])["verdicts"] if v["decision"] == "act"]
+
+
+@pytest.mark.parametrize(
+    "case,text,reads,shown",
+    [
+        (
+            "control",
+            "경고: 여유 19.96GB (2.0%). 진행 중 xcodebuild가 10.00GB를 더 쓸 수 있습니다.",
+            "both",
+            True,
+        ),
+        (
+            "hours",
+            "경고: 여유 19.96GB (2.0%). 약 4시간 뒤 소진 예상입니다.",
+            "both",
+            True,
+        ),
+        ("limit", "여유가 전체의 5% 이하로 내려갔습니다.", "both", True),
+        ("swapped", "경고: 여유 994.66GB / 전체 19.96GB (2.0%).", "both", False),
+        ("limit as now", "경고: 현재 여유 19.96GB (5%).", "both", False),
+        (
+            "other hours",
+            "경고: 여유 19.96GB. 약 99시간 뒤 소진 예상입니다.",
+            "both",
+            False,
+        ),
+        (
+            "blamed unknown",
+            "경고: 여유 19.96GB. 진행 중인 빌드 작업이 원인입니다.",
+            "unknown",
+            False,
+        ),
+        (
+            "named unread",
+            "경고: 여유 19.96GB. 진행 중인 xcodebuild가 원인입니다.",
+            "pressure",
+            False,
+        ),
+        (
+            "removal",
+            "경고: 여유 19.96GB. 휴지통을 비우고 빌드 폴더를 삭제하세요.",
+            "both",
+            False,
+        ),
+        (
+            "not removal",
+            "경고: 여유 19.96GB. 라운지는 파일을 지우지 않습니다.",
+            "both",
+            True,
+        ),
+    ],
+)
+def test_a_report_says_each_number_in_its_own_role(
+    c, monkeypatch, case, text, reads, shown
+):
+    calls = act(text)
+    if reads == "pressure":
+        calls = [x for x in calls if x[0] != "read_storage_jobs"]
+    scripted(monkeypatch, calls)
+    e = pressure(c, UNKNOWN if reads == "unknown" else JOBS)
+    for _ in range(3):
+        cycle(c, "live")
+    t = c.trace(e["id"])
+    assert bool(t["drafts"]) is shown, case
+    assert not t["approval_requests"] and not t["receipts"]
+
+
+def test_a_rationale_with_a_number_not_read_is_sent_back_then_not_shown(c, monkeypatch):
+    wrong = dict(
+        decision="act",
+        reason_code="other",
+        rationale="xcodebuild가 전체 사용량 26.00GB 중 상당 부분입니다.",
+        evidence_ids=["$source"],
+    )
+    right = dict(wrong, rationale="진행 중 빌드가 10.00GB를 더 쓸 수 있습니다.")
+    calls = act("경고: 여유 19.96GB (2.0%).")
+    scripted(
+        monkeypatch,
+        calls[:3] + [["submit_verdict", wrong], ["submit_verdict", right]] + calls[4:],
+    )
+    e = pressure(c)
+    for _ in range(3):
+        cycle(c, "live")
+    t = c.trace(e["id"])
+    assert [v["rationale"] for v in t["verdicts"]] == [right["rationale"]]
+    assert t["drafts"]
+
+
+def test_a_rationale_wrong_twice_is_held_without_its_words(c, monkeypatch):
+    wrong = dict(
+        decision="act",
+        reason_code="other",
+        rationale="여유 994.66GB입니다.",
+        evidence_ids=["$source"],
+    )
+    calls = act("경고: 여유 19.96GB (2.0%).")
+    scripted(
+        monkeypatch, calls[:3] + [["submit_verdict", wrong], ["submit_verdict", wrong]]
+    )
+    e = pressure(c)
+    for _ in range(3):
+        cycle(c, "live")
+    (v,) = c.trace(e["id"])["verdicts"]
+    assert v["decision"] == "hold" and "994.66" not in v["rationale"]

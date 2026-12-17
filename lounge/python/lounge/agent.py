@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool, ToolException
 from langgraph.errors import GraphBubbleUp
 
-from . import retrieval, skills, trajectory
+from . import retrieval, skills, storage_report, trajectory
 from .connections import SourceUnavailable, access_notice, live_model, source_text
 from .paths import DATA
 from .replay import ReplayChatModel, lookup
@@ -1132,6 +1132,15 @@ def build_agent(c, state, p, mode):
     # only gives the date) is sent back once, saying which, so the model can fix its own claim. A second miss is
     # recorded as it is and the verdict holds.
     claim_retry = {"left": 1}
+    storage_retry = {"left": 1}
+
+    def storage_read():
+        """What this run read about the disk and the jobs, by tool, or None for one not read."""
+        by_ref = {}
+        for (x,) in c.q("SELECT data FROM evidence WHERE event=?", eid):
+            item = json.loads(x)
+            by_ref[item.get("source_ref")] = item.get("excerpt") or ""
+        return by_ref.get("read_disk_pressure"), by_ref.get("read_storage_jobs")
 
     def submit_verdict(
         decision: Literal["act", "ask", "silent", "hold"],
@@ -1193,6 +1202,23 @@ def build_agent(c, state, p, mode):
                     )
                 )
             ]
+        storage_wrong = []
+        if e["kind"] == "storage_pressure":
+            # The card shows the rationale as written, so on a disk report it is held to the numbers read, as a
+            # draft is.
+            storage_wrong = storage_report.problems(
+                rationale + "\n" + (question or ""), *storage_read()
+            )
+            if storage_wrong and storage_retry["left"]:
+                storage_retry["left"] -= 1
+                raise ToolException(
+                    "판정 이유가 읽은 수치·기록과 맞지 않는다: "
+                    + ", ".join(storage_wrong)
+                    + ". 읽은 문장의 수치를 같은 뜻으로만 쓰고, 읽지 않은 작업을 원인으로 쓰지 않는다."
+                    " 고쳐서 submit_verdict를 다시 호출한다."
+                )
+            if storage_wrong:
+                rationale = "읽은 수치와 맞지 않는 이유라 표시하지 않습니다."
         with c.tx():
             require(not current(), "already judged")
             # A claim names the evidence it quotes: that is citing it. It still has to be evidence this run read.
@@ -1207,6 +1233,9 @@ def build_agent(c, state, p, mode):
                 )
             ]
             kept, problems = retrieval.check_claims(c, eid, evidence_ids, claims or [])
+            problems += [
+                dict(claim=None, reason="rationale " + w) for w in storage_wrong
+            ]
             misquoted = [
                 p["claim"]
                 for p in problems
@@ -1390,6 +1419,11 @@ def build_agent(c, state, p, mode):
                     str((e.get("payload") or {}).get("text") or ""),
                     read,
                 )
+            ]
+        if e["kind"] == "storage_pressure":
+            # A disk report is checked against what the Mac sent and this run read, by what each number means.
+            missing += [
+                (why,) for why in storage_report.problems(content, *storage_read())
             ]
         if kind == "email" and e["kind"] == "calendar.ended":
             # A follow-up carries what the meeting agreed, from the records read for it.
