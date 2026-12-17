@@ -1068,6 +1068,14 @@ h1·h2의 `calls=[]`는 모의 MCP 호출 목록이다. 두 실행의 `trace.jso
 
 원본은 `.local32/logs/t05o-{rust,ref,coord}.log`, `.local32/logs/t05r-live.log`, `.local32/ui/se-{2,12}-selected.{log,xcresult,mov}`다. 녹화는 메타데이터·해시를 점검했고 위 화면 검수에는 Xcode 첨부 이미지를 사용했다. 비공개 검수 사본 `~/orca/worktree-transfer/ml32-supervise-20261216/tyri/t05-priority80/b53cba9/`의 `target`, `steps.txt`, `inputs.sha256`, `verification.sha`, `qa.log`, `extra.log`, `edge.log`, `state.log`, `test_cal.py`, `cal.log`, `cross*.log`, `word.log`, `model/checked-cases.log`, `model/out10/`, `ui/ui.log`, `ui/attachments/`에 실행과 대조 근거를 남겼다.
 
+### T06 iPhone 13 실기기 우선 검증
+
+2026-12-17 22:36~22:39 KST · `bd154d262db2da50cd968ad4e882f3a297c3d1df` · **실기기 지정 빌드 통과, 기기 내 실행 미실시.** USB로 연결된 물리 iPhone 13 한 대에서 iOS 27.2.1, 페어링과 개발자 모드, 설치된 본앱 `org.maclounge.phone` 빌드 150과 프로세스를 확인했다. 실행 중인 Mac 앱은 빌드 149였다. 이 버전은 설치 상태를 확인한 대상이다.
+
+별도 사본에서 XcodeGen으로 프로젝트를 만들고 실제 기기 ID로 `MacLoungePhone`의 `build-for-testing`을 실행했다. 종료 코드 0이며 arm64 앱, UI 시험 러너와 시험 번들이 생성됐다. 서명과 설치는 하지 않았다. MacLounge가 전경에 없어 화면을 전환하지 않았다. 기기 등록과 본앱 데이터는 변경하지 않았다. 이 기록에서 앱 간 실시간 지표 전달, 재접속, 승인, 접근성은 미검증이다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/iphone13-primary-bd154d2/`의 `head`, `stamp`, `devices.json`, `apps.json`, `processes.json`, `foreground.log`, `steps.txt`, `build.log`, `build.exit`, `verification.sha`에 있다. 실기기와 계정 식별자는 공개 자료에 포함하지 않는다.
+
 ### T06 iPhone 13 본앱 복원과 실제 USB 연결
 
 2026-12-17 KST · iPhone 13의 `org.maclounge.phone` 빌드 150과 실제 Mac의 `org.maclounge.mac` 빌드 149. **본앱 업데이트 후 전경 복원과 USB 지표 갱신을 확인했다.** 기기 시험 담당자가 남긴 원본을 검수했다. 동일 확인을 위한 재설치나 기기 조작은 하지 않았다.

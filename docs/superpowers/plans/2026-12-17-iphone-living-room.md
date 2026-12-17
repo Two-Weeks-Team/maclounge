@@ -33,7 +33,14 @@
 
 - [ ] [저장 공간 계획](2026-12-17-storage-pressure.md)에 따라 검증 시작 전과 종료·정리 후의 여유 공간을 기록한다. S07의 시뮬레이터 재사용과 증거 보존을 함께 검증한다. S08 경고가 iPhone 배경·잠금·재연결 후 중복되거나 사라지지 않는지 확인한다.
 
-- [ ] 저장소 루트에서 `swift test`와 아래 전체 UI 시험을 실행한다. 설치된 대상의 식별자를 `SIMULATOR_UDID`에 지정한다. 작은 화면과 일반 화면을 포함하고 기존 iOS 18.5·26.5 회귀 조건을 대조한다.
+- [ ] 저장소 루트에서 `swift test`를 실행하고 iPhone 검증은 가능한 항목부터 USB로 연결한 실기기 iPhone 13에서 진행한다. 먼저 `xcrun devicectl list devices`로 실기기와 연결 상태를 확인한다. 아래 실기기 명령은 빌드만 검증한다. 실제 UI 시험에는 본앱과 분리한 QA 식별자와 서명된 시험 빌드를 사용하고 5절의 복원 절차를 따른다.
+
+```sh
+xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone \
+  -destination "platform=iOS,id=${IPHONE_13_UDID}" CODE_SIGNING_ALLOWED=NO build-for-testing
+```
+
+- [ ] 작은 화면과 다른 OS의 회귀 비교는 보조 시험으로 기록한다. `xcrun simctl list runtimes`로 사용 가능 여부를 확인한 뒤 설치된 대상의 식별자를 `SIMULATOR_UDID`에 지정한다. 기존 iOS 18.5·26.5 회귀 조건을 대조하고 대상이 없으면 해당 비교를 미실시로 남긴다.
 
 ```sh
 xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone \
