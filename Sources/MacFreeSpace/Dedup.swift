@@ -352,7 +352,10 @@ public enum Dedup {
             guard let made = Compression.facts(clone), Compression.mismatch(f, made) == nil,
                   Compression.lstatOf(clone)?.st_flags == s.st_flags else { settle("clone differs"); continue }
             guard Compression.identity(path) == item.identity, let s2 = Compression.lstatOf(path), stamp(s2) == item.stamp,
-                  s2.st_nlink == 1, open(path) == false else {
+                  s2.st_nlink == 1, open(path) == false,
+                  // Last, after the last open check: settings or an environment marker that appeared meanwhile, even
+                  // while the checks above ran, keep it. Only this file's folder and the folders above it are looked at.
+                  !modelFolder(path), !environment(path), !recoveryCopy(path) else {
                 settle("changed before the swap; left as it was"); continue
             }
             guard swap(clone, path) else { settle("swap failed"); continue }

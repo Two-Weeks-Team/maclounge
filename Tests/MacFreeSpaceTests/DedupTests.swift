@@ -292,4 +292,35 @@ final class DedupTests: XCTestCase {
         XCTAssertEqual(r.done.map(\.path), [other])
         XCTAssertEqual(r.left.map(\.path), [b])
     }
+
+    /// Settings or an environment marker made while the run checks whether the copy is open (at its first or its last
+    /// check) keep it: the original stays, nothing is counted for it, and the other copy is still made a clone.
+    func testSettingsMadeDuringTheOpenCheckKeepTheCopy() throws {
+        for marker in ["config.json", "pyvenv.cfg"] {
+            for when in [1, 2] {
+                let name = marker + "-\(when)"
+                let dir = files.appendingPathComponent(name)
+                _ = try file(name + "/a/model.safetensors")
+                let b = try file(name + "/b/model.safetensors")
+                let c = try file(name + "/c/model.safetensors")
+                let node = Compression.lstatOf(c)?.st_ino
+                let s = Dedup.scan(dir, minimum: 1 << 20, open: { _ in false })
+                XCTAssertEqual(Set(ready(s)), [b, c])
+                var checks = 0
+                guard case let .success(r) = Dedup.apply(DedupApproval(s), now: Date(), spent: spent(), open: { p in
+                    if p == c {
+                        checks += 1
+                        if checks == when { try? Data("{}".utf8).write(to: dir.appendingPathComponent("c/" + marker)) }
+                    }
+                    return false
+                }, mover: mover()) else { return XCTFail("refused") }
+                XCTAssertEqual(r.done.map(\.path), [b], name)
+                XCTAssertEqual(r.left.map(\.path), [c], name)
+                XCTAssertEqual(Compression.lstatOf(c)?.st_ino, node, name)
+                XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: c)), data, name)
+                XCTAssertEqual(r.expected, Int64(data.count), name)
+            }
+        }
+        XCTAssertEqual(hidden(), [])
+    }
 }
