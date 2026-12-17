@@ -31,6 +31,8 @@ struct CompressReview: View {
         case .resourceFork: return t("리소스 포크가 있음", "Has a resource fork")
         case .unreadable: return t("읽거나 확인할 수 없음", "Cannot be read or checked")
         case .tooSmall: return t("너무 작음", "Too small")
+        case .sharedBlocks: return t("다른 파일과 블록을 공유하거나 공유 여부를 알 수 없음", "Shares blocks with a clone, or that cannot be told")
+        case .signatureUnknown: return t("서명을 확인할 수 없음", "Its signature cannot be checked")
         }
     }
 
@@ -62,7 +64,8 @@ struct CompressReview: View {
 
     private func apply() {
         guard let folder else { return }
-        let approval = CompressionApproval(ready, now: Date())
+        // The files as the list showed them and the sample taken from them: a file changed since stays as it is.
+        let approval = CompressionApproval(rows, sample: trials)
         busy = true; setMoving(true)
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Compression.apply(approval, now: Date())
@@ -73,6 +76,9 @@ struct CompressReview: View {
                 case let .success(r): receipt = r
                 case .failure(.expired): message = t("확인한 지 10분이 지났습니다. 다시 시험하세요.", "The check is over 10 minutes old. Sample again.")
                 case .failure(.alreadyUsed): message = t("이 승인은 이미 사용했습니다.", "This approval was already used.")
+                case .failure(.sampleTooSmall), .failure(.sampleNotShown):
+                    message = t("표본이 목록의 파일과 다르거나 10% 미만이라 압축하지 않았습니다. 다시 검사하세요.",
+                                "The sample did not match the list or saved under 10%; nothing was compressed. Inspect again.")
                 }
             }
         }
@@ -137,7 +143,14 @@ struct CompressReview: View {
                     Text(t("압축 전 파일은 휴지통에 있습니다. 비우기 전에는 여유 공간이 늘지 않습니다.",
                            "The uncompressed files are in the Trash; free space grows once it is emptied.")).foregroundStyle(.secondary)
                     ForEach(receipt.left, id: \.path) { l in
-                        Text(name(l.path) + ": " + t("그대로 둠", "left as it was") + " (" + l.why + ")").foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name(l.path) + ": " + (l.originalAt == nil ? t("그대로 둠", "left as it was") : t("일부 실패", "partly failed"))
+                                 + " (" + l.why + ")").foregroundStyle(.orange)
+                            if let at = l.originalAt {
+                                Text(t("압축 전 원본이 여기 있습니다. Finder에서 원래 이름으로 되돌리세요: ", "The original is kept here; rename it back in Finder: ") + at)
+                                    .font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
                     }
                 }.padding(12).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }

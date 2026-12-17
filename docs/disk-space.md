@@ -108,13 +108,16 @@ work on the volume also moves free space.
 
 Disk Space → Cleanup tools → Lossless compression lists files of 1 MB or more in a folder you choose (without following
 links) and keeps those that are open, already compressed, hard-linked, changed in the last ten minutes, carry a resource
-fork or cannot be read. **Sample** compresses copies of up to five files next to them (`ditto --hfsCompression
---noclone`: on APFS ditto otherwise clones, and a clone is never compressed), measures them and removes the copies;
-**Compress all** is offered only when the sample saved 10% or more. Each approved file, still the one shown, is copied
-compressed and the copy checked for the same SHA-256, permissions, owner, modification time, extended attributes and,
-for Mach-O files, the same `codesign -v --strict` result; it then takes the file's place in one `renamex_np` swap and is
-checked again where it is. Any mismatch swaps the original back. The uncompressed file goes to the Trash, so free space
-grows once the Trash is emptied. APFS clones share blocks the app cannot see; compressing one gives its own copy.
+fork, cannot be read, share blocks with a clone (APFS's per-file private size is smaller than the allocation, or cannot
+be read) or are code whose signature `codesign` cannot check. **Sample** compresses copies of up to five files next to
+them (`ditto --hfsCompression --noclone`: on APFS ditto otherwise clones, and a clone is never compressed), measures
+them and removes the copies. **Compress all** approves exactly the files the list showed, as they were then, with that
+sample; it runs only when the sample came from those files and saved 10% or more, within ten minutes of the list. Each
+file must still be the one shown and pass every reason to keep it again; its compressed copy is checked for the same
+SHA-256, permissions, owner, modification time, extended attributes and `codesign -v --strict` result and must take less
+space; it then takes the file's place in one `renamex_np` swap and is checked again. A mismatch, or a Trash that refuses
+the uncompressed file, swaps the original back. A copy is removed only while the original is checked whole at its own
+path: if putting it back fails, the hidden copy holding the original stays and the receipt names it, to be renamed back.
 
 ### Test simulators
 

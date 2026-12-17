@@ -148,8 +148,12 @@ final class SimulatorReviewPictureTests: XCTestCase {
         ]
         let trials = [CompressionTrial(path: rows[0].path, before: 11_853_824, after: 3_567_616, problem: nil),
                       CompressionTrial(path: rows[1].path, before: 9_334_784, after: 2_789_376, problem: nil)]
-        let view = CompressReview(korean: true, done: {}, preset: (URL(fileURLWithPath: "/synthetic/out"), rows, trials, nil))
-            .frame(width: 1_000, height: 760).background(Color.white).environment(\.colorScheme, .light)
+        let receipt = CompressionReceipt(
+            done: [.init(path: rows[0].path, before: 11_853_824, after: 3_567_616, original: "/synthetic/.Trash/maclounge-job")],
+            left: [.init(path: rows[1].path, why: "check after swap; could not put the original back",
+                         originalAt: "/synthetic/out/.maclounge-compress-B9DD5D65")])
+        let view = CompressReview(korean: true, done: {}, preset: (URL(fileURLWithPath: "/synthetic/out"), rows, trials, receipt))
+            .frame(width: 1_000, height: 940).background(Color.white).environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 1.5
         let png = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(renderer.nsImage?.tiffRepresentation))?

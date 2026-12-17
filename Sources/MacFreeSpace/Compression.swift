@@ -9,12 +9,24 @@ import Foundation
 public struct CompressionCandidate: Equatable, Sendable {
     public enum Reason: String, Codable, Sendable {
         case alreadyCompressed, hardLinked, openFile, recentlyChanged, resourceFork, unreadable, tooSmall
+        /// Shares blocks with a clone, or whether it does could not be read.
+        case sharedBlocks
+        /// Code whose signature could not be checked.
+        case signatureUnknown
     }
     public enum Status: Equatable, Sendable { case keep([Reason]), ready }
     public let path: String
     public let size: Int64
     public let allocated: Int64
     public let status: Status
+    /// The file as it was seen (dev:ino:size:mtime) and when.
+    public let identity: String
+    public let seen: Date
+
+    public init(path: String, size: Int64, allocated: Int64, status: Status, identity: String = "", seen: Date = Date()) {
+        self.path = path; self.size = size; self.allocated = allocated; self.status = status; self.identity = identity
+        self.seen = seen
+    }
 }
 
 /// Everything about a file the compressed copy must keep.
@@ -35,18 +47,30 @@ public struct CompressionTrial: Equatable, Sendable {
     public let before: Int64
     public let after: Int64?
     public let problem: String?
+    /// The file the sample was taken from.
+    public let identity: String
+
+    public init(path: String, before: Int64, after: Int64?, problem: String?, identity: String = "") {
+        self.path = path; self.before = before; self.after = after; self.problem = problem; self.identity = identity
+    }
 }
 
-public struct CompressionApproval: Codable, Equatable, Sendable {
+public struct CompressionApproval: Equatable, Sendable {
     public let id: UUID
-    /// path → identity (dev:ino:size:mtime) as shown.
+    /// path → identity (dev:ino:size:mtime) as the list showed it, not as it is when approved.
     public let files: [String: String]
+    /// The sample shown, with the files it was taken from.
+    public let sample: [CompressionTrial]
+    /// Ten minutes from the earliest look at a file.
     public let expires: Date
 
-    public init(_ paths: [String], now: Date) {
+    /// Approves the ready files as the list and the sample showed them.
+    public init(_ shown: [CompressionCandidate], sample: [CompressionTrial]) {
         id = UUID()
-        files = Dictionary(uniqueKeysWithValues: paths.map { ($0, Compression.identity($0) ?? "") })
-        expires = now.addingTimeInterval(600)
+        let ready = shown.filter { $0.status == .ready }
+        files = Dictionary(uniqueKeysWithValues: ready.map { ($0.path, $0.identity) })
+        self.sample = sample
+        expires = (ready.map(\.seen).min() ?? .distantPast).addingTimeInterval(600)
     }
 
     public func valid(at now: Date) -> Bool { now < expires }
@@ -63,6 +87,12 @@ public struct CompressionReceipt: Equatable, Sendable {
     public struct Left: Equatable, Sendable {
         public let path: String
         public let why: String
+        /// Where an untouched copy of the original now is, when it is not at `path`.
+        public let originalAt: String?
+
+        public init(path: String, why: String, originalAt: String? = nil) {
+            self.path = path; self.why = why; self.originalAt = originalAt
+        }
     }
     public let done: [Done]
     public let left: [Left]
@@ -85,6 +115,42 @@ public enum Compression {
     public static func allocated(_ path: String) -> Int64? { lstatOf(path).map { Int64($0.st_blocks) * 512 } }
 
     static func compressed(_ s: stat) -> Bool { (s.st_flags & UInt32(UF_COMPRESSED)) != 0 }
+
+    /// Bytes only this file holds (APFS keeps this per file); less than what it is allocated when it shares blocks
+    /// with a clone. Nil when the volume does not say.
+    public static func privateSize(_ path: String) -> Int64? {
+        var list = attrlist()
+        list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        list.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
+        list.forkattr = attrgroup_t(ATTR_CMNEXT_PRIVATESIZE)
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let options = UInt32(FSOPT_ATTR_CMN_EXTENDED | FSOPT_NOFOLLOW)
+        guard getattrlist(path, &list, &buffer, buffer.count, options) == 0 else { return nil }
+        return buffer.withUnsafeBytes { raw -> Int64? in
+            // length, then the attributes returned, then the private size.
+            let returned = raw.load(fromByteOffset: 4, as: attribute_set_t.self)
+            guard returned.forkattr & attrgroup_t(ATTR_CMNEXT_PRIVATESIZE) != 0 else { return nil }
+            return raw.loadUnaligned(fromByteOffset: 4 + MemoryLayout<attribute_set_t>.size, as: Int64.self)
+        }
+    }
+
+    /// The reasons a file stays, as it is right now.
+    static func keep(_ path: String, _ s: stat, now: Date, quiet: TimeInterval, open: (String) -> Bool?) -> [CompressionCandidate.Reason] {
+        var why: [CompressionCandidate.Reason] = []
+        if compressed(s) { why.append(.alreadyCompressed) }
+        if s.st_nlink > 1 { why.append(.hardLinked) }
+        if now.timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) < quiet { why.append(.recentlyChanged) }
+        if getxattr(path, "com.apple.ResourceFork", nil, 0, 0, XATTR_NOFOLLOW) >= 0 && !compressed(s) { why.append(.resourceFork) }
+        if access(path, R_OK) != 0 { why.append(.unreadable) }
+        if !compressed(s) {
+            if let p = privateSize(path) { if p < Int64(s.st_blocks) * 512 { why.append(.sharedBlocks) } } else { why.append(.sharedBlocks) }
+        }
+        if why.isEmpty && machO(path) {
+            if CacheActivity.run("/usr/bin/codesign", ["-v", "--strict", path], timeout: 60).0 > 1 { why.append(.signatureUnknown) }
+        }
+        if why.isEmpty { switch open(path) { case true?: why.append(.openFile); case nil: why.append(.unreadable); default: break } }
+        return why
+    }
 
     /// Extended attributes by name and value; the ones APFS uses for compression itself are left out.
     static func xattrs(_ path: String) -> [String: Data]? {
@@ -127,7 +193,14 @@ public enum Compression {
         } catch { return nil }
         guard let x = xattrs(path) else { return nil }
         var signature: Bool?
-        if machO(path) { signature = CacheActivity.run("/usr/bin/codesign", ["-v", "--strict", path], timeout: 60).0 == 0 }
+        if machO(path) {
+            // 0: verifies; 1: does not (unsigned or broken); anything else: not known.
+            switch CacheActivity.run("/usr/bin/codesign", ["-v", "--strict", path], timeout: 60).0 {
+            case 0: signature = true
+            case 1: signature = false
+            default: return nil
+            }
+        }
         return FileFacts(sha256: hash.finalize().map { String(format: "%02x", $0) }.joined(), mode: s.st_mode, uid: s.st_uid,
                          gid: s.st_gid, modified: s.st_mtimespec.tv_sec, modifiedNanos: s.st_mtimespec.tv_nsec, xattrs: x,
                          signatureValid: signature)
@@ -144,19 +217,14 @@ public enum Compression {
                 guard let s = lstatOf(path) else { continue }
                 if (s.st_mode & S_IFMT) == S_IFDIR { walk(path, depth + 1); continue }
                 guard (s.st_mode & S_IFMT) == S_IFREG else { continue }
-                var why: [CompressionCandidate.Reason] = []
                 if Int64(s.st_size) < minimum { continue }
-                if compressed(s) { why.append(.alreadyCompressed) }
-                if s.st_nlink > 1 { why.append(.hardLinked) }
-                if now.timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) < quiet { why.append(.recentlyChanged) }
-                if getxattr(path, "com.apple.ResourceFork", nil, 0, 0, XATTR_NOFOLLOW) >= 0 && !compressed(s) { why.append(.resourceFork) }
-                if access(path, R_OK) != 0 { why.append(.unreadable) }
-                if why.isEmpty { switch open(path) { case true?: why.append(.openFile); case nil: why.append(.unreadable); default: break } }
+                let why = keep(path, s, now: now, quiet: quiet, open: open)
                 out.append(CompressionCandidate(path: path, size: Int64(s.st_size), allocated: Int64(s.st_blocks) * 512,
-                                                status: why.isEmpty ? .ready : .keep(why)))
+                                                status: why.isEmpty ? .ready : .keep(why), identity: identity(path) ?? "", seen: now))
             }
         }
-        walk(folder.resolvingSymlinksInPath().path, 0)
+        // realpath, not resolvingSymlinksInPath, which turns /private/tmp back into /tmp.
+        walk(BuildCaches.realRoot(folder)?.path ?? folder.path, 0)
         return out
     }
 
@@ -195,13 +263,14 @@ public enum Compression {
     public static func trial(_ paths: [String]) -> [CompressionTrial] {
         paths.map { path in
             let before = allocated(path) ?? 0
-            guard let f = facts(path) else { return CompressionTrial(path: path, before: before, after: nil, problem: "unreadable") }
+            let id = identity(path) ?? ""
+            guard let f = facts(path) else { return CompressionTrial(path: path, before: before, after: nil, problem: "unreadable", identity: id) }
             switch compressedCopy(of: path, facts: f) {
             case let .success(copy):
                 let after = allocated(copy)
                 _ = unlink(copy)
-                return CompressionTrial(path: path, before: before, after: after, problem: nil)
-            case let .failure(r): return CompressionTrial(path: path, before: before, after: nil, problem: r.why)
+                return CompressionTrial(path: path, before: before, after: after, problem: nil, identity: id)
+            case let .failure(r): return CompressionTrial(path: path, before: before, after: nil, problem: r.why, identity: id)
             }
         }
     }
@@ -221,24 +290,30 @@ public enum Compression {
         return to
     }
 
-    public enum Held: Error, Equatable { case expired, alreadyUsed }
+    public enum Held: Error, Equatable { case expired, alreadyUsed, sampleTooSmall, sampleNotShown }
 
-    /// Compresses each approved file in place. Each is checked against the approval, copied compressed and checked,
-    /// swapped in atomically, checked again where it is, and the uncompressed file moved with `mover`. A file that
-    /// fails anywhere stays as it was and is listed with the reason. `swap` is the atomic exchange (injectable).
+    /// Compresses each approved file in place. The approval must carry a sample that saved 10% or more, taken from
+    /// files the list showed. Each file must still be the one shown and still pass every reason to keep it; it is
+    /// copied compressed and checked, swapped in atomically, checked again where it is, and the uncompressed file
+    /// moved with `mover`. A file that fails anywhere is put back as it was and listed with the reason. A copy is
+    /// removed only when it is the compressed duplicate and the original is checked whole at its own path; otherwise
+    /// it stays, and the receipt says where the original is. `swap` is the atomic exchange (injectable).
     public static func apply(_ approval: CompressionApproval, now: Date, spent: SpentApprovals = spentStandard,
-                             open: (String) -> Bool? = openFile, mover: Mover = trash,
+                             quiet: TimeInterval = 600, open: (String) -> Bool? = openFile, mover: Mover = trash,
                              swap: (String, String) -> Bool = { renamex_np($0, $1, UInt32(RENAME_SWAP)) == 0 })
         -> Result<CompressionReceipt, Held> {
         guard approval.valid(at: now) else { return .failure(.expired) }
+        guard !approval.sample.isEmpty, approval.sample.allSatisfy({ approval.files[$0.path] == $0.identity }) else {
+            return .failure(.sampleNotShown)
+        }
+        guard (saving(approval.sample) ?? 0) >= minimumSaving else { return .failure(.sampleTooSmall) }
         guard spent.spend(approval.id) else { return .failure(.alreadyUsed) }
         var done: [CompressionReceipt.Done] = [], left: [CompressionReceipt.Left] = []
         for (path, expected) in approval.files.sorted(by: { $0.key < $1.key }) {
-            func skip(_ why: String) { left.append(.init(path: path, why: why)) }
+            func skip(_ why: String, _ at: String? = nil) { left.append(.init(path: path, why: why, originalAt: at)) }
             guard identity(path) == expected, let s = lstatOf(path) else { skip("changed"); continue }
-            guard !compressed(s) else { skip("already compressed"); continue }
-            guard s.st_nlink == 1 else { skip("hard linked"); continue }
-            guard open(path) == false else { skip("open"); continue }
+            let why = keep(path, s, now: now, quiet: quiet, open: open)
+            guard why.isEmpty else { skip(why.map(\.rawValue).joined(separator: ", ")); continue }
             let before = Int64(s.st_blocks) * 512
             guard let f = facts(path) else { skip("unreadable"); continue }
             let copy: String
@@ -246,21 +321,39 @@ public enum Compression {
             case let .success(c): copy = c
             case let .failure(r): skip(r.why); continue
             }
-            // Checked once more right before the swap: the file must still be the one approved.
-            guard identity(path) == expected, swap(copy, path) else { _ = unlink(copy); skip("changed"); continue }
-            // `path` now holds the compressed file and `copy` the original.
+            /// Removes this run's own copy only while the original is checked whole at its own path.
+            func discard() -> Bool {
+                guard facts(path) == f, !compressedPath(path) else { return false }
+                return unlink(copy) == 0
+            }
+            guard let packed = allocated(copy), packed < before else { _ = discard(); skip("no saving"); continue }
+            // Checked once more right before the swap: the file must still be the one shown.
+            guard identity(path) == expected else { _ = discard(); skip("changed"); continue }
+            guard swap(copy, path) else {
+                // A failed swap may have moved nothing or something: only a checked state removes the copy.
+                if discard() { skip("swap failed") } else { skip("swap failed", facts(copy) == f ? copy : nil) }
+                continue
+            }
+            // `path` should now hold the compressed file and `copy` the original.
+            /// Puts the original back at `path`; true when it is checked whole there and the duplicate removed.
+            func putBack() -> Bool {
+                guard facts(copy) == f else { return facts(path) == f && !compressedPath(path) }
+                guard swap(copy, path), facts(path) == f else { return false }
+                _ = discard()
+                return true
+            }
             guard let placed = facts(path), mismatch(f, placed) == nil, compressedPath(path) else {
-                _ = swap(copy, path)
-                _ = unlink(copy)
-                skip("check after swap")
+                if putBack() { skip("check after swap") }
+                else { skip("check after swap; could not put the original back", facts(copy) == f ? copy : nil) }
                 continue
             }
             do {
                 let away = try mover(URL(fileURLWithPath: copy))
                 done.append(.init(path: path, before: before, after: allocated(path) ?? before, original: away.path))
             } catch {
-                // The uncompressed copy stays next to the file, hidden; the file itself is already checked.
-                done.append(.init(path: path, before: before, after: allocated(path) ?? before, original: copy))
+                // Not in the Trash: the original goes back where it was rather than stay hidden.
+                if putBack() { skip("could not move to the Trash; left as it was") }
+                else { skip("could not move to the Trash; the compressed file is checked and the original is kept", copy) }
             }
         }
         return .success(CompressionReceipt(done: done, left: left))
