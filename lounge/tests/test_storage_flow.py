@@ -328,3 +328,26 @@ def test_every_report_names_a_candidate_from_the_record_and_what_to_look_at(
     text = written(c, t)
     assert candidate in text and next_step in text
     assert "사유: 여유가 전체의 5% 이하 (경고)" in text and "추세:" in text
+
+
+MIXED = JOBS.replace("완료: maclounge · xcodebuild", "완료: maclounge · gradle")
+
+
+@pytest.mark.parametrize(
+    "text,shown",
+    [
+        ("진행 중인 xcodebuild 작업의 산출물을 먼저 확인하세요.", True),
+        ("최근 완료된 gradle 작업의 산출물을 먼저 확인하세요.", True),
+        ("진행 중인 gradle 작업이 원인입니다.", False),
+        ("최근 완료된 xcodebuild 작업이 원인입니다.", False),
+        ("진행 중인 xcodebuild와 최근 완료된 gradle 작업을 먼저 확인하세요.", True),
+        ("진행 중인 gradle, 최근 완료된 xcodebuild 작업을 확인하세요.", False),
+    ],
+)
+def test_each_job_named_keeps_its_own_state(c, monkeypatch, text, shown):
+    assert (
+        "진행 중: maclounge · xcodebuild" in MIXED
+        and "완료: maclounge · gradle" in MIXED
+    )
+    _, t = run(c, act(text), monkeypatch, MIXED)
+    assert bool(t["drafts"]) is shown

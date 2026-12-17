@@ -26,6 +26,38 @@ def jobs_known(jobs, payload):
     )
 
 
+def tool_names(entries):
+    """The tool in each job the Mac named, as in "maclounge · xcodebuild · 26": its second part, lowercased."""
+    out = set()
+    for entry in entries:
+        parts = [p.strip() for p in entry.split("·")]
+        if len(parts) >= 2 and parts[1]:
+            out.add(parts[1].split()[0].lower())
+    return out
+
+
+def job_states(sentence, names):
+    """(name, "running" | "finished") for each state word in the sentence and the job it goes with."""
+    found = sorted(
+        (m.start(), m.group(0).lower())
+        for name in names
+        for m in re.finditer(
+            r"(?<![A-Za-z])" + re.escape(name) + r"(?![A-Za-z])", sentence, re.I
+        )
+    )
+    states = sorted(
+        [(m.start(), "running") for m in RUNNING.finditer(sentence)]
+        + [(m.start(), "finished") for m in FINISHED.finditer(sentence)]
+    )
+    out = []
+    for at, state in states:
+        after = [n for pos, n in found if pos > at]
+        before = [n for pos, n in found if pos < at]
+        if after or before:
+            out.append((after[0] if after else before[-1], state))
+    return out
+
+
 def jobs_in(read):
     """The jobs the record names: those running, then those finished, by the names the Mac sent."""
     running = re.findall(r"^진행 중: ([^,\n]+)", read, re.M)
@@ -88,6 +120,14 @@ def problems(content, read, known):
         # A job's state is the record's: running only if one runs, finished only if one finished.
         if JOB.search(sentence) and RUNNING.search(sentence) and not running:
             out.append("running job not in record")
+        # And each job named keeps its own state, even when some other job is in that state. A state word goes with
+        # the next job named after it ("진행 중인 xcodebuild"), or the last one before it when none follows
+        # ("gradle 작업이 끝났"), so two jobs in one sentence are each checked.
+        for name, state in job_states(sentence, tool_names(running + done)):
+            if state == "running" and name not in tool_names(running):
+                out.append(f"{name} is not running in the record")
+            if state == "finished" and name not in tool_names(done):
+                out.append(f"{name} has not finished in the record")
         if JOB.search(sentence) and FINISHED.search(sentence) and not done:
             out.append("finished job not in record")
         for m in REMOVE.finditer(sentence):
