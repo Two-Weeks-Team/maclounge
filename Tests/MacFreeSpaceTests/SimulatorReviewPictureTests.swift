@@ -174,8 +174,9 @@ final class SimulatorReviewPictureTests: XCTestCase {
             DedupFile(path: base + p, size: 1_610_612_736, allocated: 1_610_612_736, alone: alone, status: s, identity: "")
         }
         let g1 = DedupGroup(sha256: "9f2c1e7a4b3d8e6f", size: 1_610_612_736, files: [
-            f("projectA/.venv/model.safetensors", 1_610_612_736, .keeper),
-            f("projectB/.venv/model.safetensors", 1_610_612_736, .ready),
+            f("archive/model.safetensors", 1_610_612_736, .keeper),
+            f("downloads/model.safetensors", 1_610_612_736, .ready),
+            f("projectB/.venv/lib/model.safetensors", 1_610_612_736, .keep([.environment])),
             f("hub/blobs/9f2c1e7a", 1_610_612_736, .keep([.referenced])),
             f("projectC/model.safetensors", 0, .keep([.sharedBlocks])),
             f("projectD/model.safetensors", 1_610_612_736, .keep([.openFile])),
@@ -184,7 +185,7 @@ final class SimulatorReviewPictureTests: XCTestCase {
             DedupFile(path: base + "wheels/torch.whl", size: 268_435_456, allocated: 268_435_456, alone: 268_435_456, status: .keeper, identity: ""),
             DedupFile(path: base + "wheels/torch.whl.bak", size: 268_435_456, allocated: 268_435_456, alone: 268_435_456, status: .keep([.recoveryCopy]), identity: ""),
         ])
-        let scan = DedupScan(groups: [g1, g2], listed: 69_270_000_000, looked: 129, seen: Date())
+        let scan = DedupScan(groups: [g1, g2], listed: 12_884_901_888, looked: 9, seen: Date(), tooDeep: 2, changed: 1)
         let view = DedupReview(korean: true, done: {}, preset: (URL(fileURLWithPath: "/synthetic/models"), scan, nil))
             .frame(width: 1_100, height: 780).background(Color.white).environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: view)

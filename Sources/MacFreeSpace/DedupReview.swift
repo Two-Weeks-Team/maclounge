@@ -35,7 +35,8 @@ struct DedupReview: View {
         case .recoveryCopy: return t("복구용 사본", "Kept for recovery")
         case .changedDuringScan: return t("검사 중 바뀜", "Changed while read")
         case .otherVolume: return t("다른 볼륨", "On another volume")
-        case .metadataDiffers: return t("권한·소유자·속성이 다름", "Permissions, owner or attributes differ")
+        case .metadataDiffers: return t("권한·소유자·플래그·속성이 다름", "Permissions, owner, flags or attributes differ")
+        case .environment: return t("파이썬·Conda 환경 안: 쓰일 수 있어 검토만, 회수량에 넣지 않음", "Inside a Python or Conda environment: review only, not counted")
         }
     }
 
@@ -84,7 +85,7 @@ struct DedupReview: View {
             }
             Divider()
             Text(t("같은 모델·패키지 파일", "Identical models and packages")).font(.largeTitle.bold())
-            Text(t("고른 폴더의 50MB 이상 파일을 크기와 SHA-256으로 대조합니다. 하나는 그대로 두고, 다른 사본은 링크·사용 중·복구용·다른 볼륨·속성 차이가 없을 때만 같은 볼륨의 APFS 복제본으로 바꿉니다. 바뀐 파일은 휴지통으로 가며, 휴지통을 비우기 전에는 공간이 늘지 않습니다.",
+            Text(t("고른 폴더의 50MB 이상 파일을 크기와 SHA-256으로 대조합니다. 하나는 그대로 두고, 다른 사본은 링크·사용 중·복구용·파이썬 환경·다른 볼륨·속성·플래그 차이가 없을 때만 같은 볼륨의 APFS 복제본으로 바꿉니다. 바뀐 파일은 휴지통으로 가며, 휴지통을 비우기 전에는 공간이 늘지 않습니다.",
                    "Matches files of 50 MB or more in a folder by size and SHA-256. One copy stays; another becomes an APFS clone of it on the same volume only when nothing links to it, uses it, keeps it for recovery, or gives it other attributes. The replaced file goes to the Trash; space comes back once it is emptied."))
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -97,6 +98,16 @@ struct DedupReview: View {
                 Text(t("큰 파일 \(scan.looked)개 · 표시 크기 합계 \(amount(scan.listed)) (디스크에서 차지하는 양이 아님)",
                        "\(scan.looked) large files · \(amount(scan.listed)) as listed (not what the disk holds)"))
                     .foregroundStyle(.secondary)
+                if !scan.complete || scan.changed > 0 {
+                    // What was not read is said, so a short list is not taken for the whole folder.
+                    Label(t("조사 한계: ", "Not all read: ")
+                          + [scan.tooDeep > 0 ? t("\(Dedup.maximumDepth)단계보다 깊은 폴더 \(scan.tooDeep)개", "\(scan.tooDeep) folders deeper than \(Dedup.maximumDepth) levels") : nil,
+                             scan.unreadable > 0 ? t("읽을 수 없는 폴더 \(scan.unreadable)개", "\(scan.unreadable) unreadable folders") : nil,
+                             scan.cut ? t("항목 \(Dedup.maximumEntries)개 넘어 중단", "stopped after \(Dedup.maximumEntries) entries") : nil,
+                             scan.changed > 0 ? t("읽는 중 바뀐 파일 \(scan.changed)개 제외", "\(scan.changed) files left out as they changed") : nil]
+                            .compactMap { $0 }.joined(separator: ", ") + t(" · 이 부분의 파일은 목록에 없습니다.", " · files there are not listed."),
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
                 Text(t("같은 파일 \(scan.groups.count)종 · 복제본으로 바꿀 수 있음 \(ready)개 · 휴지통을 비운 뒤 예상 \(amount(expected)) (미확정)",
                        "\(scan.groups.count) identical sets · \(ready) can become clones · about \(amount(expected)) once the Trash is emptied (not measured)"))
                     .font(.headline)

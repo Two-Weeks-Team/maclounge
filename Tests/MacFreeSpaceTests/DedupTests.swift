@@ -140,4 +140,78 @@ final class DedupTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: earlier)), data)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shelf.path), [], "nothing reached the Trash")
     }
+
+    private func ready(_ s: DedupScan) -> [String] { s.groups.flatMap(\.ready).map(\.path) }
+    private func why(_ s: DedupScan, _ path: String) -> [DedupFile.Reason] {
+        for f in s.groups.flatMap(\.files) where f.path == path { if case let .keep(w) = f.status { return w } }
+        return []
+    }
+
+    /// Copies twelve levels down are found; folders past the limit are counted and said, not passed over in silence.
+    func testNestedCopiesAreFoundAndTheLimitIsSaid() throws {
+        let deep = (1...12).map { "d\($0)" }.joined(separator: "/")
+        _ = try file("a/model.bin")
+        let nested = try file(deep + "/model.bin")
+        let s = scan()
+        XCTAssertEqual(s.looked, 2)
+        XCTAssertEqual(ready(s), [nested])
+        XCTAssertTrue(s.complete)
+        let shallow = Dedup.scan(files, minimum: 1 << 20, depth: 4, open: { _ in false })
+        XCTAssertEqual(shallow.looked, 1)
+        XCTAssertEqual(shallow.tooDeep, 1)
+        XCTAssertFalse(shallow.complete)
+    }
+
+    /// A link to a folder keeps every copy under it; so do a recovery folder and a Python or Conda environment.
+    func testLinkedFoldersRecoveryFoldersAndEnvironmentsAreKept() throws {
+        _ = try file("a/model.bin")  // first in order: the one the others lean on
+        let underLink = try file("shared/sub/model.bin")
+        try FileManager.default.createSymbolicLink(atPath: files.appendingPathComponent("ref").path,
+                                                   withDestinationPath: files.appendingPathComponent("shared").path)
+        let inBackup = try file("x/.maclounge-backup/model.bin")
+        let inVenv = try file("venv/lib/python3.12/model.bin")
+        try Data("home = /usr".utf8).write(to: files.appendingPathComponent("venv/pyvenv.cfg"))
+        let inConda = try file("conda/lib/model.bin")
+        try FileManager.default.createDirectory(at: files.appendingPathComponent("conda/conda-meta"), withIntermediateDirectories: true)
+        let s = scan()
+        XCTAssertEqual(ready(s), [])
+        XCTAssertEqual(why(s, underLink), [.referenced])
+        XCTAssertEqual(why(s, inBackup), [.recoveryCopy])
+        XCTAssertEqual(why(s, inVenv), [.environment])
+        XCTAssertEqual(why(s, inConda), [.environment])
+    }
+
+    /// A link added after the scan, or a flag set on the copy, leaves it as it was, flags included.
+    func testALinkOrAFlagAddedAfterTheScanLeavesTheCopy() throws {
+        _ = try file("a/model.bin")
+        let late = try file("b/model.bin")
+        let flagged = try file("c/model.bin")
+        let s = scan()
+        XCTAssertEqual(Set(ready(s)), [late, flagged])
+        try FileManager.default.createSymbolicLink(atPath: files.appendingPathComponent("ref").path, withDestinationPath: late)
+        XCTAssertEqual(chflags(flagged, UInt32(UF_HIDDEN)), 0)
+        guard case let .success(r) = Dedup.apply(DedupApproval(s), now: Date(), spent: spent(), open: { _ in false }, mover: mover()) else {
+            return XCTFail("refused")
+        }
+        XCTAssertEqual(r.done.count, 0)
+        XCTAssertEqual(Set(r.left.map(\.path)), [late, flagged])
+        XCTAssertEqual(Compression.lstatOf(flagged)?.st_flags, UInt32(UF_HIDDEN))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: shelf.path), [])
+        XCTAssertEqual(hidden(), [])
+    }
+
+    /// A copy whose own flag matches the one it leans on keeps that flag after it becomes a clone.
+    func testACopysOwnFlagsSurviveTheClone() throws {
+        let a = try file("a/model.bin")
+        let b = try file("b/model.bin")
+        XCTAssertEqual(chflags(a, UInt32(UF_HIDDEN)), 0)
+        XCTAssertEqual(chflags(b, UInt32(UF_HIDDEN)), 0)
+        let s = scan()
+        XCTAssertEqual(ready(s), [b])
+        guard case let .success(r) = Dedup.apply(DedupApproval(s), now: Date(), spent: spent(), open: { _ in false }, mover: mover()) else {
+            return XCTFail("refused")
+        }
+        XCTAssertEqual(r.done.count, 1)
+        XCTAssertEqual(Compression.lstatOf(b)?.st_flags, UInt32(UF_HIDDEN))
+    }
 }

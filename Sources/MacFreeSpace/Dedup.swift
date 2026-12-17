@@ -21,6 +21,9 @@ public struct DedupFile: Equatable, Sendable {
         case otherVolume
         /// Permissions, owner, flags or extended attributes differ from the file it matches.
         case metadataDiffers
+        /// Inside a Python or Conda environment (or site-packages): something may load it, so it is for review only and
+        /// not counted.
+        case environment
     }
     public enum Status: Equatable, Sendable { case keeper, ready, keep([Reason]) }
 
@@ -31,10 +34,12 @@ public struct DedupFile: Equatable, Sendable {
     public let alone: Int64?
     public let status: Status
     public let identity: String
+    /// Flags and the inode change time as read: a link, a flag or an attribute added later changes these.
+    public let stamp: String
 
-    public init(path: String, size: Int64, allocated: Int64, alone: Int64?, status: Status, identity: String) {
+    public init(path: String, size: Int64, allocated: Int64, alone: Int64?, status: Status, identity: String, stamp: String = "") {
         self.path = path; self.size = size; self.allocated = allocated; self.alone = alone; self.status = status
-        self.identity = identity
+        self.identity = identity; self.stamp = stamp
     }
 }
 
@@ -56,26 +61,49 @@ public struct DedupScan: Equatable, Sendable {
     public let listed: Int64
     public let looked: Int
     public let seen: Date
+    /// The folder read, as a real path.
+    public let root: String
+    /// Folders not entered: deeper than the limit, or unreadable. Files there were not looked at.
+    public let tooDeep: Int
+    public let unreadable: Int
+    /// Stopped after this many entries; the rest was not read.
+    public let cut: Bool
+    /// Large files left out because they changed while read.
+    public let changed: Int
+
+    public init(groups: [DedupGroup], listed: Int64, looked: Int, seen: Date, root: String = "", tooDeep: Int = 0,
+                unreadable: Int = 0, cut: Bool = false, changed: Int = 0) {
+        self.groups = groups; self.listed = listed; self.looked = looked; self.seen = seen; self.root = root
+        self.tooDeep = tooDeep; self.unreadable = unreadable; self.cut = cut; self.changed = changed
+    }
+
+    /// Everything under the folder was read.
+    public var complete: Bool { tooDeep == 0 && unreadable == 0 && !cut }
 }
 
 public struct DedupApproval: Equatable, Sendable {
     public struct Item: Equatable, Sendable {
         public let path: String
         public let identity: String
+        public let stamp: String
         public let keeper: String
         public let keeperIdentity: String
+        public let keeperStamp: String
         public let sha256: String
     }
     public let id: UUID
+    public let root: String
     public let items: [Item]
     public let expires: Date
 
     /// Approves the ready files exactly as the scan showed them, each against its group's keeper, for ten minutes.
     public init(_ scan: DedupScan) {
         id = UUID()
+        root = scan.root
         items = scan.groups.flatMap { g -> [Item] in
             guard let k = g.keeper else { return [] }
-            return g.ready.map { Item(path: $0.path, identity: $0.identity, keeper: k.path, keeperIdentity: k.identity, sha256: g.sha256) }
+            return g.ready.map { Item(path: $0.path, identity: $0.identity, stamp: $0.stamp, keeper: k.path, keeperIdentity: k.identity,
+                                      keeperStamp: k.stamp, sha256: g.sha256) }
         }
         expires = scan.seen.addingTimeInterval(600)
     }
@@ -106,40 +134,89 @@ public enum Dedup {
     /// Large regular files under `folder` (four levels, links not followed), grouped by size and SHA-256. Each group
     /// keeps one file as it is (the first that can be read and did not change); the others are ready only when
     /// nothing gives a reason to keep them.
+    /// Folders deeper than this are not entered (and counted); entries past `maximumEntries` are not read.
+    public static let maximumDepth = 32
+    public static let maximumEntries = 500_000
+
+    static func stamp(_ s: stat) -> String { "\(s.st_flags):\(s.st_ctimespec.tv_sec).\(s.st_ctimespec.tv_nsec)" }
+
+    /// Where every link under `root` leads, as real paths, without following any link while walking. A link to a
+    /// folder makes every file under that folder referenced.
+    static func links(under root: String, depth limit: Int = maximumDepth) -> Set<String> {
+        var out = Set<String>()
+        var entries = 0
+        func walk(_ dir: String, _ depth: Int) {
+            guard depth <= limit, entries < maximumEntries, let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return }
+            for name in names {
+                entries += 1
+                let path = dir + "/" + name
+                guard let s = Compression.lstatOf(path) else { continue }
+                if (s.st_mode & S_IFMT) == S_IFDIR { walk(path, depth + 1) }
+                else if (s.st_mode & S_IFMT) == S_IFLNK, let target = realpath(path, nil) { out.insert(String(cString: target)); free(target) }
+            }
+        }
+        walk(root, 0)
+        return out
+    }
+
+    static func referenced(_ path: String, by links: Set<String>) -> Bool {
+        links.contains(path) || links.contains { path.hasPrefix($0 + "/") }
+    }
+
+    /// Inside a Python virtual environment, a Conda environment or site-packages: something may load it.
+    static func environment(_ path: String, root: String) -> Bool {
+        if path.contains("/site-packages/") || path.contains("/dist-packages/") { return true }
+        var dir = (path as NSString).deletingLastPathComponent
+        while dir.count >= root.count, dir != "/" {
+            for marker in ["pyvenv.cfg", "conda-meta"] where Compression.lstatOf(dir + "/" + marker) != nil { return true }
+            if dir == root { break }
+            dir = (dir as NSString).deletingLastPathComponent
+        }
+        return false
+    }
+
+    /// Large regular files under `folder` (up to `maximumDepth` levels, links not followed), grouped by size and
+    /// SHA-256. Each group keeps one file as it is (the first that can be read and did not change); the others are ready
+    /// only when nothing gives a reason to keep them. What could not be read is counted, not hidden.
     public static func scan(_ folder: URL, minimum: Int64 = minimum, now: Date = Date(), quiet: TimeInterval = 600,
-                            open: (String) -> Bool? = Compression.openFile) -> DedupScan {
+                            depth limit: Int = maximumDepth, open: (String) -> Bool? = Compression.openFile) -> DedupScan {
         let root = BuildCaches.realRoot(folder)?.path ?? folder.path
         var bySize: [Int64: [String]] = [:]
         var linkedTo = Set<String>()
-        var listed: Int64 = 0, looked = 0
+        var listed: Int64 = 0, looked = 0, tooDeep = 0, unreadable = 0, entries = 0
+        var cut = false
         func walk(_ dir: String, _ depth: Int) {
-            guard depth <= 4, let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return }
+            guard depth <= limit else { tooDeep += 1; return }
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else { unreadable += 1; return }
             for name in names.sorted() {
+                entries += 1
+                if entries > maximumEntries { cut = true; return }
                 let path = dir + "/" + name
                 guard let s = Compression.lstatOf(path) else { continue }
                 switch s.st_mode & S_IFMT {
                 case S_IFDIR: walk(path, depth + 1)
                 case S_IFLNK:
-                    // Where the link leads, as a real path, so a file it names is kept.
+                    // Where the link leads, as a real path, so a file it names, or any file in a folder it names, is kept.
                     if let target = realpath(path, nil) { linkedTo.insert(String(cString: target)); free(target) }
                 case S_IFREG where Int64(s.st_size) >= minimum:
                     listed += Int64(s.st_size); looked += 1
                     bySize[Int64(s.st_size), default: []].append(path)
                 default: break
                 }
+                if cut { return }
             }
         }
         walk(root, 0)
         var groups: [DedupGroup] = []
+        var changedCount = 0
         for (size, paths) in bySize.sorted(by: { $0.key > $1.key }) where paths.count > 1 {
             var byHash: [String: [(String, String)]] = [:]
-            var changed: [String] = []
             for p in paths {
                 guard let before = Compression.identity(p), let digest = Compression.sha256(p) else { continue }
                 // Read twice the same: a file that changed while it was hashed is left out.
-                if Compression.identity(p) == before { byHash[digest, default: []].append((p, before)) } else { changed.append(p) }
+                if Compression.identity(p) == before { byHash[digest, default: []].append((p, before)) } else { changedCount += 1 }
             }
-            for (digest, members) in byHash where members.count > 1 {
+            for (digest, members) in byHash.sorted(by: { $0.key < $1.key }) where members.count > 1 {
                 var files: [DedupFile] = []
                 var keeper: (path: String, stat: stat, xattrs: [String: Data]?)?
                 for (p, id) in members {
@@ -149,11 +226,13 @@ public enum Dedup {
                     if access(p, R_OK) != 0 { why.append(.unreadable) }
                     if s.st_nlink > 1 { why.append(.hardLinked) }
                     if let a = alone { if a < Int64(s.st_blocks) * 512 { why.append(.sharedBlocks) } } else { why.append(.sharedBlocks) }
-                    if linkedTo.contains(p) { why.append(.referenced) }
+                    if referenced(p, by: linkedTo) { why.append(.referenced) }
                     if now.timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) < quiet { why.append(.recentlyChanged) }
                     if recoveryCopy(p) { why.append(.recoveryCopy) }
+                    if environment(p, root: root) { why.append(.environment) }
                     let file = { (status: DedupFile.Status) in
-                        DedupFile(path: p, size: size, allocated: Int64(s.st_blocks) * 512, alone: alone, status: status, identity: id)
+                        DedupFile(path: p, size: size, allocated: Int64(s.st_blocks) * 512, alone: alone, status: status, identity: id,
+                                  stamp: stamp(s))
                     }
                     // The first file every other one can lean on stays as it is.
                     guard let k = keeper else {
@@ -173,17 +252,18 @@ public enum Dedup {
                 }
                 if files.count > 1 { groups.append(DedupGroup(sha256: digest, size: size, files: files)) }
             }
-            _ = changed
         }
-        return DedupScan(groups: groups, listed: listed, looked: looked, seen: now)
+        return DedupScan(groups: groups, listed: listed, looked: looked, seen: now, root: root, tooDeep: tooDeep,
+                         unreadable: unreadable, cut: cut, changed: changedCount)
     }
 
     /// In the Trash, or a copy this app or a tool keeps on purpose.
     static func recoveryCopy(_ path: String) -> Bool {
         let parts = path.split(separator: "/")
-        if parts.contains(".Trash") || parts.contains(".Trashes") { return true }
+        // In the Trash, or anywhere inside a folder this app or a tool keeps for recovery.
+        if parts.contains(where: { $0 == ".Trash" || $0 == ".Trashes" || $0.hasPrefix(".maclounge-") || $0.hasSuffix(".backup") }) { return true }
         let name = (path as NSString).lastPathComponent
-        return name.hasPrefix(".maclounge-") || [".bak", ".orig", ".backup"].contains { name.hasSuffix($0) }
+        return [".bak", ".orig", ".backup"].contains { name.hasSuffix($0) }
     }
 
     public enum Held: Error, Equatable { case expired, alreadyUsed }
@@ -199,13 +279,18 @@ public enum Dedup {
         guard approval.valid(at: now) else { return .failure(.expired) }
         guard spent.spend(approval.id) else { return .failure(.alreadyUsed) }
         var done: [DedupReceipt.Done] = [], left: [CompressionReceipt.Left] = []
+        // Links as they are now: one added since the scan keeps what it points at, or anything under it.
+        let linkedNow = approval.root.isEmpty ? Set<String>() : links(under: approval.root)
         func node(_ p: String) -> ino_t? { Compression.lstatOf(p)?.st_ino }
         func content(_ p: String) -> String? { Compression.lstatOf(p) == nil ? nil : Compression.sha256(p) }
         for item in approval.items {
             let path = item.path
             func skip(_ why: String) { left.append(.init(path: path, why: why)) }
-            guard Compression.identity(item.keeper) == item.keeperIdentity else { skip("the file it matches changed"); continue }
+            guard Compression.identity(item.keeper) == item.keeperIdentity,
+                  Compression.lstatOf(item.keeper).map(stamp) == item.keeperStamp else { skip("the file it matches changed"); continue }
+            guard !referenced(path, by: linkedNow) else { skip("a link now points at it"); continue }
             guard Compression.identity(path) == item.identity, let s = Compression.lstatOf(path), let k = Compression.lstatOf(item.keeper),
+                  stamp(s) == item.stamp, !recoveryCopy(path), approval.root.isEmpty || !environment(path, root: approval.root),
                   s.st_nlink == 1, s.st_dev == k.st_dev,
                   now.timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) >= quiet,
                   let alone = Compression.privateSize(path), alone >= Int64(s.st_blocks) * 512,
@@ -219,6 +304,8 @@ public enum Dedup {
             var times = [timespec(tv_sec: 0, tv_nsec: Int(UTIME_OMIT)), s.st_mtimespec]
             _ = utimensat(AT_FDCWD, clone, &times, AT_SYMLINK_NOFOLLOW)
             _ = chmod(clone, s.st_mode & 0o7777)
+            // The file's own flags (hidden and the like), not the keeper's.
+            _ = lchflags(clone, s.st_flags)
             /// Removes this run's clone only when it is that file and the file is whole in place.
             func discard() -> Bool {
                 guard node(clone) == cloneNode, content(clone) == f.sha256, content(path) == f.sha256 else { return false }
@@ -232,8 +319,10 @@ public enum Dedup {
                     left.append(.init(path: path, why: why, originalAt: clone, newerInPlace: newer, changedAt: newer ? nil : path))
                 } else { left.append(.init(path: path, why: why, changedAt: clone)) }
             }
-            guard let made = Compression.facts(clone), Compression.mismatch(f, made) == nil else { settle("clone differs"); continue }
-            guard Compression.identity(path) == item.identity, Compression.lstatOf(path)?.st_nlink == 1, open(path) == false else {
+            guard let made = Compression.facts(clone), Compression.mismatch(f, made) == nil,
+                  Compression.lstatOf(clone)?.st_flags == s.st_flags else { settle("clone differs"); continue }
+            guard Compression.identity(path) == item.identity, let s2 = Compression.lstatOf(path), stamp(s2) == item.stamp,
+                  s2.st_nlink == 1, open(path) == false else {
                 settle("changed before the swap; left as it was"); continue
             }
             guard swap(clone, path) else { settle("swap failed"); continue }
@@ -248,7 +337,8 @@ public enum Dedup {
                 settle("written by another app meanwhile; the new content is in place", newer: true)
                 continue
             }
-            guard let placed = Compression.facts(path), Compression.mismatch(f, placed) == nil, Compression.lstatOf(clone)?.st_nlink == 1 else {
+            guard let placed = Compression.facts(path), Compression.mismatch(f, placed) == nil, Compression.lstatOf(path)?.st_flags == s.st_flags,
+                  Compression.lstatOf(clone)?.st_nlink == 1 else {
                 if node(path) == cloneNode, node(clone) == originalNode, swap(clone, path) { settle("check after swap") }
                 else { settle("check after swap; could not put the original back") }
                 continue
