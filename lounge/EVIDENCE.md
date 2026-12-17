@@ -1571,6 +1571,17 @@ Swift 기본 시험 517건 중 509건 통과, 8건 제외다. 제외된 화면 �
 
 실제 모델·휴지통 변경, 다른 볼륨에서의 교체 시험, 휴지통을 비운 뒤의 여유량 측정은 하지 않았다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-d41575a/`의 `target`, `steps.txt`, `history.sha`, `history.log`, `replay.log`, `main.swift`, `probe.log`, `large/main.swift`, `large.log`, `swift.log`, `mask-*.log`, `pictures.log`, `s06-*.log`, `verification.sha`에 있다.
 
+### S08 예측과 측정 누락
+
+`e5fa50a8747b6bb3fe1963fff692bfb50348aae2`을 추출해 저장 공간 시험 94건(Kit 82·Host 12)을 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 527건 중 518건 통과, 9건 제외다. 개인 목표 기본값은 비어 있고 150GB는 선택한 시험 입력이다.
+
+- 1분 간격의 합성 시계에서 3시간 동안 133.57GB에서 19.96GB로 선형 감소했다. 첫 예측은 44분 뒤, 137회 최대 오차는 표시 정밀도에서 0.00%였다. 26시간 변동 시험에서 24시간 이내 소진 예측은 0회였다. 정리로 반등한 뒤 이전 예측은 사라졌다. 실제 장기간의 정확도는 측정하지 않았다.
+- 1초 간격의 별도 합성 시험에서도 3시간째 시간당 37.87GB 감소와 약 0.5시간 뒤 소진이 나왔다. 이후 현재 측정이 3회 빠졌는데도 같은 소진 시각을 표시했다. 다른 볼륨으로 바뀐 첫 측정이 비어 있어도 이전 볼륨의 1시간 뒤 소진 예측이 남았다.
+- 다음 작업에 20GB를 명시하고 여유가 60GB이면 예비 10GB를 포함해 30GB가 남는다고 계산했다. 진행 작업의 필요량이 미상이거나 원장 자료가 없을 때는 입력한 20GB가 있는데도 필요량을 명시하지 않았다고 안내했다.
+- Mac 설정의 경고 임계값과 개인 목표는 별개다. 코드에서 `Disk Now`는 다음 작업을 전달하지 않으며 개인 목표를 변경하는 입력도 찾지 못했다. CLI의 작업 전 검사는 별도로 존재한다. 실제 Mac 화면과 장기 관측은 미검증이다. 이번 시험에서 실제 설정과 파일을 정리하거나 변경하지 않았다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/forecast-e5fa50a/`의 `target`, `steps.txt`, `swift.log`, `main.swift`, `probe.log`, `cadence/main.swift`, `cadence.log`, `s08-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
