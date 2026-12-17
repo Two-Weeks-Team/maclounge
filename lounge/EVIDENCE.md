@@ -1476,6 +1476,14 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/vm-efb2d8e/`의 `target`, `steps.txt`, `main.swift`, `probe.log`, `edge/main.swift`, `edge.log`, `swift.log`, `pictures.log`, `pics/vms-failed-ko.png`, `s04b-*.log`, `verification.sha`에 있다.
 
+### S04 Docker 대상 확인과 Lima 디스크 탐색
+
+`400b90f377b7272403747b0c7409d0af1a8d0162`에서 **Docker 대상 판별 통과**. 기존 모의 홈 9건은 실제 Desktop 경로와 달라 모두 조회가 차단됐다. 정상 대상까지 차단되는지 확인하기 위해 현재 계정 소유의 임시 Unix 소켓과 모의 명령으로 10건을 추가 시험했다. 정상 조회 6회는 모두 해당 소켓을 명시했고 보존으로 판정했다. 이미지 목록 실패는 확인 불가였다. 다른 홈, 원격 주소, 경로 접미사, 다른 프로그램의 열림, 선택 이후 디스크 교체를 포함한 나머지 8건은 조회 0회였다. 실제 Docker 명령을 실행하지 않았다.
+
+**Lima 탐색 보류.** 기존 QA 작업 기록의 경로에서 파일 정보만 읽었다. `qa/lima.yaml`과 `qa/disk`가 있었고 `diffdisk`는 없었다. 논리 크기 34,359,738,368바이트, 호스트 할당량 14,910,545,920바이트다. 합성 폴더의 `disk`는 자동·수동 탐색 모두 0건, 대조군 `diffdisk`는 각각 1건이었다. 실제 VM 기동·정리·복원은 실시하지 않았다.
+
+구현 측 초기 빌드는 인자 순서 오류로 실패했고 이후 Swift 기본 시험은 514건 중 506건 통과, 8건 제외였다. 최종 커밋을 별도로 추출해 VM 시험 4건, 화면 시험 5건과 Mac 앱 무서명 빌드를 통과했다. 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/vm-400b90f/`의 `target`, `steps.txt`, `edge.log`, `own.log`, `qa-path.log`, `lima.log`, `s04c-*.log`, `swift.log`, `pictures.log`, `mac.log`, `verification.sha`에 있다.
+
 ### S05 교체와 복원 실패
 
 **실제 파일 적용 보류.** `0af4fce79eae8e934415b235188ab152addb63af`을 추출해 임시 폴더와 격리된 이동 목적지에서 검증했다. 2MiB 합성 파일의 표본 할당량은 99.22% 감소했다. 실제 사용자 파일과 휴지통에는 적용하지 않았다.
