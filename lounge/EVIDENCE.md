@@ -2005,6 +2005,28 @@ USB로 연결된 물리 iPhone 13의 iOS 27.3과 MacLoungePhone 빌드 150, Mac 
 
 원본은 `.local32/logs/g3-device/`의 `Device.xcresult`, `Device2.xcresult` 내 Gathered card 화면, `device.log`, `device2.log`, `build.log`, `apps-before.json`, `apps-after.json`, `restore.log`다. 검수 기록은 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-ef584e0/`의 `Device*.summary.json`, `Device2-attachments/`, `qa.out`, `project.diff`, `swift.log`, `repeat.log`, `results.sha`, `steps.txt`, `verification.sha`에 보관했다.
 
+### T08 정책 비교와 수정안 검수
+
+2026-12-18 KST · `f702214f8c3bc77198488a8cc3df125436d86063`의 정책 비교와 `a9175e3aafdd28f6c627272f0ecac5a02ba5fcc1`의 iPhone 시험을 후자 사본에서 검수했다. **수정안에서 고객 약속이 빠져도 반영돼 T08 완료를 보류한다.**
+
+**동일 입력 비교.** 승인한 원안의 흐름을 별도 원장에 적용했다. 같은 입력의 해시를 대조하고 사례마다 새 원장에서 변경 전 v1, 적용 v2, 복원 v3를 두 구현으로 재생했다. 24회 모두 근거가 있었고 흐름에 지정된 두 스킬의 판본은 각각 1이었다. 아래 메일은 초안과 승인 요청까지다.
+
+| 입력 | v1 | v2 | 복원 v3 |
+|---|---|---|---|
+| 일반 사내 소규모 회의 | 메일 | 메모, 승인 요청 없음 | 메일 |
+| 고객 약속이 있는 사내 회의 | 메일 | 같은 수신자에게 메일 | 메일 |
+| 고객 약속이 불명확함 | 확인 질문 | 확인 질문 | 확인 질문 |
+| 고객 회의 | 고객에게 메일 | 같은 고객에게 메일 | 고객에게 메일 |
+
+- 비교 프로그램을 다시 실행해 원본 두 파일과 대조했다. 새로 발급한 근거 ID는 개수로 비교했다. 프로그램의 `unclear.after`는 승인 전 v1을 담아 위 표에서는 v2를 별도로 실행했다. 선호만 적용한 경우 일반 사내 회의는 메모, 고객 회의는 기존 수신자를 유지했다. 나머지 두 선호 사례는 재생 기록이 없었다.
+- 원본 미리보기는 약속 보존과 손실이 모두 0건이었다. 독립 시험에서 약속이 있는 사내 회의와 불명확한 회의를 미리 넣자 보존 2건, 손실 0건이었다. 이 상태에서 소규모 회의 분기의 약속 예외를 뺀 수정안을 다시 시뮬레이션하면 손실 2건이었다. 그런데 `decide_proposal(edit)`는 원안의 결과만 확인해 수정안을 v2로 저장했다. 두 구현 모두 후속 메일과 확인 질문이 메모로 바뀌었다. 수정안 자체의 손실을 차단하고 안전한 수정은 유지해야 한다.
+- 원장별로 서로 다른 연결 두 개에서 동시에 승인하는 시험을 4회씩 실행했다. 총 8회 모두 판본이 한 번만 올라가고 결정 기록이 1개 남았다. 거절 직후와 29일 뒤 같은 제안은 제한됐고 31일 뒤 제한이 풀렸다.
+- 구현 탭의 전체 로그에는 양쪽 각각 1,575건 통과, 14건 건너뜀, 캔버스 예제 불일치 1건 실패가 있다. 예제 갱신 후 이 사본에서 해당 시험을 포함한 5개 파일이 기본·참조 설정에서 각각 30건 통과했다. 전체 재실행 판정은 남겨 둔다.
+
+**iPhone 13 예약 카드.** iOS 27.3의 분리 QA 시험은 2회 모두 등록 단계에서 실패했다. 녹화 화면에서 MacLoungeQA 로컬 네트워크 권한 창을 확인했다. 앞선 32건 표시 시험의 첫 실패 원인이 동일한지는 확인되지 않았다. 본앱 150은 전후 목록과 재실행 기록을 확인했다. 새 UI 시험의 카드 값 5개는 호스트의 1건 표본과 일치하나 시험이 직접 표시 전후를 구성한다. 권한 거부 조건에서 표시와 재접속을 재시험하고, 실제 원장 만기부터 Mac 앱과 폰을 잇는 검증은 구분한다.
+
+검수 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/t08-a9175e3/`의 `check.py`, `qa.log`, `reproduce.py`, `recheck-*.json`, `same.py`, `identical.json`, `assert.log`, `target-*.log`, `t08-full-*.log`, `Kept*.summary.json`, `match.log`, `results.sha`, `steps.txt`, `verification.sha`다. 실기기 원본은 `.local32/logs/g4-device/`의 `Kept1.xcresult`, `Kept2.xcresult`, `local-network-prompt.jpg`, `kept*.log`, `apps-*.json`, `restore.log`다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
