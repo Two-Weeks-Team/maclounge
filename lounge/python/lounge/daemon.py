@@ -14,12 +14,58 @@ from .host_transport import BOUND, admit, claim, endpoint, generation, reading
 log = logging.getLogger(__name__)
 
 
+def allow_storage_roots(c, roots):
+    """The folders the person allowed on the Mac for cleanup proposals, kept beside this ledger. An empty list closes
+    them all. Only real, absolute folders are kept; nothing else ever reads this file as a list of places to act."""
+    require(isinstance(roots, list) and len(roots) <= 8)
+    kept = []
+    for r in roots:
+        require(isinstance(r, str) and os.path.isabs(r) and "\x00" not in r)
+        kept.append(r)
+    path = Path(c.home) / "storage-roots.json"
+    tmp = path.with_name(".storage-roots.json.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(dict(roots=kept), f)
+    os.replace(tmp, path)
+
+
 def incoming(c, f):
     kind = f["type"]
     b = f["body"]
     if kind == "event":
-        require(b["source"] in ("mac", "mac_ax"))
+        # The Mac's own disk readings and the files it lists for cleanup come as mac_storage, kept as sent: their
+        # numbers and paths are what the flows check, and nothing else may use that source.
+        require(
+            b["source"] in ("mac", "mac_ax")
+            or (
+                b["source"] == "mac_storage"
+                and b["kind"] in ("storage_pressure", "storage_candidate")
+            )
+        )
         c.ingest(b)
+    elif kind == "storage_roots":
+        allow_storage_roots(c, b["roots"])
+    elif kind == "storage_candidate":
+        # One file the person picked on the Mac, by its path under the allowed folder. Kept as sent (a path, not
+        # prose), and only ever read by the cleanup flow, which reads the file itself before asking.
+        require(
+            isinstance(b["path"], str)
+            and isinstance(b["id"], str)
+            and b["want"] in b["kinds"]
+            and set(b["kinds"]) <= {"inspect", "trash", "restore"}
+        )
+        c.ingest(
+            dict(
+                source="mac_storage",
+                kind="storage_candidate",
+                subject="정리 후보",
+                payload=dict(
+                    external_id=b["id"],
+                    candidates=[dict(path=b["path"], want=b["want"], kinds=b["kinds"])],
+                ),
+            )
+        )
     elif kind == "approval_decision":
         c.decide(b)
     elif kind == "amend":

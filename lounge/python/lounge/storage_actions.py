@@ -13,7 +13,7 @@ import hashlib
 import os
 import stat
 
-from cottage.core import canonical, storage_roots
+from cottage.core import canonical, kept_by_lounge, storage_roots
 
 SHELF = ".maclounge-shelf"
 
@@ -77,6 +77,8 @@ def look(root, path, home=None):
     parts = path.split("/")
     if parts[0] == SHELF or any(p in ("", ".", "..") for p in parts):
         raise Refused("not a listed file")
+    if kept_by_lounge(home, os.path.join(root, path)):
+        raise Refused("the lounge's own file")
     fd = open_dir(root, parts[:-1])
     try:
         st, sha = read(fd, parts[-1])
@@ -293,6 +295,10 @@ def lookup(c, key):
         except FileNotFoundError:
             return fd, None
 
+    if args["root"] not in storage_roots(c.home):
+        # The folder is no longer allowed: nothing is changed, whatever state the run stopped in. Both names (if both
+        # are there) stay, and the run is left for the person to look at.
+        raise PermissionError("the folder is no longer allowed; nothing changed")
     sfd, shelf = at(p["shelf"].split("/") + [p["name"]])
     fd, place = at(args["path"].split("/"))
     try:

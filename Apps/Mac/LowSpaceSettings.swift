@@ -1,3 +1,4 @@
+import AppKit
 import MacLoungeKit
 import SwiftUI
 
@@ -6,6 +7,7 @@ struct LowSpaceSettings: View {
     @ObservedObject var link: MacLink
     @State private var nextJob: StorageJobKey?
     @State private var need = ""
+    @State private var cleanupNote: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -29,7 +31,51 @@ struct LowSpaceSettings: View {
                              jobs: link.storageJobKeys, job: $nextJob, need: $need)
             }
             .font(.footnote)
+            // Closed unless the person picks a folder. Each file asked about gets its own approval card in the
+            // lounge, checked again right before anything moves; a move to the shelf can be put back.
+            DisclosureGroup("Cleanup Proposals") {
+                Toggle("Let the Lounge Propose Cleanup in One Folder", isOn: Binding(
+                    get: { link.cleanupFolder != nil },
+                    set: { on in link.allowCleanup(in: on ? Self.chooseFolder() : nil) }))
+                if let folder = link.cleanupFolder {
+                    Text(folder.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    HStack {
+                        Button("Ask to Check a File…") { ask(in: folder, want: "inspect") }
+                        Button("Ask to Move a File to the Shelf…") { ask(in: folder, want: "trash") }
+                    }
+                    ForEach(link.shelvedFiles, id: \.self) { path in
+                        HStack {
+                            Text(path).font(.caption).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("Ask to Put Back") { cleanupNote = link.proposeCleanup(path: path, want: "restore") }
+                        }
+                    }
+                    Text("Nothing moves until you approve its card in the Lounge. A move to the shelf frees no space yet.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let cleanupNote { Text(cleanupNote).font(.caption).foregroundStyle(.orange) }
+            }
+            .font(.footnote)
         }
+    }
+
+    private func ask(in folder: URL, want: String) {
+        let panel = NSOpenPanel()
+        panel.directoryURL = folder
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        cleanupNote = link.proposeCleanup(file, want: want)
+    }
+
+    private static func chooseFolder() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Allow"
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     private var detail: String {

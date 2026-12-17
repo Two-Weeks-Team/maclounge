@@ -1,0 +1,15 @@
+{
+  "closed": {
+    "roots": []
+  },
+  "candidate": {
+    "id": "storage-candidate:00000000-0000-0000-0000-000000000001",
+    "path": "cache/build/old.bin",
+    "want": "trash",
+    "kinds": [
+      "inspect",
+      "trash",
+      "restore"
+    ]
+  }
+}

@@ -55,6 +55,12 @@ final class MacLink: ObservableObject {
     @Published private(set) var storageAlert: StorageAlert?
     /// The person's own free space goal; nil (the default) until they set one.
     @Published private(set) var storageTarget: UInt64?
+    /// The one folder the person allowed the lounge to propose cleanup in; none (closed) until they choose one.
+    @Published private(set) var cleanupFolder: URL? = UserDefaults.standard.string(forKey: "cleanupFolder")
+        .map { URL(fileURLWithPath: $0) }
+    /// Files under that folder the person asked to move to the shelf, by their path there, so they can ask to put
+    /// one back.
+    @Published private(set) var shelvedFiles: [String] = UserDefaults.standard.stringArray(forKey: "shelvedFiles") ?? []
     /// When the shown stage was raised in this run, by uptime; unknown for one restored after a relaunch, so a phone
     /// shows it without sending the cat for an old warning.
     private var storageRaisedAt: TimeInterval?
@@ -419,6 +425,42 @@ final class MacLink: ObservableObject {
         guard let jobs = try? storageJobs.read() else { return [] }
         var seen = Set<StorageJobKey>()
         return jobs.done.map(\.key).reversed().filter { seen.insert($0).inserted }
+    }
+
+    /// Allows the lounge to propose cleanup in one folder, or closes it (nil). The lounge keeps the folder beside its
+    /// ledger; nothing moves until a card for one file is approved there.
+    func allowCleanup(in folder: URL?) {
+        cleanupFolder = folder
+        UserDefaults.standard.set(folder?.path, forKey: "cleanupFolder")
+        if folder == nil {
+            shelvedFiles = []
+            UserDefaults.standard.removeObject(forKey: "shelvedFiles")
+        }
+        BridgeClient.shared.send("storage_roots", StorageCleanup.roots(folder))
+    }
+
+    /// Asks the lounge about one file in the allowed folder: look at it, move it to the shelf, or put it back. Returns
+    /// why it was not sent, or nil once it was.
+    @discardableResult
+    func proposeCleanup(_ file: URL, want: String) -> String? {
+        guard let folder = cleanupFolder else { return "정리 제안을 허용한 폴더가 없습니다." }
+        guard let path = StorageCleanup.relative(file, in: folder) else { return "허용한 폴더 안의 파일만 제안할 수 있습니다." }
+        return proposeCleanup(path: path, want: want)
+    }
+
+    @discardableResult
+    func proposeCleanup(path: String, want: String) -> String? {
+        guard cleanupFolder != nil, let frame = StorageCleanup.candidate(path, want: want) else {
+            return "정리 제안을 허용한 폴더가 없습니다."
+        }
+        guard BridgeClient.shared.send("storage_candidate", frame) != nil else { return "라운지에 보내지 못했습니다." }
+        if want == "trash", !shelvedFiles.contains(path) {
+            shelvedFiles.append(path)
+        } else if want == "restore" {
+            shelvedFiles.removeAll { $0 == path }
+        }
+        UserDefaults.standard.set(shelvedFiles, forKey: "shelvedFiles")
+        return nil
     }
 
     /// The person's own free space goal; none unless they set one. Saved with the disk pressure state.

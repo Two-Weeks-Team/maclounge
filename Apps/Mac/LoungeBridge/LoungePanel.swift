@@ -83,7 +83,9 @@ struct ApprovalView: View {
     VStack(alignment: .leading, spacing: 10) {
       Text(verbatim: card.title).font(.headline)
       ForEach(LoungeLabels.sorted(card.fields.keys), id: \.self) { key in
+        // The Mac's own actions and storage actions are approved as shown or refused, never rewritten.
         if card.kind == "approval_request" && key != "expires_at" && card.title != "run_mac_action"
+          && card.title != "storage_action"
         {
           TextField(
             LoungeLabels.name(key),
@@ -92,7 +94,9 @@ struct ApprovalView: View {
             axis: .vertical
           ).textFieldStyle(.roundedBorder)
         } else {
-          Text(verbatim: LoungeLabels.name(key) + " · " + (card.fields[key] ?? ""))
+          let value = card.fields[key] ?? ""
+          Text(verbatim: LoungeLabels.name(key) + " · "
+            + (card.title == "storage_action" && key == "kind" ? StorageCleanup.describe(value) : value))
         }
       }
       if card.kind == "approval_request" || card.kind == "proposal" {

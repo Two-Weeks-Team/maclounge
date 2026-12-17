@@ -527,3 +527,200 @@ def test_the_approval_card_names_the_folder_and_the_file(flow, root):
         and card["preview"]["path"] == "cache/build/old.bin"
     )
     assert card["preview"]["kind"] == "trash"
+
+
+# The Mac's path: frames into the host inbox, as the Mac app makes them (the same fixture its Swift test checks).
+
+
+FRAMES = json.loads((ROOT / "fixtures" / "storage-cleanup-frames.json").read_text())
+
+
+def frame(c, kind, body):
+    from cottage.core import uid
+
+    f = dict(v=1, id=uid(), type=kind, body=body, ts=stamp(), received_at=stamp())
+    c.q("INSERT INTO inbox VALUES(?,?)", f["id"], json.dumps(f))
+
+
+def from_mac(c, kind, body):
+    from lounge.daemon import drain
+
+    frame(c, kind, body)
+    drain(c)
+
+
+def test_from_the_mac_closed_by_default_then_allowed_then_closed(
+    flow, root, monkeypatch
+):
+    from lounge.service import cycle as service_cycle
+
+    monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", "")
+    before = snapshot(root)
+    picked = dict(FRAMES["candidate"])
+    # Nothing allowed on the Mac: held, nothing asked, nothing written.
+    from_mac(flow, "storage_candidate", picked)
+    service_cycle(flow, "replay")
+    (e,) = (
+        [x for x in flow.trace_all_events() if x["kind"] == "storage_candidate"]
+        if hasattr(flow, "trace_all_events")
+        else [
+            flow.get("events", eid)
+            for (eid,) in flow.q(
+                "SELECT id FROM events WHERE json_extract(data,'$.kind')='storage_candidate'"
+            )
+        ]
+    )
+    assert asked(flow, e) == []
+    assert flow.trace(e["id"])["verdicts"][0]["decision"] == "hold"
+    assert snapshot(root) == before
+    # The person allows the folder on the Mac and picks the file again.
+    from_mac(flow, "storage_roots", dict(roots=[root]))
+    picked2 = dict(picked, id=picked["id"] + "-2")
+    from_mac(flow, "storage_candidate", picked2)
+    service_cycle(flow, "replay")
+    e2 = flow.get(
+        "events",
+        flow.q(
+            "SELECT id FROM events WHERE json_extract(data,'$.payload.external_id')=?",
+            picked2["id"],
+        )[0][0],
+    )
+    (r,) = asked(flow, e2)
+    assert r["args"]["kind"] == "trash" and r["args"]["root"] == root
+    # The card cannot be edited: an edit from the Mac is refused and nothing runs from it.
+    from_mac(
+        flow,
+        "approval_decision",
+        dict(
+            request_id=r["id"],
+            type="edit",
+            device="mac",
+            digest=r["digest"],
+            edited_args=dict(r["args"], kind="inspect"),
+        ),
+    )
+    assert flow.wait_decision(r["id"]) is None
+    from_mac(
+        flow,
+        "approval_decision",
+        dict(request_id=r["id"], type="approve", device="mac", digest=r["digest"]),
+    )
+    service_cycle(flow, "replay")
+    (done,) = tick(
+        flow, stamp(seconds=11), execute=lambda *a: pytest.fail("not a storage sink")
+    )
+    assert done["state"] == "done" and done["result"]["reclaimed"] == 0
+    assert not os.path.exists(os.path.join(root, "cache/build/old.bin"))
+    # Put back from the Mac, then close the folder: a later pick is held.
+    from_mac(
+        flow, "storage_candidate", dict(picked, id=picked["id"] + "-3", want="restore")
+    )
+    service_cycle(flow, "replay")
+    e3 = flow.get(
+        "events",
+        flow.q(
+            "SELECT id FROM events WHERE json_extract(data,'$.payload.external_id')=?",
+            picked["id"] + "-3",
+        )[0][0],
+    )
+    (back,) = asked(flow, e3)
+    from_mac(
+        flow,
+        "approval_decision",
+        dict(
+            request_id=back["id"], type="approve", device="mac", digest=back["digest"]
+        ),
+    )
+    service_cycle(flow, "replay")
+    (restored,) = tick(
+        flow, stamp(seconds=11), execute=lambda *a: pytest.fail("not a storage sink")
+    )
+    assert restored["state"] == "done" and restored["result"]["restored"]
+    assert (
+        snapshot(root) == before
+        or open(os.path.join(root, "cache/build/old.bin"), "rb").read()
+        == b"x" * 300_000
+    )
+    from_mac(flow, "storage_roots", FRAMES["closed"])
+    from_mac(flow, "storage_candidate", dict(picked, id=picked["id"] + "-4"))
+    service_cycle(flow, "replay")
+    e4 = flow.get(
+        "events",
+        flow.q(
+            "SELECT id FROM events WHERE json_extract(data,'$.payload.external_id')=?",
+            picked["id"] + "-4",
+        )[0][0],
+    )
+    assert asked(flow, e4) == []
+
+
+def test_only_the_macs_storage_kinds_come_as_mac_storage(flow):
+    from lounge.daemon import drain
+
+    frame(
+        flow,
+        "event",
+        dict(source="mac_storage", kind="user_share", subject="x", payload={}),
+    )
+    drain(flow)
+    assert not flow.q(
+        "SELECT 1 FROM events WHERE json_extract(data,'$.kind')='user_share'"
+    )
+    frame(flow, "storage_candidate", dict(FRAMES["candidate"], want="delete"))
+    drain(flow)
+    assert not flow.q(
+        "SELECT 1 FROM events WHERE json_extract(data,'$.kind')='storage_candidate'"
+    )
+    frame(flow, "storage_roots", dict(roots=["relative/path"]))
+    drain(flow)
+    assert not os.path.exists(flow.home / "storage-roots.json")
+
+
+def test_the_lounges_own_folders_are_never_cleanup_folders(c, root, monkeypatch):
+    from cottage.core import storage_roots
+
+    home = os.path.realpath(c.home)
+    for sub in ("backups", "drafts", "outbox"):
+        os.makedirs(os.path.join(home, sub), exist_ok=True)
+    named = ["/", os.path.dirname(home), home] + [
+        os.path.join(home, s) for s in ("backups", "drafts", "outbox")
+    ]
+    monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", os.pathsep.join(named + [root]))
+    assert storage_roots(c.home) == [root]
+    monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", "")
+    (c.home / "storage-roots.json").write_text(json.dumps(dict(roots=named + [root])))
+    assert storage_roots(c.home) == [root]
+
+
+@pytest.mark.parametrize("direction", ["trash", "restore"])
+@pytest.mark.parametrize("allowed", [True, False])
+def test_recovery_changes_nothing_once_the_folder_is_withdrawn(
+    c, root, monkeypatch, direction, allowed
+):
+    item = listed(root, "cache/build/old.bin")
+    first = approve(c, ask(c, item, "trash"))
+    if direction == "restore":
+        run(c)
+        rec = approve(c, ask(c, item, "restore"))
+        shelved = os.path.join(root, SHELF, first["id"], "old.bin")
+    else:
+        rec = first
+        shelved = os.path.join(root, SHELF, rec["id"], "old.bin")
+    env = dict(os.environ, LOUNGE_STORAGE_ROOTS=root)
+    code = subprocess.run(
+        [sys.executable, "-c", CRASH, str(c.path), c.backend, "between"], env=env
+    ).returncode
+    assert code == 9
+    place = os.path.join(root, item["path"])
+    assert os.path.samefile(place, shelved)  # One file, two names.
+    if not allowed:
+        monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", "")
+    (r,) = c.recover(lambda key: routed(c, key, lambda *_: pytest.fail("not a sink")))
+    if allowed:
+        assert r["state"] == "done"
+        assert os.path.exists(shelved) != os.path.exists(place)
+    else:
+        # Withdrawn: both names stay and the run waits for the person.
+        assert r["state"] == "unknown"
+        assert os.path.samefile(place, shelved)
+    assert run(c) == []

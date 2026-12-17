@@ -221,7 +221,7 @@ public enum LoungeLabels {
     case "expires_at": "승인 기한"
     case "undo_until": "되돌릴 수 있는 시각"
     case "canvas_path": "비교 화면"
-    default: key
+    default: StorageCleanup.label(key) ?? key
     }
   }
   /// Keys in the order a person reads a mail or an event: who, what, then the text and why.

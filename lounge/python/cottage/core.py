@@ -138,9 +138,41 @@ ACTIONS = {
 STORAGE_KINDS = ("inspect", "trash", "restore")
 
 
+# What the lounge keeps beside its ledger: never a cleanup folder, never a cleanup file.
+KEPT = {
+    "AGENTS.md",
+    "backups",
+    "cottaged.sock",
+    "drafts",
+    "host-generation",
+    "mock",
+    "outbox",
+    "runner.lock",
+    "skills",
+    "smtp.jsonl",
+    "storage-roots.json",
+    "token",
+}
+
+
+def kept_by_lounge(home, real):
+    """Whether a real path is the lounge's own: its folder, a folder holding it, its ledger, settings or kept files."""
+    if home is None:
+        return False
+    home = os.path.realpath(home)
+    if real == home or home.startswith(real.rstrip(os.sep) + os.sep):
+        return True
+    if not real.startswith(home + os.sep):
+        return False
+    first = real[len(home) + 1 :].split(os.sep)[0]
+    return first in KEPT or first.startswith(("lounge.db", ".storage-roots", "."))
+
+
 def storage_roots(home=None):
     """Folders storage actions may touch, as real paths: those in LOUNGE_STORAGE_ROOTS and those the Mac allowed for
-    this ledger (storage-roots.json beside it, written only from the Mac's own frame). None unless one is named."""
+    this ledger (storage-roots.json beside it, written only from the Mac's own frame). None unless one is named.
+
+    A whole disk, the ledger's folder, a folder holding it, and what the lounge keeps beside it are never allowed."""
     named = [
         r for r in os.environ.get("LOUNGE_STORAGE_ROOTS", "").split(os.pathsep) if r
     ]
@@ -153,10 +185,14 @@ def storage_roots(home=None):
     out = []
     for r in named:
         real = os.path.realpath(r)
-        # A whole disk or the ledger's own folder is never a cleanup folder.
-        if os.path.isabs(r) and real != "/" and os.path.isdir(real) and real not in out:
-            if home is None or not os.path.realpath(home).startswith(real + os.sep):
-                out.append(real)
+        if (
+            os.path.isabs(r)
+            and real != "/"
+            and os.path.isdir(real)
+            and real not in out
+            and not kept_by_lounge(home, real)
+        ):
+            out.append(real)
     return out
 
 

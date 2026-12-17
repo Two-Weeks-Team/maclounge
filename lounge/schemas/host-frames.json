@@ -15,7 +15,9 @@
     "room_post",
     "room_handoff",
     "room_paste",
-    "room_stop"
+    "room_stop",
+    "storage_roots",
+    "storage_candidate"
   ],
   "generation_bound": [
     "approval_decision",
