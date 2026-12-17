@@ -1466,6 +1466,24 @@ S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/vm-84cad9c/`의 `target`, `steps.txt`, `swift.log`, `pictures.log`, `pics/vms-ko.png`, `main.swift`, `probe.log`, `s04-*.log`, `verification.sha`에 있다.
 
+### S05 교체와 복원 실패
+
+**실제 파일 적용 보류.** `0af4fce79eae8e934415b235188ab152addb63af`을 추출해 임시 폴더와 격리된 이동 목적지에서 검증했다. 2MiB 합성 파일의 표본 할당량은 99.22% 감소했다. 실제 사용자 파일과 휴지통에는 적용하지 않았다.
+
+| 조건 | 관찰 결과 |
+| --- | --- |
+| 정상 교체 | 압축본과 격리한 원본 모두 내용 일치 |
+| 교체 직후 내용 손상 | 복원 성공 시 원래 위치의 내용과 메타데이터 일치 |
+| 같은 손상에 복원 교체까지 실패 | 복원 결과를 확인하지 않고 원본 경로를 삭제했다. 원래 SHA-256과 같은 파일 0개. 결과는 복원 성공 때와 같은 `check after swap` |
+| 원본 이동 실패 | 숨김 원본이 폴더에 남았는데 완료 1건으로 집계했다. 화면은 휴지통으로 옮겼다고 안내한다. |
+| 표본 시험 뒤 같은 경로에 새 파일 생성 | 다시 조사하면 최근 변경으로 보존 대상이다. 화면과 같은 순서로 기존 목록에서 승인을 만들면 새 파일이 압축됐다. |
+
+구현 측 빌드 산출물 사본 2개는 할당량 14,831,616바이트 감소와 파일 정보 일치를 기록했다. 호스트 여유 공간 증가량은 미측정이다. 표본 기준은 화면에서만 확인했다. 공유 블록과 기기 심볼 보존은 미검증이다.
+
+구현 측 Mac 빌드와 Swift 기본 시험은 성공했다. 독립 시험은 `umask 077`에서 513건 중 504건 통과, 8건 제외, 1건 실패(단언 3개)였다. 화면 5건은 별도로 통과했다. 같은 빌드의 압축 시험 4건만 재실행해도 `077`에서 같은 실패가 났고 `022`에서는 모두 통과했다. `testAnythingThatGoesWrongLeavesTheOriginal`은 이미 권한이 0600이면 0600으로 바꿔도 불일치가 생기지 않는다. 위 이중 실패 시험은 내용을 바꿔 재현했다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/compress-0af4fce/`의 `target`, `steps.txt`, `main.swift`, `probe.log`, `fixture/`, `swift.log`, `mask-*.log`, `*.exit`, `pictures.log`, `s05-*.log`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
