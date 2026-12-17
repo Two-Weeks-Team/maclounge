@@ -75,6 +75,20 @@ def mock(c, req, receipt):
     return dict(mock=True, file=name, **plan)
 
 
+def routed(c, key, other):
+    """The lookup for a stopped run: storage runs are settled by looking at the files, the rest by `other`."""
+    from . import storage_actions
+
+    tool = c.q(
+        "SELECT json_extract(a.data,'$.tool') FROM receipts x JOIN approval_requests a ON a.id=x.request_id"
+        " WHERE json_extract(x.data,'$.idempotency_key')=?",
+        key,
+    )
+    if tool and tool[0][0] == "storage_action":
+        return storage_actions.lookup(c, key)
+    return other(c, key)
+
+
 def flow_stopped(c, req):
     """Whether the flow run that proposed this request failed: a step of the run ended in an error, or resuming it
     after the decision failed. A run whose flow has not been resumed yet is not this."""
@@ -123,8 +137,17 @@ def tick(c, now=None, execute=mock):
                 c.finish(r["id"], False, dict(error="unsupported", reason=why))
             )
             continue
+        from . import storage_actions
+
         try:
-            result = execute(c, req, r)
+            # Storage actions never go to a mail or calendar sink: they run here, on the Mac's own files.
+            result = (
+                storage_actions.execute if req["tool"] == "storage_action" else execute
+            )(c, req, r)
+        except storage_actions.Refused as exc:
+            closed.append(
+                c.finish(r["id"], False, dict(error="refused", reason=str(exc)))
+            )
         except Unknown as exc:
             closed.append(
                 c.transition(r["id"], "executing", "unknown", dict(error=str(exc)))

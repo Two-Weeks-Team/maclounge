@@ -222,7 +222,9 @@ def run(c, mode, canvas=True):
     with (c.home / "runner.lock").open("a") as held:
         lock(held, wait=False)
         find = delivery(mode)[1]
-        c.recover(lambda key: find(c, key))
+        from .executor import routed
+
+        c.recover(lambda key: routed(c, key, find))
         native = shutil.which("cottaged") if c.backend == "rust" else None
         daemon = subprocess.Popen(
             [native, str(c.home)]

@@ -132,7 +132,19 @@ ACTIONS = {
     "send_email": {"to", "subject", "body"},
     "create_event": {"title", "start", "end", "description"},
     "run_mac_action": {"kind", "target"},
+    # A file the Mac listed, by its root, its path under it, its identity and its content. No command, no pattern.
+    "storage_action": {"kind", "root", "path", "identity", "sha256"},
 }
+STORAGE_KINDS = ("inspect", "trash", "restore")
+
+
+def storage_roots():
+    """Folders storage actions may touch, as real paths, from LOUNGE_STORAGE_ROOTS. None unless set."""
+    return [
+        os.path.realpath(r)
+        for r in os.environ.get("LOUNGE_STORAGE_ROOTS", "").split(os.pathsep)
+        if r and os.path.isabs(r)
+    ]
 
 
 KST = timezone(timedelta(hours=9))  # Asia/Seoul, the rhythm zone. No daylight saving.
@@ -200,6 +212,27 @@ def named_in(dates, source, ref):
 def grounded(event, excerpts, tool, args):
     """An action may only use the recipient and the dates its own sources name."""
     p = event["payload"]
+    if tool == "storage_action":
+        # Only a path the Mac listed for this event, with what may be done to it. Roots, identities and hashes are
+        # removed from what an event keeps (they read as private), so the file itself is read now: it must be the one
+        # named, and it is read again right before anything moves.
+        found = [
+            x
+            for x in p.get("candidates", [])
+            if isinstance(x, dict) and x.get("path") == args["path"]
+        ]
+        require(
+            found and args["kind"] in found[0].get("kinds", ["inspect"]), "candidate"
+        )
+        if args["kind"] != "restore":
+            from lounge.storage_actions import Refused, check
+
+            try:
+                fd = check(args)[0]
+            except Refused:
+                raise ValueError("candidate") from None
+            os.close(fd)
+        return
     source = days(" ".join(excerpts))
     ref = datetime.fromisoformat(event["ts"]).astimezone(KST)
     if tool == "send_email":
@@ -232,6 +265,18 @@ def check_args(tool, args):
     if tool == "create_event":
         start, end = map(datetime.fromisoformat, (args["start"], args["end"]))
         require(start.tzinfo and end.tzinfo and end > start, "time")
+    if tool == "storage_action":
+        parts = args["path"].split("/")
+        require(
+            args["kind"] in STORAGE_KINDS
+            and os.path.realpath(args["root"]) == args["root"]
+            and args["root"] in storage_roots()
+            and all(p not in ("", ".", "..") for p in parts)
+            and not re.search(r"[\x00-\x1f]", args["path"])
+            and re.fullmatch(r"\d+:\d+:\d+:\d+", args["identity"])
+            and re.fullmatch(r"[a-f0-9]{64}", args["sha256"]),
+            "storage",
+        )
     if tool == "run_mac_action":
         require(args["kind"] in ("open_url", "reveal_file", "open_draft"))
         if args["kind"] == "open_url":
@@ -549,7 +594,8 @@ class Core(History, Persistence, Proposals):
                     )
                 )
                 if kind == "edit":
-                    require(r["tool"] != "run_mac_action")
+                    # The Mac's own actions and storage actions are approved as listed or refused, never rewritten.
+                    require(r["tool"] not in ("run_mac_action", "storage_action"))
                     replacement = self.request_approval(
                         dict(
                             verdict_id=v["id"],

@@ -548,6 +548,9 @@ def unsupported(c, request):
         )
     except ValueError as exc:
         return str(exc) or "arguments"
+    if request["tool"] == "storage_action":
+        # A listed file, not prose: the arguments are checked against the Mac's list above and the file right before.
+        return None
     if request["tool"] == "send_email":
         # One of several attendees: what is kept of the sources has their addresses removed, so nothing cited can say
         # which one is meant. The user says who; the model's pick is not taken.

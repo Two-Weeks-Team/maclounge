@@ -92,6 +92,7 @@ const labels = {
   wait: "대기",
   filter: "조건",
   read: "조회",
+  storage: "정리 제안",
 };
 const defaults = {
   card: { template: "summary" },
@@ -112,6 +113,7 @@ const defaults = {
   },
   read: { tool: "read_source" },
   draft: { template: "note" },
+  storage: {},
   wait: { until: "next" },
   rhythm: { cron: "0 8 * * *", tz: "Asia/Seoul" },
 };

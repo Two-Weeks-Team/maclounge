@@ -11,7 +11,7 @@ def test_api(tmp_path):
     api = TestClient(app_for(c))
     assert api.get("/flows").status_code == 401
     api.headers["Authorization"] = "Bearer " + (tmp_path / "token").read_text()
-    assert len(api.get("/flows").json()) == 4
+    assert len(api.get("/flows").json()) == 5
     spec = api.get("/flows/reading/versions/1").json()
     update = dict(spec, base_version=1)
     assert api.put("/flows/reading", json=update).json()["version"] == 2

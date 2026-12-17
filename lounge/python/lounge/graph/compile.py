@@ -208,6 +208,10 @@ def step(c, n, s, mode, config):
                 and c.get("approval_requests", d["request_id"])["tool"] == p["tool"]
             )
             require(c.q("SELECT 1 FROM receipts WHERE request_id=?", d["request_id"]))
+    elif ty == "storage":
+        from ..storage_actions import propose
+
+        return propose(c, n, s, mode)
     elif ty == "card":
         card(c, s)
     elif ty in ("filter", "attention", "dedupe", "read", "draft"):
@@ -274,7 +278,8 @@ def compile(spec, c, mode):
         elif (
             len(edges) == 1
             and edges[0][0] is None
-            and n["type"] not in ("agent", "approval", "attention", "filter", "dedupe")
+            and n["type"]
+            not in ("agent", "approval", "attention", "filter", "dedupe", "storage")
         ):
             g.add_edge(n["id"], edges[0][1])
         else:
