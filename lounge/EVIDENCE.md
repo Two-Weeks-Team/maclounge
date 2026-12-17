@@ -1316,6 +1316,29 @@ Mac 본앱부터 라운지까지의 실제 전달과 iPhone 표시는 별도 검
 
 검증 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/sim-b0d150f/`의 `target`, `steps.txt`, `swift.exit`, `*.log`, `*.xcresult.json`, `main.swift`, `normal.json`, `short.json`, `reverse.json`, `verification.sha`에 있다.
 
+### S02 시험 결과와 녹화의 보존과 복구
+
+2026-12-17 KST · `7a4ed59bd93c0397d7482eb4db4d54d27d0d7438` · **실제 자료 적용 보류.** 별도 사본에서 기본 Swift 482건 중 478건 통과(Kit 344·Host 92·FreeSpace 42), 4건 제외. 별도 실행에서 그림 2건을 직접 확인했다. 구현 측 임시 시뮬레이터 시험과 실제 결과 사본 시험의 통과 기록은 `s01i-unit.log`와 `s02-unit.log`에 있다. Mac 빌드도 성공했다.
+
+S01의 `b674c6e1478892f8c6f2e9d912d0cdc48384147c`와 이 사본의 시뮬레이터 판정 코드와 시험은 동일하다. 앞선 입력으로 다시 검사해 생성 1초 뒤 과거 부팅 시각을 가진 기기와 부팅 시각을 읽지 못한 기기가 모두 보존되는 것을 확인했다.
+
+S02는 합성 파일과 격리된 이동 폴더를 사용했다. 같은 시험·기기의 통과 이력을 고정했다. 일반 묶음 3개 파일의 이동·복원과 승인 뒤 새로 생긴 문서 참조에 따른 보류는 정상이다. 추가 8건에서 다음 문제가 재현됐다.
+
+| 사례 | 관측 결과 |
+|---|---|
+| sameName | 하위 폴더의 보고서가 묶음의 로그와 같은 이름이면 녹화 참조를 놓쳤다. |
+| large | 8,000,000바이트를 넘는 문서 첫머리의 녹화 참조를 놓쳤다. |
+| folder | 영상 확장자가 붙은 폴더 안의 무관한 문서까지 이동했다. |
+| onlyVideo | 최신 통과본에 영상이 없어도 이전의 유일한 녹화를 이동했다. |
+| change | 첫 파일을 옮긴 뒤 바뀐 다음 파일도 이동했다. |
+| partial | 두 번째 이동 실패 시 원래 자리가 차 있으면 첫 로그가 격리 폴더에 남고 일반 이동 실패만 반환했다. |
+| traded | 보관 파일을 교체해도 대체 파일이 원래 위치로 복원됐다. |
+| replay | 복원 뒤 동일 승인으로 다시 이동했다. API에서 재현했으며 화면에서 같은 승인을 다시 제출하는 경로는 확인하지 않았다. |
+
+코드상 이동 실패 문구는 복귀가 끝났다고 표시하며 새로고침이 오류 메시지를 지운다. 실제 앱 창 조작·실제 휴지통 이동은 하지 않았다. 해시 42개 대조와 원본 보존 확인도 남아 있다.
+
+검증 원본은 `~/orca/worktree-transfer/ml32-supervise-20261216/results-7a4ed59/`의 `target`, `steps.txt`, `main.swift`, `cases/main.swift`, `cases/`, `*.log`, `*.exit`, `pics/`, `verification.sha`에 있다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
