@@ -36,20 +36,64 @@ def env_json(name):
     return value if isinstance(value, dict) else None
 
 
+def known_model(name):
+    """A model name this product can run: provider:model, both named; Apple's on-device model only as apple:foundation."""
+    if not isinstance(name, str):
+        return False
+    provider, _, model = name.partition(":")
+    if not provider or not model:
+        return False
+    return name == "apple:foundation" if provider == "apple" else True
+
+
 def routes():
-    """The configured paths, or None when the configuration cannot be read."""
+    """The configured paths, or None when the configuration is unreadable or names something that is not a model."""
     base = os.environ.get("LOUNGE_MODEL", "")
     got = env_json("LOUNGE_MODEL_ROUTES")
-    if got is None:
+    if got is None or set(got) - {LIGHT, PRECISE}:
         return None
-    return {LIGHT: got.get(LIGHT, base), PRECISE: got.get(PRECISE, base)}
+    out = {LIGHT: got.get(LIGHT, base), PRECISE: got.get(PRECISE, base)}
+    return out if all(known_model(v) for v in out.values()) else None
+
+
+def count(value):
+    """A whole, non-negative count; a flag, a fraction, text or null is no count."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def budget():
+    """The day's limits, or None when they cannot be read or are not whole counts. No limit set is an empty dict."""
+    got = env_json("LOUNGE_MODEL_BUDGET")
+    if got is None or set(got) - {"calls", "input_bytes"}:
+        return None
+    return got if all(count(v) for v in got.values()) else None
+
+
+def over_budget(c, new_bytes):
+    """Why one more model call of new_bytes would pass the day's limits, counted across every run today; None when it
+    fits. Checked right before each call, not only when the path is chosen."""
+    limits = budget()
+    if limits is None:
+        return "configuration invalid"
+    spent = spent_today(c)
+    if "calls" in limits and spent["calls"] + 1 > limits["calls"]:
+        return "over budget"
+    if (
+        "input_bytes" in limits
+        and spent["input_bytes"] + new_bytes > limits["input_bytes"]
+    ):
+        return "over budget"
+    return None
 
 
 def needs_precise(e):
     """Why an event needs the precise path: what it carries, not how important it looks."""
+    from .retrieval import body
+
     p = e.get("payload") or {}
+    # The same text a search reads (the message's text and body), with its subject and any mail read for it.
     text = " ".join(
-        str(x or "") for x in (e.get("subject"), p.get("text"), p.get("read_mail"))
+        str(x or "") for x in (e.get("subject"), body(e), p.get("read_mail"))
     )
     files = [
         str(a.get("name") or "")
@@ -75,7 +119,9 @@ def cost(model):
         return 0.0
     prices = env_json("LOUNGE_MODEL_COSTS") or {}
     value = prices.get(model)
-    return float(value) if isinstance(value, (int, float)) and value >= 0 else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+        return None
+    return float(value)
 
 
 def spent_today(c):
@@ -116,9 +162,8 @@ def choose(c, e, path=None):
         hold=None,
         manual=None,
     )
-    budget = env_json("LOUNGE_MODEL_BUDGET")
-    if configured is None or budget is None:
-        out["hold"] = "configuration unreadable"
+    if configured is None or budget() is None:
+        out["hold"] = "configuration invalid"
     elif not model or model.partition(":")[0] != base.partition(":")[0]:
         # Only the provider the person allowed; a path that would leave it is not taken.
         out["hold"] = "no allowed route"
@@ -128,11 +173,8 @@ def choose(c, e, path=None):
         out["price_confirmed"] = cost(model)
         if out["price_confirmed"] is None:
             out["hold"] = "cost unknown"
-        elif ("calls" in budget and out["spent"]["calls"] >= budget["calls"]) or (
-            "input_bytes" in budget
-            and out["spent"]["input_bytes"] + size > budget["input_bytes"]
-        ):
-            out["hold"] = "over budget"
+        else:
+            out["hold"] = over_budget(c, size)
     if out["hold"]:
         out["manual"] = MANUAL
     return out

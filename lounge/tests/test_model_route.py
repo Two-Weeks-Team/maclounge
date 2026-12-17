@@ -135,7 +135,40 @@ def test_route_limits_promote_once_and_record_why(c, models):
             dict(LOUNGE_MODEL_ROUTES=json.dumps(dict(light="openai:other"))),
             "no allowed route",
         ),
-        (dict(LOUNGE_MODEL_ROUTES="not json"), "configuration unreadable"),
+        (dict(LOUNGE_MODEL_ROUTES="not json"), "configuration invalid"),
+        (
+            dict(LOUNGE_MODEL_ROUTES=json.dumps(dict(light=123))),
+            "configuration invalid",
+        ),
+        (
+            dict(LOUNGE_MODEL_ROUTES=json.dumps(dict(light="apple:missing"))),
+            "configuration invalid",
+        ),
+        (
+            dict(LOUNGE_MODEL_BUDGET=json.dumps(dict(calls="1"))),
+            "configuration invalid",
+        ),
+        (
+            dict(LOUNGE_MODEL_BUDGET=json.dumps(dict(calls=None))),
+            "configuration invalid",
+        ),
+        (
+            dict(LOUNGE_MODEL_BUDGET=json.dumps(dict(calls=1.5))),
+            "configuration invalid",
+        ),
+        (
+            dict(LOUNGE_MODEL_BUDGET=json.dumps(dict(calls=True))),
+            "configuration invalid",
+        ),
+        (
+            dict(
+                LOUNGE_MODEL="openai:unit",
+                OPENAI_API_KEY="only-for-unit-tests",
+                LOUNGE_MODEL_ROUTES="{}",
+                LOUNGE_MODEL_COSTS=json.dumps({"openai:unit": False}),
+            ),
+            "cost unknown",
+        ),
     ],
 )
 def test_route_holds_with_a_manual_alternative_and_calls_nothing(
@@ -194,3 +227,74 @@ def test_the_precise_path_reads_nothing_it_was_not_granted(c, models):
     answers = {r["name"]: r["status"] for r in t["tools"] if r.get("phase") == "return"}
     assert answers.get("fetch_url") == "denied"
     assert routes_of(c, e)[0]["path"] == "precise"
+
+
+def counted(monkeypatch):
+    """Model calls as they reach the model, by the name each model was built for."""
+    seen = []
+    original = Scripted._generate
+
+    def observed(self, *args, **kw):
+        seen.append(1)
+        return original(self, *args, **kw)
+
+    monkeypatch.setattr(Scripted, "_generate", observed)
+    return seen
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_the_days_calls_stop_right_before_the_call_that_would_pass_them(
+    c, models, monkeypatch, limit
+):
+    """The path is open when chosen (no call spent yet), yet the run needs more calls than are left: it stops at the
+    limit and is held with the manual alternative, not left to pass it."""
+    built, plan = models
+    seen = counted(monkeypatch)
+    plan[:] = held()
+    monkeypatch.setenv("LOUNGE_MODEL_BUDGET", json.dumps(dict(calls=limit)))
+    e, t = run_live(c, "마감이 18일로 바뀌었습니다.")
+    assert len(seen) == limit == model_route.spent_today(c)["calls"]
+    (v,) = t["verdicts"]
+    assert (v["decision"], v["reason_code"], v["rationale"]) == (
+        "hold",
+        "model_route",
+        model_route.MANUAL,
+    )
+    denied = [
+        r for r in t["tools"] if r.get("phase") == "model" and r["status"] == "denied"
+    ]
+    assert len(denied) == 1
+
+
+def test_the_days_input_bytes_count_what_each_call_sends(c, models, monkeypatch):
+    built, plan = models
+    seen = counted(monkeypatch)
+    plan[:] = held()
+    # The choice's estimate fits, but the calls together would send more: the run stops before passing it.
+    monkeypatch.setenv("LOUNGE_MODEL_BUDGET", json.dumps(dict(input_bytes=100)))
+    e, t = run_live(c, "마감이 18일로 바뀌었습니다.")
+    assert seen and model_route.spent_today(c)["input_bytes"] <= 100
+    assert t["verdicts"][0]["reason_code"] == "model_route"
+
+
+def test_the_days_calls_count_every_run(c, models, monkeypatch):
+    built, plan = models
+    seen = counted(monkeypatch)
+    plan[:] = held()
+    monkeypatch.setenv("LOUNGE_MODEL_BUDGET", json.dumps(dict(calls=5)))
+    used = []
+    for n in (1, 2):
+        e = mail(c, f"m{n}", f"마감이 1{n}일로 바뀌었습니다.", thread=f"t-{n}")
+        c.q("UPDATE events SET processed=0 WHERE id=?", e["id"])
+        cycle(c, "live")
+        used.append(len(seen))
+    # The first run takes four calls; the second has one left and stops there.
+    assert used == [4, 5] and model_route.spent_today(c)["calls"] == 5
+
+
+@pytest.mark.parametrize(
+    "body", ["제안서 검토 부탁드립니다.", "자료는 https://example.invalid/a 입니다."]
+)
+def test_a_review_or_link_in_the_body_takes_the_precise_path(c, body):
+    e = mail(c, "m1", "", body=body)
+    assert model_route.choose(c, e)["path"] == "precise"

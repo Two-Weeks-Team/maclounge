@@ -635,6 +635,7 @@ class Guard(AgentMiddleware):
         self.route = route
         self.promoted = None
         self.precise = None
+        self.held = None  # why the day's model limits stopped this run before a call
         # Actions are offered only once the run's verdict is act: a proposal asked for earlier would wait for an
         # approval with nothing decided.
         self.acted = acted or (lambda: True)
@@ -705,6 +706,16 @@ class Guard(AgentMiddleware):
             self.record_model(new, total, [], status="denied")
             # No further model call: the run ends here and the gate holds it.
             return AIMessage(content="한도를 넘어 판단을 보류합니다.")
+        if self.route:
+            from . import model_route
+
+            # The day's limits count every run's calls, so they are checked right before each call, with what this
+            # call would send: a run that reaches them stops here and is held with the manual alternative.
+            why = model_route.over_budget(self.c, new)
+            if why:
+                self.record_model(new, total, [], status="denied")
+                self.held = why
+                return AIMessage(content="하루 한도를 넘어 판단을 보류합니다.")
         response = handler(request)
         messages = response.result if hasattr(response, "result") else [response]
         asked = [t for m in messages for t in getattr(m, "tool_calls", [])]
@@ -1573,7 +1584,11 @@ def build_agent(c, state, p, mode):
 
     def gate():
         v = current()
-        if not v:
+        if not v and guard.held:
+            from .model_route import MANUAL
+
+            submit_verdict("hold", "model_route", MANUAL, [source()["evidence_id"]])
+        elif not v:
             submit_verdict(
                 "hold", "info_missing", "판정 없음", [source()["evidence_id"]]
             )
@@ -1639,7 +1654,7 @@ def build_agent(c, state, p, mode):
         + scrub(p.get("note", ""))[0]
         + recipients_line(e, p.get("actions", [])),
         middleware=[
-            Guard(
+            guard := Guard(
                 c,
                 eid,
                 run,
