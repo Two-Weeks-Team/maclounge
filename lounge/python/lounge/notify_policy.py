@@ -456,39 +456,59 @@ def send(c, e, frames):
         c.enqueue_bridge(kind, body, e["id"])
 
 
-def deliver(c, e, verdict, frames):
-    """Send a card now, or keep it until the owner's rule says. An urgent event or a direct question goes at once.
-    Returns how it went: now, kept (with when), or duplicate."""
-    person = owner()
-    direct = bool(e.get("urgent")) or (e.get("payload") or {}).get("direct") is True
-    if direct or not versions(c, person):
-        send(c, e, frames)
-        return dict(delivery="now")
-    row = apply(c, person, e)
-    if row.get("duplicate"):
-        return dict(delivery="duplicate")
-    item = dict(
-        event_id=e["id"],
-        verdict_id=verdict["id"],
-        person=person,
-        version=row["version"],
-        notify_at=row["notify_at"],
-        frames=frames,
-        status="kept",
-    )
-    if row["outcome"] == "tell":
-        send(c, e, frames)
-        item.update(status="sent", sent_at=stamp())
+def told_state(c, person, skip=None):
+    """What the person was already told: how many on each local day and the last time, across every version."""
+    told = [
+        r for r in logged(c, person) if r["outcome"] == "tell" and r["event_id"] != skip
+    ]
+    told_on = {}
+    for r in told:
+        told_on[r["local_day"]] = told_on.get(r["local_day"], 0) + 1
+    return told_on, max((when(r["notify_at"]) for r in told), default=None)
+
+
+def put_item(c, item):
     c.q(
         "INSERT OR REPLACE INTO store_items(ns,key,data) VALUES(?,?,?)",
         OUTBOX,
-        e["id"] + ":" + verdict["id"],
+        item["event_id"] + ":" + item["verdict_id"],
         canonical(item),
     )
-    return dict(
-        delivery="now" if item["status"] == "sent" else "kept",
-        notify_at=row["notify_at"],
+    return item
+
+
+def deliver(c, e, verdict, frames):
+    """Send a card now, or keep it until the owner's rule says. An urgent event or a direct question goes at once. A
+    verdict already sent or kept is never sent again; a newer verdict on the same event replaces a kept one and keeps
+    its time. Returns how it went: now, kept (with when), or duplicate."""
+    person = owner()
+    mine = [x for x in outbox(c) if x["event_id"] == e["id"]]
+    if any(x["verdict_id"] == verdict["id"] for x in mine):
+        return dict(delivery="duplicate")
+    for x in mine:
+        if x["status"] == "kept":
+            put_item(c, dict(x, status="replaced", at=stamp()))
+    item = dict(
+        event_id=e["id"], verdict_id=verdict["id"], person=person, frames=frames
     )
+    direct = bool(e.get("urgent")) or (e.get("payload") or {}).get("direct") is True
+    if direct or not versions(c, person):
+        send(c, e, frames)
+        put_item(
+            c,
+            dict(item, status="sent", sent_at=stamp(), notify_at=stamp(), version=None),
+        )
+        return dict(delivery="now")
+    row = apply(c, person, e)
+    item.update(
+        version=row["version"], notify_at=row["notify_at"], outcome=row["outcome"]
+    )
+    if row["outcome"] == "tell" and when(row["notify_at"]) <= when(stamp()):
+        send(c, e, frames)
+        put_item(c, dict(item, status="sent", sent_at=stamp()))
+        return dict(delivery="now", notify_at=row["notify_at"])
+    put_item(c, dict(item, status="kept"))
+    return dict(delivery="kept", notify_at=row["notify_at"])
 
 
 def outbox(c):
@@ -500,10 +520,8 @@ def outbox(c):
     ]
 
 
-def release(c, now=None):
-    """Kept cards whose time has come go out; one whose verdict was replaced or withdrawn meanwhile is dropped; one kept
-    under an older rule is timed again by the current one. Survives a restart: everything is in the ledger."""
-    now = now or stamp()
+def current_items(c):
+    """Kept cards still standing: the event's latest verdict is theirs and still asks or acts; the rest are withdrawn."""
     out = []
     for item in outbox(c):
         if item["status"] != "kept":
@@ -516,21 +534,87 @@ def release(c, now=None):
             or latest["id"] != item["verdict_id"]
             or latest["decision"] not in ("ask", "act")
         ):
-            item.update(status="withdrawn", at=now)
-        else:
-            rule = current(c, item["person"])
-            if rule["version"] != item["version"]:
-                # The rule changed (a new time zone, other quiet hours): the same event is timed again by it.
-                fresh = one(rule["policy"], e, {}, None)
-                item.update(version=rule["version"], notify_at=fresh["notify_at"])
-            if when(item["notify_at"]) <= when(now):
-                send(c, e, [tuple(f) for f in item["frames"]])
-                item.update(status="sent", sent_at=now)
-        c.q(
-            "UPDATE store_items SET data=? WHERE ns=? AND key=?",
-            canonical(item),
-            OUTBOX,
-            item["event_id"] + ":" + item["verdict_id"],
-        )
-        out.append(item)
+            put_item(c, dict(item, status="withdrawn", at=stamp()))
+            continue
+        out.append((item, e))
     return out
+
+
+def entry(item):
+    """One kept card as a line of a digest: its verdict, question, evidence and drafts, so each keeps its own path."""
+    body = dict(item["frames"][0][1])
+    return {
+        k: body.get(k)
+        for k in ("verdict_id", "decision", "title", "question", "evidence", "drafts")
+    }
+
+
+def due(c, now=None):
+    """Kept cards whose time has come, timed again first when the rule changed (with what was already told today)."""
+    now = now or stamp()
+    out = []
+    for item, e in current_items(c):
+        rule = current(c, item["person"])
+        if rule["version"] != item["version"]:
+            # The rule changed (a new time zone, other quiet hours, the same rule saved again): the event is timed
+            # again by it, counting what was already told today, so a resave does not free a new allowance.
+            told_on, last = told_state(c, item["person"], skip=item["event_id"])
+            fresh = one(rule["policy"], e, told_on, last)
+            item = put_item(
+                c,
+                dict(
+                    item,
+                    version=rule["version"],
+                    notify_at=fresh["notify_at"],
+                    outcome=fresh["outcome"],
+                ),
+            )
+        if when(item["notify_at"]) <= when(now):
+            out.append((item, e))
+    return out
+
+
+def mark_sent(c, items, now, digest=None):
+    for item, _ in items:
+        put_item(c, dict(item, status="sent", sent_at=now, digest=digest))
+
+
+def release(c, now=None, focused=False):
+    """Kept cards whose time has come go out, once: one alone as its own card, several due together as one digest
+    card (each with its own verdict, evidence and drafts) and one cat visit. While the owner is focused nothing kept
+    goes out; the focus summary takes what fell due (see take_due). Survives a restart: everything is in the ledger."""
+    now = now or stamp()
+    if focused:
+        return []
+    ready = due(c, now)
+    if not ready:
+        return []
+    if len(ready) == 1:
+        item, e = ready[0]
+        send(c, e, [tuple(f) for f in item["frames"]])
+        mark_sent(c, ready, now)
+        return ready
+    first = ready[0][1]
+    key = "digest-" + sha(canonical([i["verdict_id"] for i, _ in ready]))[:16]
+    items = [entry(i) for i, _ in ready]
+    c.enqueue_bridge(
+        "card",
+        dict(
+            id=key,
+            title=f"미결 {len(items)}건을 모아 알려드려요",
+            one_line=" · ".join(str(x["title"]) for x in items),
+            digest=items,
+        ),
+        first["id"],
+    )
+    c.enqueue_bridge("cat_state", dict(state="bring", key=key), first["id"])
+    mark_sent(c, ready, now, key)
+    return ready
+
+
+def take_due(c, now=None):
+    """What fell due while the owner was focused, for the one card that ends the focus; marked sent with it."""
+    now = now or stamp()
+    ready = due(c, now)
+    mark_sent(c, ready, now, "focus")
+    return [entry(i) for i, _ in ready]

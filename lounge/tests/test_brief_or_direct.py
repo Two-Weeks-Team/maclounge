@@ -60,7 +60,9 @@ def sent(c, kind="card"):
 def test_without_a_rule_every_card_goes_at_once(c):
     e, v = asked(c, "a")
     assert card(c, dict(verdict=v, event=e)) == dict(delivery="now")
-    assert sent(c) == 1 and policy.outbox(c) == []
+    # Sent at once; the outbox keeps only the record that it went, so a redelivery is not sent again.
+    assert sent(c) == 1
+    assert [x["status"] for x in policy.outbox(c)] == ["sent"]
 
 
 def test_a_card_in_quiet_hours_waits_then_goes_once(c):

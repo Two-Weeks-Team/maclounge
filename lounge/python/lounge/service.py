@@ -61,7 +61,12 @@ def cycle(c, mode):
     # Cards the owner's notification rule kept go out when it says (see notify_policy).
     from .notify_policy import release
 
-    release(c)
+    # While the owner is focused (or the last cycle saw focus), kept cards wait for the focus summary.
+    release(
+        c,
+        focused=mode == "live"
+        and (bool(getattr(c, "focused", False)) or focus(c, dict(kind="")) >= FOCUS_S),
+    )
     for r in c.data(
         "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL AND json_extract(a.data,'$.expires_at')<=?",
         stamp(),
@@ -188,8 +193,18 @@ def attend(c):
                 "SELECT id,event FROM timers WHERE json_extract(data,'$.reason_code')='focus' ORDER BY due"
             )
         )
+        if not focused and not held:
+            # Nothing held by focus: cards kept by the owner's rule that fell due meanwhile go out as usual.
+            from .notify_policy import release
+
+            release(c)
+            return
         if not held:
             return
+        from .notify_policy import take_due
+
+        # Cards the owner's rule kept that fell due during focus join this one card instead of a card each.
+        kept = take_due(c)
         subjects = [c.get("events", event)["subject"] for _, event in held]
         for key, _ in held:
             c.q("DELETE FROM timers WHERE id=?", key)
@@ -197,9 +212,10 @@ def attend(c):
             "card",
             dict(
                 id="focus-" + held[0][0],
-                title=f"집중하는 동안 {len(held)}건을 미뤄 두었어요",
-                one_line=" · ".join(subjects),
+                title=f"집중하는 동안 {len(held) + len(kept)}건을 미뤄 두었어요",
+                one_line=" · ".join(subjects + [str(x["title"]) for x in kept]),
                 held=[event for _, event in held],
+                digest=kept,
             ),
         )
         c.enqueue_bridge("cat_state", dict(state="bring", key="focus-" + held[0][0]))
