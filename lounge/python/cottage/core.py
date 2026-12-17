@@ -138,13 +138,26 @@ ACTIONS = {
 STORAGE_KINDS = ("inspect", "trash", "restore")
 
 
-def storage_roots():
-    """Folders storage actions may touch, as real paths, from LOUNGE_STORAGE_ROOTS. None unless set."""
-    return [
-        os.path.realpath(r)
-        for r in os.environ.get("LOUNGE_STORAGE_ROOTS", "").split(os.pathsep)
-        if r and os.path.isabs(r)
+def storage_roots(home=None):
+    """Folders storage actions may touch, as real paths: those in LOUNGE_STORAGE_ROOTS and those the Mac allowed for
+    this ledger (storage-roots.json beside it, written only from the Mac's own frame). None unless one is named."""
+    named = [
+        r for r in os.environ.get("LOUNGE_STORAGE_ROOTS", "").split(os.pathsep) if r
     ]
+    if home is not None:
+        try:
+            kept = json.loads((Path(home) / "storage-roots.json").read_text())
+            named += [r for r in kept.get("roots", []) if isinstance(r, str)]
+        except (OSError, ValueError, AttributeError):
+            pass
+    out = []
+    for r in named:
+        real = os.path.realpath(r)
+        # A whole disk or the ledger's own folder is never a cleanup folder.
+        if os.path.isabs(r) and real != "/" and os.path.isdir(real) and real not in out:
+            if home is None or not os.path.realpath(home).startswith(real + os.sep):
+                out.append(real)
+    return out
 
 
 KST = timezone(timedelta(hours=9))  # Asia/Seoul, the rhythm zone. No daylight saving.
@@ -209,7 +222,7 @@ def named_in(dates, source, ref):
     )
 
 
-def grounded(event, excerpts, tool, args):
+def grounded(event, excerpts, tool, args, home=None):
     """An action may only use the recipient and the dates its own sources name."""
     p = event["payload"]
     if tool == "storage_action":
@@ -222,13 +235,16 @@ def grounded(event, excerpts, tool, args):
             if isinstance(x, dict) and x.get("path") == args["path"]
         ]
         require(
-            found and args["kind"] in found[0].get("kinds", ["inspect"]), "candidate"
+            found
+            and args["kind"] in found[0].get("kinds", ["inspect"])
+            and args["root"] in storage_roots(home),
+            "candidate",
         )
         if args["kind"] != "restore":
             from lounge.storage_actions import Refused, check
 
             try:
-                fd = check(args)[0]
+                fd = check(args, home)[0]
             except Refused:
                 raise ValueError("candidate") from None
             os.close(fd)
@@ -269,8 +285,8 @@ def check_args(tool, args):
         parts = args["path"].split("/")
         require(
             args["kind"] in STORAGE_KINDS
+            and os.path.isabs(args["root"])
             and os.path.realpath(args["root"]) == args["root"]
-            and args["root"] in storage_roots()
             and all(p not in ("", ".", "..") for p in parts)
             and not re.search(r"[\x00-\x1f]", args["path"])
             and re.fullmatch(r"\d+:\d+:\d+:\d+", args["identity"])
@@ -540,7 +556,7 @@ class Core(History, Persistence, Proposals):
             for x in self.trace(event)["evidence"]
             if x["id"] in evidence_ids
         ]
-        grounded(self.get("events", event), cited, tool, args)
+        grounded(self.get("events", event), cited, tool, args, self.home)
 
     def wait_decision(self, id):
         return next(

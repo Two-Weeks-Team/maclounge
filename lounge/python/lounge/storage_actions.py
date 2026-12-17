@@ -70,9 +70,9 @@ def free(root):
     return s.f_bavail * s.f_frsize
 
 
-def look(root, path):
+def look(root, path, home=None):
     """The folder descriptor, the file name, its stat and its SHA-256, read under an allowed root."""
-    if root not in storage_roots() or os.path.realpath(root) != root:
+    if root not in storage_roots(home) or os.path.realpath(root) != root:
         raise Refused("the root is not allowed")
     parts = path.split("/")
     if parts[0] == SHELF or any(p in ("", ".", "..") for p in parts):
@@ -86,9 +86,9 @@ def look(root, path):
     return fd, parts[-1], st, sha
 
 
-def check(args):
+def check(args, home=None):
     """The folder descriptor, the file name and its stat once every check holds."""
-    fd, name, st, sha = look(args["root"], args["path"])
+    fd, name, st, sha = look(args["root"], args["path"], home)
     if identity(st) != args["identity"] or sha != args["sha256"]:
         os.close(fd)
         raise Refused("the file is not the one approved")
@@ -105,6 +105,11 @@ def plan(c, receipt, value):
 
 
 def measured(args, st, before, after, **extra):
+    """What a run did, kept apart: the file's size, its blocks, and the volume's free space read before and after.
+
+    The volume changes for reasons of its own (other apps, a build, a cache), so its change is reported as observed and
+    never as what this run freed. Looking, moving to the shelf and putting back all free nothing: the file stays on the
+    same volume. Only emptying the shelf would, and nothing here empties it."""
     return dict(
         kind=args["kind"],
         path=args["path"],
@@ -112,8 +117,10 @@ def measured(args, st, before, after, **extra):
         allocated=st.st_blocks * 512,
         free_before=before,
         free_after=after,
-        # What the volume shows, not what the file was: a move to the shelf frees nothing until the shelf is emptied.
-        freed_measured=max(after - before, 0),
+        volume_change=after - before,
+        # What this run freed: nothing (freed_measured keeps the earlier name for the same figure).
+        reclaimed=0,
+        freed_measured=0,
         **extra,
     )
 
@@ -123,7 +130,7 @@ def execute(c, req, receipt):
     kind = args["kind"]
     if kind == "restore":
         return restore(c, args, receipt)
-    fd, name, st = check(args)
+    fd, name, st = check(args, c.home)
     try:
         before = free(args["root"])
         if kind == "inspect":
@@ -156,20 +163,7 @@ def execute(c, req, receipt):
             st2, sha2 = read(fd, name)
             if identity(st2) != args["identity"] or sha2 != args["sha256"]:
                 raise Refused("the file changed right before the move")
-            os.rename(name, name, src_dir_fd=fd, dst_dir_fd=sfd)
-            moved = os.stat(name, dir_fd=sfd, follow_symlinks=False)
-            if identity(moved) != args["identity"]:
-                # Something else was moved: put it back if its place is still free, and keep it where it is if not.
-                try:
-                    os.link(
-                        name, name, src_dir_fd=sfd, dst_dir_fd=fd, follow_symlinks=False
-                    )
-                    os.unlink(name, dir_fd=sfd)
-                    raise Refused("another file took its place; put back")
-                except FileExistsError:
-                    raise Refused(
-                        f"another file took its place; kept at {shelf}/{name}"
-                    ) from None
+            move(fd, sfd, name, args["identity"])
         finally:
             os.close(sfd)
         return measured(
@@ -182,6 +176,32 @@ def execute(c, req, receipt):
         )
     finally:
         os.close(fd)
+
+
+def move(fd, sfd, name, ident):
+    """Move one file from folder fd into the shelf folder sfd, never over anything already there.
+
+    A second name is made first and fails if the shelf already holds one (nothing changes then); the old name is
+    removed only while it is still the same file. A run that stops between the two leaves both names on one file,
+    which lookup finishes."""
+    try:
+        os.link(name, name, src_dir_fd=fd, dst_dir_fd=sfd, follow_symlinks=False)
+    except FileExistsError:
+        raise Refused(
+            "the shelf already holds a file of that name; both kept"
+        ) from None
+    except OSError as exc:
+        raise Refused("the file cannot be moved to the shelf") from exc
+    shelved = os.stat(name, dir_fd=sfd, follow_symlinks=False)
+    here = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    if identity(shelved) != ident or (here.st_dev, here.st_ino) != (
+        shelved.st_dev,
+        shelved.st_ino,
+    ):
+        # Not the approved file after all: take the new name away again and leave everything as it was.
+        os.unlink(name, dir_fd=sfd)
+        raise Refused("another file took its place; left as it was")
+    os.unlink(name, dir_fd=fd)
 
 
 def trashed(c, args):
@@ -209,7 +229,7 @@ def trashed(c, args):
 
 
 def restore(c, args, receipt):
-    if args["root"] not in storage_roots():
+    if args["root"] not in storage_roots(c.home):
         raise Refused("the root is not allowed")
     done = trashed(c, args)
     if not done:
@@ -262,52 +282,64 @@ def lookup(c, key):
     p = rec.get("plan")
     if not p:
         return None  # The plan is stored before anything moves.
-    shelf_has = shelf_is = place_has = False
-    try:
-        sfd = open_dir(args["root"], p["shelf"].split("/"))
+
+    def at(parts):
         try:
-            st = os.stat(p["name"], dir_fd=sfd, follow_symlinks=False)
-            shelf_has, shelf_is = True, identity(st) == args["identity"]
+            fd = open_dir(args["root"], parts[:-1])
+        except Refused:
+            return None, None
+        try:
+            return fd, os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
-            pass
-        finally:
-            os.close(sfd)
-    except Refused:
-        pass
-    parts = args["path"].split("/")
-    fd = open_dir(args["root"], parts[:-1])
+            return fd, None
+
+    sfd, shelf = at(p["shelf"].split("/") + [p["name"]])
+    fd, place = at(args["path"].split("/"))
     try:
-        st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
-        place_has = identity(st) == args["identity"]
-    except FileNotFoundError:
-        pass
+
+        def ok(st):
+            return st is not None and identity(st) == args["identity"]
+
+        both = (
+            ok(shelf)
+            and place is not None
+            and (place.st_dev, place.st_ino) == (shelf.st_dev, shelf.st_ino)
+        )
+        if both:
+            # Stopped between making the second name and removing the first: one file under two names. Finish it.
+            if p["kind"] == "trash":
+                os.unlink(args["path"].split("/")[-1], dir_fd=fd)
+                place = None
+            else:
+                os.unlink(p["name"], dir_fd=sfd)
+                shelf = None
+        if p["kind"] == "trash":
+            if ok(shelf) and place is None:
+                return dict(
+                    kind="trash",
+                    path=args["path"],
+                    shelf=f"{p['shelf']}/{p['name']}",
+                    restorable=True,
+                    recovered=True,
+                    reclaimed=0,
+                )
+            if ok(place):
+                return None  # Never moved; whatever the shelf holds was there before and stays.
+        if p["kind"] == "restore":
+            if ok(place) and shelf is None:
+                return dict(
+                    kind="restore",
+                    path=args["path"],
+                    restored=True,
+                    recovered=True,
+                    reclaimed=0,
+                )
+            if ok(shelf):
+                return None
     finally:
-        os.close(fd)
-    if p["kind"] == "restore" and place_has and shelf_is:
-        # Stopped between the link back and removing the shelf entry: both names are the same file; finish it.
-        sfd = open_dir(args["root"], p["shelf"].split("/"))
-        try:
-            os.unlink(p["name"], dir_fd=sfd)
-        finally:
-            os.close(sfd)
-    if p["kind"] == "trash":
-        if shelf_is and not place_has:
-            return dict(
-                kind="trash",
-                path=args["path"],
-                shelf=f"{p['shelf']}/{p['name']}",
-                restorable=True,
-                recovered=True,
-            )
-        if place_has and not shelf_has:
-            return None
-    if p["kind"] == "restore":
-        if place_has:
-            return dict(
-                kind="restore", path=args["path"], restored=True, recovered=True
-            )
-        if shelf_is:
-            return None
+        for d in (fd, sfd):
+            if d is not None:
+                os.close(d)
     raise RuntimeError("the file is in neither place as approved")
 
 
@@ -362,36 +394,47 @@ def propose(c, n, s, mode):
     want = x.get("want", "inspect")
     if want not in STORAGE_KINDS or want not in (x.get("kinds") or ["inspect"]):
         return hold("ineligible", "이 파일에 허락된 일이 아닙니다.")
-    roots = storage_roots()
+    roots = storage_roots(c.home)
     if not roots:
         return hold("info_missing", "정리할 수 있는 폴더가 정해지지 않았습니다.")
-    args = None
+    found = []
     for root in roots:
         if want == "restore":
             done = trashed(c, dict(root=root, path=str(x.get("path"))))
             if done:
-                args = dict(done["args"], kind="restore")
-                break
+                found.append(dict(done["args"], kind="restore"))
             continue
         try:
-            fd, _, st, sha = look(root, str(x.get("path")))
+            fd, _, st, sha = look(root, str(x.get("path")), c.home)
         except Refused:
             continue
         os.close(fd)
-        args = dict(
-            root=root, path=x["path"], identity=identity(st), sha256=sha, kind=want
+        found.append(
+            dict(
+                root=root, path=x["path"], identity=identity(st), sha256=sha, kind=want
+            )
         )
-        break
-    if not args:
+    if len(found) > 1:
+        # The same name under two allowed folders: which file is meant is not settled, so nothing is asked.
+        return hold(
+            "conflict",
+            "같은 이름의 파일이 허용한 폴더 여러 곳에 있어 어느 파일인지 정할 수 없습니다: "
+            + ", ".join(os.path.basename(a["root"]) + "/" + a["path"] for a in found),
+        )
+    if not found:
         return hold("info_missing", "목록의 파일을 지금 그대로 읽을 수 없습니다.")
+    (args,) = found
     what = dict(
         inspect="크기만 확인",
         trash="선반으로 옮기기(되돌릴 수 있음)",
         restore="원래 자리로 되돌리기",
     )[want]
+    # Which folder and which file, as the approval card shows them: the folder by name, the file under it.
     ev = c.add_evidence(
         dict(
-            event_id=eid, source_ref="storage_listing", excerpt=x["path"] + " · " + what
+            event_id=eid,
+            source_ref="storage_listing",
+            excerpt=os.path.basename(args["root"]) + "/" + x["path"] + " · " + what,
         )
     )
     c.record_verdict(

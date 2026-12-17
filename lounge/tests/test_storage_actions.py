@@ -120,7 +120,8 @@ def test_move_to_the_shelf_and_back(c, root):
     assert not os.path.exists(os.path.join(root, item["path"]))
     assert open(os.path.join(root, r["shelf"]), "rb").read() == b"x" * 300_000
     # Logical, allocated and what the volume showed stay apart; a shelf frees nothing yet.
-    assert r["logical"] == 300_000 and r["freed_measured"] >= 0
+    assert r["logical"] == 300_000 and r["reclaimed"] == 0
+    assert r["volume_change"] == r["free_after"] - r["free_before"]
     approve(c, ask(c, item, "restore"))
     (back,) = run(c)
     assert back["state"] == "done" and back["result"]["restored"]
@@ -258,19 +259,33 @@ from cottage.core import Core, stamp
 from lounge import executor, storage_actions
 c = Core(sys.argv[1], sys.argv[2])
 step = sys.argv[3]
-real = os.rename
-def rename(*a, **k):
+real_link, real_unlink = os.link, os.unlink
+def link(*a, **k):
     if step == "before_move":
         os._exit(9)
-    real(*a, **k)
+    real_link(*a, **k)
+    if step == "between":
+        os._exit(9)
+def unlink(*a, **k):
+    real_unlink(*a, **k)
     if step == "after_move":
         os._exit(9)
-storage_actions.os.rename = rename
+storage_actions.os.link = link
+storage_actions.os.unlink = unlink
 executor.tick(c, stamp(seconds=11), execute=None)
 """
 
 
-@pytest.mark.parametrize("step", ["before_move", "after_move"])
+def occupy(root, rec):
+    """A file already in the shelf slot this run will use, put there before it runs."""
+    slot = os.path.join(root, SHELF, rec["id"])
+    os.makedirs(slot)
+    with open(os.path.join(slot, "old.bin"), "wb") as f:
+        f.write(b"previously saved")
+    return os.path.join(slot, "old.bin")
+
+
+@pytest.mark.parametrize("step", ["before_move", "between", "after_move"])
 def test_a_stopped_move_is_settled_by_looking(c, root, step):
     item = listed(root, "cache/build/old.bin")
     rec = approve(c, ask(c, item, "trash"))
@@ -281,25 +296,79 @@ def test_a_stopped_move_is_settled_by_looking(c, root, step):
     assert code == 9
     assert c.get("receipts", rec["id"])["state"] == "executing"
     (r,) = c.recover(lambda key: routed(c, key, lambda *_: pytest.fail("not a sink")))
-    if step == "after_move":
-        assert r["state"] == "done" and r["result"]["recovered"]
-        assert not os.path.exists(os.path.join(root, item["path"]))
-    else:
+    shelved = os.path.join(root, SHELF, rec["id"], "old.bin")
+    if step == "before_move":
         assert r["state"] == "failed"
         assert os.path.exists(os.path.join(root, item["path"]))
+        assert not os.path.exists(shelved)
+    else:
+        # Stopped with one file under two names, or after the move: finished as one move, never two copies.
+        assert r["state"] == "done" and r["result"]["recovered"]
+        assert r["result"]["reclaimed"] == 0
+        assert not os.path.exists(os.path.join(root, item["path"]))
+        assert os.stat(shelved).st_nlink == 1
+        assert open(shelved, "rb").read() == b"x" * 300_000
     # Nothing runs again after recovery.
     assert run(c) == []
+
+
+def test_a_file_already_on_the_shelf_is_never_covered(c, root):
+    item = listed(root, "cache/build/old.bin")
+    rec = approve(c, ask(c, item, "trash"))
+    there = occupy(root, rec)
+    (done,) = run(c)
+    assert done["state"] == "failed" and done["result"]["error"] == "refused"
+    assert open(there, "rb").read() == b"previously saved"
+    assert open(os.path.join(root, item["path"]), "rb").read() == b"x" * 300_000
+
+
+def test_an_occupied_shelf_and_a_stop_keep_both(c, root):
+    item = listed(root, "cache/build/old.bin")
+    rec = approve(c, ask(c, item, "trash"))
+    there = occupy(root, rec)
+    env = dict(os.environ, LOUNGE_STORAGE_ROOTS=root)
+    # The run stops after its plan was stored, just as it would move.
+    code = subprocess.run(
+        [sys.executable, "-c", CRASH, str(c.path), c.backend, "before_move"], env=env
+    ).returncode
+    assert code == 9
+    (r,) = c.recover(lambda key: routed(c, key, lambda *_: pytest.fail("not a sink")))
+    assert r["state"] == "failed"
+    assert open(there, "rb").read() == b"previously saved"
+    assert open(os.path.join(root, item["path"]), "rb").read() == b"x" * 300_000
+
+
+def test_the_volume_changing_by_itself_is_not_counted_as_freed(c, root, monkeypatch):
+    from lounge import storage_actions
+
+    for kind in ("inspect", "trash"):
+        item = (
+            listed(root, "keep.txt")
+            if kind == "inspect"
+            else listed(root, "cache/build/old.bin")
+        )
+        approve(c, ask(c, item, kind))
+        amounts = iter([50_000_000_000, 52_000_000_000])
+        monkeypatch.setattr(storage_actions, "free", lambda r: next(amounts))
+        (done,) = run(c)
+        r = done["result"]
+        assert done["state"] == "done"
+        assert r["volume_change"] == 2_000_000_000 and r["reclaimed"] == 0
+        assert r["freed_measured"] == 0
+    assert r["restorable"]
 
 
 # The flow: the Mac lists one file; the lounge reads it, asks, and only an approved, re-checked action runs.
 
 
-def listing(c, path, want, kinds=("inspect", "trash", "restore"), extra=()):
+def listing(
+    c, path, want, kinds=("inspect", "trash", "restore"), extra=(), subject="정리 후보"
+):
     return c.ingest(
         dict(
             source="mac_storage",
             kind="storage_candidate",
-            subject="정리 후보",
+            subject=subject,
             payload=dict(
                 candidates=[dict(path=path, want=want, kinds=list(kinds))] + list(extra)
             ),
@@ -398,3 +467,63 @@ def test_held_with_nothing_asked(flow, root, monkeypatch, case):
     (v,) = flow.trace(e["id"])["verdicts"]
     assert v["decision"] == "hold" and asked(flow, e) == []
     assert snapshot(root) == before
+
+
+def test_the_same_name_in_two_allowed_folders_is_held(
+    flow, root, tmp_path, monkeypatch
+):
+    other = os.path.realpath(tmp_path / "other")
+    os.makedirs(other)
+    with open(os.path.join(other, "keep.txt"), "wb") as f:
+        f.write(b"distinct copy")
+    monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", os.pathsep.join([root, other]))
+    before = snapshot(root)
+    e = listing(flow, "keep.txt", "trash")
+    cycle(flow, "replay")
+    assert asked(flow, e) == []
+    (v,) = flow.trace(e["id"])["verdicts"]
+    assert v["decision"] == "hold" and v["reason_code"] == "conflict"
+    (ev,) = [x for x in flow.trace(e["id"])["evidence"] if x["id"] in v["evidence_ids"]]
+    assert "disk/keep.txt" in ev["excerpt"] and "other/keep.txt" in ev["excerpt"]
+    assert snapshot(root) == before
+
+
+def test_a_put_back_of_a_name_moved_in_two_folders_is_held(
+    flow, root, tmp_path, monkeypatch
+):
+    other = os.path.realpath(tmp_path / "other")
+    os.makedirs(os.path.join(other, "cache", "build"))
+    with open(os.path.join(other, "cache", "build", "old.bin"), "wb") as f:
+        f.write(b"y" * 10)
+    for r in (root, other):
+        monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", r)
+        e = listing(
+            flow,
+            "cache/build/old.bin",
+            "trash",
+            subject="정리 후보 " + os.path.basename(r),
+        )
+        cycle(flow, "replay")
+        (done,) = go(flow, e)
+        assert done["state"] == "done"
+    monkeypatch.setenv("LOUNGE_STORAGE_ROOTS", os.pathsep.join([root, other]))
+    back = listing(flow, "cache/build/old.bin", "restore")
+    cycle(flow, "replay")
+    assert asked(flow, back) == []
+    (v,) = flow.trace(back["id"])["verdicts"]
+    assert v["decision"] == "hold" and v["reason_code"] == "conflict"
+
+
+def test_the_approval_card_names_the_folder_and_the_file(flow, root):
+    listing(flow, "cache/build/old.bin", "trash")
+    cycle(flow, "replay")
+    (card,) = [
+        m["body"]
+        for m in flow.next_bridge(0, 10_000)
+        if m["type"] == "approval_request" and m["body"]["tool"] == "storage_action"
+    ]
+    assert (
+        card["preview"]["root"] == root
+        and card["preview"]["path"] == "cache/build/old.bin"
+    )
+    assert card["preview"]["kind"] == "trash"
