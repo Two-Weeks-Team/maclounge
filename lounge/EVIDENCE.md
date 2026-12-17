@@ -1616,6 +1616,18 @@ Swift 기본 시험 531건 중 522건 통과, 9건 제외다. 화면 시험 6건
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-1dad351/`의 `target`, `steps.txt`, `weights.log`, `cases/main.swift`, `cases.log`, `normalSize/main.swift`, `normalSize.log`, `batch.log`, `probe.log`, `mask-*.log`, `pictures.log`, `s06d-*.log`, `verification.sha`에 있다.
 
+### S06 마지막 열림 확인과 원본 보존
+
+**검사 도중 생긴 설정에 대한 보존 시험 통과.** 2026-12-17 KST에 `b2633db4dc10baa480c93c037c7c7d0bb9dc017d`을 별도 폴더에 추출했다. 마지막 열림 확인이 끝난 뒤 모델 설정, 환경 표시, 복구 사본 여부를 다시 검사하는 변경을 확인했다. 이 단계에서 전체 폴더를 다시 탐색하지 않는다.
+
+`1dad351`에서 실패한 51MiB 합성 사본 시험을 같은 코드로 재현했다. 정상 대조군은 두 사본을 처리해 102MiB를 예상했다. 두 번째 사본의 첫 열림 확인 중 `config.json`을 추가하면 첫 사본만 처리하고 51MiB만 예상했다. 두 번째 사본은 inode와 내용을 모두 유지했다.
+
+추가로 마지막 열림 확인 중 같은 폴더에 `config.json`을 만들거나 선택한 폴더 위에 `conda-meta`를 만들었다. 실제 열림 검사와 기본 크기 제한을 적용했다. 두 경우 모두 일반 사본 1개만 처리했고 보호 대상은 원본을 유지했다. 남은 임시 복제 파일은 각각 0개였다. 설정과 가중치 117개 조합, 일반 사본 9개, 일괄 처리 중 링크 추가, 상위 환경 표시, 깊이 제한 시험도 통과했다.
+
+독립 중복 시험 13건은 `umask 077`과 `022`에서 각각 통과했고 화면 시험 6건도 통과했다. 구현 측 Mac 빌드는 성공했고 Swift 기본 시험 542건 중 532건 통과, 10건 제외다. 임시 폴더에서 이동을 대체했다. 실제 모델과 휴지통은 건드리지 않았고 실제 여유 공간 증가량과 복구는 검증하지 않았다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-b2633db/`의 `target`, `steps.txt`, `normalSize.log`, `finalCheck/main.swift`, `finalCheck.log`, `cases.log`, `batch.log`, `swift.log`, `mask-022.log`, `pictures.log`, `s06e-*.log`, `verification.sha`에 있다.
+
 ### S08 예측과 측정 누락
 
 `e5fa50a8747b6bb3fe1963fff692bfb50348aae2`을 추출해 저장 공간 시험 94건(Kit 82·Host 12)을 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 527건 중 518건 통과, 9건 제외다. 개인 목표 기본값은 비어 있고 150GB는 선택한 시험 입력이다.
