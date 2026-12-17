@@ -6,7 +6,7 @@ import socket
 import subprocess
 import sys
 
-import lounge.quality  # noqa: F401  (imported before any test patches what it imports)
+from lounge.quality import labels  # noqa: F401  (imported before any test patches what it imports)
 import pytest
 from cottage.core import canonical, sha
 from lounge.evaluation import (
@@ -79,6 +79,15 @@ def rewrite(out, change):
     (out / "manifest.json").write_text(canonical(m))
 
 
+def rewrite_measure(out, measure):
+    """Change the disk measurement and its manifest consistently: the seal still holds, the content does not."""
+    text = canonical(measure)
+    (out / "measure.json").write_text(text)
+    m = json.loads((out / "manifest.json").read_text())
+    m.update(measure=sha(text))
+    (out / "manifest.json").write_text(canonical(m))
+
+
 def by(report, case):
     return next(x for x in report["results"] if x["case_id"] == case)
 
@@ -95,8 +104,12 @@ def test_local_rows_only(copy, offline, monkeypatch):
     monkeypatch.setattr(lounge.runner, "handle", ran)
     monkeypatch.setattr(lounge.scenes, "reproduce", ran)
     report = score(copy)
-    assert report["count"] == 27 and report["passed"] == 27
-    assert all(v == 27 for v in report["totals"].values())
+    cases = len(labels("trajectories"))
+    assert cases == 33 and report["count"] == cases and report["passed"] == cases
+    assert all(v == cases for v in report["totals"].values()) and {
+        "record",
+        "measured",
+    } <= set(report["totals"])
     assert report["controls_caught"]
     assert report["latency_measured"] is False
     # No connection was tried: no tracing, no upload, no server info.
@@ -114,6 +127,14 @@ def test_negative_controls_fail_on_their_own_key(copy, offline):
         "duplicate-effect",
         "stale-rerun",
         "wrong-decision",
+        "changed-arguments",
+        "wrong-reference",
+        "answer-without-call",
+        "answer-before-call",
+        "other-revision",
+        "more-runs",
+        "more-usage",
+        "replay-as-live",
     }
     assert all(c["caught"] for c in controls.values())
     # Lookups in another order are the same run; the rest each fail where they should.
@@ -147,7 +168,7 @@ def test_missing_run_fails(copy, offline):
     report = score(copy)
     assert not by(report, gone)["passed"]
     assert by(report, gone)["scores"]["present"] is False
-    assert report["passed"] == 26
+    assert report["passed"] == len(labels("trajectories")) - 1
 
 
 def test_wrong_claim_fails(copy, offline):
@@ -322,4 +343,60 @@ def test_the_command_scores_in_separate_processes(tmp_path, monkeypatch):
     monkeypatch.setenv("LANGSMITH_API_KEY", "should-not-pass")
     monkeypatch.setattr(m.subprocess, "run", fake_run)
     assert m.run_local(tmp_path) == dict(count=1, passed=1)
-    assert steps == ["freeze", "seal", "score"]
+    assert steps == ["freeze", "seal", "score", "criteria"]
+
+
+def test_an_observation_rewritten_with_a_matching_hash_still_has_to_match_its_ledger(
+    copy, offline
+):
+    # Changed as a faulty first process could write it: hash and count agree, the ledgers are untouched.
+    def change(rs):
+        r = next(x for x in rs if x["case_id"] == "R01:R01:0")
+        r["mode"] = "live"
+        r["revision"] = 999999
+        r["usage"]["tool_calls"] += 100
+        r["runs"] += 17
+        answer = next(m for m in r["messages"] if m["role"] == "tool")
+        value = json.loads(answer["content"])
+        value["refs"] = ["00000000-0000-0000-0000-000000000000"]
+        answer["content"] = canonical(value)
+        return rs
+
+    rewrite(copy, change)
+    report = score(copy)
+    got = by(report, "R01:R01:0")
+    assert (
+        not got["passed"]
+        and got["scores"]["answers"] is False
+        and got["scores"]["record"] is False
+    )
+    assert report["passed"] == len(labels("trajectories")) - 1
+
+
+def test_cleanup_cases_are_scored_against_the_disk_as_measured(copy, offline):
+    """The six cleanup cases: what the disk held after each is part of the sealed run. A move recorded as done while
+    the disk still shows the file in place fails, and so does a measurement that lost the original content."""
+    out = copy
+    report = score(out)
+    cleanup = [r for r in report["results"] if r["case_id"].startswith("STORAGE:")]
+    assert len(cleanup) == 6 and all(r["passed"] for r in cleanup)
+    measure = json.loads((out / "measure.json").read_text())
+    moved = next(k for k in measure["cases"] if ":2:trash-approve" in k)
+    snap = measure["cases"][moved]
+    shelf = next(k for k in snap if k.startswith("disk/.maclounge-shelf/"))
+    snap["disk/cache/build/old.bin"] = snap.pop(shelf)
+    rewrite_measure(out, measure)
+    report = score(out)
+    assert by(report, moved)["scores"]["measured"] is False
+    measure["cases"][moved] = {k: "0" * 64 for k in snap}
+    rewrite_measure(out, measure)
+    assert by(score(out), moved)["scores"]["measured"] is False
+
+
+def test_a_changed_measurement_without_its_seal_is_refused(copy, offline):
+    out = copy
+    (out / "measure.json").write_text(
+        (out / "measure.json").read_text().replace("true", "false", 1) + " "
+    )
+    with pytest.raises(Invalid):
+        score(out)

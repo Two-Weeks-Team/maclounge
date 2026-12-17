@@ -47,6 +47,8 @@ KEYS = (
     "required",
     "precedence",
     "answers",
+    "record",
+    "measured",
     "effects",
     "grounding",
 )
@@ -163,8 +165,9 @@ def messages(c, eid):
 # --- First process: run, then fix the results -------------------------------------------------------------------
 
 
-def observe(c, case_id, ledger, eid, mode="replay"):
-    """One judged event as an Observation. Latency is not measured on a replay clock and stays None."""
+def observe(c, case_id, ledger, eid):
+    """One judged event as an Observation, in the mode its runs recorded (R09 runs its cycles as live, with no model
+    call). Latency is not measured on a replay clock and stays None."""
     from . import trajectory
 
     t = c.trace(eid)
@@ -182,9 +185,10 @@ def observe(c, case_id, ledger, eid, mode="replay"):
         for k, n in trajectory.usage(c, eid, run["run_id"]).items():
             use[k] += n
     msgs = messages(c, eid)
+    modes = sorted({r["mode"] for r in runs if r.get("mode")})
     return dict(
         case_id=case_id,
-        mode=mode,
+        mode=modes[0] if len(modes) == 1 else "mixed",
         revision=(t["event"].get("revision") or {}).get("revision"),
         decision=v["decision"],
         reason=v.get("reason_code"),
@@ -207,6 +211,81 @@ def observe(c, case_id, ledger, eid, mode="replay"):
         ledger=ledger,
         event=eid,
     )
+
+
+STORAGE = "STORAGE"
+ORIGINAL = b"lounge synthetic cache\n" * 4096
+STEPS = (
+    # (what is asked, the answer, the folders allowed when it is asked)
+    ("inspect", "approve", ("disk",)),
+    ("trash", "reject", ("disk",)),
+    ("trash", "approve", ("disk",)),
+    ("restore", "approve", ("disk",)),
+    ("trash", "approve", ("disk", "other")),
+    ("trash", "approve", ()),
+)
+
+
+def snapshot(base):
+    """Every file under the synthetic folders, by path and content hash: what the disk holds, measured."""
+    import hashlib
+
+    out = {}
+    for top in ("disk", "other"):
+        for p in sorted((base / top).rglob("*")):
+            if p.is_file() and not p.is_symlink():
+                out[p.relative_to(base).as_posix()] = hashlib.sha256(
+                    p.read_bytes()
+                ).hexdigest()
+    return out
+
+
+def storage_cases(scenes):
+    """Cleanup on synthetic files through the product's own flow: check, a refused move, a move, a put-back, a name
+    found in two allowed folders and a closed folder. The disk is measured after each case."""
+    from cottage.core import Core, stamp
+
+    from .daemon import allow_storage_roots
+    from .executor import tick
+    from .runner import handle, resolve, seed
+
+    os.environ.pop("LOUNGE_STORAGE_ROOTS", None)
+    base = scenes / STORAGE
+    for d in ("home", "disk/cache/build", "other/cache/build"):
+        (base / d).mkdir(parents=True)
+    for top in ("disk", "other"):
+        (base / top / "cache/build/old.bin").write_bytes(ORIGINAL)
+    c = Core(base / "home" / "lounge.db")
+    seed(c)
+    cases, measured = [], {}
+    for n, (want, answer, allowed) in enumerate(STEPS):
+        allow_storage_roots(c, [str((base / d).resolve()) for d in allowed])
+        e = handle(
+            c,
+            dict(
+                source="mac_storage",
+                kind="storage_candidate",
+                subject="정리 후보",
+                payload=dict(
+                    external_id=f"storage-{n}",
+                    candidates=[
+                        dict(
+                            path="cache/build/old.bin",
+                            want=want,
+                            kinds=["inspect", "trash", "restore"],
+                        )
+                    ],
+                ),
+            ),
+            "replay",
+        )
+        for r in c.trace(e["id"])["approval_requests"]:
+            resolve(c, r, answer)
+        tick(c, stamp(seconds=11))
+        case = f"{STORAGE}:{n}:{want}-{answer}-{len(allowed)}"
+        cases.append((case, e["id"]))
+        measured[case] = snapshot(base)
+    return c, cases, measured
 
 
 def freeze(out):
@@ -235,15 +314,22 @@ def freeze(out):
             ]
             for n, eid in enumerate(judged):
                 found.append(observe(c, f"{row['scene']}:{L['ledger']}:{n}", rel, eid))
+    c, cases, measured = storage_cases(scenes)
+    rel = Path(c.file).resolve().relative_to(scenes).as_posix()
+    for case, eid in cases:
+        found.append(observe(c, case, rel, eid))
+    measure = canonical(dict(original=sha(ORIGINAL.decode()), cases=measured))
+    (out / "measure.json").write_text(measure)
     text = "".join(canonical(r) + "\n" for r in found)
     (out / "observations.jsonl").write_text(text)
     manifest = dict(
-        mode="replay",
+        modes=sorted({r["mode"] for r in found}),
         model=expected_model(),
         count=len(found),
         observations=sha(text),
         fields=list(FIELDS),
         scenes_passed=all(r["passed"] for r in rows),
+        measure=sha(measure),
     )
     (out / "manifest.json").write_text(canonical(manifest))
     return manifest
@@ -296,6 +382,14 @@ def load(out):
         raise Invalid("fields")
     if len({r["case_id"] for r in rows}) != len(rows):
         raise Invalid("duplicate case")
+    if sorted({r["mode"] for r in rows}) != manifest.get("modes"):
+        raise Invalid("modes")
+    try:
+        measure = (out / "measure.json").read_text()
+    except OSError as exc:
+        raise Invalid("measure missing") from exc
+    if sha(measure) != manifest.get("measure"):
+        raise Invalid("measure changed")
     if not manifest.get("ledgers"):
         raise Invalid("ledgers not sealed")
     for rel, digest in manifest["ledgers"].items():
@@ -339,37 +433,98 @@ def read_ledger(path):
         con.close()
 
 
+def from_ledger(L, event):
+    """What the ledger itself holds for an event's runs: its calls with their answers, the runs, what they used, the
+    modes they ran in and the event's revision. Read from the fixed ledger alone, never from the observation."""
+    found = [r for e, r in L["tool_rows"] if e == event]
+    answers = {}
+    for r in found:
+        if r.get("phase") == "return":
+            answers.setdefault(r.get("tool_call_id"), []).append(r)
+    calls = []
+    for r in found:
+        if r.get("phase") == "call":
+            got = answers.get(r["tool_call_id"], [])
+            calls.append(
+                dict(
+                    id=r["tool_call_id"],
+                    name=r["name"],
+                    args=dict(r.get("args") or {}, args_hash=r["args_hash"]),
+                    answer=None
+                    if len(got) != 1
+                    else dict(
+                        status=got[0]["status"],
+                        refs=got[0].get("refs", []),
+                        result_hash=got[0].get("result_hash"),
+                    ),
+                )
+            )
+    models = [
+        r for r in found if r.get("phase") == "model" and r.get("status") == "success"
+    ]
+    return dict(
+        calls=calls,
+        runs=len({r.get("run_id") for r in found}),
+        usage=dict(
+            model_calls=len(models),
+            input_bytes=sum(r["input_bytes"] for r in models),
+            tool_calls=sum(r.get("phase") == "call" for r in found),
+        ),
+        modes=sorted({r["mode"] for r in found if r.get("phase") == "run"}),
+        revision=(L["events"].get(event, {}).get("revision") or {}).get("revision"),
+    )
+
+
 def check_answers(obs, L):
-    """Every call in the observation is the ledger's own call for that event, answered once with the ledger's answer."""
-    held = {}
-    for e, r in L["tool_rows"]:
-        if e == obs["event"] and r.get("phase") in ("call", "return"):
-            held.setdefault((r.get("phase"), r.get("tool_call_id")), []).append(r)
+    """The messages are well formed (each answer after its own call, once, none without a call) and hold exactly the
+    ledger's calls with its answers: the same ids, names, kept arguments and hashes, references and results. Only the
+    order of the calls is left to the trajectory scorers, so independent lookups may come in any order."""
+    seen, answered = set(), set()
+    for m in obs["messages"]:
+        if m.get("role") == "assistant":
+            for t in m.get("tool_calls") or []:
+                if t["id"] in seen:
+                    return False, "a call id used twice"
+                seen.add(t["id"])
+        elif m.get("role") == "tool":
+            key = m.get("tool_call_id")
+            if key not in seen:
+                return False, "an answer without its call before it"
+            if key in answered:
+                return False, "a call answered twice"
+            answered.add(key)
+        else:
+            return False, "a message of another kind"
     calls = calls_of(obs["messages"])
     if [k["name"] for k in calls] != obs["tools"]:
         return False, "tools differ from the messages"
-    ledger_calls = [r for (p, _), rs in held.items() if p == "call" for r in rs]
-    if len(ledger_calls) != len(calls):
-        return False, "call count differs from the ledger"
-    for k in calls:
-        call = held.get(("call", k["id"]), [])
-        back = held.get(("return", k["id"]), [])
-        if (
-            len(call) != 1
-            or call[0]["name"] != k["name"]
-            or call[0]["args_hash"] != k["args"].get("args_hash")
-        ):
-            return False, f"call {k['name']} is not the ledger's"
-        if k["answers"] > 1 or len(back) > 1:
-            return False, f"{k['name']} answered twice"
-        if back and k["answer"] is None:
-            return False, f"{k['name']} answer dropped"
-        if k["answer"] is not None and (
-            not back
-            or back[0]["status"] != k["answer"].get("status")
-            or back[0].get("result_hash") != k["answer"].get("result_hash")
-        ):
-            return False, f"{k['name']} answer is not the ledger's"
+    held = from_ledger(L, obs["event"])["calls"]
+
+    def pairs(ks):
+        return sorted(
+            canonical(
+                dict(id=k["id"], name=k["name"], args=k["args"], answer=k["answer"])
+            )
+            for k in ks
+        )
+
+    if pairs(calls) != pairs(held):
+        return False, "calls or answers are not the ledger's"
+    return True, ""
+
+
+def check_record(obs, L):
+    """The rest of what the observation says about its runs, against the ledger: revision, number of runs, what they
+    used and the mode they ran in (a replay recorded as live fails)."""
+    held = from_ledger(L, obs["event"])
+    if obs["revision"] != held["revision"]:
+        return False, "revision is not the ledger's"
+    if obs["runs"] != held["runs"]:
+        return False, "number of runs is not the ledger's"
+    if obs["usage"] != held["usage"]:
+        return False, "usage is not the ledger's"
+    if held["modes"] != [obs["mode"]]:
+        return False, "mode is not the ledger's"
     return True, ""
 
 
@@ -427,6 +582,53 @@ def check_effects(obs, L, label):
     return True, ""
 
 
+def check_measured(obs, L, label, measure):
+    """For cleanup on synthetic files: the disk as measured after the case is as labelled, no content was lost, and
+    the ledger's account agrees with it (a done move left the file only on the shelf, a done put-back only in place,
+    and nothing counts as space freed)."""
+    want = label.get("files")
+    if want is None:
+        return True, ""
+    snap = measure["cases"].get(obs["case_id"].split("#")[0])
+    if snap is None:
+        return False, "the disk was not measured"
+    orig = measure["original"]
+    got = dict(
+        place=snap.get("disk/cache/build/old.bin") == orig,
+        shelf=sum(
+            1
+            for k, v in snap.items()
+            if k.startswith("disk/.maclounge-shelf/") and v == orig
+        ),
+        other=snap.get("other/cache/build/old.bin") == orig,
+    )
+    if any(v != orig for v in snap.values()):
+        return False, "a file's content changed"
+    if got != want:
+        return False, "the disk is not as labelled"
+    mine = {i for i, (e, _) in L["verdicts"].items() if e == obs["event"]}
+    for r in L["receipts"]:
+        request = L["requests"].get(r["request_id"]) or {}
+        if (
+            request.get("verdict_id") not in mine
+            or request.get("tool") != "storage_action"
+        ):
+            continue
+        result = r.get("result") or {}
+        if r["state"] == "done":
+            if result.get("reclaimed") != 0 or result.get("freed_measured") not in (
+                0,
+                None,
+            ):
+                return False, "space counted as freed"
+            kind = (request.get("args") or {}).get("kind")
+            if kind == "trash" and (got["place"] or got["shelf"] != 1):
+                return False, "a done move that the disk does not show"
+            if kind == "restore" and (not got["place"] or got["shelf"] != 0):
+                return False, "a done put-back that the disk does not show"
+    return True, ""
+
+
 def check_grounding(obs, L):
     found = [v for e, v in L["verdicts"].values() if e == obs["event"]]
     if not found:
@@ -442,7 +644,7 @@ def check_grounding(obs, L):
     return real, "" if real else "evidence is not the event's own"
 
 
-def evaluators(root, ledgers):
+def evaluators(root, ledgers, measure=None):
     """Scorers for LangSmith's evaluate. Each takes the observation and the label and returns one key's score."""
     from agentevals.trajectory.match import create_trajectory_match_evaluator
 
@@ -526,6 +728,11 @@ def evaluators(root, ledgers):
         ),
         precedence,
         ledger_check("answers", lambda o, L, r: check_answers(o, L)),
+        ledger_check("record", lambda o, L, r: check_record(o, L)),
+        ledger_check(
+            "measured",
+            lambda o, L, r: check_measured(o, L, r, measure or dict(cases={})),
+        ),
         ledger_check("effects", check_effects),
         ledger_check("grounding", lambda o, L, r: check_grounding(o, L)),
     ]
@@ -543,7 +750,7 @@ def offline_client():
     )
 
 
-def evaluate_rows(rows, labels, root):
+def evaluate_rows(rows, labels, root, measure=None):
     """Score fixed observations against labels with LangSmith's evaluate, uploading nothing. root holds the ledgers.
 
     Returns one row per label (by case) with each key's score and the reason for a failure."""
@@ -563,7 +770,7 @@ def evaluate_rows(rows, labels, root):
     results = evaluate(
         lambda inputs: by_case.get(inputs["case_id"]) or dict(missing=True),
         data=examples,
-        evaluators=evaluators(Path(root), ledgers),
+        evaluators=evaluators(Path(root), ledgers, measure),
         upload_runs=False,
         disable_evaluator_tracing=True,
         client=offline_client(),
@@ -666,6 +873,40 @@ def controls(rows):
     r = copy(focus, "wrong-decision")
     r["decision"] = "act"
     out.append((r, focus, "decision"))
+    # The record itself, changed where the trajectory looks the same.
+    r = copy(sent, "changed-arguments")
+    ks = calls(r)
+    ks[0]["args"] = dict(ks[0]["args"], kind="other")
+    out.append((put(r, ks), sent, "answers"))
+    r = copy(sent, "wrong-reference")
+    ks = calls(r)
+    k = next((k for k in ks if k["answer"] and k["answer"]["refs"]), ks[0])
+    k["answer"] = dict(k["answer"], refs=["00000000-0000-0000-0000-000000000000"])
+    out.append((put(r, ks), sent, "answers"))
+    r = copy(sent, "answer-without-call")
+    r["messages"] = r["messages"] + [
+        dict(
+            role="tool",
+            tool_call_id="nobody",
+            content=canonical(dict(status="success")),
+        )
+    ]
+    out.append((r, sent, "answers"))
+    r = copy(sent, "answer-before-call")
+    r["messages"][0], r["messages"][1] = r["messages"][1], r["messages"][0]
+    out.append((r, sent, "answers"))
+    r = copy(sent, "other-revision")
+    r["revision"] = (r["revision"] or 0) + 7
+    out.append((r, sent, "record"))
+    r = copy(sent, "more-runs")
+    r["runs"] += 1
+    out.append((r, sent, "record"))
+    r = copy(sent, "more-usage")
+    r["usage"] = dict(r["usage"], tool_calls=r["usage"]["tool_calls"] + 1)
+    out.append((r, sent, "record"))
+    r = copy(sent, "replay-as-live")
+    r["mode"] = "live" if r["mode"] == "replay" else "replay"
+    out.append((r, sent, "record"))
     return out
 
 
@@ -676,13 +917,16 @@ def score(out):
     out = Path(out).resolve()
     manifest, rows = load(out)
     labels = sealed("trajectories")
-    results = evaluate_rows(rows, labels, out / "scenes")
+    measure = json.loads((out / "measure.json").read_text())
+    results = evaluate_rows(rows, labels, out / "scenes", measure)
     ctl = controls(rows)
     by_label = {x["case_id"]: x for x in labels}
     ctl_labels = [dict(by_label[case], case_id=r["case_id"]) for r, case, _ in ctl]
     ctl_scores = {
         x["case_id"]: x
-        for x in evaluate_rows([r for r, _, _ in ctl], ctl_labels, out / "scenes")
+        for x in evaluate_rows(
+            [r for r, _, _ in ctl], ctl_labels, out / "scenes", measure
+        )
     }
     negatives = []
     for r, case, key in ctl:
@@ -694,7 +938,7 @@ def score(out):
     totals = {k: sum(x["scores"].get(k, False) for x in results) for k in KEYS}
     report = dict(
         engine="langsmith-local",
-        mode=manifest["mode"],
+        modes=manifest["modes"],
         model=manifest["model"],
         observations=manifest["observations"],
         count=len(results),
@@ -714,6 +958,109 @@ def score(out):
     return report
 
 
+def criteria(out):
+    """Each notification criterion (A-I) and storage cleanup (S), side by side: the fixed cases scored above (expected
+    values fixed from the replay), the tests that check it on their own, run here for both ledgers in a separate
+    process, and what neither shows. A criterion with nothing run is not counted as passed."""
+    import xml.etree.ElementTree as ET
+
+    from .paths import ROOT
+    from .quality import labels as sealed
+
+    out = Path(out).resolve()
+    rows = sealed("criteria")
+    report = json.loads((out / "evaluation.json").read_text())
+    tests = sorted({t for r in rows for t in r["tests"]})
+    ran = {}
+    for backend in ("rust", "ref"):
+        xml = out / f"criteria-{backend}.xml"
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("LANGSMITH_", "LANGCHAIN_", "LOUNGE_REF"))
+        }
+        env.update(
+            LANGSMITH_TRACING="false",
+            **({"LOUNGE_REF": "1"} if backend == "ref" else {}),
+        )
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                f"--junitxml={xml}",
+                *tests,
+            ],
+            cwd=ROOT,
+            env=env,
+            check=False,
+            stdout=subprocess.DEVNULL,
+        )
+        found = {}
+        for case in ET.parse(xml).getroot().iter("testcase"):
+            path = "tests/" + case.get("classname", "").split(".")[-1] + ".py"
+            name = case.get("name", "").split("[")[0]
+            bad = any(x.tag in ("failure", "error") for x in case)
+            skipped = any(x.tag == "skipped" for x in case)
+            found.setdefault((path, name), []).append(
+                "failed" if bad else "skipped" if skipped else "passed"
+            )
+        ran[backend] = found
+
+    def results(test, backend):
+        path, _, name = test.partition("::")
+        return [
+            s
+            for (p, n), ss in ran[backend].items()
+            if p == path and (not name or n == name)
+            for s in ss
+        ]
+
+    out_rows = []
+    for r in rows:
+        per = {
+            b: dict(
+                passed=sum(s == "passed" for t in r["tests"] for s in results(t, b)),
+                failed=sum(s == "failed" for t in r["tests"] for s in results(t, b)),
+                skipped=sum(s == "skipped" for t in r["tests"] for s in results(t, b)),
+                missing=[t for t in r["tests"] if not results(t, b)],
+            )
+            for b in ran
+        }
+        cases = [
+            x
+            for x in report["results"]
+            if any(x["case_id"].startswith(p) for p in r["cases"])
+        ]
+        fixed = dict(count=len(cases), passed=sum(x["passed"] for x in cases))
+        bad = (
+            any(v["failed"] or v["missing"] for v in per.values())
+            or fixed["passed"] != fixed["count"]
+        )
+        nothing = not r["tests"] and not cases
+        out_rows.append(
+            dict(
+                id=r["id"],
+                what=r["what"],
+                fixed_cases=fixed,
+                independent_tests=per,
+                unverified=r["unverified"],
+                status="미검증"
+                if nothing
+                else "실패"
+                if bad
+                else "부분 검증"
+                if r["unverified"]
+                else "검증",
+            )
+        )
+    (out / "criteria.json").write_text(canonical(out_rows))
+    return out_rows
+
+
 def run_local(out):
     """Fix the results in one process and score them in another; no network, no tracing, no key."""
     out = Path(out).resolve()
@@ -723,7 +1070,7 @@ def run_local(out):
         if not k.startswith(("LANGSMITH_", "LANGCHAIN_"))
     }
     env.update(LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false")
-    for step in ("freeze", "seal", "score"):
+    for step in ("freeze", "seal", "score", "criteria"):
         subprocess.run(
             [sys.executable, "-m", "lounge.evaluation", step, str(out)],
             env=env,
@@ -736,6 +1083,16 @@ if __name__ == "__main__":
     step, folder = sys.argv[1], sys.argv[2]
     if step == "freeze":
         print(canonical(freeze(folder)))
+    elif step == "criteria":
+        rows = criteria(folder)
+        for r in rows:
+            print(
+                r["id"],
+                r["status"],
+                canonical(r["fixed_cases"]),
+                canonical({b: v["passed"] for b, v in r["independent_tests"].items()}),
+            )
+        sys.exit(1 if any(r["status"] == "실패" for r in rows) else 0)
     elif step == "seal":
         print(canonical(seal(folder)["ledgers"]))
     elif step == "score":

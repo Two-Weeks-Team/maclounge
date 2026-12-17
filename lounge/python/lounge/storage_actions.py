@@ -409,10 +409,28 @@ def propose(c, n, s, mode):
         mode=mode,
     )
 
+    read = []
+
+    def looked(ev):
+        # The file was read from the allowed folders: one local call in the run's record, answered by its evidence.
+        from . import trajectory
+
+        trajectory.local(
+            c,
+            eid,
+            s["run_id"],
+            n["id"],
+            "read_storage_file",
+            {},
+            dict(evidence_id=ev["id"]),
+        )
+
     def hold(reason, text):
         ev = c.add_evidence(
             dict(event_id=eid, source_ref="storage_listing", excerpt=text)
         )
+        if read:
+            looked(ev)
         v = c.record_verdict(
             dict(
                 run,
@@ -437,6 +455,7 @@ def propose(c, n, s, mode):
     if not roots:
         return hold("info_missing", "정리할 수 있는 폴더가 정해지지 않았습니다.")
     found = []
+    read.append(True)
     for root in roots:
         if want == "restore":
             done = trashed(c, dict(root=root, path=str(x.get("path"))))
@@ -476,6 +495,7 @@ def propose(c, n, s, mode):
             excerpt=os.path.basename(args["root"]) + "/" + x["path"] + " · " + what,
         )
     )
+    looked(ev)
     c.record_verdict(
         dict(
             run,
