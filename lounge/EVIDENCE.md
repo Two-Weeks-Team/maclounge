@@ -1597,6 +1597,25 @@ Swift 기본 시험 531건 중 522건 통과, 9건 제외다. 화면 시험 6건
 
 비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-116784a/`의 `target`, `steps.txt`, `history.sha`, `probe.log`, `large.log`, `batch.log`, `metadata.log`, `layout.log`, `weights/main.swift`, `weights.log`, `mask-*.log`, `pictures.log`, `s06c-*.log`, `verification.sha`에 있다.
 
+### S06 모델 설정이 생기는 시점
+
+**기존 설정 보호 통과, 검사 중 변경은 보완 필요.** 2026-12-17 KST에 `1dad351dd6438d8d8fc980f577ba9ffb3d74fa91`을 별도 폴더에 추출했다. 이전 합성 시험에서 승인 후보였던 가중치가 검토 전용으로 바뀌었다. 가중치 확장자 13종과 설정 파일명 9종을 조합한 117개를 모두 보존했다. 같은 폴더의 일반 사본 9개만 승인 후보에 들어갔고 예상 회수량은 589,824바이트였다.
+
+기준 파일 하나와 2MiB 사본 두 개를 두고 두 번째 사본 옆에 `config.json`을 만드는 시점을 바꿨다.
+
+| 설정 생성 시점 | 처리한 사본 수 | 두 번째 사본 원본 유지 | 처리 결과의 예상 회수량 |
+|---|---:|---|---:|
+| 설정 없음 | 2 | 교체 | 4MiB |
+| 승인 직후 | 1 | 유지 | 2MiB |
+| 첫 사본 이동 직후 | 1 | 유지 | 2MiB |
+| 두 번째 사본의 첫 열림 검사 중 | 2 | 교체 | 4MiB |
+
+기본 크기 제한과 실제 열림 검사를 사용한 51MiB 합성 사본에서도 마지막 사례를 재현했다. 첫 열림 확인에 들어갈 때 설정을 만들고 `Compression.openFile`을 호출했다. 이후 해시와 복제를 검증한 뒤 두 번째 열림 확인까지 했지만 모델 설정은 다시 확인하지 않았다. 두 사본 모두 교체돼 파일 내용은 같고 두 번째 사본의 inode는 바뀌었다. 결과에 102MiB가 잡혔고 이 중 보호해야 할 51MiB가 포함됐다. 실제 회수량은 측정하지 않았다.
+
+기존 중복 분포와 링크·환경·탐색 제한 시험 결과는 이전과 같았다. 중복 시험 12건은 `umask 077`과 `022`에서 각각 통과했고 화면 시험 6건도 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 541건 중 531건 통과, 10건 제외다. 이동은 모두 임시 폴더에서 수행했다. 실제 모델과 휴지통은 사용하지 않았다. 설정 없이 외부에서 경로로 불러오는 모델의 사용 여부는 이 시험으로 판단할 수 없다.
+
+비공개 근거는 `~/orca/worktree-transfer/ml32-supervise-20261216/dedup-1dad351/`의 `target`, `steps.txt`, `weights.log`, `cases/main.swift`, `cases.log`, `normalSize/main.swift`, `normalSize.log`, `batch.log`, `probe.log`, `mask-*.log`, `pictures.log`, `s06d-*.log`, `verification.sha`에 있다.
+
 ### S08 예측과 측정 누락
 
 `e5fa50a8747b6bb3fe1963fff692bfb50348aae2`을 추출해 저장 공간 시험 94건(Kit 82·Host 12)을 통과했다. 구현 측 Mac 빌드 성공, Swift 기본 시험 527건 중 518건 통과, 9건 제외다. 개인 목표 기본값은 비어 있고 150GB는 선택한 시험 입력이다.
