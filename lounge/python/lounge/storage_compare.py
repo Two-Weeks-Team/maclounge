@@ -16,6 +16,8 @@ from cottage.core import Core
 from .paths import ROOT
 
 FIXTURE = ROOT / "quality" / "storage_series.json"
+# What the records are: a fixed 5-second sample of synthetic disks, not a device measurement.
+SAMPLE = "합성 기록 5초 표본 (실제 기기 측정 아님)"
 STAGES = dict(attention="주의", caution="부족", warning="경고", urgent="긴급")
 JOBS = "\n".join(
     [
@@ -32,20 +34,21 @@ def cases():
 
 
 def score(case, marks):
-    """One policy on one case: whether it raised as the label says, when, how often, whether it took it back, and how
-    far its run-out forecast missed."""
+    """One policy on one case: whether its first alert matches the label, when, how many stage raises it made in all,
+    how many raised a stage already raised in the same stretch, whether it took it back, and how far its run-out
+    forecast missed. `due` is when the case crosses 8 GB free; `empty_at` when it would run out."""
     expect = case["expect"]
     raised = [m for m in marks if m["change"] == "raised"]
     ended = [m for m in marks if m["change"] == "ended"]
     first = raised[0] if raised else None
-    # Raised again at a stage already raised in the same stretch (no end between): a repeat the person sees twice.
-    repeats, seen = 0, set()
+    # Raised again at a stage already raised in the same stretch (no end between): the same alert seen twice.
+    same_stage, seen = 0, set()
     for m in marks:
         if m["change"] == "ended":
             seen = set()
         elif m["change"] == "raised":
             key = m.get("stage") or "fixed"
-            repeats += key in seen
+            same_stage += key in seen
             seen.add(key)
     forecast = next((m for m in marks if m.get("runsOut") is not None), None)
     return dict(
@@ -55,7 +58,9 @@ def score(case, marks):
         retracted=bool(first and ended and ended[-1]["t"] > first["t"]),
         first_at=first and first["t"],
         lead_s=(expect["due"] - first["t"]) if first and "due" in expect else None,
-        repeats=repeats,
+        raises=len(raised),
+        stages=[m.get("stage") for m in raised],
+        same_stage_repeats=same_stage,
         forecast_error_s=(
             abs(forecast["t"] + forecast["runsOut"] - expect["empty_at"])
             if forecast and "empty_at" in expect
@@ -164,10 +169,11 @@ def follow_up(folder, backend, case, mark, variant):
 
 
 def compare(swift_results, folder):
-    """Every case under every path: the two Mac policies scored, and the follow-up on each stepwise alert run with
-    and without the extra lookup on both ledgers."""
+    """Every case under every path: the two Mac policies scored on their first alert and on every stage raise, and
+    the follow-up run on every stepwise raise (the Mac tells the lounge on each), with and without the extra lookup,
+    on both ledgers."""
     by = {r["id"]: r for r in swift_results}
-    out = dict(spec="lounge.storage_compare/v1", cases=[], follow_up=[])
+    out = dict(spec="lounge.storage_compare/v1", sample=SAMPLE, cases=[], follow_up=[])
     for case in cases():
         r = by[case["id"]]
         out["cases"].append(
@@ -178,19 +184,21 @@ def compare(swift_results, folder):
                 stepwise=score(case, r["stepwise"]),
             )
         )
-        first = next((m for m in r["stepwise"] if m["change"] == "raised"), None)
-        if first:
+        raises = [m for m in r["stepwise"] if m["change"] == "raised"]
+        for n, mark in enumerate(raises):
             for variant in SCRIPTS:
                 for backend in ("ref", "rust"):
+                    row = follow_up(folder, backend, case, mark, variant)
                     out["follow_up"].append(
-                        follow_up(folder, backend, case, first, variant)
+                        dict(row, at=mark["t"], stage=mark.get("stage"), first=n == 0)
                     )
     for path in ("fixed", "stepwise"):
         rows = [c[path] for c in out["cases"]]
         out[path] = dict(
-            correct=sum(r["correct"] for r in rows),
+            first_alert_correct=sum(r["correct"] for r in rows),
             cases=len(rows),
-            repeats=sum(r["repeats"] for r in rows),
+            raises=sum(r["raises"] for r in rows),
+            same_stage_repeats=sum(r["same_stage_repeats"] for r in rows),
             missed=[
                 c["id"]
                 for c in out["cases"]
@@ -204,7 +212,11 @@ def compare(swift_results, folder):
         )
     for variant in SCRIPTS:
         rows = [f for f in out["follow_up"] if f["variant"] == variant]
-        out[variant] = dict(correct=sum(f["correct"] for f in rows), runs=len(rows))
+        out[variant] = dict(
+            correct=sum(f["correct"] for f in rows),
+            runs=len(rows),
+            first_raise_runs=sum(f["first"] for f in rows),
+        )
     return out
 
 

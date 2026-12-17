@@ -3,7 +3,7 @@ import XCTest
 @testable import MacLoungeKit
 
 /// T07: the fixed 15 GB watch and the stepwise share-and-trend pressure read the same synthetic disk records
-/// (lounge/quality/storage_series.json), read every 5 seconds as the Mac reads. What each raised, when, and the run-out it forecast is written for the
+/// (lounge/quality/storage_series.json), sampled every 5 seconds. What each raised, when, and the run-out it forecast is written for the
 /// lounge's scorer (lounge.storage_compare) to STORAGE_COMPARE_OUT, or a temporary file. No real disk is read.
 final class StoragePolicyComparisonTests: XCTestCase {
     struct Case: Decodable {
@@ -38,7 +38,10 @@ final class StoragePolicyComparisonTests: XCTestCase {
         var pressure = StoragePressure()
         var trend = StorageTrend()
         var fixed: [Mark] = [], stepwise: [Mark] = []
-        // The Mac reads every 5 seconds; between two recorded points the free space moves in a straight line.
+        // A fixed 5-second sample for this comparison. The Mac app reads free space on every poll (about once a second,
+        // MacLink.run) and re-reads its job record every 5 seconds; a 1-second sample can raise and end at other times
+        // (the dip case raises earlier and ends earlier), so these results are of this sample, not of a device.
+        // Between two recorded points the free space moves in a straight line.
         var readings: [(Double, UInt64)] = []
         for (i, point) in c.points.enumerated() {
             let next = i + 1 < c.points.count ? c.points[i + 1] : [point[0] + 30, point[1]]
