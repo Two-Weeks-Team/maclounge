@@ -411,7 +411,15 @@ class FoundationChatModel(BaseChatModel):
         )
         return wanted if wanted in names else None
 
-    def _start(self, messages, decide=False, draft=False, propose=None, refused=None):
+    def _start(
+        self,
+        messages,
+        decide=False,
+        draft=False,
+        propose=None,
+        refused=None,
+        source=None,
+    ):
         self.close()
         why = available()
         if why:
@@ -422,7 +430,15 @@ class FoundationChatModel(BaseChatModel):
         prompt = "\n".join(text(m) for m in messages if isinstance(m, HumanMessage))
         tools, need, nudge, each = self.tools, None, None, []
         split = self.phases()
-        if split and not decide and not draft and not propose:
+        if split and source:
+            # The model stopped reading without the event's own source. It is offered only that reader, once, in a
+            # session that asks for it; what it then reads, and what it decides from it, is still its call.
+            tools = [t for t in split[0] if t["name"] in source]
+            instructions += READING
+            need = source[0]
+            nudge = f"이 사건의 원문을 아직 읽지 않았다. {source[0]}를 호출해 원문을 읽는다."
+            self.session.update(phase="read", sourced=True)
+        elif split and not decide and not draft and not propose:
             tools = split[0]
             instructions += READING
             sources = [
@@ -584,12 +600,30 @@ class FoundationChatModel(BaseChatModel):
             # Done reading, or the reading filled the small context: the decision is made from what was read. Nothing
             # of the event's own sources was read: there is nothing to decide from, and the run ends without asking.
             sources = self.session.get("sources") or []
-            if sources and not set(sources) & self.session.get("done", set()):
+            unread = [s for s in sources if s not in self.session.get("done", set())]
+            if (
+                sources
+                and len(unread) == len(sources)
+                and not self.session.get("sourced")
+            ):
+                # Stopped before the event's own source: asked for it once, in a session of its own. Its call goes
+                # out as any other read; once it is answered and the model stops, the run decides as below.
+                self._start(messages, source=unread)
+                out = self._read()
+            elif sources and len(unread) == len(sources):
                 self.close()
                 out = dict(type="final", content="원문을 읽지 못해 판정하지 않습니다.")
             else:
                 self._start(messages, decide=True)
                 out = self._read()
+            if (
+                self.session.get("sourced")
+                and self.session.get("phase") == "read"
+                and out["type"] == "final"
+            ):
+                # Asked for the source and still not read: nothing to decide from.
+                self.close()
+                out = dict(type="final", content="원문을 읽지 못해 판정하지 않습니다.")
         if (
             self.session.get("phase") == "draft"
             and out["type"] == "final"

@@ -56,18 +56,21 @@ struct RoomScreen: View {
     /// The latest line an app or a teammate wrote since the room opened, shown by the message field until it is looked
     /// at. The user's own lines and the lounge's notes are not announced.
     @State private var arrived: RoomLine?
+    /// The last line seen since the room opened; 0 for a room that had none.
+    @State private var seenSeq: Int?
 
     private var room: RoomInbox.Room? { link.rooms.rooms.first { $0.id == roomID } }
 
     var body: some View {
         ScrollViewReader { proxy in
             form(proxy)
-                .onChange(of: room?.lines.last?.seq) { old, _ in
+                .onChange(of: room?.lines.last?.seq) { _, last in
                     // A line from someone else arrives while the user may be far down, often with the keyboard up:
-                    // it is named next to the message field and read out, without moving the screen.
-                    guard let old, let line = room?.lines.last, line.seq > old, !["나", "라운지"].contains(line.author) else {
-                        return
-                    }
+                    // it is named next to the message field and read out. Every line after the last one seen counts,
+                    // so the first answer in an empty room and an answer followed by a lounge note are not missed.
+                    guard let seen = seenSeq else { return }
+                    seenSeq = max(seen, last ?? seen)
+                    guard let line = RoomArrival.latest(in: room?.lines ?? [], after: seen) else { return }
                     arrived = line
                     keepComposeInView(proxy)
                     AccessibilityNotification.Announcement("\(line.author)의 새 메시지: \(line.text)").post()
@@ -199,6 +202,7 @@ struct RoomScreen: View {
         .contentMargins(.bottom, 64, for: .scrollContent)
         .navigationTitle(room?.name ?? "")
         .onAppear {
+            if seenSeq == nil { seenSeq = room?.lines.last?.seq ?? 0 }
             if goal == nil, let key = room?.info?.preselected, let item = room?.info?.goals.first(where: { $0.key == key }) {
                 choose(item)
             }

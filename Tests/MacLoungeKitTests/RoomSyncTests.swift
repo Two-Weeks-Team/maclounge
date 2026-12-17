@@ -399,4 +399,20 @@ final class RoomSyncTests: XCTestCase {
     XCTAssertLessThan(held?.goals.count ?? 100, 100)
     XCTAssertEqual((held?.goals.count ?? 0) + (held?.more ?? 0), 100)
   }
+
+  func testArrivalNamesTheFirstAnswerOfAnEmptyRoomAndTheAnswerBeforeALoungeNote() {
+    let answer = RoomLine(seq: 1, author: "Claude", text: "초안입니다", label: "사용자 전달")
+    // A room with no lines yet: its first answer is news.
+    XCTAssertEqual(RoomArrival.latest(in: [answer], after: 0), answer)
+    // A batch: the user's line, the answer, then the lounge's note about it.
+    let batch = [
+      RoomLine(seq: 4, author: "나", text: "다시"),
+      RoomLine(seq: 5, author: "Claude", text: "초안입니다"),
+      RoomLine(seq: 6, author: "라운지", text: "답이 도착했어요"),
+    ]
+    XCTAssertEqual(RoomArrival.latest(in: batch, after: 3)?.seq, 5)
+    // Lines already seen, and lines only from the user or the lounge, name nothing.
+    XCTAssertNil(RoomArrival.latest(in: batch, after: 5))
+    XCTAssertNil(RoomArrival.latest(in: [batch[0], batch[2]], after: 0))
+  }
 }

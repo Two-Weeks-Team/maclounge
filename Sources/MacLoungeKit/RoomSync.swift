@@ -607,3 +607,14 @@ public struct RoomInbox: Equatable, Sendable {
 
   public var pending: Int { outgoing.filter { $0.kind == .post }.count }
 }
+
+/// The line to name next to the message field once the room has changed: the latest one an app or a teammate wrote
+/// after `seen`. The user's own lines and the lounge's notes are not news, so a batch that ends with a lounge note still
+/// names the answer before it. A room that was empty has `seen` 0, and its first answer counts.
+public enum RoomArrival {
+  public static let quiet: Set<String> = ["나", "라운지"]
+
+  public static func latest(in lines: [RoomLine], after seen: Int) -> RoomLine? {
+    lines.last { $0.seq > seen && !quiet.contains($0.author) }
+  }
+}

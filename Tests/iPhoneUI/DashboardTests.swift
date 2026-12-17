@@ -2202,14 +2202,17 @@ final class DashboardTests: XCTestCase {
         for step in 0..<14 {
             if element.exists {
                 let frame = element.frame
+                // Clear of the navigation bar, which a list scrolls under, and of the keyboard with the bar above its keys.
                 let keys = app.keyboards.firstMatch.exists
-                let visible = CGRect(x: viewport.minX, y: viewport.minY, width: viewport.width,
-                                     height: keyboardTop(in: app) - (keys ? 44 : 0) - viewport.minY)
+                let bar = app.navigationBars.firstMatch
+                let top = max(viewport.minY, bar.exists && !bar.frame.isEmpty ? bar.frame.maxY : viewport.minY)
+                let visible = CGRect(x: viewport.minX, y: top, width: viewport.width,
+                                     height: keyboardTop(in: app) - (keys ? 44 : 0) - top)
                 if !frame.isEmpty && visible.contains(frame) && (!checkHitPoint || element.isHittable) { return }
                 if !frame.isEmpty {
                     if frame == last { flipped.toggle() }
                     last = frame
-                    scroll(towardEnd: (frame.minY >= viewport.minY) != flipped, in: app)
+                    scroll(towardEnd: (frame.minY >= visible.minY) != flipped, in: app)
                     continue
                 }
             }
@@ -2232,9 +2235,11 @@ final class DashboardTests: XCTestCase {
         guard bottom - top > 60 else {
             return towardEnd ? app.swipeUp(velocity: .slow) : app.swipeDown(velocity: .slow)
         }
+        // Under half the free height at a time, so a row between two drags is not stepped over in both directions.
         let origin = app.coordinate(withNormalizedOffset: .zero)
-        let low = origin.withOffset(CGVector(dx: app.frame.midX, dy: bottom - 8))
-        let high = origin.withOffset(CGVector(dx: app.frame.midX, dy: top + 8))
+        let middle = (top + bottom) / 2, half = (bottom - top) * 0.22
+        let low = origin.withOffset(CGVector(dx: app.frame.midX, dy: middle + half))
+        let high = origin.withOffset(CGVector(dx: app.frame.midX, dy: middle - half))
         let (from, to) = towardEnd ? (low, high) : (high, low)
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.1)
     }
@@ -2584,6 +2589,8 @@ extension DashboardTests {
             mac.change {
                 $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 4, author: "Claude", text: "초안입니다",
                                                                     label: "사용자 전달"))
+                // The lounge's note comes in the same batch, after the answer.
+                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 5, author: "라운지", text: "답이 도착했어요"))
                 $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
                     RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "답변 도착", next: ""),
                 ]))
@@ -2597,6 +2604,13 @@ extension DashboardTests {
             XCTAssertTrue(wait { revealed(arrived, in: app) }, "the new answer is named by the message field")
             XCTAssertTrue(arrived.descendants(matching: .staticText)
                 .matching(NSPredicate(format: "label CONTAINS %@", "초안입니다")).firstMatch.exists)
+            // Showing it takes the conversation to that line and clears the notice.
+            app.buttons["roomArrivedShow"].tap()
+            let line = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Claude, 사용자 전달")).firstMatch
+            XCTAssertTrue(wait { line.exists && !line.frame.isEmpty && app.frame.contains(line.frame) && line.isHittable },
+                          "the answer's line is on screen")
+            XCTAssertTrue(wait { !arrived.exists }, "the notice goes once the line is shown")
             // The chosen promise is corrected while the user writes again: the choice is dropped and the reason shown.
             reveal(field, in: app)
             field.tap()

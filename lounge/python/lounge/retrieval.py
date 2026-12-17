@@ -511,6 +511,24 @@ def misattributed(content, claims, question="", sources=()):
             continue
         if any(said <= f and (subject(part) - SORT_WORDS) <= w for f, w in stated):
             continue
+        # The record sentence this part retells, by its words: when the part keeps most of that sentence's words but
+        # not its date ("12월 27일 … 인쇄 회의를 마쳤습니다" for a meeting held on the 16th, with the 27th the
+        # deadline of other work), the date belongs to another sentence. Sentences tied on words all count, so a
+        # corrected date given twice in the same words is not taken for the older one.
+        words = subject(part) - SORT_WORDS
+        score = {
+            i: len(words & w) / len(words | w)
+            for i, (f, w) in enumerate(stated)
+            if words & w
+        }
+        if score:
+            top = max(score.values())
+            best = [stated[i] for i, s in score.items() if s == top]
+            if len(words & best[0][1]) * 2 >= len(words) and not any(
+                said <= f for f, _ in best
+            ):
+                out.append(part.strip())
+                continue
         own = set().union(
             *(value for w, value in works if w and (named <= w or w <= named))
         )

@@ -47,9 +47,15 @@ class ReplayChatModel(BaseChatModel):
         results = [m for m in messages if isinstance(m, ToolMessage)]
         if any(
             m.status == "error"
-            # A refused action or draft is part of the recorded path: the model is told why and the run goes on.
+            # A refused action, draft or verdict is part of the recorded path: the model is told why and the run goes on.
             and m.name
-            not in ("send_email", "create_event", "run_mac_action", "write_draft")
+            not in (
+                "send_email",
+                "create_event",
+                "run_mac_action",
+                "write_draft",
+                "submit_verdict",
+            )
             for m in results
         ):
             raise ValueError("tool failed " + str(results[-1].content))

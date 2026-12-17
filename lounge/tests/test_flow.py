@@ -358,3 +358,111 @@ def test_a_meeting_follow_up_names_the_agreed_work_as_it_stands(
     t = c.trace(handle(c, event, "replay")["id"])
     assert bool(t["approval_requests"]) == proposed
     assert not t["receipts"]
+
+
+CAL = "12월 16일 오후 2시에 도서관 도록 인쇄 회의를 마쳤습니다."
+QUOTE = "유나 담당자가 12월 27일까지 인쇄 견적서를 전달하기로 했습니다."
+
+
+def follow_up(tmp_path, monkeypatch, backend, body, verdicts):
+    from lounge import agent
+    from lounge.executor import tick
+    from lounge.runner import handle, seed
+    from lounge.scenes import outbox
+
+    steps = [["read_prior_state", {}], ["read_calendar", {}], ["read_mail", {}]]
+    steps += [["submit_verdict", v] for v in verdicts]
+    steps += [
+        ["write_draft", dict(kind="email", content=body)],
+        [
+            "send_email",
+            dict(
+                to="min@example.invalid",
+                subject="견적",
+                body=body,
+                evidence_ids=["$source"],
+            ),
+        ],
+    ]
+    monkeypatch.setattr(agent, "lookup", lambda *a, **kw: steps)
+    c = Core(tmp_path / "db", backend)
+    seed(c)
+    event = json.loads((ROOT / "fixtures/meeting.json").read_text())
+    event["payload"].update(read_mail="회의 합의입니다. " + QUOTE, read_calendar=CAL)
+    t = c.trace(handle(c, event, "replay")["id"])
+    assert not t["receipts"] and not tick(c, stamp(days=2)) and not outbox(c)
+    return t
+
+
+def deadline(value="12월 27일"):
+    return dict(
+        decision="act",
+        reason_code="eligible_due_soon",
+        rationale="회의 후속",
+        claims=[
+            dict(
+                kind="deadline",
+                quote=QUOTE,
+                evidence_id="e3",
+                value=value,
+                polarity="positive",
+            )
+        ],
+        evidence_ids=["$source"],
+    )
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+@pytest.mark.parametrize(
+    "body,proposed",
+    [
+        (CAL + " " + QUOTE, True),
+        (QUOTE, True),
+        # The deadline's date given to the meeting: the date is in the records, but for other work.
+        (CAL.replace("16일", "27일") + " " + QUOTE, False),
+        (CAL + " " + QUOTE.replace("27일", "16일"), False),
+        (CAL.replace("16일", "18일") + " " + QUOTE, False),
+    ],
+)
+def test_a_follow_up_keeps_each_date_with_what_it_belongs_to(
+    tmp_path, monkeypatch, backend, body, proposed
+):
+    t = follow_up(tmp_path, monkeypatch, backend, body, [deadline()])
+    assert bool(t["approval_requests"]) == proposed
+    if proposed:
+        assert t["approval_requests"][0]["args"]["body"] == body
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_a_claim_written_with_more_than_its_quote_says_is_sent_back_once(
+    tmp_path, monkeypatch, backend
+):
+    """A value with a time its quote does not give is refused with the reason, and the model may submit again. The
+    corrected verdict stands; a second miss is recorded as it is and holds."""
+    body = CAL + " " + QUOTE
+    fixed = follow_up(
+        tmp_path / "a",
+        monkeypatch,
+        backend,
+        body,
+        [deadline("12월 27일 오후 2시"), deadline()],
+    )
+    assert [v["decision"] for v in fixed["verdicts"]] == ["act"]
+    assert fixed["approval_requests"]
+    refused = [
+        x
+        for x in fixed["tools"]
+        if x["name"] == "submit_verdict" and x["phase"] == "return"
+    ]
+    assert [x.get("status") for x in refused] == ["error", "success"]
+    again = follow_up(
+        tmp_path / "b",
+        monkeypatch,
+        backend,
+        body,
+        [deadline("12월 27일 오후 2시"), deadline("12월 27일 오후 2시")],
+    )
+    assert [(v["decision"], v["claim_problems"]) for v in again["verdicts"]] == [
+        ("hold", ["value not in quote"])
+    ]
+    assert not again["approval_requests"]

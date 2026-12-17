@@ -1635,6 +1635,12 @@ def test_a_pick_arriving_after_the_draft_was_set_aside_asks_for_nothing(
             "디자인 시안 마감은 언제인가요?",
             ["받는 사람에게 쓰는 존댓말 문장이 아님"],
         ),
+        # A greeting is a sentence, but the answer next to it is still a bare value.
+        (
+            "안녕하세요. 12월 20일",
+            "디자인 시안 마감은 언제인가요?",
+            ["받는 사람에게 쓰는 존댓말 문장이 아님"],
+        ),
     ],
 )
 def test_a_drafted_mail_answers_what_was_asked_in_words_for_the_reader(

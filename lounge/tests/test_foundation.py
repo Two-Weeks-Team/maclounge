@@ -725,9 +725,16 @@ UNREAD = """#!{python}
 import json, sys
 log = open({log!r}, "a", buffering=1)
 first = json.loads(sys.stdin.readline())
-log.write(json.dumps(dict(start=[t["name"] for t in first["tools"]])) + "\\n")
-if any(t["name"] == "submit_verdict" for t in first["tools"]):
-    print(json.dumps(dict(type="call", name="submit_verdict", args=dict(decision="act"))), flush=True)
+names = [t["name"] for t in first["tools"]]
+log.write(json.dumps(dict(start=names, require=first.get("require"))) + "\\n")
+if "submit_verdict" in names:
+    print(json.dumps(dict(type="call", name="submit_verdict", args=dict(decision="hold"))), flush=True)
+    sys.exit()
+if names == ["read_source"]:
+    if {obey!r}:
+        print(json.dumps(dict(type="call", name="read_source", args={{}})), flush=True)
+        json.loads(sys.stdin.readline())
+    print(json.dumps(dict(type="final", content="다 읽었다")), flush=True)
     sys.exit()
 print(json.dumps(dict(type="call", name="read_prior_state", args={{}})), flush=True)
 json.loads(sys.stdin.readline())
@@ -747,12 +754,16 @@ def read_source() -> str:
     return ""
 
 
-def test_a_reading_that_never_reached_the_source_is_not_decided(tmp_path, monkeypatch):
-    """The model read the earlier handling and stopped without reading the mail itself: there is nothing to decide
-    from, so the run ends there instead of asking for a verdict the guard can only refuse."""
+@pytest.mark.parametrize("obey", [False, True])
+def test_a_reading_that_stopped_before_the_source_is_asked_for_it_once(
+    tmp_path, monkeypatch, obey
+):
+    """The model read the earlier handling and stopped without reading the mail itself. It is offered only the
+    source's reader, once, in a session that asks for it. If it reads the source, the run goes on to the decision; if it
+    still does not, there is nothing to decide from and the run ends without asking for a verdict."""
     log = tmp_path / "log.jsonl"
     path = tmp_path / "helper"
-    path.write_text(UNREAD.format(python=sys.executable, log=str(log)))
+    path.write_text(UNREAD.format(python=sys.executable, log=str(log), obey=obey))
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(foundation, "helper", lambda: path)
     monkeypatch.setattr(foundation, "available", lambda: None)
@@ -762,9 +773,20 @@ def test_a_reading_that_never_reached_the_source_is_not_decided(tmp_path, monkey
     asked = model.invoke(first)
     (call,) = asked.tool_calls
     assert call["name"] == "read_prior_state"
-    done = foundation.FoundationChatModel.bind_tools(model, tools).invoke(
-        first + [asked, ToolMessage(content="없음", tool_call_id=call["id"])]
-    )
-    assert not done.tool_calls and "원문" in done.content
+    talk = first + [asked, ToolMessage(content="없음", tool_call_id=call["id"])]
+    nxt = foundation.FoundationChatModel.bind_tools(model, tools).invoke(talk)
     starts = [json.loads(x) for x in log.read_text().splitlines()]
-    assert len(starts) == 1, "no decision session was started"
+    assert starts[1] == dict(start=["read_source"], require="read_source")
+    if not obey:
+        assert not nxt.tool_calls and "원문" in nxt.content
+        assert len(starts) == 2, "no decision session was started"
+        return
+    (src,) = nxt.tool_calls
+    assert src["name"] == "read_source"
+    talk += [nxt, ToolMessage(content="메일 본문", tool_call_id=src["id"])]
+    verdict = foundation.FoundationChatModel.bind_tools(model, tools).invoke(talk)
+    assert [c["name"] for c in verdict.tool_calls] == ["submit_verdict"]
+    assert [
+        s["start"]
+        for s in json.loads("[" + ",".join(log.read_text().splitlines()) + "]")
+    ][2] == ["submit_verdict"]

@@ -236,10 +236,14 @@ def mail_wording(content, claims, asked="", sources=()):
     on, or it does not give the value of the work the original mail asked about."""
     out = []
     lines = [x for x in retrieval.sentences(content) if not x[1]]
-    if any(note_end(text) for text, _ in lines) or not any(
-        POLITE_END.search(text) for text, _ in lines
+    if (
+        any(note_end(text) for text, _ in lines)
+        or not any(POLITE_END.search(text) for text, _ in lines)
+        or any(
+            retrieval.facts(text) and not POLITE_END.search(text) for text, _ in lines
+        )
     ):
-        # A note or an instruction, or no sentence at all ("12월 20일").
+        # A note or an instruction, no sentence at all ("12월 20일"), or a value left outside one ("안녕하세요. 12월 20일").
         out.append("받는 사람에게 쓰는 존댓말 문장이 아님")
     if MARKUP.search(content):
         out.append("제목 기호·구분선 같은 메모 형식")
@@ -1111,6 +1115,11 @@ def build_agent(c, state, p, mode):
         )
         return dict(items=out) if out else dict(items=[], note="새 근거 없음")
 
+    # A quote whose value the model wrote with more than the sentence says ("12월 27일 오후 2시" from a sentence that
+    # only gives the date) is sent back once, saying which, so the model can fix its own claim. A second miss is
+    # recorded as it is and the verdict holds.
+    claim_retry = {"left": 1}
+
     def submit_verdict(
         decision: Literal["act", "ask", "silent", "hold"],
         reason_code: Literal[
@@ -1185,6 +1194,24 @@ def build_agent(c, state, p, mode):
                 )
             ]
             kept, problems = retrieval.check_claims(c, eid, evidence_ids, claims or [])
+            misquoted = [
+                p["claim"]
+                for p in problems
+                if p["reason"] == "value not in quote" and p.get("claim")
+            ]
+            if (
+                decision in ("act", "ask")
+                and misquoted
+                and len(misquoted) == len(problems)
+                and claim_retry["left"]
+            ):
+                claim_retry["left"] -= 1
+                raise ToolException(
+                    "claims의 value가 그 quote 문장에 그대로 없다: "
+                    + ", ".join(str(x.get("value")) for x in misquoted)
+                    + ". value에는 quote 문장에 적힌 날짜·금액만 그대로 쓰고, 문장에 없는 시각이나 값은 더하지 않는다."
+                    " 고쳐서 submit_verdict를 다시 호출한다."
+                )
             if decision in ("act", "ask") and not problems:
                 # What the question states is checked too: leaving a fact out of claims does not let it through.
                 problems += [
