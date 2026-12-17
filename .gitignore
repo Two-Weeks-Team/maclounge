@@ -24,5 +24,7 @@ __pycache__/
 /loung*/canvas/test-results/
 *.so
 .env
+.env.local
+.env.*.local
 .pytest_cache/
 .ruff_cache/

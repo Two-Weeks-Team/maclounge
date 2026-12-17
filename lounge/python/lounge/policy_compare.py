@@ -13,7 +13,7 @@ from cottage.core import Core
 from . import skills
 from .graph.improve import improve
 from .runner import handle, seed
-from .scenes import FIXTURE, SCENES, rejected_three, renamed
+from .scenes import FIXTURE, SCENES, rejected_three
 
 CASES = ("internal", "internal_customer", "unclear", "customer")
 
@@ -64,6 +64,10 @@ def compare(folder, backend="rust"):
     prefer = ledger(folder / "prefer", backend, FIXTURE["prefer"])
     after = ledger(folder / "after", backend)
     rejected_three(after)
+    # Meetings that hold a customer promise, in the window the preview replays: without them a preview that loses no
+    # promise proves nothing.
+    for name in ("internal_customer", "unclear"):
+        handle(after, SCENES[name], "replay")
     proposal = improve(after)
     out["proposal"] = dict(
         title=proposal["title"],
@@ -72,19 +76,21 @@ def compare(folder, backend="rust"):
         changed=len(proposal["simulation"]["changed"]),
         window_days=proposal["simulation"]["window_days"],
     )
-    unclear_before_approval = row(after, SCENES["unclear"])
     after.decide_proposal(proposal["id"], "approve")
+    approved = after.active_graph("meeting")
+    # The after column: the same meetings, on a fresh ledger running the approved flow, so each is decided once and
+    # only by the new version.
+    fresh = ledger(folder / "after-fresh", backend)
+    fresh.put_graph_version(
+        "meeting", approved["spec"], 1, "user", None, "approved flow"
+    )
     for name in CASES:
-        # After the approval the meeting comes again as a new event (another id), as the scenes replay it.
-        again = renamed(name, "after-approval") if name == "internal" else SCENES[name]
         out["rows"].append(
             dict(
                 case=name,
                 before=row(before, SCENES[name]),
                 preference=row(prefer, SCENES[name]),
-                after=unclear_before_approval
-                if name == "unclear"
-                else row(after, again),
+                after=row(fresh, SCENES[name]),
             )
         )
     # A restore saves the first version's flow again as a new version: the verdicts are the first version's.
@@ -102,8 +108,16 @@ def compare(folder, backend="rust"):
         restore_gives_the_original=out["restored"].get("drafts")
         == out["rows"][0]["before"].get("drafts")
         and out["restored"].get("asks_to") == out["rows"][0]["before"].get("asks_to"),
-        promise_kept=out["proposal"]["commitments_lost"] == 0,
+        # Not empty: the preview held meetings with a promise, and kept every one.
+        promise_kept=out["proposal"]["commitments_kept"] > 0
+        and out["proposal"]["commitments_lost"] == 0,
+        after_is_the_approved_flow=all(
+            r["after"].get("flow_version") == fresh.active_graph("meeting")["version"]
+            for r in out["rows"]
+            if r["after"]["status"] == "실행"
+        ),
     )
+    out["approved_version"] = approved["version"]
     return out
 
 

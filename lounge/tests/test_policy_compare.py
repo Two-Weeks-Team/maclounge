@@ -27,10 +27,16 @@ def test_before_and_after_the_improvement_side_by_side(tmp_path, backend):
         for side in ("before", "after"):
             assert r[side]["status"] == "실행"
             assert r[side]["skills"] and r[side]["evidence"]
-    assert rows["internal"]["after"]["flow_version"] == 2
+    # Every after column ran the approved flow, and the preview behind it held promises it kept.
+    assert out["approved_version"] == 2
+    assert {r["after"]["flow_version"] for r in out["rows"]} == {2}
+    assert {r["before"]["flow_version"] for r in out["rows"]} == {1}
+    assert out["proposal"]["commitments_kept"] == 2
+    assert out["proposal"]["commitments_lost"] == 0
     assert out["checks"] == dict(
         rejection_changes_nothing=True,
         asked_once=True,
         restore_gives_the_original=True,
         promise_kept=True,
+        after_is_the_approved_flow=True,
     )

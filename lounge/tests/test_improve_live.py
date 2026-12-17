@@ -3,6 +3,8 @@ change is a valid answer; a change that drops a customer promise is never applie
 it once; a preview made on another version is refused; a rejection changes nothing and a restore brings back the same
 verdicts."""
 
+import copy
+
 import pytest
 from cottage.core import Core
 from lounge.graph.improve import improve
@@ -111,3 +113,67 @@ def test_restore_after_approval_gives_the_original_verdicts(c, tmp_path):
     assert memo != original and memo[1] == ["note"]
     c.rollback("meeting", 1)
     assert outcome(run(c, "internal")) == original
+
+
+def with_promises(c):
+    """Three rejected small meetings and two meetings holding a customer promise, all in the window a preview replays."""
+    rejected_three(c)
+    for name in ("internal_customer", "unclear"):
+        run(c, name)
+    p = improve(c)
+    assert len(p["simulation"]["commitments_kept"]) == 2
+    assert p["simulation"]["commitments_lost"] == []
+    return p
+
+
+def test_an_edit_that_drops_the_promise_is_not_applied(c, tmp_path):
+    p = with_promises(c)
+    edit = copy.deepcopy(p["patch"])
+    # The edit keeps the size condition but not the promise condition: its own preview loses both promises.
+    edit["ops"][0]["node"]["params"]["cases"][0]["if"] = (
+        "internal_attendees <= 2 and external_attendees == 0"
+    )
+    with pytest.raises(ValueError, match="commitment lost"):
+        c.decide_proposal(p["id"], "edit", patch=edit)
+    assert c.active_graph("meeting")["version"] == 1
+    assert c.get("graph_proposals", p["id"])["status"] == "pending"
+    assert not c.q("SELECT 1 FROM graph_proposal_decisions")
+    # The original, safe change can still be approved, and the promised meetings keep their follow-up.
+    assert c.decide_proposal(p["id"], "approve")["version"] == 2
+    fresh = Core(tmp_path / "fresh.db", c.backend)
+    seed(fresh)
+    fresh.put_graph_version(
+        "meeting", c.active_graph("meeting")["spec"], 1, "user", None, "approved"
+    )
+    assert outcome(run(fresh, "internal_customer"))[1] == ["email"]
+    assert outcome(run(fresh, "unclear"))[0] == ["ask"]
+
+
+def test_a_safe_edit_is_applied_and_its_own_preview_decides(c):
+    p = with_promises(c)
+    edit = copy.deepcopy(p["patch"])
+    # Same rule, a tighter size limit: no promise is lost, so the edit goes in as the user wrote it.
+    edit["ops"][0]["node"]["params"]["cases"][0]["if"] = (
+        "internal_attendees <= 1 and external_attendees == 0 and commitment == ''"
+    )
+    v = c.decide_proposal(p["id"], "edit", patch=edit)
+    assert v["version"] == 2
+    branch = next(
+        n for n in c.active_graph("meeting")["spec"]["nodes"] if n["id"] == "small"
+    )
+    assert "internal_attendees <= 1" in branch["params"]["cases"][0]["if"]
+    assert c.get("graph_proposals", p["id"])["status"] == "edited"
+
+
+def test_an_edit_that_cannot_be_previewed_is_not_applied(c, monkeypatch):
+    p = with_promises(c)
+    from lounge import sandbox
+
+    def unavailable(*a, **k):
+        raise RuntimeError("no isolated job")
+
+    monkeypatch.setattr(sandbox, "run", unavailable)
+    with pytest.raises(ValueError, match="unverified"):
+        c.decide_proposal(p["id"], "edit", patch=copy.deepcopy(p["patch"]))
+    assert c.active_graph("meeting")["version"] == 1
+    assert c.get("graph_proposals", p["id"])["status"] == "pending"

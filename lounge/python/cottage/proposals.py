@@ -1,6 +1,17 @@
 from . import core as c
 
 
+def edit_preview(c, base, patch):
+    """The preview of an edited change, over the same window and signals as an original proposal, or None when it
+    cannot be made."""
+    from lounge.graph.improve import candidates, simulate
+
+    try:
+        return simulate(c, base, patch, candidates(c, base))
+    except Exception:
+        return None
+
+
 class Proposals:
     def save_proposal(self, p):
         self.q("UPDATE graph_proposals SET data=? WHERE id=?", c.canonical(p), p["id"])
@@ -117,6 +128,13 @@ class Proposals:
                         not p["simulation"].get("commitments_lost"), "commitment lost"
                     )
                     apply_patch(base, p["patch"])
+                    if decision == "edit":
+                        # An edit is a different change: its own preview decides, not the original's. One that
+                        # cannot be previewed is not applied.
+                        c.require(patch is not None, "edit needs a patch")
+                        edited = edit_preview(self, base, patch)
+                        c.require(edited is not None, "unverified")
+                        c.require(not edited["commitments_lost"], "commitment lost")
                     spec = (
                         apply_patch(base, patch) if decision == "edit" else p["after"]
                     )
