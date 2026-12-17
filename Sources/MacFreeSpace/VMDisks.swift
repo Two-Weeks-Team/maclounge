@@ -42,35 +42,46 @@ public enum VMDisks {
     public static func known(home: URL) -> [VMDisk] {
         let fm = FileManager.default
         var out: [VMDisk] = []
+        let realHome = BuildCaches.realRoot(home)?.path ?? home.path
+        // Only real folders under the home folder: a link on the way would lead to some other disk.
         func children(_ url: URL) -> [URL] {
-            ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []).sorted { $0.path < $1.path }
+            let base = url.path.hasPrefix(realHome + "/") ? url : URL(fileURLWithPath: realHome + url.path.dropFirst(home.path.count))
+            return ((try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [])
+                .filter { BuildCaches.inside($0.path, root: realHome, last: false) }
+                .sorted { $0.path < $1.path }
+        }
+        func owned(_ disk: VMDisk?) -> VMDisk? {
+            guard let disk, BuildCaches.inside(disk.path, root: realHome, last: false) else { return nil }
+            return disk
         }
         // Docker Desktop
-        var dockerFolders = [home.appendingPathComponent("Library/Containers/com.docker.docker/Data/vms/0/data")]
+        var dockerFolders = [URL(fileURLWithPath: realHome).appendingPathComponent("Library/Containers/com.docker.docker/Data/vms/0/data")]
         let settings = home.appendingPathComponent("Library/Group Containers/group.com.docker/settings-store.json")
         if let data = try? Data(contentsOf: settings),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let folder = json["DataFolder"] as? String, !folder.isEmpty {
             dockerFolders.insert(URL(fileURLWithPath: folder), at: 0)
         }
-        for folder in dockerFolders {
-            if let d = read(folder.appendingPathComponent("Docker.raw"), tool: .docker, name: "Docker Desktop") { out.append(d); break }
+        for (i, folder) in dockerFolders.enumerated() {
+            let d = read(folder.appendingPathComponent("Docker.raw"), tool: .docker, name: "Docker Desktop")
+            // The folder Docker's settings name is Docker's choice; the default one must be a real folder in the home.
+            if let d = i == dockerFolders.count - 1 ? owned(d) : d { out.append(d); break }
         }
         // Tart: ~/.tart/vms/<name>/disk.img
         for vm in children(home.appendingPathComponent(".tart/vms")) {
-            if let d = read(vm.appendingPathComponent("disk.img"), tool: .tart, name: vm.lastPathComponent) { out.append(d) }
+            if let d = owned(read(vm.appendingPathComponent("disk.img"), tool: .tart, name: vm.lastPathComponent)) { out.append(d) }
         }
         // Lima (and Colima, which runs Lima): <name>/diffdisk
         for base in [home.appendingPathComponent(".lima"), home.appendingPathComponent(".colima/_lima")] {
             for vm in children(base) where !vm.lastPathComponent.hasPrefix("_") {
-                if let d = read(vm.appendingPathComponent("diffdisk"), tool: .lima, name: vm.lastPathComponent) { out.append(d) }
+                if let d = owned(read(vm.appendingPathComponent("diffdisk"), tool: .lima, name: vm.lastPathComponent)) { out.append(d) }
             }
         }
         // UTM: <name>.utm/Data/*.qcow2|.img
         let utm = home.appendingPathComponent("Library/Containers/com.utmapp.UTM/Data/Documents")
         for bundle in children(utm) where bundle.pathExtension == "utm" {
             for f in children(bundle.appendingPathComponent("Data")) where imageExtensions.contains(f.pathExtension.lowercased()) {
-                if let d = read(f, tool: .utm, name: bundle.deletingPathExtension().lastPathComponent) { out.append(d) }
+                if let d = owned(read(f, tool: .utm, name: bundle.deletingPathExtension().lastPathComponent)) { out.append(d) }
             }
         }
         return out
@@ -89,19 +100,12 @@ public enum VMDisks {
                 if (st.st_mode & S_IFMT) == S_IFDIR { walk(item, depth + 1); continue }
                 guard imageExtensions.contains(item.pathExtension.lowercased()) || item.lastPathComponent == "diffdisk",
                       Int64(st.st_size) >= minimum else { continue }
-                if let d = read(item, tool: tool(for: item.path), name: name(for: item)) { out.append(d) }
+                // A name or place alone does not prove who owns a disk found here: only measured, owner unknown.
+                if let d = read(item, tool: .unknown, name: name(for: item)) { out.append(d) }
             }
         }
         walk(folder, 0)
         return out
-    }
-
-    static func tool(for path: String) -> VMDisk.Tool {
-        if path.hasSuffix("/Docker.raw") { return .docker }
-        if path.contains("/.tart/vms/") { return .tart }
-        if path.contains("/.lima/") || path.contains("/.colima/") { return .lima }
-        if path.contains(".utm/Data/") { return .utm }
-        return .unknown
     }
 
     static func name(for url: URL) -> String {
@@ -118,45 +122,53 @@ public enum VMDisks {
 public struct GuestSnapshot: Codable, Equatable, Sendable {
     public let taken: Date
     public let disk: VMDisk?
-    /// A process has the disk open: the machine is on. Nil when that could not be told.
+    /// The machine is on: its disk is held open by the owning tool's own process. Nil when that could not be shown;
+    /// a disk opened by something else says nothing about power.
     public let running: Bool?
-    /// Docker only, read while the machine is on; nil when not read.
+    /// The programs holding the disk open, as lsof names them.
+    public let openBy: [String]?
+    /// Docker only, asked only when this disk is shown to be the one the local Docker CLI talks to.
     public let images: [String]?
     public let containers: [String]?
     /// Docker's own summary lines (type, size, reclaimable) as it prints them.
     public let usage: [[String]]?
-    /// Free bytes on the volume holding the disk.
+    /// Docker was asked and did not answer.
+    public let listsFailed: Bool
+    /// Free bytes on the volume holding the disk, and which volume it is.
     public let free: Int64?
+    public let volume: String?
 
-    public init(taken: Date, disk: VMDisk?, running: Bool?, images: [String]?, containers: [String]?, usage: [[String]]?,
-                free: Int64?) {
-        self.taken = taken; self.disk = disk; self.running = running; self.images = images; self.containers = containers
-        self.usage = usage; self.free = free
+    public init(taken: Date, disk: VMDisk?, running: Bool?, openBy: [String]? = nil, images: [String]?, containers: [String]?,
+                usage: [[String]]?, listsFailed: Bool = false, free: Int64?, volume: String? = nil) {
+        self.taken = taken; self.disk = disk; self.running = running; self.openBy = openBy; self.images = images
+        self.containers = containers; self.usage = usage; self.listsFailed = listsFailed; self.free = free; self.volume = volume
     }
 }
 
 public struct GuestComparison: Equatable, Sendable {
     public enum Same: Equatable, Sendable { case same, different, unknown }
+    public enum Verdict: Equatable, Sendable { case kept, changed, unknown }
 
     public let images: Same
     public let containers: Same
     public let power: Same
     /// The same disk file was read both times.
     public let sameDisk: Bool
-    /// Host bytes the disk takes, after minus before.
+    /// Host bytes the disk takes, after minus before, on the same disk.
     public let allocatedChange: Int64?
-    /// Free space on its volume, after minus before. Other work on the volume moves this too.
+    /// Free space on the disk's volume, after minus before, on the same volume. Other work there moves this too.
     public let freeChange: Int64?
 
-    /// Docker was on before, so its images and containers had to be read both times.
-    public let listsNeeded: Bool
-
-    /// Fit to call a cleanup good: same power state, measured on the same disk, and for a running Docker the same
-    /// images and containers, read both times. A list Docker could not give is not taken as unchanged.
-    public var kept: Bool {
-        let lists = listsNeeded ? images == .same && containers == .same : images != .different && containers != .different
-        return lists && power == .same && sameDisk
+    /// Kept only when shown: the same Docker disk, on both times, with the same images and containers read both
+    /// times. Anything seen to differ is changed; everything else (a closed Docker, an owner not known, a guest the
+    /// app cannot list) is unknown.
+    public var verdict: Verdict {
+        if images == .different || containers == .different || power == .different || !sameDisk { return .changed }
+        if images == .same && containers == .same && power == .same { return .kept }
+        return .unknown
     }
+
+    public var kept: Bool { verdict == .kept }
 }
 
 public enum GuestCheck {
@@ -164,29 +176,56 @@ public enum GuestCheck {
 
     public static let system: Runner = { tool, args in CacheActivity.run(tool, args, timeout: 30) }
 
-    /// Reads the guest without changing it: whether its disk is open, and for Docker while it runs, its image and
-    /// container IDs and its own usage summary. Nothing here starts, stops or prunes anything.
+    /// Programs that hold a tool's disk while its machine runs. Machines on Apple's Virtualization framework are
+    /// held by its service (lsof cuts the name to com.apple.Virtualization.Virtua); the disk's place, read from the
+    /// tool's own settings or folder, says whose machine it is.
+    static let virtualization = "com.apple.Virtualization"
+    static let ownHolders: [VMDisk.Tool: [String]] = [
+        .docker: [virtualization, "com.docker", "krun", "qemu"], .tart: [virtualization, "tart"],
+        .lima: [virtualization, "limactl", "qemu"], .utm: [virtualization, "QEMU", "UTM"],
+    ]
+
+    /// Reads the guest without changing it. Nothing here starts, stops or prunes anything; Docker is asked only for
+    /// its Docker Desktop disk, held open by Docker's own process, while the Docker CLI points at Docker Desktop.
     public static func snapshot(_ disk: VMDisk?, now: Date = Date(), runner: Runner = system) -> GuestSnapshot {
-        guard let disk else { return GuestSnapshot(taken: now, disk: nil, running: nil, images: nil, containers: nil, usage: nil, free: nil) }
-        let current = VMDisks.read(URL(fileURLWithPath: disk.path), tool: disk.tool, name: disk.name)
-        let (code, out) = runner("/usr/sbin/lsof", ["-t", disk.path])
-        let open: Bool? = !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? true : (code == 0 || code == 1) ? false : nil
-        var images: [String]?, containers: [String]?, usage: [[String]]?
-        if disk.tool == .docker, open == true {
+        guard let disk, let current = VMDisks.read(URL(fileURLWithPath: disk.path), tool: disk.tool, name: disk.name) else {
+            return GuestSnapshot(taken: now, disk: nil, running: nil, images: nil, containers: nil, usage: nil, free: nil)
+        }
+        let (code, out) = runner("/usr/sbin/lsof", ["-F", "c", disk.path])
+        var openBy: [String]?
+        if code == 0 || code == 1 {
+            openBy = out.split(separator: "\n").filter { $0.hasPrefix("c") }.map { String($0.dropFirst()) }
+        }
+        var running: Bool?
+        if let openBy, let own = ownHolders[disk.tool] {
+            if openBy.isEmpty { running = false }
+            else if openBy.contains(where: { name in own.contains { name.contains($0) } }) { running = true }
+        }
+        var images: [String]?, containers: [String]?, usage: [[String]]?, failed = false
+        if disk.tool == .docker, running == true, talksToDesktop(runner) {
             func ids(_ args: [String]) -> [String]? {
                 let (c, o) = runner("/usr/bin/env", ["docker"] + args)
                 guard c == 0 else { return nil }
-                return o.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.sorted()
+                return Array(Set(o.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })).sorted()
             }
-            images = ids(["image", "ls", "-a", "-q", "--no-trunc"]).map { Array(Set($0)).sorted() }
+            images = ids(["image", "ls", "-a", "-q", "--no-trunc"])
             containers = ids(["ps", "-a", "-q", "--no-trunc"])
             let (c, o) = runner("/usr/bin/env", ["docker", "system", "df", "--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}"])
             if c == 0 { usage = o.split(separator: "\n").map { $0.split(separator: "\t").map(String.init) } }
+            failed = images == nil || containers == nil
         }
         var fs = statfs()
-        let free: Int64? = statfs(disk.path, &fs) == 0 ? Int64(fs.f_bavail) * Int64(fs.f_bsize) : nil
-        return GuestSnapshot(taken: now, disk: current, running: current == nil ? nil : open, images: images,
-                             containers: containers, usage: usage, free: free)
+        let ok = statfs(disk.path, &fs) == 0
+        let volume = ok ? withUnsafeBytes(of: fs.f_fsid) { Data($0).map { String(format: "%02x", $0) }.joined() } : nil
+        return GuestSnapshot(taken: now, disk: current, running: running, openBy: openBy, images: images, containers: containers,
+                             usage: usage, listsFailed: failed, free: ok ? Int64(fs.f_bavail) * Int64(fs.f_bsize) : nil,
+                             volume: volume)
+    }
+
+    /// The Docker CLI's current endpoint is Docker Desktop's own socket.
+    static func talksToDesktop(_ runner: Runner) -> Bool {
+        let (c, o) = runner("/usr/bin/env", ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+        return c == 0 && o.contains("/.docker/run/docker.sock")
     }
 
     public static func compare(_ before: GuestSnapshot, _ after: GuestSnapshot) -> GuestComparison {
@@ -199,11 +238,11 @@ public enum GuestCheck {
             // The same file: same device and inode. Size and time may change as the guest works.
             return a.identity.split(separator: ":").prefix(2) == b.identity.split(separator: ":").prefix(2)
         }()
+        let sameVolume = sameDisk && before.volume != nil && before.volume == after.volume
         return GuestComparison(
             images: same(before.images, after.images), containers: same(before.containers, after.containers),
             power: same(before.running, after.running), sameDisk: sameDisk,
             allocatedChange: sameDisk ? after.disk!.allocated - before.disk!.allocated : nil,
-            freeChange: before.free.flatMap { b in after.free.map { $0 - b } },
-            listsNeeded: before.disk?.tool == .docker && before.running == true)
+            freeChange: sameVolume ? before.free.flatMap { b in after.free.map { $0 - b } } : nil)
     }
 }

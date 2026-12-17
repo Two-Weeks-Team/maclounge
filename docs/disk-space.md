@@ -88,16 +88,21 @@ tool made again is marked as such and each folder counts once toward what was mo
 
 ### Virtual machine disks
 
-Disk Space → Cleanup tools → Virtual machine disks reads, and only reads, the disks Docker Desktop (where its settings'
-`DataFolder` puts `Docker.raw`), Tart (`~/.tart/vms/*/disk.img`), Lima and Colima (`diffdisk`) and UTM keep, and disk
-images of 1 GB or more in a folder you choose. Each shows the owning tool, the size the guest sees and what the Mac
-holds. The app never changes or moves a disk file and never starts, stops or cleans a guest: cleaning inside a guest
-cannot be undone from here, so it lists the steps (for Docker, only the build cache with `docker builder prune`).
-**Record before** and **Measure after** read whether a process has the disk open (the machine is on), for a running
-Docker its image and container IDs and `docker system df`, the disk's allocation and the volume's free space, and
-compare them: images, containers and power state the same, the same disk file, and the change on the Mac. A running
-Docker that cannot list its images or containers is flagged and never counts as an unchanged cleanup. Free space on the
-volume also moves with other work.
+Disk Space → Cleanup tools → Virtual machine disks reads, and only reads, the disks each tool keeps in its own place:
+Docker Desktop's `Docker.raw` where its settings' `DataFolder` puts it, Tart's `~/.tart/vms/*/disk.img`, Lima's and
+Colima's `diffdisk` and UTM's bundles, every folder on the way a real folder in the home folder. Disk images of 1 GB or
+more found in a folder you choose are measured with their owner unknown, whatever their name. Each shows the size the
+guest sees and what the Mac holds. The app never changes or moves a disk file and never starts, stops or cleans a
+guest: cleaning inside a guest cannot be undone from here, so it only lists the steps (for Docker, only the build cache
+with `docker builder prune`), and only once **Record before** read the guest well enough to compare afterwards.
+**Record before** and **Measure after** read which programs hold the disk open: the machine counts as on only when the
+owning tool's process (for Virtualization-framework machines, Apple's Virtualization service) holds its own disk, and
+as off when nothing does. Docker is asked for its image and container IDs and `docker system df` only when its Docker
+Desktop disk is on and the Docker CLI points at Docker Desktop's socket. The result is **kept** only when the same
+Docker disk was on both times with the same images and containers; anything seen to differ is **changed**, and a closed
+Docker, an unknown owner, a guest that cannot be listed or a Docker that did not answer stay **unknown**, with a warning
+in place of the cleanup steps. Size and free space changes are shown only for the same disk on the same volume; other
+work on the volume also moves free space.
 
 ### Lossless compression
 

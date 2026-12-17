@@ -94,10 +94,26 @@ struct VMReview: View {
 
     private func power(_ s: GuestSnapshot) -> String {
         switch s.running {
-        case true?: return t("켜짐(디스크 열림)", "On (disk open)")
-        case false?: return t("꺼짐", "Off")
-        case nil: return t("확인 불가", "Could not tell")
+        case true?: return t("켜짐(소유 도구가 디스크를 엶)", "On (its tool holds the disk)")
+        case false?: return t("꺼짐(디스크를 연 프로세스 없음)", "Off (no process holds the disk)")
+        case nil:
+            let by = (s.openBy ?? []).joined(separator: ", ")
+            return by.isEmpty ? t("확인 불가", "Could not tell") : t("확인 불가 · 연 프로세스: ", "Could not tell · held by: ") + by
         }
+    }
+
+    /// The cleanup steps are shown only once the guest was read well enough to compare afterwards.
+    private func blocked(_ d: VMDisk) -> String? {
+        guard let before, before.disk?.path == d.path else { return nil }
+        if d.tool == .docker && before.listsFailed {
+            return t("Docker가 이미지나 컨테이너 목록을 주지 않았습니다. 정리하지 말고 Docker 상태부터 확인하세요.",
+                     "Docker did not list its images or containers. Do not clean anything; check Docker first.")
+        }
+        if d.tool == .docker && before.images == nil {
+            return t("이 디스크가 지금 Docker CLI가 쓰는 Docker Desktop의 것인지, 켜져 있는지 확인되지 않아 목록을 읽지 않았습니다. 정리 결과를 대조할 수 없으니 정리하지 마세요.",
+                     "This disk was not shown to be the running Docker Desktop the Docker CLI talks to, so nothing was listed. A cleanup could not be checked; do not clean.")
+        }
+        return nil
     }
 
     @ViewBuilder private func snapshotCard(_ s: GuestSnapshot, _ title: String) -> some View {
@@ -107,10 +123,8 @@ struct VMReview: View {
                  + " · " + t("볼륨 여유 ", "Volume free ") + amount(s.free))
             if let images = s.images, let containers = s.containers {
                 Text(t("이미지 \(images.count)개 · 컨테이너 \(containers.count)개", "\(images.count) images · \(containers.count) containers"))
-            } else if s.disk?.tool == .docker && s.running == true {
-                Label(t("Docker가 이미지나 컨테이너 목록을 주지 않았습니다. 정리를 시작하지 말고 Docker 상태부터 확인하세요.",
-                        "Docker did not list its images or containers. Check Docker before cleaning anything."),
-                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else if s.listsFailed {
+                Label(t("Docker 목록 실패", "Docker did not list"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             ForEach(Array((s.usage ?? []).enumerated()), id: \.offset) { _, line in
                 Text(line.joined(separator: "  ")).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
@@ -138,8 +152,13 @@ struct VMReview: View {
             Text(t("이 앱은 가상 디스크 파일을 바꾸거나 옮기지 않고, 게스트를 켜거나 끄거나 정리하지 않습니다. 게스트 안의 정리는 되돌릴 수 없어 순서만 안내합니다.",
                    "This app never changes or moves a virtual disk, and never starts, stops or cleans a guest. Cleaning inside a guest cannot be undone, so it is only guided."))
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(Array(steps(d).enumerated()), id: \.offset) { i, step in
-                Text("\(i + 1). " + step).fixedSize(horizontal: false, vertical: true)
+            if let why = blocked(d) {
+                Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else {
+                let all = steps(d)
+                ForEach(Array((before?.disk?.path == d.path ? all : Array(all.prefix(1))).enumerated()), id: \.offset) { i, step in
+                    Text("\(i + 1). " + step).fixedSize(horizontal: false, vertical: true)
+                }
             }
             HStack {
                 Button(t("정리 전 기록", "Record before")) { snap(d, first: true) }.disabled(busy)
@@ -157,10 +176,17 @@ struct VMReview: View {
                         .foregroundStyle(.orange) }
                     Text(t("호스트 할당 변화 ", "Change on the Mac ") + change(c.allocatedChange) + " · " + t("볼륨 여유 변화 ", "Free space change ")
                          + change(c.freeChange)).monospacedDigit()
-                    Text(c.kept ? t("이미지·컨테이너·전원 상태가 그대로입니다.", "Images, containers and power state are as they were.")
-                         : t("처음과 다른 점이 있습니다. 위 항목을 확인하세요.", "Something differs from before; check the items above."))
-                        .foregroundStyle(c.kept ? Color.accentColor : .orange)
-                    Text(t("볼륨 여유 변화에는 같은 시간의 다른 작업도 섞입니다.", "Other work on the volume moves the free space too."))
+                    switch c.verdict {
+                    case .kept: Text(t("이미지·컨테이너·전원 상태가 그대로입니다.", "Images, containers and power state are as they were."))
+                        .foregroundStyle(Color.accentColor)
+                    case .changed: Text(t("처음과 다른 점이 있습니다. 위 항목을 확인하세요.", "Something differs from before; check the items above."))
+                        .foregroundStyle(.orange)
+                    case .unknown: Text(t("게스트 안의 보존 여부는 확인할 수 없습니다. 크기만 측정했습니다.",
+                                          "Whether the guest kept everything could not be checked; only sizes were measured."))
+                        .foregroundStyle(.orange)
+                    }
+                    Text(t("볼륨 여유 변화는 같은 볼륨일 때만 보이며, 같은 시간의 다른 작업도 섞입니다.",
+                           "Free space change shows only on the same volume, and other work there moves it too."))
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(12).background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
             }

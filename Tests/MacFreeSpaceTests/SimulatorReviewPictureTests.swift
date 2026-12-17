@@ -124,6 +124,16 @@ final class SimulatorReviewPictureTests: XCTestCase {
         let png = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(renderer.nsImage?.tiffRepresentation))?
             .representation(using: .png, properties: [:]))
         try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("vms-ko.png"))
+        // Docker on, but unable to list its images: the steps give way to a warning.
+        let failed = GuestSnapshot(taken: Date(), disk: docker, running: true, openBy: ["com.apple.Virtualization.Virtua"], images: nil,
+                                   containers: [], usage: nil, listsFailed: true, free: 92_758_593_536)
+        let blocked = VMReview(korean: true, done: {}, preset: ([docker], failed, nil))
+            .frame(width: 1_000, height: 720).background(Color.white).environment(\.colorScheme, .light)
+        let r2 = ImageRenderer(content: blocked)
+        r2.scale = 1.5
+        let png2 = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(r2.nsImage?.tiffRepresentation))?
+            .representation(using: .png, properties: [:]))
+        try png2.write(to: URL(fileURLWithPath: out).appendingPathComponent("vms-failed-ko.png"))
     }
 
     func testDrawsCompression() throws {
