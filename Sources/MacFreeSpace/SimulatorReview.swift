@@ -36,7 +36,8 @@ struct SimulatorReview: View {
         case .ownerUnproven: return t("작업이 만든 증거(이름 표시·묶음)가 없음", "No proof a job made it (name tag and set)")
         case .failureEvidence: return t("실패한 작업이 남긴 증거", "Left by a failed job")
         case .ownerJobRunning: return t("만든 작업이 실행 중", "Its job is running")
-        case .recentlyUsed: return t("최근 24시간 안에 사용", "Used in the last 24 hours")
+        case .recentlyUsed: return t("최근 24시간 안에 사용하거나 만듦", "Used or made in the last 24 hours")
+        case .bootTimeUnreadable: return t("마지막 부팅 시각을 읽지 못함", "Last boot time unreadable")
         case .unavailable: return t("런타임을 쓸 수 없음", "Runtime unavailable")
         case .sizeUnknown: return t("크기 미상", "Size unknown")
         }

@@ -12,9 +12,13 @@ public struct SimulatorDevice: Codable, Equatable, Sendable {
     public let dataBytes: Int64?
     public let dataPath: String?
     public let lastBootedAt: Date?
+    /// True when simctl gave a last boot time that does not read as a date; nil or false when it read or was absent
+    /// (never booted).
+    public let bootTimeUnreadable: Bool?
 
     public init(udid: String, name: String, runtime: String, deviceType: String?, state: String, isAvailable: Bool,
-                dataBytes: Int64?, dataPath: String?, lastBootedAt: Date?) {
+                dataBytes: Int64?, dataPath: String?, lastBootedAt: Date?, bootTimeUnreadable: Bool? = nil) {
+        self.bootTimeUnreadable = bootTimeUnreadable
         self.udid = udid
         self.name = name
         self.runtime = runtime
@@ -30,7 +34,8 @@ public struct SimulatorDevice: Codable, Equatable, Sendable {
     public var fingerprint: String {
         [udid, name, runtime, deviceType ?? "", state, isAvailable ? "1" : "0", dataBytes.map(String.init) ?? "",
          dataPath ?? "",
-         lastBootedAt.map { String($0.timeIntervalSince1970) } ?? ""].joined(separator: "|")
+         lastBootedAt.map { String($0.timeIntervalSince1970) } ?? (bootTimeUnreadable == true ? "unreadable" : "")]
+            .joined(separator: "|")
     }
 }
 
@@ -70,7 +75,7 @@ public struct SimulatorCandidate: Equatable, Sendable {
     }
 
     public enum Reason: String, Codable, Sendable {
-        case running, unknownOwner, ownerAmbiguous, ownerUnproven, ownerJobRunning, failureEvidence, recentlyUsed, unavailable, sizeUnknown
+        case running, unknownOwner, ownerAmbiguous, ownerUnproven, bootTimeUnreadable, ownerJobRunning, failureEvidence, recentlyUsed, unavailable, sizeUnknown
     }
 
     public let device: SimulatorDevice
@@ -102,12 +107,15 @@ public enum Simulators {
             for d in devices {
                 guard let udid = d["udid"] as? String, let name = d["name"] as? String,
                       let state = d["state"] as? String else { throw Failure.unreadable }
-                let booted = (d["lastBootedAt"] as? String).flatMap { iso.date(from: $0) ?? plain.date(from: $0) }
+                let raw = d["lastBootedAt"]
+                let booted = (raw as? String).flatMap { iso.date(from: $0) ?? plain.date(from: $0) }
+                // Never booted (no field) and a time that does not read are different things.
+                let unreadable = raw != nil && !(raw is NSNull) && booted == nil
                 out.append(SimulatorDevice(
                     udid: udid, name: name, runtime: runtime, deviceType: d["deviceTypeIdentifier"] as? String,
                     state: state, isAvailable: d["isAvailable"] as? Bool ?? false,
                     dataBytes: (d["dataPathSize"] as? NSNumber)?.int64Value, dataPath: d["dataPath"] as? String,
-                    lastBootedAt: booted))
+                    lastBootedAt: booted, bootTimeUnreadable: unreadable))
             }
         }
         return out.sorted { $0.udid < $1.udid }
@@ -135,7 +143,10 @@ public enum Simulators {
             else if proven.isEmpty { keep.append(.ownerUnproven) }
             if failures.contains(device.udid) { keep.append(.failureEvidence) }
             if claims.contains(where: { runningJobs.contains($0.job) }) { keep.append(.ownerJobRunning) }
-            let lastUse = device.lastBootedAt ?? owner?.createdAt
+            // The later of its last boot and when a job made it: a device made a second ago is recent, however old
+            // the boot time it carries. A boot time that does not read keeps it.
+            if device.bootTimeUnreadable == true { keep.append(.bootTimeUnreadable) }
+            let lastUse = ([device.lastBootedAt] + claims.map(\.createdAt)).compactMap { $0 }.max()
             if let lastUse, now.timeIntervalSince(lastUse) < idle { keep.append(.recentlyUsed) }
             if !device.isAvailable { review.append(.unavailable) }
             if device.dataBytes == nil { review.append(.sizeUnknown) }

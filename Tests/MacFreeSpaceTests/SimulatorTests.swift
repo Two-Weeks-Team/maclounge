@@ -77,6 +77,25 @@ final class SimulatorTests: XCTestCase {
                        .ready)
     }
 
+    /// A device a job made a second ago is recent, whatever old boot time it carries; a boot time that does not
+    /// read keeps it, and is not the same as never booted.
+    func testRecencyIsTheLaterOfBootAndMakingAndAnUnreadableBootKeeps() throws {
+        let fresh = SimulatorOwner(udid: "A", job: "j", createdAt: now.addingTimeInterval(-1), set: "/tmp/set", tag: "mlj-test")
+        XCTAssertEqual(Simulators.classify([device("A", booted: 30 * 86_400)], set: here, owners: [fresh], failures: [],
+                                           runningJobs: [], now: now)[0].status, .keep([.recentlyUsed]))
+        let json = """
+        {"devices":{"r":[
+          {"udid":"B","name":"B mlj-test","state":"Shutdown","isAvailable":true,"dataPathSize":1,"dataPath":"/tmp/set/B/data","lastBootedAt":"not a date"},
+          {"udid":"C","name":"C mlj-test","state":"Shutdown","isAvailable":true,"dataPathSize":1,"dataPath":"/tmp/set/C/data"}]}}
+        """
+        let parsed = try Simulators.parse(Data(json.utf8))
+        XCTAssertEqual(parsed.map(\.bootTimeUnreadable), [true, false])
+        let rows = Simulators.classify(parsed, set: here, owners: [owner("B"), owner("C")], failures: [], runningJobs: [],
+                                       now: now)
+        XCTAssertEqual(rows[0].status, .keep([.bootTimeUnreadable]), "an old making time does not stand in for it")
+        XCTAssertEqual(rows[1].status, .ready, "never booted, made five days ago")
+    }
+
     func testUnavailableOrUnmeasuredDevicesNeedALookFirst() {
         let result = Simulators.classify([device("A", available: false), device("B", bytes: nil)], set: here,
                                          owners: [owner("A"), owner("B")], failures: [], runningJobs: [], now: now)
