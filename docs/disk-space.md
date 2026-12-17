@@ -47,6 +47,19 @@ maclounge-job check --project maclounge --tool xcodebuild --version 26 --os macO
 maclounge-job run   --project maclounge --tool xcodebuild --need 15GB -- xcodebuild ... build
 ```
 
+### Test results and recordings
+
+Disk Space → Cleanup tools → Test results and recordings reads a folder you choose (not its subfolders) and groups
+files that share a name into runs: `name.xcresult`, `name.mov`/`.mp4`, `name.log`/`.txt` and a recorder's
+`name.recpid`. `xcresulttool` says whether each run passed and which tests on which device it held. These stay, with
+the reason shown: a run still recording (its recorder process is alive), a failed run, a run whose result is missing
+or unreadable, a run another text file in the folder (or one level down) names, the newest passing run of each test on
+each device, anything changed in the last ten minutes, and anything that shares a file through a hard or symbolic
+link. Only an older passing run can go: the folder is read again right before, the run must be exactly as it was
+shown within ten minutes, and all its files go to the Trash or none do. The receipt lists each file's place in the
+Trash, its allocated size and free space before and after (nothing is freed until the Trash is emptied), and "Put
+back" returns each file unless something has taken its place.
+
 ### Test simulators
 
 `maclounge-job run` gives the job `MACLOUNGE_SIMULATOR_TAG` and `MACLOUNGE_SIMULATOR_SET` (your own device set, or

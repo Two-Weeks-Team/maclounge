@@ -43,4 +43,32 @@ final class SimulatorReviewPictureTests: XCTestCase {
             try png.write(to: URL(fileURLWithPath: out).appendingPathComponent(name + ".png"))
         }
     }
+
+    func testDrawsTestResults() throws {
+        guard let out = ProcessInfo.processInfo.environment["MACLOUNGE_PICTURES"] else {
+            throw XCTSkip("set MACLOUNGE_PICTURES to a folder to draw the results window")
+        }
+        func file(_ name: String, _ kind: ResultFile.Kind, _ mb: Int64) -> ResultFile {
+            ResultFile(name: name, kind: kind, allocated: mb * 1_000_000, fingerprint: "x", modified: Date(), shared: false)
+        }
+        func bundle(_ id: String, _ outcome: ResultBundle.Outcome) -> ResultBundle {
+            ResultBundle(id: id, files: [file(id + ".log", .log, 0), file(id + ".mov", .video, 210), file(id + ".xcresult", .result, 140)],
+                         outcome: outcome, key: "DashboardTests/testDiskStage() @ iPhone 16 18.5", finished: Date())
+        }
+        let rows = [
+            ResultCandidate(bundle: bundle("ui18-run1", .passed), status: .ready, referencedBy: []),
+            ResultCandidate(bundle: bundle("ui18-run2", .passed), status: .keep([.representative]), referencedBy: []),
+            ResultCandidate(bundle: bundle("ui18-fail", .failed), status: .keep([.failed]), referencedBy: []),
+            ResultCandidate(bundle: bundle("ui26-cited", .passed), status: .keep([.referenced]), referencedBy: ["EVIDENCE.md"]),
+            ResultCandidate(bundle: bundle("ui26-live", .unknown), status: .keep([.running, .outcomeUnknown]), referencedBy: []),
+        ]
+        let view = ResultReview(korean: true, done: {}, preset: (URL(fileURLWithPath: "/tmp/synthetic-runs"), rows),
+                                presetSelection: "ui18-run1")
+            .frame(width: 1_000, height: 760).background(Color.white).environment(\.colorScheme, .light)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1.5
+        let png = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(renderer.nsImage?.tiffRepresentation))?
+            .representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("results-ko.png"))
+    }
 }

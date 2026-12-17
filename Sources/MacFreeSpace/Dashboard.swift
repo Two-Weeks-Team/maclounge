@@ -50,6 +50,7 @@ struct ContentView: View {
     @State private var reviewBuilds = false
     @State private var reviewDownloads = false
     @State private var reviewSimulators = false
+    @State private var reviewResults = false
     @State private var coverage = false
     @State private var live = DiskUsage.current()
     @State private var hovered: String?
@@ -752,7 +753,7 @@ struct ContentView: View {
         } else { start }
     }
     func returnFromCleanup() {
-        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false
+        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false
         live = DiskUsage.current()
     }
 
@@ -767,6 +768,8 @@ struct ContentView: View {
             BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewDownloads {
             DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewResults {
+            ResultReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewSimulators {
             SimulatorReview(korean: model.korean, done: returnFromCleanup).tint(accent)
         } else if showTools {
@@ -801,6 +804,10 @@ struct ContentView: View {
                 actionRow("hammer", t("테스트 빌드 정리", "Clean test builds"),
                           t("Disk Space 테스트 패턴과 일치하는 중복 임시 실행 파일을 검토합니다. 최신 사본은 보존합니다.",
                             "Review duplicate temporary binaries matching Disk Space test patterns. The newest stays in place.")) { reviewBuilds = true }
+                Divider()
+                actionRow("film.stack", t("시험 결과와 녹화", "Test results and recordings"),
+                          t("고른 폴더의 결과·녹화·로그를 실행별로 묶어, 실패·참조·최신 통과본은 두고 오래된 통과 실행만 옮깁니다.",
+                            "Groups a folder's results, recordings and logs by run; failed, named and newest passes stay.")) { reviewResults = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 12) {
                 Label(t("복원 불가 · 명령 안내만 · 개발자용", "Cannot be undone · Guidance only · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)
