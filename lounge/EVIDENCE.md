@@ -1166,6 +1166,23 @@ g1 원본을 두 번 격리 복제하고 각각 다른 후보를 `choose_recipie
 
 검수 사본은 `~/orca/worktree-transfer/ml32-supervise-20261216/jobs-c63c29f/`에 있다. `target`, `steps.txt`, `replay.log`, `replay.exit`, `main.swift`, `concurrent.log`, `probe.py`, `probe-cli.log`, `verification.sha`에 환경·명령·결과·해시를 기록했다. 기존 사용자 원장은 변경하지 않았다. 실제 Mac 경고 표시와 기존 검증 스크립트의 실행기 연동은 확인하지 않았다.
 
+### S08 원장 보존과 예상량 재시험
+
+2026-12-17 KST · `ad3052b39c3b3db99f5d2b949ea1b37dba175979` · **기존 세 사례는 통과했다. 기존 필드를 포함하는 확장 형식의 원장은 추가 보호가 필요하다.**
+
+`git archive`로 추출한 Swift 패키지에서 저장 공간 시험 **37/37**, 종료 0을 확인했다. 45GB가 남은 동시 빌드 사례도 필요량 47GB로 차단했다. 구현 측 `.local32/logs/s08d-{kit,swift-all,mac,probe}.log`에는 선별 37건, 전체 Kit 336건·Host 92건·FreeSpace 24건 통과와 Mac 빌드 성공이 기록됐다. 독립 시험은 임시 원장과 해당 커밋에서 빌드한 실행기를 사용했다.
+
+| 입력 | 독립 실행 결과 |
+|---|---|
+| 잘린 JSON, 필수 필드가 없는 다른 형식 | 두 형식 모두 조회, 검사, 강제 실행, 1,000GB 실행 시도에서 각각 종료 5였다. 원본 바이트가 보존됐으며 명령은 실행되지 않았다. |
+| 예상량 미상 작업이 실행 중 | 추가 1GB 검사는 종료 4, 일반 실행도 4로 차단됐다. 명시적으로 강제한 시험용 명령만 실행됐다. 예상량을 아는 대조군은 기존 2GB 예약을 반영했다. |
+| 종료 7만 남은 이력 | 검사와 일반 실행은 4로 보류됐다. 이후 예상량을 지정해 성공한 뒤 검사는 0으로 바뀌었고 두 기록 모두 남았다. |
+| 기존 원장에 판본 99, 새 최상위 값, 완료 기록 내부의 새 값을 각각 추가 | 1,000GB 실행 시도가 모두 종료 3으로 거부됐지만 세 경우 모두 해당 필드가 사라졌다. 표준 형식 대조군은 값이 같았다. 거부 시 불필요한 저장을 피하고, 실제 저장 시에도 지원하지 않는 정보를 보존하거나 원본을 그대로 두어야 한다. |
+
+**별도 T04·T05 작성 중 사본.** 위 커밋 이후 12시 56분의 `StorageEvidence.jobs`에서 작업 경로 필드 자체는 제외됐으나 프로젝트명과 도구명으로 입력한 합성 경로, 버전의 줄바꿈은 진행 중과 완료 후에 모두 보고 문구에 남았다. 실제 기기나 외부로 전송하지 않고 문자열 생성만 시험했다. 다음 후보에서 경로 제외와 원장 읽기 실패 시 미상 표시를 다시 확인한다.
+
+검수 사본은 `~/orca/worktree-transfer/ml32-supervise-20261216/jobs-ad3052b/`에 있다. `target`, `steps.txt`, `replay.log`, `replay.exit`, `concurrent.log`, `probe.py`, `probe-cli.log`, `extra.py`, `extra.log`, `wip/inputs.sha`, `wip/privacy.log`, `verification.sha`에 실행 환경과 재현 근거를 보존했다.
+
 ## H1 착수와 기반 버전 검수
 
 2026-12-16 KST · [PR #34](https://github.com/Two-Weeks-Team/maclounge/pull/34)의 `4aa3e356fd1216a720f540e6e84ee378d0ff519c`와 [H0~H5 계획](../docs/superpowers/plans/2026-12-16-lounge-hackathon.md) `a6da0cd`를 후속 브랜치 `298bebd`에 합쳤다. 코드 기준선과의 차이는 문서 17개다. T01에서 고정한 공개 자료 54개와 별도 검수 파일 세 개의 해시가 유지됐다.
