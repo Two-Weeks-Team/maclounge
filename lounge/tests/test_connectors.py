@@ -237,6 +237,8 @@ def test_provider_loopback(tmp_path, monkeypatch):
         monkeypatch.setenv("OPENAI_BASE_URL", url)
         monkeypatch.setenv("OPENAI_API_KEY", "test-only")
         monkeypatch.setenv("LOUNGE_MODEL", "openai:fixture")
+        # A price is confirmed for the fixture model; without one the route holds before any call.
+        monkeypatch.setenv("LOUNGE_MODEL_COSTS", '{"openai:fixture": 0}')
         c = Core(tmp_path / "db")
         seed(c)
         event = json.loads((ROOT / "fixtures/meeting.json").read_text())
@@ -434,6 +436,8 @@ def test_a_source_that_cannot_be_read_holds_the_event(monkeypatch, tmp_path, cas
         monkeypatch.setenv("OPENAI_BASE_URL", url)
         monkeypatch.setenv("OPENAI_API_KEY", "test-only")
         monkeypatch.setenv("LOUNGE_MODEL", "openai:fixture")
+        # A price is confirmed for the fixture model; without one the route holds before any call.
+        monkeypatch.setenv("LOUNGE_MODEL_COSTS", '{"openai:fixture": 0}')
         c = Core(tmp_path / "db")
         seed(c)
         grant_mcp(c, "gmail:work")

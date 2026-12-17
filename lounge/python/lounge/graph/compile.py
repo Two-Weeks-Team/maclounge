@@ -142,6 +142,42 @@ def step(c, n, s, mode, config):
             )
             c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
             return dict(s, decision="hold", verdict=v, stop=True)
+        route = None
+        if mode == "live":
+            from .. import model_route
+
+            route = model_route.choose(c, e)
+            ev = c.add_evidence(
+                dict(event_id=eid, source_ref="model_route", excerpt=canonical(route))
+            )
+            trajectory.local(
+                c,
+                eid,
+                s["run_id"],
+                n["id"],
+                "choose_route",
+                {},
+                dict(evidence_id=ev["id"]),
+            )
+            if route["hold"]:
+                # Nothing is called: the reason and what the person can do instead are the verdict.
+                v = c.record_verdict(
+                    dict(
+                        event_id=eid,
+                        evidence_ids=[ev["id"]],
+                        decision="hold",
+                        reason_code="model_route",
+                        rationale=route["manual"],
+                        recheck_at=stamp(hours=1),
+                        run_id=s["run_id"],
+                        flow_id=s["flow"],
+                        version=s["version"],
+                        node_id=n["id"],
+                    )
+                )
+                c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
+                return dict(s, decision="hold", verdict=v, stop=True)
+            p = dict(p, model=route["model"], route=route)
         agent = build_agent(c, s, dict(p, node_id=n["id"]), mode)
         try:
             agent.invoke(

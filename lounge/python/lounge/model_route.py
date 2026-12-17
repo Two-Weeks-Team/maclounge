@@ -1,0 +1,149 @@
+"""Which allowed model path judges an event, and when that path is held instead (notification plan F).
+
+An everyday change goes to the light path. A review, an attachment, a link or an image goes to the precise path. A light
+verdict that cannot decide (information missing or conflicting) is promoted once to the precise path within the same
+allowed provider, never twice and never to another provider. A path that is not configured or not ready, a model whose
+cost is not confirmed, or a day's budget already spent holds the event with a manual alternative: nothing is called.
+
+Routes come from LOUNGE_MODEL_ROUTES ({"light": "provider:model", "precise": "provider:model"}); without it both paths
+use LOUNGE_MODEL. A provider's cost is confirmed only for on-device models (apple, ollama) or by LOUNGE_MODEL_COSTS
+({"provider:model": price per call}); anything else is unknown. LOUNGE_MODEL_BUDGET ({"calls": n, "input_bytes": n})
+caps one day's model calls across every run. Nothing here calls a model.
+"""
+
+import json
+import os
+import re
+
+from cottage.core import canonical, stamp
+
+LIGHT, PRECISE = "light", "precise"
+LOCAL = ("apple", "ollama")
+REVIEW = re.compile(r"검토|리뷰|감수|review", re.I)
+LINK = re.compile(r"https?://", re.I)
+IMAGE = re.compile(r"\.(?:png|jpe?g|gif|heic|webp)$", re.I)
+UNSURE = ("info_missing", "conflict")
+MANUAL = (
+    "직접 원문을 열어 확인해 주세요. 라운지는 이 항목을 판단하지 않고 보류했습니다."
+)
+
+
+def env_json(name):
+    try:
+        value = json.loads(os.environ.get(name) or "{}")
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def routes():
+    """The configured paths, or None when the configuration cannot be read."""
+    base = os.environ.get("LOUNGE_MODEL", "")
+    got = env_json("LOUNGE_MODEL_ROUTES")
+    if got is None:
+        return None
+    return {LIGHT: got.get(LIGHT, base), PRECISE: got.get(PRECISE, base)}
+
+
+def needs_precise(e):
+    """Why an event needs the precise path: what it carries, not how important it looks."""
+    p = e.get("payload") or {}
+    text = " ".join(
+        str(x or "") for x in (e.get("subject"), p.get("text"), p.get("read_mail"))
+    )
+    files = [
+        str(a.get("name") or "")
+        for a in (p.get("attachments") or [])
+        if isinstance(a, dict)
+    ]
+    why = []
+    if REVIEW.search(text):
+        why.append("review")
+    if files:
+        why.append("attachment")
+    if any(IMAGE.search(f) for f in files) or p.get("images"):
+        why.append("image")
+    if LINK.search(text) or e.get("url"):
+        why.append("link")
+    return why
+
+
+def cost(model):
+    """(confirmed price per call, or None) for a model; an estimate is never taken for a confirmed price."""
+    provider = model.partition(":")[0]
+    if provider in LOCAL:
+        return 0.0
+    prices = env_json("LOUNGE_MODEL_COSTS") or {}
+    value = prices.get(model)
+    return float(value) if isinstance(value, (int, float)) and value >= 0 else None
+
+
+def spent_today(c):
+    """Model calls and input bytes recorded today, across every run."""
+    day = stamp()[:10]
+    calls = size = 0
+    for (data,) in c.q("SELECT data FROM tools"):
+        r = json.loads(data)
+        if (
+            r.get("phase") == "model"
+            and r.get("status") == "success"
+            and str(r.get("at", "")).startswith(day)
+        ):
+            calls += 1
+            size += int(r.get("input_bytes") or 0)
+    return dict(calls=calls, input_bytes=size)
+
+
+def choose(c, e, path=None):
+    """The path for this event (or the one asked for, when promoting), with what was weighed. hold names why
+    nothing may be called; manual says what the person can do instead."""
+    from .connections import model_status
+
+    why = needs_precise(e)
+    path = path or (PRECISE if why else LIGHT)
+    configured = routes()
+    model = (configured or {}).get(path) or ""
+    base = os.environ.get("LOUNGE_MODEL", "")
+    p = e.get("payload") or {}
+    size = len(canonical(dict(subject=e.get("subject"), text=p.get("text"))).encode())
+    out = dict(
+        path=path,
+        model=model,
+        reasons=why or ["everyday"],
+        input_bytes_estimate=size,
+        price_confirmed=None,
+        spent=spent_today(c),
+        hold=None,
+        manual=None,
+    )
+    budget = env_json("LOUNGE_MODEL_BUDGET")
+    if configured is None or budget is None:
+        out["hold"] = "configuration unreadable"
+    elif not model or model.partition(":")[0] != base.partition(":")[0]:
+        # Only the provider the person allowed; a path that would leave it is not taken.
+        out["hold"] = "no allowed route"
+    elif not model_status()["ready"]:
+        out["hold"] = "not connected"
+    else:
+        out["price_confirmed"] = cost(model)
+        if out["price_confirmed"] is None:
+            out["hold"] = "cost unknown"
+        elif ("calls" in budget and out["spent"]["calls"] >= budget["calls"]) or (
+            "input_bytes" in budget
+            and out["spent"]["input_bytes"] + size > budget["input_bytes"]
+        ):
+            out["hold"] = "over budget"
+    if out["hold"]:
+        out["manual"] = MANUAL
+    return out
+
+
+def promote(c, e, first, verdict):
+    """The one promotion a light verdict may get: to the precise path, when the light run could not decide. None when
+    it already was precise, decided, or the precise path is held."""
+    if first.get("path") != LIGHT or first.get("promoted"):
+        return None
+    if verdict.get("decision") != "hold" or verdict.get("reason_code") not in UNSURE:
+        return None
+    second = choose(c, e, PRECISE)
+    return None if second["hold"] else dict(second, promoted=True)

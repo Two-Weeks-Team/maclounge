@@ -1,0 +1,196 @@
+"""Notification plan F: which allowed model path judges an event, one promotion at most, and a hold with a manual
+alternative when no path may be called. Live runs here use scripted models: nothing reaches a provider."""
+
+import json
+
+import pytest
+from cottage.core import Core
+from lounge import agent, model_route
+from lounge.runner import seed
+from lounge.service import cycle
+from test_retrieval import Scripted, mail, submit
+
+
+@pytest.fixture(params=["ref", "rust"])
+def c(request, tmp_path):
+    c = Core(tmp_path / "db", request.param)
+    seed(c)
+    return c
+
+
+@pytest.fixture
+def models(monkeypatch):
+    """The models a run asked for, by name, each a scripted model following the same plan."""
+    built, plan = [], []
+
+    def make(name=None):
+        built.append(name)
+        return Scripted(steps=plan)
+
+    monkeypatch.setattr(agent, "live_model", make)
+    monkeypatch.setenv(
+        "LOUNGE_MODEL_ROUTES",
+        json.dumps(dict(light="apple:foundation", precise="apple:foundation")),
+    )
+    return built, plan
+
+
+def held():
+    return [
+        ["read_prior_state", {}],
+        ["read_source", {}],
+        submit("hold", lambda a: a.source(), lambda a: []),
+    ]
+
+
+def unsure(a):
+    return dict(
+        decision="hold",
+        reason_code="info_missing",
+        rationale="시험",
+        evidence_ids=a.source(),
+        question=None,
+        claims=[],
+    )
+
+
+def run_live(c, text, **extra):
+    e = mail(c, "m1", text, **extra)
+    c.q("UPDATE events SET processed=0 WHERE id=?", e["id"])
+    cycle(c, "live")
+    return e, c.trace(e["id"])
+
+
+def routes_of(c, e):
+    rows = c.q("SELECT data FROM evidence WHERE event=?", e["id"])
+    return [
+        json.loads(json.loads(d)["excerpt"])
+        for (d,) in rows
+        if json.loads(d)["source_ref"] == "model_route"
+    ]
+
+
+@pytest.mark.parametrize(
+    "text,extra,path,why",
+    [
+        ("마감이 18일로 바뀌었습니다.", {}, "light", ["everyday"]),
+        ("제안서 검토 부탁드립니다.", {}, "precise", ["review"]),
+        (
+            "일정표를 붙입니다.",
+            dict(attachments=[dict(name="일정표.txt", text="18일")]),
+            "precise",
+            ["attachment"],
+        ),
+        (
+            "시안입니다.",
+            dict(attachments=[dict(name="시안.png", text="")]),
+            "precise",
+            ["attachment", "image"],
+        ),
+        ("자료는 https://example.invalid/a 에 있습니다.", {}, "precise", ["link"]),
+    ],
+)
+def test_route_by_what_the_event_carries(c, text, extra, path, why):
+    e = mail(c, "m1", text, **extra)
+    got = model_route.choose(c, e)
+    assert (got["path"], got["reasons"], got["hold"]) == (path, why, None)
+    assert got["price_confirmed"] == 0.0 and got["input_bytes_estimate"] > 0
+
+
+def test_route_limits_promote_once_and_record_why(c, models):
+    """A light verdict that cannot decide is judged once more on the precise path; a second hold stands."""
+    built, plan = models
+    plan[:] = [
+        ["read_prior_state", {}],
+        ["read_source", {}],
+        ["submit_verdict", unsure],
+        ["submit_verdict", unsure],
+    ]
+    e, t = run_live(c, "마감이 바뀌었다고 하는데 날짜가 없습니다.")
+    assert built == ["apple:foundation", "apple:foundation"]
+    (v,) = t["verdicts"]
+    assert (v["decision"], v["reason_code"]) == ("hold", "info_missing")
+    first, second = routes_of(c, e)
+    assert (
+        first["path"] == "light" and second["path"] == "precise" and second["promoted"]
+    )
+    names = [r["name"] for r in t["tools"] if r.get("phase") == "call"]
+    assert names.count("promote_route") == 1 and names.count("choose_route") == 1
+
+
+@pytest.mark.parametrize(
+    "env,why",
+    [
+        (dict(LOUNGE_MODEL_BUDGET=json.dumps(dict(calls=0))), "over budget"),
+        (dict(LOUNGE_MODEL_BUDGET=json.dumps(dict(input_bytes=10))), "over budget"),
+        (
+            dict(
+                LOUNGE_MODEL="openai:unit",
+                OPENAI_API_KEY="only-for-unit-tests",
+                LOUNGE_MODEL_ROUTES="{}",
+            ),
+            "cost unknown",
+        ),
+        (
+            dict(LOUNGE_MODEL_ROUTES=json.dumps(dict(light="openai:other"))),
+            "no allowed route",
+        ),
+        (dict(LOUNGE_MODEL_ROUTES="not json"), "configuration unreadable"),
+    ],
+)
+def test_route_holds_with_a_manual_alternative_and_calls_nothing(
+    c, models, monkeypatch, env, why
+):
+    built, plan = models
+    for k, val in env.items():
+        monkeypatch.setenv(k, val)
+    plan[:] = held()
+    e, t = run_live(c, "마감이 18일로 바뀌었습니다.")
+    assert built == []
+    (v,) = t["verdicts"]
+    assert (v["decision"], v["reason_code"]) == ("hold", "model_route")
+    assert v["rationale"] == model_route.MANUAL
+    (r,) = routes_of(c, e)
+    assert r["hold"] == why
+    assert not [x for x in t["tools"] if x.get("phase") == "model"]
+
+
+def test_no_promotion_past_the_budget_or_from_the_precise_path(c, models, monkeypatch):
+    built, plan = models
+    plan[:] = [
+        ["read_prior_state", {}],
+        ["read_source", {}],
+        ["submit_verdict", unsure],
+    ]
+    # The day's calls are spent by the light run, so the precise path is held and nothing is promoted.
+    monkeypatch.setenv("LOUNGE_MODEL_BUDGET", json.dumps(dict(calls=3)))
+    e, t = run_live(c, "마감이 바뀌었다고 하는데 날짜가 없습니다.")
+    assert built == ["apple:foundation"] and len(routes_of(c, e)) == 1
+    # A precise run is never promoted again.
+    monkeypatch.delenv("LOUNGE_MODEL_BUDGET")
+    built.clear()
+    e2 = mail(c, "m2", "제안서 검토 부탁드립니다. 날짜가 없습니다.")
+    c.q("UPDATE events SET processed=0 WHERE id=?", e2["id"])
+    cycle(c, "live")
+    assert built == ["apple:foundation"] and [r["path"] for r in routes_of(c, e2)] == [
+        "precise"
+    ]
+
+
+def test_the_precise_path_reads_nothing_it_was_not_granted(c, models):
+    """An attachment and a link send the event to the precise path; the run still has only its own tools."""
+    built, plan = models
+    plan[:] = [
+        ["read_prior_state", {}],
+        ["read_source", {}],
+        ["fetch_url", dict(url="https://example.invalid/a")],
+        submit("hold", lambda a: a.source(), lambda a: []),
+    ]
+    e, t = run_live(
+        c,
+        "자료는 https://example.invalid/a 에 있습니다.",
+        attachments=[dict(name="시안.png", text="")],
+    )
+    answers = {r["name"]: r["status"] for r in t["tools"] if r.get("phase") == "return"}
+    assert answers.get("fetch_url") == "denied"
+    assert routes_of(c, e)[0]["path"] == "precise"

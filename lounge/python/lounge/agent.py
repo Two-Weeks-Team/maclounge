@@ -627,8 +627,14 @@ class Guard(AgentMiddleware):
     """Permission, budget and record for every model and tool call of a run. A call outside the run's tools is
     refused, a run past its budget stops calling the model and is held, and each call and answer is recorded."""
 
-    def __init__(self, c, e, run, node, allowed, limits=None, skill=None, acted=None):
+    def __init__(
+        self, c, e, run, node, allowed, limits=None, skill=None, acted=None, route=None
+    ):
         self.c = c
+        # The model path the run was given (live runs), and the one promotion it may get.
+        self.route = route
+        self.promoted = None
+        self.precise = None
         # Actions are offered only once the run's verdict is act: a proposal asked for earlier would wait for an
         # approval with nothing decided.
         self.acted = acted or (lambda: True)
@@ -681,6 +687,10 @@ class Guard(AgentMiddleware):
             request = request.override(
                 tools=[t for t in request.tools if self.offered(t)]
             )
+        if self.promoted:
+            if self.precise is None:
+                self.precise = live_model(self.promoted["model"])
+            request = request.override(model=self.precise)
         sizes = [len(text_of(m).encode()) for m in request.messages]
         last = max(
             (i for i, m in enumerate(request.messages) if isinstance(m, AIMessage)),
@@ -742,6 +752,33 @@ class Guard(AgentMiddleware):
             self.prior_first = False
         if call["name"] in SOURCE_TOOLS:
             self.unsourced = False
+        if call["name"] == "submit_verdict" and self.route and not self.promoted:
+            from . import model_route
+
+            event = self.c.get("events", self.e)
+            second = model_route.promote(
+                self.c, event, self.route, call.get("args") or {}
+            )
+            if second:
+                # Once, within the same provider: the light path could not decide, the precise path judges again.
+                self.promoted = second
+                ev = self.c.add_evidence(
+                    dict(
+                        event_id=self.e,
+                        source_ref="model_route",
+                        excerpt=canonical(second),
+                    )
+                )
+                trajectory.local(
+                    self.c,
+                    self.e,
+                    self.run,
+                    self.node,
+                    "promote_route",
+                    {},
+                    dict(evidence_id=ev["id"]),
+                )
+                return self.refuse(call, "정밀 경로로 한 번 다시 판단합니다")
         if call["name"] == "submit_verdict" and self.unsourced:
             return self.refuse(
                 call,
@@ -1614,6 +1651,7 @@ def build_agent(c, state, p, mode):
                 p.get("limits"),
                 p.get("skill"),
                 lambda: bool((v := current()) and v["decision"] == "act"),
+                p.get("route"),
             ),
             EvidenceStamp(c, eid, refs),
             ApprovalBinding(c, eid),
