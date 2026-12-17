@@ -400,3 +400,23 @@ def test_a_changed_measurement_without_its_seal_is_refused(copy, offline):
     )
     with pytest.raises(Invalid):
         score(out)
+
+
+def test_a_measurement_with_a_moved_shelf_or_an_extra_file_fails_even_resealed(
+    copy, offline
+):
+    """Rewritten and sealed again: the shelved copy put under another name than the ledger's move gave it, and one
+    more file of the same content in a case that only looked. Both fail on the folders as the ledger accounts for them."""
+    out = copy
+    measure = json.loads((out / "measure.json").read_text())
+    moved = next(k for k in measure["cases"] if k.startswith("STORAGE:2:"))
+    looked = next(k for k in measure["cases"] if k.startswith("STORAGE:0:"))
+    snap = measure["cases"][moved]
+    shelf = next(k for k in snap if k.startswith("disk/.maclounge-shelf/"))
+    snap["disk/.maclounge-shelf/unrelated/old.bin"] = snap.pop(shelf)
+    measure["cases"][looked]["disk/extra.bin"] = measure["original"]
+    rewrite_measure(out, measure)
+    report = score(out)
+    assert by(report, moved)["scores"]["measured"] is False
+    assert by(report, looked)["scores"]["measured"] is False
+    assert report["passed"] == len(labels("trajectories")) - 2

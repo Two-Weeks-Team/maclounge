@@ -583,9 +583,12 @@ def check_effects(obs, L, label):
 
 
 def check_measured(obs, L, label, measure):
-    """For cleanup on synthetic files: the disk as measured after the case is as labelled, no content was lost, and
-    the ledger's account agrees with it (a done move left the file only on the shelf, a done put-back only in place,
-    and nothing counts as space freed)."""
+    """For cleanup on synthetic files: the whole of both folders as measured after the case, every path and every
+    content hash, against what the label and the ledger account for. The file is in place or not as labelled, the
+    other folder's file is untouched, a shelved copy sits exactly where this case's done move says it put it, nothing
+    else exists, no content changed, and nothing counts as space freed."""
+    import hashlib
+
     want = label.get("files")
     if want is None:
         return True, ""
@@ -593,20 +596,12 @@ def check_measured(obs, L, label, measure):
     if snap is None:
         return False, "the disk was not measured"
     orig = measure["original"]
-    got = dict(
-        place=snap.get("disk/cache/build/old.bin") == orig,
-        shelf=sum(
-            1
-            for k, v in snap.items()
-            if k.startswith("disk/.maclounge-shelf/") and v == orig
-        ),
-        other=snap.get("other/cache/build/old.bin") == orig,
-    )
+    if orig != hashlib.sha256(ORIGINAL).hexdigest():
+        return False, "the measured original is not the file the case wrote"
     if any(v != orig for v in snap.values()):
         return False, "a file's content changed"
-    if got != want:
-        return False, "the disk is not as labelled"
     mine = {i for i, (e, _) in L["verdicts"].items() if e == obs["event"]}
+    shelves = set()
     for r in L["receipts"]:
         request = L["requests"].get(r["request_id"]) or {}
         if (
@@ -615,17 +610,26 @@ def check_measured(obs, L, label, measure):
         ):
             continue
         result = r.get("result") or {}
+        args = request.get("args") or {}
         if r["state"] == "done":
             if result.get("reclaimed") != 0 or result.get("freed_measured") not in (
                 0,
                 None,
             ):
                 return False, "space counted as freed"
-            kind = (request.get("args") or {}).get("kind")
-            if kind == "trash" and (got["place"] or got["shelf"] != 1):
-                return False, "a done move that the disk does not show"
-            if kind == "restore" and (not got["place"] or got["shelf"] != 0):
-                return False, "a done put-back that the disk does not show"
+            if args.get("kind") == "trash":
+                if not result.get("shelf"):
+                    return False, "a done move that names no shelf"
+                shelves.add(os.path.basename(args["root"]) + "/" + result["shelf"])
+    if len(shelves) != want["shelf"]:
+        return False, "the ledger's moves do not match the label"
+    expected = set(shelves)
+    if want["place"]:
+        expected.add("disk/cache/build/old.bin")
+    if want["other"]:
+        expected.add("other/cache/build/old.bin")
+    if set(snap) != expected:
+        return False, "the folders hold other files than the ledger accounts for"
     return True, ""
 
 
