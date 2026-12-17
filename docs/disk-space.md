@@ -78,7 +78,8 @@ last ten minutes, a process has a file in it open (`lsof +D`), a build tool (`ps
 or names it, either check gives no answer, or it shares files through links: Cargo's `deps` holds hard links to the
 built program, so it stays. A cache is not listed when any folder on its way, its own folders or the files that name
 its tool are links or lie outside the chosen folder, and this is checked again before each folder moves. A downloaded
-package stays unless git shows its checkout clean at a commit a remote branch or tag holds; a cache with test results
+package stays unless git shows its checkout with no changes, untracked or ignored files and no stash, and every commit
+its HEAD, branches and tags name held by a remote branch (a local tag alone proves nothing); a cache with test results
 inside stays. When the record of moved caches cannot be written nothing moves, and a record that fails after the move
 puts the folders back. A cache moves to the Trash after the folder is read again, each part checked just before
 it moves and where it lands, all of it or none, once per approval; the receipt keeps what was planned and what moved,

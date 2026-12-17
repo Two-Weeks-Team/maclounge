@@ -67,17 +67,23 @@ public struct CacheActivity: Sendable {
         self.reproducible = reproducible
     }
 
+    /// Only what a remote holds comes back: no changes, untracked or ignored files, no stash, and no commit (HEAD,
+    /// a branch or a tag) that no remote branch holds. A local tag alone proves nothing.
     public static let gitReproducible: @Sendable (URL) -> Bool? = { checkout in
         var s = stat()
         guard lstat(checkout.appendingPathComponent(".git").path, &s) == 0 else { return nil }
-        let (c1, status) = run("/usr/bin/git", ["-C", checkout.path, "status", "--porcelain", "--untracked-files=all", "--ignored=no"],
-                               timeout: 30)
+        func git(_ args: [String]) -> (Int32, String) {
+            run("/usr/bin/git", ["-C", checkout.path] + args, timeout: 30)
+        }
+        let (c1, status) = git(["status", "--porcelain", "--untracked-files=all", "--ignored"])
         guard c1 == 0 else { return nil }
         if !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
-        let (c2, refs) = run("/usr/bin/git", ["-C", checkout.path, "for-each-ref", "--contains", "HEAD", "--count=1",
-                                              "--format=%(refname)", "refs/remotes", "refs/tags"], timeout: 30)
+        let (c2, stash) = git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/stash"])
         guard c2 == 0 else { return nil }
-        return !refs.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !stash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+        let (c3, local) = git(["rev-list", "-n", "1", "HEAD", "--branches", "--tags", "--not", "--remotes"])
+        guard c3 == 0 else { return nil }
+        return local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public static let system = CacheActivity(

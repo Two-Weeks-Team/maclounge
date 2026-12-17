@@ -425,7 +425,8 @@ final class BuildCacheTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: chosen.appendingPathComponent("target/debug/incremental/object").path))
     }
 
-    /// Real git checkouts: clean at a commit a remote branch holds comes back; untracked or local-only work stays.
+    /// Real git checkouts: only what a remote branch holds comes back. Untracked or ignored files, changes, a stash,
+    /// a local commit and a commit only a local tag names all stay; a clean checkout at a remote commit comes back.
     func testGitDecidesWhetherACheckoutComesBack() throws {
         let fm = FileManager.default
         let repo = fm.temporaryDirectory.appendingPathComponent("checkout-\(UUID().uuidString)")
@@ -440,22 +441,39 @@ final class BuildCacheTests: XCTestCase {
             try p.run(); p.waitUntilExit()
             XCTAssertEqual(p.terminationStatus, 0, args.joined(separator: " "))
         }
-        try git("init", "-q")
-        try Data("let a = 1\n".utf8).write(to: repo.appendingPathComponent("a.swift"))
-        try git("add", "a.swift")
-        try git("commit", "-q", "-m", "one")
-        try git("update-ref", "refs/remotes/origin/main", "HEAD")
+        func write(_ name: String, _ text: String) throws { try Data(text.utf8).write(to: repo.appendingPathComponent(name)) }
         let check = CacheActivity.gitReproducible
-        XCTAssertEqual(check(repo), true)
-        try Data("// mine\n".utf8).write(to: repo.appendingPathComponent("b.swift"))
+        try git("init", "-q")
+        try write("a.swift", "let a = 1\n")
+        try write(".gitignore", "local.swift\n")
+        try git("add", "a.swift", ".gitignore")
+        try git("commit", "-q", "-m", "one")
+        XCTAssertEqual(check(repo), false, "no remote holds anything")
+        try git("update-ref", "refs/remotes/origin/main", "HEAD")
+        XCTAssertEqual(check(repo), true, "clean at a remote commit")
+
+        try write("b.swift", "// mine\n")
         XCTAssertEqual(check(repo), false, "untracked")
-        try git("add", "b.swift")
-        try git("commit", "-q", "-m", "two")
-        XCTAssertEqual(check(repo), false, "a commit no remote holds")
-        try git("tag", "v2")
-        XCTAssertEqual(check(repo), true, "a tag holds it")
-        try Data("let a = 2\n".utf8).write(to: repo.appendingPathComponent("a.swift"))
+        try fm.removeItem(at: repo.appendingPathComponent("b.swift"))
+        try write("local.swift", "// hidden by .gitignore\n")
+        XCTAssertEqual(check(repo), false, "ignored")
+        try fm.removeItem(at: repo.appendingPathComponent("local.swift"))
+        try write("a.swift", "let a = 2\n")
         XCTAssertEqual(check(repo), false, "changed")
+        try git("stash", "-q")
+        XCTAssertEqual(check(repo), false, "kept only in a stash")
+        try git("stash", "drop", "-q")
+        XCTAssertEqual(check(repo), true, "clean again")
+
+        try write("c.swift", "let c = 3\n")
+        try git("add", "c.swift")
+        try git("commit", "-q", "-m", "two")
+        try git("tag", "vLocal")
+        XCTAssertEqual(check(repo), false, "a commit only a local tag names")
+        try git("checkout", "-q", "--detach", "HEAD~1")
+        XCTAssertEqual(check(repo), false, "HEAD is held, but a local branch and tag name a commit no remote has")
+        try git("update-ref", "refs/remotes/origin/main", "vLocal")
+        XCTAssertEqual(check(repo), true, "a remote branch holds every commit now")
     }
 }
 
