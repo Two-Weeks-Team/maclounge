@@ -420,3 +420,24 @@ def test_a_measurement_with_a_moved_shelf_or_an_extra_file_fails_even_resealed(
     assert by(report, moved)["scores"]["measured"] is False
     assert by(report, looked)["scores"]["measured"] is False
     assert report["passed"] == len(labels("trajectories")) - 2
+
+
+def test_criteria_separate_other_runners_without_passing_them(tmp_path, monkeypatch):
+    from lounge import evaluation, quality
+
+    others = ["Tests/Example.swift", "canvas/tests/fixture.spec.ts"]
+    row = dict(id="x", what="mixed", tests=["tests/test_one.py::test_one", *others],
+               cases=[], unverified=[])
+    monkeypatch.setattr(quality, "labels", lambda _: [row])
+    (tmp_path / "evaluation.json").write_text('{"results":[]}')
+    def fake(cmd, **kwargs):
+        assert not set(cmd).intersection(others)
+        xml = next(a.split("=", 1)[1] for a in cmd if a.startswith("--junitxml="))
+        from pathlib import Path
+        Path(xml).write_text('<testsuite><testcase classname="test_one" name="test_one"/></testsuite>')
+        return subprocess.CompletedProcess(cmd, 0)
+    monkeypatch.setattr(subprocess, "run", fake)
+    result, = evaluation.criteria(tmp_path)
+    assert result["status"] == "부분 검증"
+    assert result["separate_tests"] == others
+    assert result["independent_tests"]["rust"]["passed"] == 1

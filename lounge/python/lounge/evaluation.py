@@ -974,10 +974,18 @@ def criteria(out):
     out = Path(out).resolve()
     rows = sealed("criteria")
     report = json.loads((out / "evaluation.json").read_text())
-    tests = sorted({t for r in rows for t in r["tests"]})
+    # The sealed inventory also names Playwright and XCTest cases. Neither can
+    # run under pytest. Keep them visible and unverified in this report.
+    tests = sorted({
+        t for r in rows for t in r["tests"] if t.partition("::")[0].endswith(".py")
+    })
     ran = {}
     for backend in ("rust", "ref"):
+        if not tests:
+            ran[backend] = {}
+            continue
         xml = out / f"criteria-{backend}.xml"
+        xml.unlink(missing_ok=True)
         env = {
             k: v
             for k, v in os.environ.items()
@@ -1025,12 +1033,14 @@ def criteria(out):
 
     out_rows = []
     for r in rows:
+        separate = [t for t in r["tests"] if t not in tests]
+        selected = [t for t in r["tests"] if t in tests]
         per = {
             b: dict(
-                passed=sum(s == "passed" for t in r["tests"] for s in results(t, b)),
-                failed=sum(s == "failed" for t in r["tests"] for s in results(t, b)),
-                skipped=sum(s == "skipped" for t in r["tests"] for s in results(t, b)),
-                missing=[t for t in r["tests"] if not results(t, b)],
+                passed=sum(s == "passed" for t in selected for s in results(t, b)),
+                failed=sum(s == "failed" for t in selected for s in results(t, b)),
+                skipped=sum(s == "skipped" for t in selected for s in results(t, b)),
+                missing=[t for t in selected if not results(t, b)],
             )
             for b in ran
         }
@@ -1044,20 +1054,21 @@ def criteria(out):
             any(v["failed"] or v["missing"] for v in per.values())
             or fixed["passed"] != fixed["count"]
         )
-        nothing = not r["tests"] and not cases
+        nothing = not selected and not cases
         out_rows.append(
             dict(
                 id=r["id"],
                 what=r["what"],
                 fixed_cases=fixed,
                 independent_tests=per,
+                separate_tests=separate,
                 unverified=r["unverified"],
                 status="미검증"
                 if nothing
                 else "실패"
                 if bad
                 else "부분 검증"
-                if r["unverified"]
+                if r["unverified"] or separate or any(v["skipped"] for v in per.values())
                 else "검증",
             )
         )
