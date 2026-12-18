@@ -29,6 +29,18 @@ public enum RoomSync {
 public struct RoomLine: Codable, Equatable, Sendable, Identifiable {
   public let seq: Int
   public let author: String
+  public var displayAuthor: String {
+    switch author {
+    case "나": "Me"
+    case "라운지": "Lounge"
+    default: author
+    }
+  }
+  public var displayLabel: String {
+    label.replacingOccurrences(of: "사용자 전달", with: "Manual handoff")
+      .replacingOccurrences(of: "이전 판본", with: "Previous version")
+      .replacingOccurrences(of: "중계", with: "Relay")
+  }
   public let text: String
   public let label: String
   /// Set on a piece of a long line: which piece, of how many, and the hash of the whole text.
@@ -94,6 +106,33 @@ public struct RoomInfo: Codable, Equatable, Sendable {
     public let revision: Int
     public let state: String
     public let next: String
+
+    /// Older hosts use localized strings as task identifiers. Preserve the wire values.
+    public var displayNext: String {
+      switch next {
+      case "전달문 복사": "Copy Handoff"
+      case "답 붙여넣기 또는 중단": "Paste Reply or Stop"
+      case "새 판본으로 다시 요청": "Request the latest version"
+      case "앱 응답 기다림": "Wait for the app to reply"
+      case "다시 공유": "Share again"
+      default: next
+      }
+    }
+
+    public var displayState: String {
+      switch state {
+      case "직접 전달 대기": "Awaiting handoff"
+      case "사용자 전달 중": "Waiting for reply"
+      case "중단됨": "Stopped"
+      case "이전 판본 과제": "Previous version"
+      case "답변 도착": "Reply received"
+      case "중계 공유됨": "Shared via relay"
+      case "중계 확인 필요": "Check relay"
+      case "앱에 보냄": "Sent to app"
+      case "앱 호출 확인 필요": "Check app connection"
+      default: state
+      }
+    }
     public init(id: String, app: String, goal: String, revision: Int, state: String, next: String) {
       self.id = id
       self.app = app
@@ -247,8 +286,8 @@ public enum RoomTaskAction: String, Codable, Sendable {
   /// Whether the task's next step allows this action now.
   public func fits(_ task: RoomInfo.Task) -> Bool {
     switch self {
-    case .handoff: task.next == "전달문 복사"
-    case .paste, .stop: task.next == "답 붙여넣기 또는 중단"
+    case .handoff: task.displayNext == "Copy Handoff"
+    case .paste, .stop: task.displayNext == "Paste Reply or Stop"
     }
   }
 }
@@ -606,4 +645,15 @@ public struct RoomInbox: Equatable, Sendable {
   }
 
   public var pending: Int { outgoing.filter { $0.kind == .post }.count }
+}
+
+/// The line to name next to the message field once the room has changed: the latest one an app or a teammate wrote
+/// after `seen`. The user's own lines and the lounge's notes are not news, so a batch that ends with a lounge note still
+/// names the answer before it. A room that was empty has `seen` 0, and its first answer counts.
+public enum RoomArrival {
+  public static let quiet: Set<String> = ["나", "라운지", "Me", "Lounge"]
+
+  public static func latest(in lines: [RoomLine], after seen: Int) -> RoomLine? {
+    lines.last { $0.seq > seen && !quiet.contains($0.author) }
+  }
 }

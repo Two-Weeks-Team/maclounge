@@ -76,16 +76,70 @@ public struct LoungeCard: Codable, Equatable, Sendable, Identifiable {
   /// The host generation the card came from. A decision on it carries this one, so a card shown before the ledger
   /// was moved or restored can never act on the new one, even when the new ledger asks the same thing again.
   public var generation: String?
+  /// The people a drafted reply may go to, as the event lists them, when the host asks who it is for. The user picks
+  /// one by its place in this list; an empty or missing list offers no pick.
+  public var candidates: [String]?
+  /// For a receipt still inside its undo window: the approved request, and the wording it carries, so the user can
+  /// change the wording. A change cancels the run and asks for approval of the new wording.
+  public var request: String?
+  public var wording: [String: String]?
   public init(
-    id: String, kind: String, title: String, digest: String = "", fields: [String: String] = [:]
+    id: String, kind: String, title: String, digest: String = "", fields: [String: String] = [:],
+    candidates: [String]? = nil
   ) {
     self.id = id
     self.kind = kind
     self.title = title
     self.digest = digest
     self.fields = fields
+    self.candidates = candidates.flatMap { $0.count > 1 ? $0 : nil }
   }
 }
+extension LoungeCard {
+  /// The most a card may take on the phone link, encoded.
+  public static let phoneLimit = 1700
+
+  /// Fields for a card that gathers several kept questions (the host's `items`): each keeps its own title, question,
+  /// evidence and first draft under its number, so the Mac shows every one, not only the summary line.
+  public static func itemFields(_ items: [[String: Any]]) -> [String: String] {
+    var fields: [String: String] = [:]
+    // Zero-padded to the widest number, so the Mac lists them in order however many there are.
+    let width = max(2, String(items.count).count)
+    for (n, item) in items.enumerated() {
+      let digits = String(n + 1)
+      let number = String(repeating: "0", count: width - digits.count) + digits
+      fields[number + " Title"] = item["title"] as? String
+      fields[number + " Question"] = item["question"] as? String
+      fields[number + " Evidence"] = (item["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
+        .joined(separator: ", ")
+      fields[number + " Draft"] = (item["drafts"] as? [String])?.first
+    }
+    return fields.filter { !$0.value.isEmpty }
+  }
+
+  /// What the phone gets: the card itself when it fits the link. A card with nothing to decide that is too long (a
+  /// gathered card of many questions) goes as its title and a short line pointing to the Mac, keeping its id, kind,
+  /// digest and generation, so it is never dropped. A card with a decision on it is never shortened: one that does not
+  /// fit stays on the Mac, where its whole content is shown before anyone decides.
+  public func forPhone(limit: Int = LoungeCard.phoneLimit) -> LoungeCard? {
+    func fits(_ card: LoungeCard) -> Bool { ((try? JSONEncoder().encode(card))?.count ?? .max) <= limit }
+    var card = self
+    if card.wording != nil, !fits(card) {
+      // Wording too long for the phone link: the phone still gets the receipt and its undo; the change is made on
+      // the Mac.
+      card.wording = nil
+    }
+    if fits(card) { return card }
+    guard card.phoneChoices.isEmpty else { return nil }
+    // The title already says how many; the line only says where to read each one.
+    let gathered = fields.keys.contains { $0.hasSuffix(" Question") || $0.hasSuffix(" Title") }
+    let line = gathered ? "Review each question, source and draft on your Mac." : "View the full details on your Mac."
+    var short = LoungeCard(id: id, kind: kind, title: String(title.prefix(60)), digest: digest, fields: ["one_line": line])
+    short.generation = generation
+    return fits(short) ? short : nil
+  }
+}
+
 extension LoungeCard {
   /// What a receipt update leaves on screen. Only a receipt inside its undo window can be cancelled;
   /// a stopped or unverified run stays visible so it never disappears without a reason.
@@ -94,17 +148,17 @@ extension LoungeCard {
   {
     switch state {
     case "pending_undo":
-      return LoungeCard(id: id, kind: "receipt", title: "승인됨", fields: ["undo_until": undoUntil ?? ""])
+      return LoungeCard(id: id, kind: "receipt", title: "Approved", fields: ["undo_until": undoUntil ?? ""])
     case "blocked":
       let title =
         switch reason {
-        case "duplicate": "같은 작업이 이미 실행되어 다시 하지 않았어요"
-        case "phone_unconfirmed": "iPhone 확인이 없어 실행을 보류했어요. 새 요청에서 다시 승인해 주세요"
-        default: "내용이 바뀌어 실행을 멈췄어요"
+        case "duplicate": "Already completed. No duplicate action was taken."
+        case "phone_unconfirmed": "Waiting for iPhone confirmation. Approve the new request to continue."
+        default: "The content changed. Execution stopped."
         }
       return LoungeCard(id: id, kind: "notice", title: title)
     case "unknown":
-      return LoungeCard(id: id, kind: "notice", title: "실행 결과를 확인해 주세요")
+      return LoungeCard(id: id, kind: "notice", title: "Check the result")
     default:
       return nil
     }
@@ -114,13 +168,15 @@ extension LoungeCard {
   /// keeps waiting on an answer that will never come, and the reason shows on both.
   public static func refused(id: String) -> LoungeCard {
     LoungeCard(
-      id: id, kind: "notice", title: "이 결정은 반영되지 않았어요",
-      fields: ["이유": "만료됐거나 이미 처리된 요청이에요. 최신 카드를 확인해 주세요."])
+      id: id, kind: "notice", title: "Decision not applied",
+      fields: ["Reason": "This request expired or was already handled. Check the latest card."])
   }
   public var phoneChoices: [String] {
     switch kind {
     case "approval_request": return ["approve", "reject"]
+    case "receipt" where request != nil && wording != nil: return ["cancel", "amend"]
     case "receipt": return ["cancel"]
+    case "card" where (candidates?.count ?? 0) > 1: return ["choose"]
     default: return []
     }
   }
@@ -165,15 +221,81 @@ public struct LoungeConfirm: Codable, Equatable, Sendable {
   }
 }
 
+/// Wording the user is changing on receipt cards, kept per card and ledger generation: a later receipt, or the same id
+/// from a ledger that replaced the first, never shows earlier edits; the same card coming again keeps what was typed.
+public struct LoungeEdits: Equatable, Sendable {
+  private var byCard = [String: [String: String]]()
+  public init() {}
+  public static func key(_ card: LoungeCard) -> String { (card.generation ?? "") + "|" + card.id }
+  public func value(_ key: String, in card: LoungeCard) -> String {
+    byCard[Self.key(card)]?[key] ?? card.wording?[key] ?? ""
+  }
+  public mutating func set(_ value: String, _ key: String, in card: LoungeCard) {
+    byCard[Self.key(card), default: [:]][key] = value
+  }
+  /// Only what differs from the approved wording: empty once the user puts the text back as it was, so no change is
+  /// offered and nothing is sent.
+  public func changes(in card: LoungeCard) -> [String: String] {
+    guard let wording = card.wording else { return [:] }
+    return (byCard[Self.key(card)] ?? [:]).filter { wording[$0.key] != nil && wording[$0.key] != $0.value }
+  }
+  /// Forget the edits of cards no longer shown.
+  public mutating func keep(only cards: [LoungeCard]) {
+    let shown = Set(cards.map(Self.key))
+    byCard = byCard.filter { shown.contains($0.key) }
+  }
+}
+
+/// What a card's fields are called on screen. The keys stay as the host sent them; only the label is shown.
+public enum LoungeLabels {
+  static let order = [
+    "question", "one_line", "to", "subject", "title", "start", "end", "body", "description", "Draft", "Evidence",
+    "rationale", "expires_at", "undo_until",
+  ]
+  public static func name(_ key: String) -> String {
+    switch key {
+    case "초안": "Draft"
+    case "근거": "Evidence"
+    case "이유": "Reason"
+    case "to": "To"
+    case "subject", "title": "Subject"
+    case "body": "Body"
+    case "description": "Description"
+    case "start": "Start"
+    case "end": "End"
+    case "question": "Question"
+    case "rationale": "Reason"
+    case "one_line": "Summary"
+    case "expires_at": "Approve by"
+    case "undo_until": "Undo until"
+    case "canvas_path": "Compare"
+    default: StorageCleanup.label(key) ?? key
+    }
+  }
+  /// Keys in the order a person reads a mail or an event: who, what, then the text and why.
+  public static func sorted(_ keys: some Sequence<String>) -> [String] {
+    keys.sorted { a, b in
+      let (i, j) = (order.firstIndex(of: a) ?? order.count, order.firstIndex(of: b) ?? order.count)
+      return i == j ? a < b : i < j
+    }
+  }
+}
+
 public struct LoungeReply: Codable, Equatable, Sendable {
   public let id, digest, choice: String
   /// The generation of the card the phone showed. An earlier phone app sends none.
   public let generation: String?
-  public init(card: LoungeCard, choice: String) {
+  /// For "choose": the place, in the card's candidates, of the person picked.
+  public let pick: Int?
+  /// For "amend": the changed wording.
+  public let edited: [String: String]?
+  public init(card: LoungeCard, choice: String, pick: Int? = nil, edited: [String: String]? = nil) {
     id = card.id
     digest = card.digest
     generation = card.generation
     self.choice = choice
+    self.pick = pick
+    self.edited = edited
   }
 
   /// Whether this reply answers the card the Mac shows now, not an earlier card with the same request.
@@ -285,6 +407,7 @@ public struct LoungeDecisions {
     case "approval_decision": card = body["request_id"]
     case "cancel": card = body["receipt_id"]
     case "proposal_decision": card = body["proposal_id"]
+    case "choose_recipient": card = body["verdict_id"]
     default: card = nil
     }
     guard let card = card as? String else { return nil }

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from cottage.core import Core, canonical, require, sha, stamp, uid
 
+from . import trajectory
 from .executor import local_files, tick
 from .graph.improve import improve
 from .paths import ROOT
@@ -19,11 +20,11 @@ SCENES = FIXTURE["scenes"]
 CASSETTE = ROOT / "fixtures/cassette.jsonl"
 
 
-def ledger(home, profile=None):
+def ledger(home, profile=None, backend=None):
     home.mkdir(parents=True)
     if profile:
         (home / "AGENTS.md").write_text(profile)
-    c = Core(home / "lounge.db")
+    c = Core(home / "lounge.db", *([backend] if backend else []))
     seed(c)
     return c
 
@@ -337,7 +338,7 @@ def record(c, out):
                     )
                     for v in t["verdicts"]
                 ],
-                tools=[x["name"] for x in t["tools"]],
+                tools=trajectory.names(t["tools"]),
                 drafts=[
                     dict(type=d["type"], path=d["path"], sha=d["sha256"])
                     for d in t["drafts"]

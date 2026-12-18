@@ -170,6 +170,7 @@ impl Core {
             let required: &[&str] = match tool.as_str() {
                 "send_email" => &["to", "subject", "body"],
                 "create_event" => &["title", "start", "end", "description"],
+                "storage_action" => &["kind", "root", "path", "identity", "sha256"],
                 _ => anyhow::bail!("disabled tool"),
             };
             let args = &r["args"];
@@ -185,6 +186,26 @@ impl Core {
                         && !to.contains(['\n', '\r', ',', ';'])
                         && !field(args, "subject")?.contains(['\n', '\r']),
                     "address"
+                );
+            } else if tool == "storage_action" {
+                // A file the Mac listed: no command, no pattern, nothing outside the root it names.
+                let path = field(args, "path")?;
+                let identity = field(args, "identity")?;
+                let sha = field(args, "sha256")?;
+                ensure!(
+                    matches!(field(args, "kind")?, "inspect" | "trash" | "restore")
+                        && field(args, "root")?.starts_with('/')
+                        && path
+                            .split('/')
+                            .all(|p| !p.is_empty() && p != "." && p != "..")
+                        && !path.chars().any(|c| c.is_control())
+                        && identity.split(':').count() == 4
+                        && identity
+                            .split(':')
+                            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+                        && sha.len() == 64
+                        && sha.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+                    "storage"
                 );
             } else {
                 ensure!(
@@ -224,6 +245,8 @@ impl Core {
    let mut replacement=None;
    if choice!="approve"{
     if choice=="edit"{
+     // Storage actions are approved as listed or refused, never rewritten.
+     ensure!(r["tool"]!="storage_action","edit");
      let updated=self.request_approval(json!({"verdict_id":v["id"],"tool":r["tool"],"args":d["edited_args"],"evidence_ids":r["evidence_ids"]}))?;
      record["replacement"]=updated["id"].clone();record["edited_args"]=d["edited_args"].clone();replacement=Some(updated);
     }

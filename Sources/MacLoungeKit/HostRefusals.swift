@@ -22,14 +22,15 @@ public struct HostRefusals: Equatable, Sendable {
   /// What the phone shows while something is refused: the phone cannot send it again, the Mac can.
   public var phoneNotice: String? {
     guard !frames.isEmpty else { return nil }
-    return "Mac의 라운지 호스트가 요청 \(frames.count)건을 받지 않았어요. 방에 보이지 않는 메시지나 중단은 처리되지 않았어요. "
-      + "Mac에서 Lounge 호스트를 최신 버전으로 다시 시작한 뒤 라운지 창의 ‘다시 보내기’를 누르세요."
+    return "Requests not received by the Mac host: \(frames.count). Messages and stop requests missing from the room were not processed. "
+      + "Restart the latest Lounge host on your Mac, then select Retry in Lounge."
   }
 
   /// Requests that act on the ledger. The Mac stamps them with the host generation it is talking to, and a host
   /// serving another generation refuses them. The same list as `generation_bound` in lounge/schemas/host-frames.json.
   public static let generationBound: Set<String> = [
-    "approval_decision", "proposal_decision", "correct", "cancel", "phone_confirm", "room_paste", "room_stop",
+    "approval_decision", "proposal_decision", "correct", "cancel", "amend", "choose_recipient", "phone_confirm",
+    "room_paste", "room_stop",
   ]
 
   /// Takes the acknowledged frame out of the queue, and keeps it here when the host refused it. An ack without ok
@@ -46,14 +47,14 @@ public struct HostRefusals: Equatable, Sendable {
   }
 
   /// Shown when the cards of an earlier ledger leave the screen because the host now serves another one.
-  public static let replacedNotice = "라운지 기록이 바뀌어 이전 카드를 내렸어요. 지금 기록에서 다시 묻는 카드만 확인해 주세요."
+  public static let replacedNotice = "Lounge history changed. Previous cards were removed. Review the current cards."
 
   /// Shown when an earlier iPhone app answers a card: its answer cannot be matched to this ledger safely.
   public static let earlierPhoneNotice =
-    "iPhone의 MacLounge 앱이 이전 버전이라 그 응답은 받지 않았어요. iPhone 앱을 업데이트하거나 Mac에서 골라 주세요."
+    "Your iPhone response was declined. Update MacLounge on your iPhone or choose on your Mac."
 
   /// Shown when the host refused a decision made before the ledger was moved or restored.
-  public static let staleNotice = "라운지 기록이 옮겨지거나 복원되기 전에 한 결정이라 실행하지 않았어요. 카드를 다시 확인해 주세요."
+  public static let staleNotice = "This decision predates a move or restore of Lounge history. Review the card again."
 
   /// What the user reads while something is refused.
   public var notice: String? {
@@ -63,8 +64,8 @@ public struct HostRefusals: Equatable, Sendable {
       let name = Self.name(Self.type(frame))
       if !kinds.contains(name) { kinds.append(name) }
     }
-    return "라운지 호스트가 \(kinds.joined(separator: ", ")) \(frames.count)건을 받지 않았어요. 호스트가 이 Mac보다 이전 버전일 수 있어요. "
-      + "Lounge 호스트를 최신 버전으로 다시 시작한 뒤 ‘다시 보내기’를 누르세요. 같은 요청은 한 번만 처리돼요."
+    return "Lounge could not accept these requests: \(kinds.joined(separator: ", ")) (total: \(frames.count)). The host may be out of date. "
+      + "Restart the latest Lounge host, then select Retry. Each request is processed only once."
   }
 
   /// The refused frames, once, to queue again. They keep their ids, and the host keeps one copy per id.
@@ -83,16 +84,18 @@ public struct HostRefusals: Equatable, Sendable {
 
   static func name(_ type: String) -> String {
     switch type {
-    case "room_post": "방 메시지"
-    case "room_handoff": "전달문 요청"
-    case "room_paste": "붙여넣은 답"
-    case "room_stop": "과제 중단"
-    case "phone_confirm": "iPhone 확인"
-    case "approval_decision", "proposal_decision": "결정"
-    case "cancel": "취소"
-    case "correct": "정정"
-    case "event": "공유한 내용"
-    default: "요청"
+    case "room_post": "room message"
+    case "room_handoff": "handoff request"
+    case "room_paste": "pasted reply"
+    case "room_stop": "stop task"
+    case "phone_confirm": "iPhone confirmation"
+    case "approval_decision", "proposal_decision": "decision"
+    case "cancel": "cancel"
+    case "amend": "edit"
+    case "choose_recipient": "recipient selection"
+    case "correct": "correction"
+    case "event": "shared content"
+    default: "request"
     }
   }
 }

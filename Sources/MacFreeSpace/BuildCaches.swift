@@ -1,0 +1,505 @@
+import Darwin
+import Foundation
+
+/// A cache a build tool keeps in a project and makes again on the next build: Cargo's incremental, dependency and
+/// build-script output, SwiftPM's and Xcode's intermediates, index and module cache, and downloaded packages. Found
+/// only by each tool's own signature; products, results and sources are never listed.
+public struct BuildCache: Equatable, Sendable {
+    public enum Tool: String, Codable, Sendable { case cargo, swiftPM, xcode }
+    public enum Part: String, Codable, Sendable {
+        case incremental, dependencies, buildScripts, intermediates, index, moduleCache, packageDownloads
+    }
+    /// The folder the tool keeps its output in: `target`, `.build` or a DerivedData folder.
+    public let home: String
+    /// What it was built from, as far as the tool records it.
+    public let project: String
+    public let tool: Tool
+    public let part: Part
+    /// The folders that make up this part, as they were read.
+    public let items: [ResultFile]
+    public let folders: [String]
+
+    public var id: String { home + "#" + part.rawValue + "#" + (folders.count == 1 ? folders[0] : "\(folders.count)") }
+    public var allocated: Int64 { items.map(\.allocated).reduce(0, +) }
+    public var modified: Date { items.map(\.modified).max() ?? .distantPast }
+}
+
+public struct CacheCandidate: Equatable, Sendable {
+    public enum Reason: String, Codable, Sendable {
+        /// Something in it changed in the last ten minutes.
+        case recentlyChanged
+        /// A process has a file in it open.
+        case openFiles
+        /// A build tool is working in this project, or whether one is could not be told.
+        case activeWork
+        /// Open files could not be checked.
+        case unchecked
+        /// A hard or symbolic link inside: the space is not this cache's alone.
+        case shared
+        /// A downloaded package whose sources could not be shown to come back as they are: changes, untracked files,
+        /// a commit no remote or tag holds, or a checkout git cannot read.
+        case uniqueSource
+        /// Test results are inside; they are kept wherever they are.
+        case holdsResults
+    }
+    public enum Status: Equatable, Sendable { case keep([Reason]), ready }
+    public let cache: BuildCache
+    public let status: Status
+    /// The same folder was moved to the Trash before and the tool made it again: not counted again as recovered.
+    public let regenerated: Bool
+}
+
+/// What runs on this Mac, asked through injectable checks so tests never look at real processes.
+public struct CacheActivity: Sendable {
+    /// true when a process has a file open under the folder, nil when that cannot be told.
+    public var openFiles: @Sendable (URL) -> Bool?
+    /// true when a build tool works in the project folder, nil when that cannot be told.
+    public var working: @Sendable (URL) -> Bool?
+
+    /// true when a downloaded package checkout would come back as it is: clean, and its commit held by a remote
+    /// branch or tag; nil when git cannot tell.
+    public var reproducible: @Sendable (URL) -> Bool?
+
+    public init(openFiles: @escaping @Sendable (URL) -> Bool?, working: @escaping @Sendable (URL) -> Bool?,
+                reproducible: @escaping @Sendable (URL) -> Bool? = CacheActivity.gitReproducible) {
+        self.openFiles = openFiles
+        self.working = working
+        self.reproducible = reproducible
+    }
+
+    /// Only what a remote holds comes back: no changes, untracked or ignored files, no stash, and no commit (HEAD,
+    /// a branch or a tag) that no remote branch holds. A local tag alone proves nothing.
+    public static let gitReproducible: @Sendable (URL) -> Bool? = { checkout in
+        var s = stat()
+        guard lstat(checkout.appendingPathComponent(".git").path, &s) == 0 else { return nil }
+        func git(_ args: [String]) -> (Int32, String) {
+            run("/usr/bin/git", ["-C", checkout.path] + args, timeout: 30)
+        }
+        let (c1, status) = git(["status", "--porcelain", "--untracked-files=all", "--ignored"])
+        guard c1 == 0 else { return nil }
+        if !status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+        let (c2, stash) = git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/stash"])
+        guard c2 == 0 else { return nil }
+        if !stash.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
+        let (c3, local) = git(["rev-list", "-n", "1", "HEAD", "--branches", "--tags", "--not", "--remotes"])
+        guard c3 == 0 else { return nil }
+        return local.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public static let system = CacheActivity(
+        openFiles: { url in
+            // lsof lists the processes holding a file open; it exits 1 both when none is found and with +D when some
+            // are, so the list decides. A timeout or another exit is an answer not had.
+            let (code, out) = run("/usr/sbin/lsof", ["-t", "+D", url.path], timeout: 60)
+            if !out.isEmpty && (code == 0 || code == 1) { return true }
+            return code == 0 || code == 1 ? false : nil
+        },
+        working: { project in
+            // ucomm is the program's own name, without its path; ps pads it with spaces.
+            let (code, out) = run("/bin/ps", ["-axww", "-o", "pid=,ucomm="], timeout: 20)
+            guard code == 0 else { return nil }
+            let pids = buildToolPIDs(out)
+            if pids.isEmpty { return false }
+            // A build tool is running somewhere: it counts if its working folder or its arguments are in this project.
+            // lsof names the real path (/private/var/...), which URL standardizing would turn back into /var/...
+            let root = realpath(project.path, nil).map { p -> String in defer { free(p) }; return String(cString: p) } ?? project.path
+            let (c2, cwd) = run("/usr/sbin/lsof", ["-a", "-d", "cwd", "-Fn", "-p", pids.map(String.init).joined(separator: ",")], timeout: 20)
+            guard c2 == 0 || c2 == 1 else { return nil }
+            if cwd.split(separator: "\n").contains(where: { $0.hasPrefix("n") && ($0.dropFirst() == root || $0.dropFirst().hasPrefix(root + "/")) }) {
+                return true
+            }
+            let (c3, args) = run("/bin/ps", ["-ww", "-o", "args=", "-p", pids.map(String.init).joined(separator: ",")], timeout: 20)
+            guard c3 == 0 || c3 == 1 else { return nil }
+            return args.contains(root)
+        })
+
+    static let buildTools: Set<String> = ["cargo", "rustc", "swift-build", "swift-frontend", "swift-package", "xcodebuild",
+                                          "XCBBuildService", "SWBBuildService", "clang", "ld"]
+
+    /// The processes in `ps -o pid=,ucomm=` output that are build tools, whatever padding ps adds around the name.
+    static func buildToolPIDs(_ psOutput: String) -> [Int32] {
+        psOutput.split(separator: "\n").compactMap { line in
+            let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard parts.count == 2 else { return nil }
+            let name = String(parts[1]).trimmingCharacters(in: .whitespaces)
+            guard buildTools.contains(name.split(separator: "/").last.map(String.init) ?? name) else { return nil }
+            return Int32(parts[0])
+        }
+    }
+
+    static func run(_ tool: String, _ args: [String], timeout: TimeInterval) -> (Int32, String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        // Unread, a stderr pipe can fill with lsof's warnings and stall it.
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return (-1, "") }
+        let deadline = DispatchTime.now() + timeout
+        let reader = DispatchQueue(label: "cache-activity")
+        var data = Data()
+        let group = DispatchGroup()
+        group.enter()
+        reader.async { data = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        if group.wait(timeout: deadline) == .timedOut { p.terminate(); return (-1, "") }
+        p.waitUntilExit()
+        return (p.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+/// Folders moved before, so a cache the tool makes again is shown as regenerated and not counted twice.
+public struct CacheRecord: Codable, Equatable, Sendable {
+    public struct Cleaned: Codable, Equatable, Sendable {
+        public let folder: String
+        public let allocated: Int64
+        public let at: Date
+    }
+    public var version = 1
+    public var cleaned: [Cleaned] = []
+    public init() {}
+
+    public func regenerated(_ cache: BuildCache) -> Bool {
+        cache.folders.contains { f in cleaned.contains { $0.folder == f } }
+    }
+    /// Space moved to the Trash once per folder, whatever was made again after.
+    public var countedOnce: Int64 {
+        Dictionary(grouping: cleaned, by: \.folder).values.compactMap { $0.min { $0.at < $1.at }?.allocated }.reduce(0, +)
+    }
+}
+
+public struct CacheLedger: Sendable {
+    public let url: URL
+    public init(url: URL) { self.url = url }
+
+    public static var standard: CacheLedger {
+        if let path = ProcessInfo.processInfo.environment["MACLOUNGE_CACHE_LEDGER"], !path.isEmpty {
+            return CacheLedger(url: URL(fileURLWithPath: path))
+        }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return CacheLedger(url: support.appendingPathComponent("org.maclounge.mac/BuildCaches.json"))
+    }
+
+    public struct Unreadable: Error {}
+
+    public func read() throws -> CacheRecord {
+        guard FileManager.default.fileExists(atPath: url.path) else { return CacheRecord() }
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        guard let data = try? Data(contentsOf: url), let r = try? d.decode(CacheRecord.self, from: data), r.version == 1 else {
+            throw Unreadable()
+        }
+        return r
+    }
+
+    public func update(_ body: (inout CacheRecord) -> Void) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(url.path + ".lock", O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { throw Unreadable() }
+        defer { close(fd) }
+        flock(fd, LOCK_EX)
+        defer { flock(fd, LOCK_UN) }
+        var r = try read()
+        body(&r)
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try e.encode(r).write(to: url, options: .atomic)
+    }
+}
+
+public enum BuildCaches {
+    static let skip: Set<String> = [".git", "node_modules", ".venv", "venv", "__pycache__", "Pods"]
+
+    /// Walks the folder (not following links, down to `depth` levels) and lists the caches each tool's signature
+    /// proves; also the folder itself when it is a DerivedData folder or holds them.
+    public static func discover(in root: URL, depth: Int = 4) -> [BuildCache] {
+        var out: [BuildCache] = []
+        func isDir(_ u: URL) -> Bool {
+            var s = stat()
+            return lstat(u.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR
+        }
+        func children(_ u: URL) -> [URL] {
+            ((try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [])
+                .filter(isDir).sorted { $0.path < $1.path }
+        }
+        func walk(_ u: URL, _ level: Int) {
+            if let found = cargo(u) ?? swiftPM(u) ?? xcode(u) { out += found; return }
+            guard level < depth else { return }
+            for c in children(u) where !skip.contains(c.lastPathComponent) && c.pathExtension != "xcresult" { walk(c, level + 1) }
+        }
+        // The real path, so a cache found now and at run time has the same name whatever link led to it.
+        guard let start = realRoot(root) else { return [] }
+        walk(start, 0)
+        // Every folder, the marks that named it and each folder on the way must be real folders and files inside
+        // the chosen folder: a link on the way would lead somewhere else.
+        return out.filter { c in
+            inside(c.home, root: start.path) && c.folders.allSatisfy { inside($0, root: start.path) }
+                && marks(c).allSatisfy { regularFile($0) && inside($0, root: start.path, last: false) }
+        }
+    }
+
+    static func realRoot(_ root: URL) -> URL? {
+        realpath(root.path, nil).map { p -> URL in defer { free(p) }; return URL(fileURLWithPath: String(cString: p)) }
+    }
+
+    /// True when `path` lies under `root` and every step down to it is a real folder, not a link. With `last` false
+    /// the final step is not checked (a file).
+    static func inside(_ path: String, root: String, last: Bool = true) -> Bool {
+        guard path.hasPrefix(root + "/") || (path == root && last) else { return false }
+        let steps = path.dropFirst(root.count).split(separator: "/").map(String.init)
+        guard !steps.contains("..") && !steps.contains(".") else { return false }
+        var at = root
+        for (i, step) in steps.enumerated() {
+            at += "/" + step
+            if i == steps.count - 1 && !last { break }
+            var s = stat()
+            guard lstat(at, &s) == 0, (s.st_mode & S_IFMT) == S_IFDIR else { return false }
+        }
+        return true
+    }
+
+    static func regularFile(_ path: String) -> Bool {
+        var s = stat()
+        return lstat(path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFREG
+    }
+
+    /// The files whose presence named this cache's tool.
+    static func marks(_ c: BuildCache) -> [String] {
+        switch c.tool {
+        case .cargo: return [c.home + "/CACHEDIR.TAG", c.home + "/.rustc_info.json"]
+        case .swiftPM: return [c.home + "/workspace-state.json"]
+        case .xcode: return [c.home + "/info.plist"]
+        }
+    }
+
+    /// Test results anywhere inside, found without following links.
+    static func holdsResults(_ folder: String) -> Bool {
+        guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil,
+                                                     options: [], errorHandler: { _, _ in true }) else { return true }
+        for case let u as URL in e where u.pathExtension == "xcresult" { return true }
+        return false
+    }
+
+    /// The package checkouts inside a downloads folder.
+    static func checkouts(_ c: BuildCache) -> [URL] {
+        guard c.part == .packageDownloads else { return [] }
+        return c.folders.filter { $0.hasSuffix("/checkouts") }.flatMap { f in
+            ((try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: f), includingPropertiesForKeys: nil)) ?? [])
+                .filter { u in var s = stat(); return lstat(u.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR }
+        }
+    }
+
+    static func make(_ home: URL, _ project: URL, _ tool: BuildCache.Tool, _ part: BuildCache.Part,
+                     _ folders: [URL]) -> BuildCache? {
+        let present = folders.filter { u in
+            var s = stat()
+            return lstat(u.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR
+        }
+        guard !present.isEmpty else { return nil }
+        return BuildCache(home: home.path, project: project.path, tool: tool, part: part,
+                          items: present.map(ResultBundles.describe), folders: present.map(\.path))
+    }
+
+    /// Cargo: a `target` folder with Cargo's CACHEDIR.TAG; each profile folder holds a `.fingerprint`.
+    static func cargo(_ u: URL) -> [BuildCache]? {
+        guard let tag = try? String(contentsOf: u.appendingPathComponent("CACHEDIR.TAG"), encoding: .utf8),
+              tag.hasPrefix("Signature: 8a477f597d28d172789f06886806bc55"),
+              FileManager.default.fileExists(atPath: u.appendingPathComponent(".rustc_info.json").path)
+        else { return nil }
+        var profiles: [URL] = []
+        for c in (try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] {
+            if FileManager.default.fileExists(atPath: c.appendingPathComponent(".fingerprint").path) { profiles.append(c) }
+            // A cross-compiled build keeps its profiles one level down, under the target triple.
+            for d in (try? FileManager.default.contentsOfDirectory(at: c, includingPropertiesForKeys: nil)) ?? []
+            where FileManager.default.fileExists(atPath: d.appendingPathComponent(".fingerprint").path) { profiles.append(d) }
+        }
+        let project = u.deletingLastPathComponent()
+        return profiles.sorted { $0.path < $1.path }.flatMap { p in
+            [make(u, project, .cargo, .incremental, [p.appendingPathComponent("incremental")]),
+             make(u, project, .cargo, .dependencies, [p.appendingPathComponent("deps")]),
+             make(u, project, .cargo, .buildScripts, [p.appendingPathComponent("build")])].compactMap { $0 }
+        }
+    }
+
+    /// SwiftPM: a `.build` folder with workspace-state.json; each configuration folder (a real folder, not the
+    /// debug/release links) with description.json holds intermediates (`*.build`), the index and module cache.
+    static func swiftPM(_ u: URL) -> [BuildCache]? {
+        guard u.lastPathComponent == ".build",
+              FileManager.default.fileExists(atPath: u.appendingPathComponent("workspace-state.json").path) else { return nil }
+        let fm = FileManager.default
+        let project = u.deletingLastPathComponent()
+        var out: [BuildCache] = []
+        func realDirs(_ d: URL) -> [URL] {
+            ((try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []).filter { c in
+                var s = stat()
+                return lstat(c.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR
+            }.sorted { $0.path < $1.path }
+        }
+        for triple in realDirs(u) {
+            for config in realDirs(triple) where fm.fileExists(atPath: config.appendingPathComponent("description.json").path) {
+                let objects = realDirs(config).filter { $0.pathExtension == "build" }
+                out += [make(u, project, .swiftPM, .intermediates, objects),
+                        make(u, project, .swiftPM, .index, [config.appendingPathComponent("index")]),
+                        make(u, project, .swiftPM, .moduleCache, [config.appendingPathComponent("ModuleCache")])].compactMap { $0 }
+            }
+        }
+        // The Swift Build layout keeps one Xcode-like `out` folder: products stay, the rest is made again.
+        let swiftBuild = u.appendingPathComponent("out")
+        if fm.fileExists(atPath: swiftBuild.appendingPathComponent("Intermediates.noindex").path) {
+            out += [make(u, project, .swiftPM, .intermediates, [swiftBuild.appendingPathComponent("Intermediates.noindex")]),
+                    make(u, project, .swiftPM, .index, [swiftBuild.appendingPathComponent("v5"),
+                                                        swiftBuild.appendingPathComponent("Index.noindex")]),
+                    make(u, project, .swiftPM, .moduleCache, [swiftBuild.appendingPathComponent("ModuleCache.noindex"),
+                                                              swiftBuild.appendingPathComponent("SDKExplicitPrecompiledModules"),
+                                                              swiftBuild.appendingPathComponent("SDKStatCaches.noindex"),
+                                                              swiftBuild.appendingPathComponent("PCH")])].compactMap { $0 }
+        }
+        if let downloads = make(u, project, .swiftPM, .packageDownloads,
+                                [u.appendingPathComponent("checkouts"), u.appendingPathComponent("repositories")]) {
+            out.append(downloads)
+        }
+        return out
+    }
+
+    /// Xcode: a DerivedData folder, whose info.plist names the workspace. Products and Logs (where results are)
+    /// stay out.
+    static func xcode(_ u: URL) -> [BuildCache]? {
+        guard let data = try? Data(contentsOf: u.appendingPathComponent("info.plist")),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let workspace = plist["WorkspacePath"] as? String,
+              FileManager.default.fileExists(atPath: u.appendingPathComponent("Build").path)
+        else { return nil }
+        let project = URL(fileURLWithPath: workspace).deletingLastPathComponent()
+        return [make(u, project, .xcode, .intermediates, [u.appendingPathComponent("Build/Intermediates.noindex")]),
+                make(u, project, .xcode, .index, [u.appendingPathComponent("Index.noindex")]),
+                make(u, project, .xcode, .moduleCache, [u.appendingPathComponent("ModuleCache.noindex")]),
+                make(u, project, .xcode, .packageDownloads, [u.appendingPathComponent("SourcePackages/checkouts"),
+                                                            u.appendingPathComponent("SourcePackages/repositories")])]
+            .compactMap { $0 }
+    }
+
+    public static func classify(_ caches: [BuildCache], now: Date, activity: CacheActivity = .system, record: CacheRecord,
+                                quiet: TimeInterval = 600) -> [CacheCandidate] {
+        // Asked once per project: true, false, or nil when it could not be told.
+        var working: [String: Bool] = [:]
+        var unknown: Set<String> = []
+        return caches.map { c in
+            var why: [CacheCandidate.Reason] = []
+            if now.timeIntervalSince(c.modified) < quiet { why.append(.recentlyChanged) }
+            let open = c.folders.map { activity.openFiles(URL(fileURLWithPath: $0)) }
+            if open.contains(where: { $0 == true }) { why.append(.openFiles) }
+            else if open.contains(where: { $0 == nil }) { why.append(.unchecked) }
+            if working[c.project] == nil && !unknown.contains(c.project) {
+                if let answer = activity.working(URL(fileURLWithPath: c.project)) { working[c.project] = answer }
+                else { unknown.insert(c.project) }
+            }
+            if working[c.project] != false { why.append(.activeWork) }
+            if c.items.contains(where: \.shared) { why.append(.shared) }
+            if checkouts(c).contains(where: { activity.reproducible($0) != true }) { why.append(.uniqueSource) }
+            if c.folders.contains(where: holdsResults) { why.append(.holdsResults) }
+            return CacheCandidate(cache: c, status: why.isEmpty ? .ready : .keep(why), regenerated: record.regenerated(c))
+        }
+    }
+}
+
+/// An approval for one cache as it was shown, for ten minutes, good for one move.
+public struct CacheApproval: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let cache: String
+    public let files: [String: String]
+    public let expires: Date
+
+    public init(_ cache: BuildCache, now: Date, lifetime: TimeInterval = 600) {
+        id = UUID()
+        self.cache = cache.id
+        files = Dictionary(uniqueKeysWithValues: zip(cache.folders, cache.items.map(\.fingerprint)).map { ($0, $1) })
+        expires = now.addingTimeInterval(lifetime)
+    }
+
+    public func valid(at now: Date) -> Bool { now < expires }
+}
+
+/// What the approval listed, what moved, measured; moving to the Trash frees nothing until it is emptied.
+public struct CacheReceipt: Codable, Equatable, Sendable {
+    public let cache: String
+    public let planned: [String]
+    public let moved: [ResultReceipt.Moved]
+    public let allocated: Int64
+    public let regenerated: Bool
+    public let freeBefore: Int64?
+    public let freeAfter: Int64?
+    public let at: Date
+
+    public var measuredChange: Int64? {
+        guard let freeBefore, let freeAfter else { return nil }
+        return freeAfter - freeBefore
+    }
+}
+
+public enum CacheCleanup {
+    public static var spentStandard: SpentApprovals {
+        if let path = ProcessInfo.processInfo.environment["MACLOUNGE_CACHE_APPROVALS"], !path.isEmpty {
+            return SpentApprovals(url: URL(fileURLWithPath: path))
+        }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return SpentApprovals(url: support.appendingPathComponent("org.maclounge.mac/SpentCacheApprovals.json"))
+    }
+
+    /// Reads the cache again right now and moves its folders to the Trash, all of them or none, each checked again
+    /// just before it moves and where it lands. An approval moves once.
+    public static func run(_ approval: CacheApproval, root: URL, now: Date, activity: CacheActivity = .system,
+                           ledger: CacheLedger = .standard, spent: SpentApprovals = spentStandard,
+                           free: (URL) -> Int64? = SimulatorCleanup.freeBytes,
+                           mover: ResultCleanup.Mover = ResultCleanup.trash) -> Result<CacheReceipt, ResultCleanup.Held> {
+        guard approval.valid(at: now) else { return .failure(.expired) }
+        guard let record = try? ledger.read() else { return .failure(.unreadable) }
+        // A record that cannot be written stops the run before anything moves.
+        guard (try? ledger.update { _ in }) != nil else { return .failure(.unreadable) }
+        guard let realRoot = BuildCaches.realRoot(root) else { return .failure(.gone) }
+        guard let cache = BuildCaches.discover(in: root).first(where: { $0.id == approval.cache }) else { return .failure(.gone) }
+        guard Set(cache.folders) == Set(approval.files.keys) else { return .failure(.changed) }
+        let candidate = BuildCaches.classify([cache], now: now, activity: activity, record: record)[0]
+        if case let .keep(why) = candidate.status { return .failure(.notReady(why.map(\.asResultReason))) }
+        guard spent.spend(approval.id) else { return .failure(.alreadyUsed) }
+        let before = free(URL(fileURLWithPath: cache.home))
+        var moved: [ResultReceipt.Moved] = []
+        func undo(_ held: ResultCleanup.Held) -> Result<CacheReceipt, ResultCleanup.Held> {
+            let left = ResultCleanup.restore(moved)
+            return .failure(left.isEmpty ? held : .incomplete(held, left))
+        }
+        for folder in cache.folders {
+            let url = URL(fileURLWithPath: folder)
+            // Again just before it moves: still inside the chosen folder with no link on the way.
+            guard BuildCaches.inside(folder, root: realRoot.path) else { return undo(.changed) }
+            guard let expected = approval.files[folder], ResultBundles.describe(url).fingerprint == expected else { return undo(.changed) }
+            guard let to = try? mover(url) else { return undo(.moveFailed) }
+            moved.append(.init(original: folder, trashed: to.path, fingerprint: expected))
+            guard ResultBundles.describe(to).fingerprint == expected else { return undo(.changed) }
+        }
+        let receipt = CacheReceipt(cache: cache.id, planned: cache.folders, moved: moved, allocated: cache.allocated,
+                                   regenerated: candidate.regenerated, freeBefore: before,
+                                   freeAfter: free(URL(fileURLWithPath: cache.home)), at: now)
+        // Unrecorded, a move would be counted again later: put it back instead.
+        do {
+            try ledger.update { r in
+                r.cleaned += zip(cache.folders, cache.items).map { .init(folder: $0, allocated: $1.allocated, at: now) }
+            }
+        } catch { return undo(.unreadable) }
+        return .success(receipt)
+    }
+}
+
+extension CacheCandidate.Reason {
+    /// The same refusal as a result-bundle reason, so one message list serves both.
+    var asResultReason: ResultCandidate.Reason {
+        switch self {
+        case .recentlyChanged: .recentlyChanged
+        case .openFiles, .activeWork: .running
+        case .unchecked: .referencesUnchecked
+        case .shared: .shared
+        case .uniqueSource: .onlyCopy
+        case .holdsResults: .unexpectedKind
+        }
+    }
+}

@@ -56,7 +56,7 @@ def parse_condition(source):
             raise ValueError
         return visit(ast.parse(source, mode="eval").body)
     except (SyntaxError, ValueError, RecursionError):
-        raise GraphError("schema", message="잘못된 조건식") from None
+        raise GraphError("schema", message="Invalid condition") from None
 
 
 def expr(source, env):
@@ -108,7 +108,7 @@ def ref_expr(source, env):
 
         return visit(ast.parse(source, mode="eval").body)
     except (SyntaxError, ValueError, KeyError, RecursionError):
-        raise GraphError("schema", message="잘못된 조건식") from None
+        raise GraphError("schema", message="Invalid condition") from None
 
 
 def routes(spec, n):
@@ -189,6 +189,8 @@ def _validate(s):
                 "read_mail",
                 "read_calendar",
                 "read_mac_activity",
+                "read_disk_pressure",
+                "read_storage_jobs",
             ):
                 raise GraphError("unknown_tool", id)
         for tool in p.get("actions", []) + ([p["tool"]] if ty == "action" else []):
@@ -208,6 +210,24 @@ def _validate(s):
             ):
                 raise GraphError("unapproved_action", target)
             adjacency[id].append(target)
+        if ty == "approval":
+            # An approval that leads to effects leads to one for each action it may approve, and only on that
+            # action's approval: an approved mail never reaches the calendar step, or the reverse.
+            effects = [
+                (cond, nodes[t]["params"]["tool"])
+                for cond, t in routes(s, n)
+                if t in nodes and nodes[t]["type"] == "action"
+            ]
+            if effects and (
+                {tool for _, tool in effects} != set(p["actions"])
+                or (
+                    len(p["actions"]) > 1
+                    and any(
+                        cond != f"approved_tool == '{tool}'" for cond, tool in effects
+                    )
+                )
+            ):
+                raise GraphError("unapproved_action", id)
         if (
             ty == "agent"
             and p.get("actions")

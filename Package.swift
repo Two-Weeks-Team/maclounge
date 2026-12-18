@@ -8,9 +8,11 @@ let package = Package(
         .library(name: "MacLoungeKit", targets: ["MacLoungeKit"]),
         .library(name: "MacLoungeHost", targets: ["MacLoungeHost"]),
         .library(name: "MacFreeSpace", targets: ["MacFreeSpace"]),
+        .executable(name: "maclounge-job", targets: ["StorageJobRunner"]),
     ],
     targets: [
         .target(name: "MacLoungeKit"),
+        .executableTarget(name: "StorageJobRunner", dependencies: ["MacLoungeKit", "MacFreeSpace"]),
         .target(name: "MacLoungeHost", dependencies: ["MacLoungeKit"]),
         .target(name: "MacFreeSpace", resources: [.copy("Engine")]),
         .testTarget(name: "MacFreeSpaceTests", dependencies: ["MacFreeSpace"]),

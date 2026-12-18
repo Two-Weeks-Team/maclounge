@@ -84,6 +84,17 @@ def grade(rows):
     )
 
 
+def persona_breakdown(rows):
+    """Report actual decisions independently of whether a card was shown."""
+    outcomes, profiles = {}, {}
+    for row in rows:
+        outcomes.setdefault(row["expected"], Counter())[row["actual"]] += 1
+        score = profiles.setdefault(str(row["preset"]), {"correct": 0, "count": 0})
+        score["count"] += 1
+        score["correct"] += row["expected"] == row["actual"]
+    return {"by_goal": {k: dict(v) for k, v in outcomes.items()}, "by_preset": profiles}
+
+
 def scenario(row, path):
     c = Core(path)
     seed(c)
@@ -172,6 +183,7 @@ def evaluate(out):
     (out / "proposals.json").write_text(canonical(scenarios))
     tests = [r for r in rows if r["split"] == "test"]
     proposals = [r for r in scenarios if r["split"] == "test"]
+    personal = [r for r in rows if r["split"] == "persona"]
     result = dict(
         mode="synthetic-scripted-replay",
         test=grade(tests),
@@ -180,7 +192,8 @@ def evaluate(out):
             k: grade([r for r in tests if r["category"] == k])
             for k in ("reading", "meeting", "focus", "hard")
         },
-        persona=grade([r for r in rows if r["split"] == "persona"]),
+        persona=grade(personal),
+        persona_breakdown=persona_breakdown(personal),
         improvement=dict(
             test=len(proposals),
             hits=sum(r["hit"] for r in proposals),

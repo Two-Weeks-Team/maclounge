@@ -37,12 +37,12 @@ def test_a_handed_over_answer_is_shown_as_the_users_and_stops_counting_after_a_c
         "assignments"
     ]
     text = lounge(tmp_path, "handoff", x)["text"]
-    assert text.startswith("[ChatGPT에게]") and "review_excerpt" not in text
+    assert text.startswith("[To ChatGPT]") and "review_excerpt" not in text
     assert (
         lounge(tmp_path, "paste", x, "금요일까지 보내겠습니다")["result"] == "current"
     )
     (a,) = lounge(tmp_path, "show", room)["answers"]
-    assert a["who"] == "ChatGPT · 사용자 전달" and a["counts"]
+    assert a["who"] == "ChatGPT · Manual handoff" and a["counts"]
     handle(Core(tmp_path / "lounge.db"), SCENES["promise_18"], "replay")
     shown = lounge(tmp_path, "show", room)
     assert [a["counts"] for a in shown["answers"]] == [False]

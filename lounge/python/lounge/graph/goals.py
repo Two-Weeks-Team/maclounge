@@ -17,6 +17,7 @@ from cottage.persistence import CottageCheckpointSaver, CottageStore
 from cottage.revisions import OWNER, head
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
+from lounge.telemetry import untraced
 
 STEPS = ["read", "propose", "wait", "verify"]
 # A request expires 24 hours after it is made. The goal reminds the user once, halfway there.
@@ -80,6 +81,23 @@ def decision(c, request):
 def receipt(c, request):
     rows = c.data("SELECT data FROM receipts WHERE request_id=?", request)
     return rows[0] if rows else None
+
+
+def reply_result_title(result):
+    """A completed executor step can be a simulation or a local file, even on recovery."""
+    result = result if isinstance(result, dict) else {}
+    path = result.get("path")
+    if result.get("mock") is True or (
+        isinstance(path, str) and path.startswith("mock/")
+    ):
+        return "Simulation complete. No email was sent."
+    if result.get("local_only") is True or (
+        isinstance(path, str) and path.startswith("outbox/") and path.endswith(".eml")
+    ):
+        return "Reply saved as a file on this Mac. No email was sent."
+    if result.get("delivered") == "mail" and result.get("id"):
+        return "The connected service received the reply."
+    return "Task complete. Reply delivery is unconfirmed."
 
 
 def card_once(c, id, event, **body):
@@ -169,8 +187,8 @@ def build_goal_graph(c):
             "goal-remind:" + s["request_id"],
             s["event_id"],
             decision="ask",
-            title="아직 결정을 기다리고 있어요",
-            question="준비한 답장을 보낼지 결정해 주세요. 다시 묻지 않습니다.",
+            title="Your decision is pending",
+            question="Review the prepared reply. This is the last reminder.",
             goal=thread(s["owner"], s["room"], s["goal"]),
         )
         return {}
@@ -202,13 +220,14 @@ def build_goal_graph(c):
 
     def finish(s):
         g = thread(s["owner"], s["room"], s["goal"])
+        completed = receipt(c, s["request_id"]) if s.get("outcome") == "done" else None
         titles = dict(
-            done="약속한 답장을 보냈어요",
-            budget="계속 바뀌어서 멈췄어요. 직접 확인해 주세요",
-            unknown="결과를 확인하지 못했어요. 다시 보내지 않았어요",
-            rejected="거절해서 이 약속은 여기서 멈췄어요",
-            expired="결정 기한이 지나 보내지 않았어요. 필요하면 다시 준비할게요",
-            resolved="직접 답장해서 이 약속은 마무리됐어요",
+            done=reply_result_title((completed or {}).get("result")),
+            budget="Work stopped after repeated changes. Review this item manually.",
+            unknown="Could not confirm the result. No retry was sent.",
+            rejected="You rejected the reply. Work stopped.",
+            expired="The approval expired. Nothing was sent.",
+            resolved="You replied directly. This task is complete.",
         )
         if s.get("outcome") in titles and s["room"] != PERSONAL:
             # The owner hears it once, from the personal goal. A room gets its own line in its own history.
@@ -326,6 +345,7 @@ def signal(c, s, wanted, now, asked=True):
     return None
 
 
+@untraced
 def start(c, object_key, room=PERSONAL, owner=OWNER, budget=BUDGET):
     if room != PERSONAL:
         c.q(
@@ -376,6 +396,7 @@ def marks(c):
     return {t: (cid, writes.get(t, 0)) for t, cid in latest.items()}
 
 
+@untraced
 def advance(c, now=None):
     """Starts a goal for every open commitment and moves each goal on by what the ledger shows. Safe to repeat."""
     now = now or stamp()

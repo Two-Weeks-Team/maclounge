@@ -8,6 +8,13 @@ import UIKit
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
     @Published private(set) var darkAppearance: Bool?
+    /// The room's light or dark look as this registration's Mac last sent it, kept across launches so a registered
+    /// iPhone opens on the same room before the Mac answers. nil until that Mac has sent its appearance once.
+    @Published private(set) var roomDark: Bool?
+    /// Whether the saved registration has been read. Until then the home screen shows neither the room nor the
+    /// registration screen.
+    @Published private(set) var registrationKnown = false
+    private let savedLook = SavedRoomLook()
     /// The Mac's Keep Awake line, present only while it is on there.
     @Published private(set) var keepAwake: KeepAwakeStatus?
     /// The choice the user asked to stop. Sent with every reply while the Mac still reports that choice.
@@ -31,6 +38,8 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var copiedHandoff: (task: String, copied: Bool)?
     /// What the Mac's lounge host refused, and how to send it again from the Mac.
     @Published private(set) var loungeRefused: String?
+    /// What a held lounge item waits on, source by source, as the Mac says it. Not a card: nothing to answer.
+    @Published private(set) var loungeAccess: [String] = []
     private var askedHandoffs: Set<String> = []
     @Published private(set) var metricsHistory = MetricsHistory()
     @Published private(set) var status: ConnectionStatus = .waiting
@@ -83,6 +92,7 @@ final class PhoneLink: ObservableObject {
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false
+    private let localWiFi = LocalWiFi()
     private var connections: [ObjectIdentifier: (connection: NWConnection, route: ConnectionRoute)] = [:]
     private var deadlines: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var lastReceivedAt: TimeInterval?
@@ -181,7 +191,7 @@ final class PhoneLink: ObservableObject {
             pendingCue = nil
             return
         }
-        if cue.reason == .lowSpace, storage.openSuggestion?.id != cue.id {
+        if cue.reason == .lowSpace, storage.openSuggestion?.id != cue.id, storage.pressure?.cueID != cue.id {
             pendingCue = nil
             return
         }
@@ -234,7 +244,8 @@ final class PhoneLink: ObservableObject {
     }
 
     private func restoreVisit() {
-        // Earlier test builds kept the visit in UserDefaults.
+        // Earlier test builds kept the visit in UserDefaults; earlier releases could switch to a split dashboard.
+        UserDefaults.standard.removeObject(forKey: "classicDashboard")
         UserDefaults.standard.removeObject(forKey: "catVisitAway")
         UserDefaults.standard.removeObject(forKey: "catVisitInProgress")
         guard visit.id == nil, let key, let id = visitFile.visit(for: VisitRegistration.tag(for: key)) else { return }
@@ -272,20 +283,40 @@ final class PhoneLink: ObservableObject {
         return .applicationSupport("CatVisit.json")
     }
 
+    init() {
+        // Read the registration before the first frame, so a registered iPhone never shows the registration screen.
+        // If the keychain cannot be read yet, the home screen waits for the read at activation.
+        do {
+            let stored = try store.load()
+            key = stored
+            isPaired = stored != nil
+            roomDark = savedLook.look(for: stored)
+            registrationKnown = true
+        } catch {}
+        // The saved room and a visit in progress show from the first frame too, not after activation.
+        showLounge()
+        if isPaired { restoreVisit() }
+    }
+
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }
         foreground = active
         if active {
             do {
                 let storedKey = try store.load()
-                if storedKey != key { resetReadings() }
+                if storedKey != key {
+                    resetReadings()
+                    roomDark = savedLook.look(for: storedKey)
+                }
                 key = storedKey
                 isPaired = key != nil
+                registrationKnown = true
                 storageAvailable = true
                 registrationError = nil
                 retryRoomCleanup()
             } catch {
                 storageAvailable = false
+                registrationKnown = true
                 registrationError = "MacLounge could not read the saved registration."
             }
             showLounge()
@@ -368,6 +399,8 @@ final class PhoneLink: ObservableObject {
             pairingCode = nil
             resetReadings()
             visitFile.keep(nil)
+            roomDark = nil
+            savedLook.forget()
             seenSuggestions.forget()
             retryRoomCleanup()
             showLounge()
@@ -389,6 +422,7 @@ final class PhoneLink: ObservableObject {
         actionQueue = ActionQueue()
         loungeCard = nil
         loungeReply = nil
+        loungeAccess = []
         rooms = RoomInbox()
         macSendsRooms = false
         askedHandoffs = []
@@ -417,8 +451,33 @@ final class PhoneLink: ObservableObject {
         let before = storage
         storage.receive(update, now: time)
         if storage.move != before.move { saveMove() }
-        if let notice = storage.openSuggestion {
-            switch seenSuggestions.markSeen(notice.id, registration: VisitRegistration.tag(for: key)) {
+        let registration = VisitRegistration.tag(for: key)
+        // A Mac that judges its disk sends its stage: each stage raised in an episode is announced once, and the older
+        // low space suggestion, which is one of its reasons, only marks itself seen so the cat does not come twice.
+        if let alert = storage.pressure {
+            // A stage lower than one already announced in this episode is the episode easing off: it updates the
+            // card, is marked seen, and brings no visit.
+            let easing = seenSuggestions.announcedAny(alert.higherCueIDs, registration: registration)
+            switch seenSuggestions.markSeen(alert.cueID, registration: registration) {
+            case .new where easing:
+                logger.notice("Disk stage \(alert.stage.rawValue, privacy: .public) in episode \(alert.episode.uuidString, privacy: .public) is lower than one announced, so it only updates the card")
+            case .new:
+                let fresh = (storage.pressureAge ?? .infinity) <= StorageLimits.freshSuggestion
+                logger.notice("Disk stage \(alert.stage.rawValue, privacy: .public) in episode \(alert.episode.uuidString, privacy: .public)\(fresh ? "" : ", too old for a visit", privacy: .public)")
+                let cue = CatCue(id: alert.cueID, reason: .lowSpace, visits: fresh,
+                                 expiresAt: time + StorageLimits.freshSuggestion)
+                catCue = cue
+                pendingCue = fresh ? cue : nil
+            case .unsaved:
+                logger.error("Could not save disk stage \(alert.stage.rawValue, privacy: .public), so it is not announced.")
+            case .seen:
+                break
+            }
+            if let notice = storage.openSuggestion {
+                _ = seenSuggestions.markSeen(notice.id, registration: registration)
+            }
+        } else if let notice = storage.openSuggestion {
+            switch seenSuggestions.markSeen(notice.id, registration: registration) {
             case .new:
                 // A suggestion that was already old when this phone first saw it only shows on the card.
                 let fresh = (storage.noticeAge ?? .infinity) <= StorageLimits.freshSuggestion
@@ -630,8 +689,10 @@ final class PhoneLink: ObservableObject {
                 return .rejected
             }
             key = offeredKey
+            roomDark = savedLook.look(for: offeredKey)
             registrationError = nil
             isPaired = true
+            registrationKnown = true
             pairingCode = nil
             challenge = nil
             startListener(on: .wifi)
@@ -651,14 +712,25 @@ final class PhoneLink: ObservableObject {
             if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
+            if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
             // The confirmation repeats the user's own approval from this session. Nothing else answers it.
             loungeConfirmed = poll.loungeConfirm.flatMap { approvedInSession.contains($0.requestID) ? $0.nonce : nil }
             if let frame = poll.room {
                 let run = rooms.sessionID
-                rooms.apply(frame)
+                // The Mac repeats a frame until the phone confirms it. Only a change is published, so a repeat does not
+                // lay the dashboard and an open room out again.
+                var next = rooms
+                next.apply(frame)
+                if next != rooms { rooms = next }
                 if rooms.sessionID != run {
                     // Handoffs asked of another Mac run never come; the clipboard keeps what the user copied.
                     askedHandoffs = []
+                    copiedHandoff = nil
+                }
+                if let copied = copiedHandoff,
+                   let task = rooms.rooms.lazy.compactMap({ $0.info?.tasks.first { $0.id == copied.task } }).first,
+                   !RoomTaskAction.handoff.fits(task), !RoomTaskAction.paste.fits(task) {
+                    // The task moved on (its answer came, or it stopped): the copy notice no longer applies.
                     copiedHandoff = nil
                 }
                 if frame.kind == .handoff, let task = frame.taskID, askedHandoffs.remove(task) != nil {
@@ -675,6 +747,10 @@ final class PhoneLink: ObservableObject {
             lastReading = (Date(), route)
             self.metrics = poll.metrics
             if darkAppearance != poll.darkAppearance { darkAppearance = poll.darkAppearance }
+            if let dark = poll.darkAppearance, roomDark != dark {
+                roomDark = dark
+                savedLook.keep(dark, for: key)
+            }
             if keepAwake != poll.keepAwake { keepAwake = poll.keepAwake }
             // Once the Mac reports a different choice or none, an earlier stop is done or out of date.
             if poll.keepAwake?.id != keepAwakeStop { keepAwakeStop = nil }
@@ -718,7 +794,8 @@ final class PhoneLink: ObservableObject {
                                      storage: outboundStorage,
                                      loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage,
                                      keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
-                                     room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed)
+                                     room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
+                                     wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

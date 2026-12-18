@@ -2,6 +2,7 @@
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 
@@ -16,7 +17,7 @@ def signature(row):
                 for v in row["verdicts"]
             ],
             [(v["type"], v["sha256"]) for v in row["drafts"]],
-            [v["name"] for v in row["tools"]],
+            [v["name"] for v in row["tools"] if v.get("phase") in (None, "call")],
             [(v["tool"], v["args"]) for v in row["approval_requests"]],
             [v["type"] for v in row["approval_decisions"]],
             [(v["state"], v["result"]["mock"]) for v in row["receipts"]],
@@ -42,10 +43,14 @@ def signature(row):
 
 
 def load(path):
-    data = [signature(json.loads(x)) for x in Path(path).read_text().splitlines()]
-    if len(data) != 25:
-        raise ValueError(f"{path}: {len(data)} rows")
-    return data
+    rows = [json.loads(x) for x in Path(path).read_text().splitlines()]
+    expected = dict(
+        event=18, graph_versions=7, graph_proposals=1, graph_proposal_decisions=1
+    )
+    counts = Counter(key for row in rows for key in expected if key in row)
+    if len(rows) != sum(expected.values()) or counts != expected:
+        raise ValueError(f"{path}: {len(rows)} rows, unexpected record counts {counts}")
+    return [signature(row) for row in rows]
 
 
 if __name__ == "__main__":
@@ -57,4 +62,4 @@ if __name__ == "__main__":
         diff = [i for i, (a, b) in enumerate(zip(reference, actual), 1) if a != b]
         if diff:
             raise ValueError(f"{path}: different rows {diff}")
-        print(path, "25 rows match")
+        print(path, f"{len(actual)} rows match")

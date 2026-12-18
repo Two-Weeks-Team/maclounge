@@ -19,7 +19,7 @@ try {
     await page.goto(url);
     assert.equal(await page.locator("#progress").textContent(), "0 / 200");
     assert.equal(await page.locator("#select option").count(), 200);
-    await page.getByRole("button", { name: "보류" }).click();
+    await page.getByRole("button", { name: "Hold" }).click();
     await page.locator("#next").click();
     const pending = page.waitForEvent("download");
     await page.locator("#save").click();
@@ -41,7 +41,7 @@ try {
         resolve(folder, (who === "A" ? "B" : "A") + ".template.json"),
       );
     await page.waitForFunction(() =>
-      document.getElementById("message").textContent.includes("확인"),
+      document.getElementById("message").textContent.includes("Check the data version, reviewer and file format."),
     );
     await file.delete();
     console.log(

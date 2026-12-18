@@ -1,0 +1,45 @@
+# iPhone: what the split dashboard did, and where it is in the living room
+
+A registered iPhone shows only the living room. Registration has its own screen. This table lists each
+function of the earlier split dashboard (`Apps/iPhone/DashboardView.swift` before T06) and where it is now, with
+the UI test that checks it in `Tests/iPhoneUI/DashboardTests.swift`. Every test listed was moved from the split
+dashboard to the living room without dropping what it checked; the "What changed in the test" column says how.
+
+Evidence: iOS 18.5 simulator (iPhone 16), mock Mac on the loopback port. Full run `.local32/ui/t06-3-all.{log,xcresult,mov}`:
+32 of 34 passed. The 2 failures were `testLivingRoomUsesMacAppearanceAndRealReadings` and
+`testTheRoomKeepsTheMacsLookWithoutTheMacAndInLandscape`: both still asserted the earlier screen, through the graph
+buttons, the `metricsHistory` label and value, and a `livingRoom` value without the theme ("Dark" instead of
+"Dark, Terracotta"). They were rewritten for the living room and passed in `.local32/ui/t06-3-fix.{log,xcresult,mov}`.
+The final runs of one candidate on iOS 18.5 and 26.5 are listed at the end. Command:
+`xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -destination id=<sim> -only-testing:MacLoungePhoneUITests/DashboardTests/<test> test`.
+Not run here: a real iPhone, iOS 26.5, VoiceOver by hand.
+
+| Earlier dashboard | Living room | Entry point / stored value | Test | What changed in the test |
+| --- | --- | --- | --- | --- |
+| Shown before the Mac first answers, with an older Mac, at large text, in landscape, on the storage page, or by the "Classic Dashboard" menu row | Never shown. The living room opens at once from the registration alone | `classicDashboard` setting removed at launch and ignored | `testRegisteredPhoneShowsOnlyTheLivingRoomBeforeTheMacAnswers` | New |
+| Light or dark room from the Mac | The Mac's look. Before the Mac answers: the look it last sent, kept across launches | `loungeDarkAppearance` (cleared when the Mac is removed) | `testTheRoomKeepsTheMacsLookWithoutTheMacAndInLandscape`, `testLivingRoomUsesMacAppearanceAndRealReadings` | New / reads `livingRoom` value "Dark, Terracotta" |
+| The room the Mac decorated: theme, cushion, box and yarn ball | Theme washes the walls and floor (terracotta or sage, same brightness and contrast). Cushion, box and yarn ball stand on the room's left, middle and right floor spots in the Mac's order | `LoungeLayout` as before | `testRoomFromTheMacShowsOnHomeAndSurvivesRelaunch`, `testTheCatRestsWhereTheMacPutTheCushionAndTheYarnBallMovesWithTheRoom`; unit: `LivingRoomTests` (2 themes × 6 arrangements) | Reads `loungeFloor` (items left to right) and the theme from `livingRoom` |
+| Cat day: cushion rest, box, yarn play, visit and return | One cat: rests on the cushion, eats and drinks at the bowls, sits in the box, plays at the ball, naps, watches the TV and the window, all where the Mac put things | — | `testReduceMotionKeepsTheRoutineAsStillPosesOnTheSameClock`, `testTwoTapsBringTheCatToTheBallThenBackToTheCushion`, `testReduceMotionKeepsPlayWhenOnlyTheCushionAndBoxSwap`; unit: `testTheRoutineUsesEachItemWhereTheMacPutIt`, `testATripToTheBallStartsAnywhereAndEndsOnTheCushion` | Timing comes from the routine instead of random seeds; the bowls are now part of the day |
+| Petting, yarn ball tap, Reduce Motion | Same: a tap or stroke purrs; one ball tap turns the head, a second within 4 s brings the cat to play; Reduce Motion shows still poses on the same clock | — | `testTappingTheYarnBallMakesTheCatOnTheCushionLookAtIt`, `testLivingRoomTouchDiskAndVisit` | Cat label is "Cat"; value "<theme>, <activity>" |
+| Registration code and steps | Registration screen (unchanged) | `pairingButton`, `pairingCode` | every test through `registerTestMac` | — |
+| Launch of a registered iPhone | The registration is read before the first frame; while it cannot be read yet, a plain background shows, neither the room nor the registration screen | keychain registration | `testRegisteredPhoneShowsOnlyTheLivingRoomBeforeTheMacAnswers` | Also checks the registration screen never shows (polled every 0.1 s from launch; frames before XCUITest's first look are not observed) |
+| The look the Mac last sent | Kept for that registration only: a new registration, a removed one or another Mac starts from the iPhone's own look | `loungeDarkAppearance` with a one-way tag of the registration | unit: `SavedRoomLookTests` (3) | New |
+| Connection status, Connection Help, last update while paused | Room header: `linkStatus`, `connectionHelp`, `lastReading`. A page over the room hides the header from VoiceOver | — | `testPairRefreshActionReceiptStaleAndForegroundRecovery` | Same steps |
+| Mac action feedback | Room header `actionFeedback`, also while updates are paused | — | `testPendingActionKeepsMacActionsUnavailableUntilItsReceipt`, `testFittingDashboardKeepsControlsInPlaceAfterGutterDrags` | Fixed controls are the bowl, status, menu and cat |
+| Keep Awake line and Stop | Room header `keepAwakeStatus` (one element), `keepAwakeStop` | — | `testKeepAwakeShowsOnThePhoneAndStopsFromIt` | Was failing: the id sat on the cup image and the text |
+| CPU and memory values, memory pressure | Bowls `cpuBowl`, `memoryBowl` (value or "Unavailable"); TV memory line and `pressureStatus` ("Unavailable" before a reading) | — | `testMetricCardsSwitchTogetherAndKeepTheDashboardStable`, `testLivingRoomUsesMacAppearanceAndRealReadings` | Reads the bowls and the TV instead of metric cards |
+| History graph, range, Automatic / Keep CPU / Keep Memory with rotation | TV `metricsHistory` with 10 min / 30 min / 1 hr; `historyDisplay` menu; Automatic turns every 5 s; a bowl keeps its history | `historyGraphDisplay` | `testPinnedGraphKeepsReceivingReadingsAndCanResumeRotation`, `testFirstReadingAtLargestText`, `testAccessibilityTextKeepsLoungeAndMacActionsReachable` | Range is chosen with the TV's buttons instead of a large-text menu |
+| Disk free and total, storage suggestion, file list, move approval, move result | Drive `diskFree` (value "free / total") and the header's `storageSignal` open the **Mac Storage** page (same card, same approval sheet); Done returns to the same room. A Mac that keeps disk space to itself shows no drive reading | the saved move and seen suggestions as before | `testReviewFilesFromDiskReadingWithoutAStorageAlert`, `testFileActionsStayWithTheSelectionInAFullList`, `testLowSpaceSuggestionVisitsOnceAndMovesOnlyTheFileFinderConfirmed`, `testFinishedMoveStaysReachableWithoutItsNamesWhileSharingIsOff`, `testStorageSuggestionIsAnnouncedOnceAcrossRelaunchAndLargestTextKeepsItReachable` | "Show Readings" and the LCD swipe became closing the page; the visit while the page is open is read from the mock Mac |
+| Low-space notice from the cat | Room caption `loungeAnnouncement`: "Tap the drive to review files." | seen suggestions as before | storage suggestion tests | Text names the drive |
+| Visit to the Mac, Call Home, busy Mac, relaunch during a visit | Room cat; the empty cushion keeps the cat's place (`loungeCat` "Empty cushion", calls the cat home); `visitStatus`, `callHome` | the saved visit as before | `testInvitedCatVisitsTheMacOnceAndComesHome`, `testRelaunchedPhoneKeepsTheCushionEmptyUntilTheMacEndsTheVisit`, `testCallHomeAtLargestTextDismissesTheMacVisitFirst`, `testMacVisitCountsOnlyAfterItsOverlayAppears`, `testReduceMotionVisitUsesStillPosesWithTheSameStatus`, `testBusyMacDeclinesTheVisitAndTheCatStaysHome`, `testVisitThatCannotBeSavedIsNeverOfferedToTheMac` | "Resting cat" became "Cat" |
+| Menu: Mac Agent, Mac Actions, Invite to Your Mac, Decorate Lounge, Settings | Same menu in the room header. Decorate Lounge is always listed. The Living Room / Classic Dashboard row is gone | — | `testMenuOpenedBeforeTheMacConnectsStillOpensMacAgent`, `testLivingRoomUsesMacAppearanceAndRealReadings` | Checks the switch rows are gone |
+| Rooms, approvals, recipient choice, wording edits | Mac Agent page. Why sending stopped now sits right above the send button, so it stays in view with the keyboard up | — | `testRoomSendsAboutTheChosenPromiseAndShowsTaskStates`, `testLoungeReviewOnPairedPhone` | Was failing at the keyboard check |
+| Largest text, landscape, short screens | Header and captions sit above the room at full size; the room keeps its proportions and scrolls | — | `testRegisteredPhoneShowsOnlyTheLivingRoomBeforeTheMacAnswers`, `testTheRoomKeepsTheMacsLookWithoutTheMacAndInLandscape`, `testLandscapeKeepsTheLoungeFloorAndCatVisible` | — |
+
+## Removed
+
+- The split dashboard (`MetricsCard`, `DashboardMetricRow`), its automatic switch and the Living Room / Classic
+  Dashboard menu rows. The `classicDashboard` setting is removed at launch.
+- The home-screen `LoungeScene` view: the living room's cat replaces it. Its shared parts stay in `LoungeHome.swift`
+  (visit timings, the Reduce Motion setting, the announcement, the visit notices and the Decorate Lounge page).
+- "Classic Dashboard" in the Mac editor, the README and the release checks.

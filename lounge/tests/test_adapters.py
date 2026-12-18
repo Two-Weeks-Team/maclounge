@@ -289,7 +289,7 @@ def test_the_users_own_words_go_with_the_task_and_nothing_outside_the_grant(c, r
     rooms.ask(c, room["id"], "m1", "먼저 써 줘", KEY)
     x = rooms.ask(c, room["id"], "m2", "영문으로 3줄만", KEY)["assignments"][0]
     text = handoff.export(c, x)["text"]
-    assert "요청: 영문으로 3줄만" in text and "먼저 써 줘" not in text
+    assert "Request: 영문으로 3줄만" in text and "먼저 써 줘" not in text
     t = Synthetic()
     y = rooms.ask(c, room["id"], "m3", "존댓말로", KEY)["assignments"][0]
     local.dispatch(c, y, t)

@@ -1,0 +1,39 @@
+{
+  "skills": {
+    "day-report": {
+      "version": "1",
+      "files": {
+        "SKILL.md": "a62e73bc49ff5ce31fda391155b575b23a6ca5368a938029eafb4cca3b36972f",
+        "references/limits.md": "38d89aba8af2cee1c69963b93eddbce1e361d20a2004f046a06376420d4f3c9a"
+      }
+    },
+    "followup-email": {
+      "version": "1",
+      "files": {
+        "SKILL.md": "192ea0d09f3921c0cb5746f5303f741a157b64ab31c06efee929b35ab7cc7f17",
+        "references/tone.md": "052a6ce18e712153b26ccdd03e4e163b524ad5bfd6b8de0fa2cbcb074c012a14"
+      }
+    },
+    "meeting-brief": {
+      "version": "1",
+      "files": {
+        "SKILL.md": "6e48bfdfefe0df7674b37ff67c9144adcac5ae1f69d580a08edf4fb20f92d6ea",
+        "references/format.md": "6c4a916802c5a924c48d4c9e4277bdbff7f1763016a4e36ff89c29c07629c819"
+      }
+    },
+    "reading-triage": {
+      "version": "1",
+      "files": {
+        "SKILL.md": "a023f63ffd62aff18c2310db52c771c32e2f2c40fd1297ae9c2fa40419b9d8d8",
+        "references/criteria.md": "88d88cbecd3053a4b465e3fb76ae9e372d23170ea54cf7578d8ef40f87d4229e"
+      }
+    },
+    "storage-triage": {
+      "version": "1",
+      "files": {
+        "SKILL.md": "a91aee048b4484e0d07763fcf78c06f47ca8af7447fcf161efecb30daef66b70",
+        "references/causes.md": "d36a6437751af3422661e611d6132977751f43ef480a70bc0105e03ba4e87af2"
+      }
+    }
+  }
+}

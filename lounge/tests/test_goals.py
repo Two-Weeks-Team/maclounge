@@ -64,7 +64,7 @@ def test_a_correction_next_day_replans_and_only_the_new_promise_is_kept(c):
     assert goal(c)["outcome"] == "done"
     assert len(files(c)) == 1 and "18" in files(c)[0].read_text()
     (done,) = cards(c, "goal-finish")
-    assert done["title"] == "약속한 답장을 보냈어요"
+    assert done["title"] == "Simulation complete. No email was sent."
     # Repeating changes nothing.
     assert advance(c) == [] and len(cards(c, "goal-finish")) == 1
 
@@ -104,7 +104,7 @@ def test_a_goal_that_keeps_changing_stops_at_its_budget(c):
     advance(c)
     assert goal(c)["outcome"] == "budget"
     (stop,) = cards(c, "goal-finish")
-    assert "멈췄어요" in stop["title"]
+    assert "stopped" in stop["title"]
     assert advance(c) == [] and len(cards(c, "goal-finish")) == 1
     # Stopping the goal never decides for the user: the event flow's request is still theirs.
     assert not files(c) and not tick(c, stamp(days=1))
@@ -131,7 +131,7 @@ def test_an_unconfirmed_result_is_reported_and_never_sent_again(c):
     advance(c)
     assert goal(c)["outcome"] == "unknown"
     (card,) = cards(c, "goal-finish")
-    assert "다시 보내지 않았어요" in card["title"]
+    assert "No retry was sent" in card["title"]
     assert not tick(c, stamp(days=1)) and advance(c) == []
 
 
@@ -197,7 +197,7 @@ def test_a_promise_the_user_answered_themselves_ends_without_sending(c):
     advance(c)
     assert goal(c)["outcome"] == "resolved" and goal(c)["waiting"] == []
     (end,) = cards(c, "goal-finish")
-    assert "직접 답장" in end["title"]
+    assert "replied directly" in end["title"]
     assert not tick(c, stamp(days=1)) and not files(c)
 
 
@@ -210,7 +210,7 @@ def test_an_expired_request_reads_apart_from_a_refusal(c):
     advance(c)
     assert goal(c)["outcome"] == "expired"
     (end,) = cards(c, "goal-finish")
-    assert "기한이 지나" in end["title"] and "거절" not in end["title"]
+    assert "approval expired" in end["title"] and "rejected" not in end["title"]
     assert not tick(c, stamp(days=1)) and not files(c)
 
 
@@ -299,7 +299,7 @@ def test_a_goal_waiting_for_a_request_reads_the_ledger_only_when_one_is_added(
 ):
     from lounge.graph import goals
 
-    handle(c, SCENES["unclear"], "replay")
+    waiting = handle(c, SCENES["unclear"], "replay")["id"]
     advance(c)
     advance(c)
     assert goal(c)["waiting"] == ["request"]
@@ -313,7 +313,7 @@ def test_a_goal_waiting_for_a_request_reads_the_ledger_only_when_one_is_added(
     assert looked == [], "nothing was asked, so nothing is read again"
     handle(c, SCENES["customer"], "replay")
     advance(c)
-    assert looked, "a new request anywhere is looked at once"
+    assert waiting not in looked, "another event's request does not wake this goal"
     looked.clear()
     advance(c)
     assert looked == []
@@ -342,3 +342,35 @@ def test_a_request_that_takes_a_forgotten_requests_place_is_still_seen(c, forgot
     advance(restarted)
     assert here == [s["waiting"] for s in status(restarted)]
     assert ["decision"] in here
+
+
+def test_staged_email_is_not_a_delivery(c):
+    from lounge.executor import local_files
+
+    event = handle(c, SCENES["promise_17"], "replay")
+    advance(c)
+    resolve(c, request_of(c, event["id"]), "approve")
+    advance(c)
+    tick(c, stamp(seconds=11), execute=local_files)
+    advance(c)
+    (draft,) = (c.home / "outbox").glob("*.eml")
+    assert draft.stat().st_size > 0
+    (done,) = cards(c, "goal-finish")
+    assert done["title"] == "Reply saved as a file on this Mac. No email was sent."
+
+
+@pytest.mark.parametrize(
+    "result,expected",
+    [
+        ({"path": "mock/run.json", "recovered": True}, "Simulation"),
+        ({"path": "outbox/run.eml", "recovered": True}, "saved as a file"),
+        ({"delivered": "mail", "id": "local-1"}, "connected service"),
+        ({"delivered": "mail"}, "unconfirmed"),
+        (None, "unconfirmed"),
+        ({"mock": True, "delivered": "mail", "id": "test"}, "Simulation"),
+    ],
+)
+def test_reply_result_label_needs_receipt_evidence(result, expected):
+    from lounge.graph.goals import reply_result_title
+
+    assert expected in reply_result_title(result)

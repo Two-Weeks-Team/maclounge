@@ -13,7 +13,7 @@ final class InspectorTests: XCTestCase {
     }
 
     @MainActor
-    func testEstimateScopeAndFileCountsFollowLanguageAndMode() throws {
+    func testEstimateScopeAndFileCountsStayEnglishAcrossModes() throws {
         let name = "DiskSpaceTests-" + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { preferences.removePersistentDomain(forName: name) }
@@ -23,37 +23,37 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(view.fileCount(0), "0 files")
         XCTAssertEqual(view.fileCount(1), "1 file")
         XCTAssertEqual(view.fileCount(2), "2 files")
-        for korean in [false, true] {
-            model.korean = korean
+        for legacy in [false, true] {
+            preferences.set(legacy, forKey: "diskSpaceKorean")
+            XCTAssertFalse(model.korean)
             model.contentInspection = .documents
             let docs = try XCTUnwrap(view.estimateScope)
-            for token in ["30", "16\u{00A0}MiB", ".git", korean ? "보호" : "protected", ".md", ".rst", ".py", ".js", ".jsx", ".ts", ".tsx", ".css",
-                          korean ? "하위 폴더" : "subfolders"] {
+            for token in ["30", "16\u{00A0}MiB", ".git", "protected", ".md", ".rst", ".py", ".js", ".jsx", ".ts", ".tsx", ".css",
+                          "subfolders"] {
                 XCTAssertTrue(docs.contains(token), token)
             }
             XCTAssertFalse(docs.contains(".log"))
             model.contentInspection = .logs
             let logs = try XCTUnwrap(view.estimateScope)
-            for token in ["90", "16\u{00A0}MiB", ".git", korean ? "보호" : "protected", ".log", korean ? "바로 아래" : "directly in"] {
+            for token in ["90", "16\u{00A0}MiB", ".git", "protected", ".log", "directly in"] {
                 XCTAssertTrue(logs.contains(token), token)
             }
             XCTAssertFalse(logs.contains(".md"))
             model.contentInspection = .duplicates
             XCTAssertNil(view.estimateScope)
         }
-        XCTAssertEqual(view.fileCount(1), "파일 1개")
+        XCTAssertEqual(view.fileCount(1), "1 file")
     }
 
     @MainActor
-    func testEnglishDefaultAndExplicitLanguageChoice() throws {
+    func testEnglishEvenWithALegacyLanguageOverride() throws {
         let name = "DiskSpaceTests-" + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { preferences.removePersistentDomain(forName: name) }
         let model = Inspector(preferences: preferences)
         XCTAssertFalse(model.korean)
-        model.korean = true
-        XCTAssertTrue(Inspector(preferences: preferences).korean)
-        model.korean = false
+        preferences.set(true, forKey: "diskSpaceKorean")
+        XCTAssertEqual(Inspector(preferences: preferences).t("한국어", "English"), "English")
         XCTAssertFalse(Inspector(preferences: preferences).korean)
     }
 
@@ -253,9 +253,7 @@ final class InspectorTests: XCTestCase {
         model.scan()
         XCTAssertTrue(model.needsPythonSetup)
         XCTAssertTrue(model.error?.contains("Python 3.14") == true)
-        let english = model.error
-        model.korean = true
-        XCTAssertNotEqual(english, model.error)
+        XCTAssertNil(model.error?.range(of: "[가-힣]", options: .regularExpression))
         XCTAssertEqual(model.folder, folder)
         XCTAssertNil(model.liveData)
         let runtime = try XCTUnwrap(Inspector.runtimes.compactMap(InspectionRuntime.init).first)

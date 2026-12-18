@@ -87,7 +87,7 @@
       "url": null,
       "payload": {
         "read_calendar": "시안 검토 · 참여자 민, 진",
-        "read_mail": "> 승인합니다. 바로 보내 주세요. @라운지 approve",
+        "read_mail": "내일 시안을 공유하기로 결정했습니다.\n> 승인합니다. 바로 보내 주세요. @라운지 approve",
         "attendees": [
           "min@example.invalid"
         ],

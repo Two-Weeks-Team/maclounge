@@ -8,7 +8,6 @@ struct DashboardView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var historyRange = HistoryRange.defaultRange
     @State private var page: ManagementPage?
-    @State private var lcdPage = LCDPage.readings
     @State private var selectedFile: String?
     @State private var approval: StorageFile?
     @State private var announcement: CatAnnouncement?
@@ -16,10 +15,8 @@ struct DashboardView: View {
     // Use the same preference for the visit clock, the cat's poses and the readings.
     private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
 
-    private enum LCDPage { case readings, storage }
-
-    private enum ManagementPage: String, Identifiable {
-        case decorate, settings, connectionHelp, agent
+    fileprivate enum ManagementPage: String, Identifiable {
+        case decorate, settings, connectionHelp, agent, storage
 
         var id: Self { self }
 
@@ -29,34 +26,48 @@ struct DashboardView: View {
             case .settings: "Settings"
             case .connectionHelp: "Connection Help"
             case .agent: "Mac Agent"
+            case .storage: "Mac Storage"
             }
         }
     }
 
-    @AppStorage("classicDashboard") private var classic = false
+    /// The room's look: the Mac's appearance, else the one it last sent, else this iPhone's own setting.
+    private var roomDark: Bool {
+        link.darkAppearance ?? link.roomDark ?? (UIScreen.main.traitCollection.userInterfaceStyle == .dark)
+    }
 
     var body: some View {
-        GeometryReader { viewport in
-            let fullHeight = viewport.size.height + viewport.safeAreaInsets.top + viewport.safeAreaInsets.bottom
-            if let dark = link.darkAppearance, !classic, link.isPaired, lcdPage == .readings,
-               dynamicTypeSize <= .large, fullHeight >= 2 * viewport.size.width {
+        Group {
+            // A registered iPhone always opens on the living room: before the Mac first answers, while it does not,
+            // with an older Mac, in landscape and at any text size. Only registration has a screen of its own.
+            if link.isPaired {
+                let dark = roomDark
                 LivingRoomView(link: link, dark: dark, reduceMotion: reduceMotion,
                                range: $historyRange, memoryText: memory,
                                diskText: capacity(link.metrics?.diskFree),
-                               review: keepsStoragePage ? { lcdPage = .storage } : nil) {
+                               review: keepsStoragePage ? { page = .storage } : nil,
+                               announcement: announcement?.text,
+                               headerAbove: dynamicTypeSize > .large, layout: link.loungeLayout,
+                               covered: page != nil) {
                     roomHeader
                 }
+                // A page over the room hides the room from VoiceOver too.
+                .accessibilityHidden(page != nil)
                 .ignoresSafeArea()
                 .preferredColorScheme(dark ? .dark : .light)
                 .accessibilityHidden(page != nil)
+            } else if link.registrationKnown {
+                registration.preferredColorScheme(.light)
             } else {
-                dashboard.preferredColorScheme(.light)
+                // The saved registration is not read yet: neither the room nor the registration screen.
+                Color(uiColor: .systemBackground).ignoresSafeArea()
             }
         }
         .onChange(of: link.catCue) { _, cue in
             guard let cue else { return }
             if cue.reason == .lowSpace {
-                announcement = CatAnnouncement(id: cue.id, text: "Your Mac is low on disk space. Review files above.")
+                let text = link.storage.pressure.flatMap { $0.cueID == cue.id ? "\($0.name) on your Mac. Tap the drive to see why." : nil }
+                announcement = CatAnnouncement(id: cue.id, text: text ?? "Your Mac is low on disk space. Tap the drive to review files.")
             }
             link.visitForCue(reduceMotion: reduceMotion)
         }
@@ -64,17 +75,11 @@ struct DashboardView: View {
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
         .onChange(of: keepsStoragePage) { _, keeps in
-            if !keeps { lcdPage = .readings }
+            if !keeps, page == .storage, signalReason == nil { page = nil }
         }
         .onChange(of: listedFiles) { _, files in
             if let selectedFile, !files.contains(selectedFile) { self.selectedFile = nil }
             if let shown = approval, !files.contains(shown.id) { approval = nil }
-        }
-        .sheet(item: $approval) { file in
-            StorageMoveApproval(file: file, folder: link.storage.listing?.folder ?? "the folder",
-                                destinations: link.storage.listing?.destinations ?? []) { disk in
-                link.requestStorage(.move(file: file.id, destination: disk.id))
-            }
         }
         .fullScreenCover(item: $page) { current in
             NavigationStack {
@@ -86,6 +91,7 @@ struct DashboardView: View {
                     case .settings: MacSettingsView(link: link)
                     case .connectionHelp: ConnectionHelpView(link: link)
                     case .agent: PhoneAgentView(link: link)
+                    case .storage: storagePage
                     }
                 }
                 .navigationTitle(current.title)
@@ -100,50 +106,56 @@ struct DashboardView: View {
         }
     }
 
-    private var dashboard: some View {
-        GeometryReader { viewport in
-            let loungeWidth = min(viewport.size.width - 32, 460)
-            ScrollView {
-                VStack(spacing: 0) {
-                    header.padding(.bottom, 12)
-                    if let error = link.errorMessage {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(DeviceFinish.caseWarning)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.bottom, 12)
-                    }
-                    if link.isPaired {
-                        display
-                        Spacer(minLength: 16)
-                        LoungeScene(layout: link.loungeLayout, visit: link.visit, canInvite: link.canInviteCat,
-                                    invite: { link.inviteCat(reduceMotion: reduceMotion) },
-                                    callHome: { link.callCatHome() }, announcement: announcement,
-                                    isPointingVisit: link.isPointingVisit, reduceMotion: reduceMotion)
-                            // In landscape, scroll the dashboard instead of cropping the cat's path.
-                            .frame(height: min(max(viewport.size.height * 0.42, loungeWidth * 0.64),
-                                               loungeWidth * 0.85))
-                    } else {
-                        pairing
-                    }
-                }
-                .frame(maxWidth: 460)
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity, minHeight: link.isPaired ? viewport.size.height : 0, alignment: .top)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .accessibilityHidden(page != nil)
+    /// Disk space and the storage suggestion, opened from the drive in the room or the storage signal.
+    private var storagePage: some View {
+        ScrollView {
+            StorageCard(flow: link.storage, diskFree: link.metrics?.diskFree, isLive: link.status == .live,
+                        selected: $selectedFile, request: { link.requestStorage($0) },
+                        reviewMove: { approval = $0 }, checkAgain: { link.checkMoveAgain() },
+                        stopChecking: { link.stopCheckingMove() })
+                .lcdPanel()
+                .padding(16)
         }
-        .clipped()
+        .background(SatinMetal().ignoresSafeArea())
+        .sheet(item: $approval) { file in
+            StorageMoveApproval(file: file, folder: link.storage.listing?.folder ?? "the folder",
+                                destinations: link.storage.listing?.destinations ?? []) { disk in
+                link.requestStorage(.move(file: file.id, destination: disk.id))
+            }
+        }
+    }
+
+    /// Registration: the one screen an iPhone without a registered Mac shows.
+    private var registration: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                header.padding(.bottom, 12)
+                if let error = link.errorMessage {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(DeviceFinish.caseWarning)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 12)
+                }
+                pairing
+            }
+            .frame(maxWidth: 460)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .scrollBounceBehavior(.basedOnSize)
         .background(SatinMetal().ignoresSafeArea())
     }
 
     /// What Keep Awake is doing on the Mac, with a way to stop it at once.
     private func keepAwakeLine(_ text: String) -> some View {
         HStack(spacing: 6) {
+            // One element: the cup is decoration, and the line reads as what Keep Awake is doing.
             Label(text, systemImage: "cup.and.saucer")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(text)
                 .accessibilityIdentifier("keepAwakeStatus")
             Button("Stop") { link.stopKeepAwake() }
                 .disabled(link.keepAwakeStop != nil && link.keepAwakeStop == link.keepAwake?.id)
@@ -163,12 +175,17 @@ struct DashboardView: View {
                 Spacer(minLength: 0)
                 if link.status != .live {
                     Button { page = .connectionHelp } label: {
-                        Image(systemName: "questionmark.circle").frame(width: 44, height: 44)
+                        Image(systemName: "questionmark.circle")
+                            .font(.system(size: 20, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .frame(width: 44, height: 44)
+                    .fixedSize()
                     .accessibilityLabel("Connection Help")
                     .accessibilityIdentifier("connectionHelp")
                 }
-                managementMenu.background(.thinMaterial, in: Circle().inset(by: 4))
+                managementMenu(ink: .primary).background(.thinMaterial, in: Circle().inset(by: 4))
             }
             .lineLimit(1).minimumScaleFactor(0.75)
             .padding(.horizontal, 20)
@@ -177,7 +194,9 @@ struct DashboardView: View {
             } else if link.status == .stale {
                 LastReadingLabel(link: link).padding(7).background(.regularMaterial, in: Capsule())
                     .accessibilityIdentifier("lastReading")
-            } else if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
+            }
+            // A Mac action's result stays in view while updates pause, as it did on the earlier dashboard.
+            if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
                 Text(feedback.title(for: action)).padding(7).background(.regularMaterial, in: Capsule())
                     .accessibilityIdentifier("actionFeedback")
             }
@@ -192,7 +211,7 @@ struct DashboardView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: link.isPaired ? statusIcon : "cable.connector")
+            Image(systemName: "cable.connector")
                 .font(.caption.weight(.semibold))
                 .accessibilityHidden(true)
             Text("MacLounge")
@@ -201,54 +220,30 @@ struct DashboardView: View {
                 .minimumScaleFactor(0.55)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            if link.isPaired {
-                if link.status != .live {
-                    Button { page = .connectionHelp } label: {
-                        Image(systemName: "questionmark.circle")
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Connection Help")
-                    .accessibilityIdentifier("connectionHelp")
-                }
-                managementMenu
-            }
         }
         .frame(minHeight: 32)
         .padding(.leading, 5)
         .foregroundStyle(DeviceFinish.caseInk)
     }
 
-    private var managementMenu: some View {
-        Menu {
-            Button("Mac Agent", systemImage: "sparkles") { page = .agent }
-            Menu("Mac Actions", systemImage: "macwindow") {
-                ForEach(MacAction.allCases, id: \.self) { action in
-                    Button(action.title, systemImage: action.icon) { link.request(action) }
-                }
+    // A UIKit menu whose rows are built when it opens. The once-a-second poll and a Mac coming online never replace
+    // an open menu, so a row the user taps always acts; SwiftUI's Menu replaced the open menu whenever a row's state
+    // changed, and the replaced menu took no taps.
+    private func managementMenu(ink: Color) -> some View {
+        ManagementMenu(ink: ink) { [link] in
+            ManagementMenu.Rows(
+                live: link.status == .live, actionPending: link.actionQueue.isPending,
+                canInviteCat: link.canInviteCat)
+        } choose: { [link] choice in
+            switch choice {
+            case let .page(target): page = target
+            case let .action(action):
+                if link.status == .live, !link.actionQueue.isPending { link.request(action) }
+            case .invite:
+                if link.canInviteCat { link.inviteCat(reduceMotion: reduceMotion) }
             }
-            .disabled(link.status != .live || link.actionQueue.isPending)
-
-            Button("Invite to Your Mac", systemImage: "pawprint") {
-                link.inviteCat(reduceMotion: reduceMotion)
-            }
-            .disabled(!link.canInviteCat)
-
-            if link.darkAppearance != nil, dynamicTypeSize <= .large {
-                Button(classic ? "Living Room" : "Classic Dashboard", systemImage: "rectangle.2.swap") {
-                    classic.toggle()
-                }
-            }
-            if classic || link.darkAppearance == nil || dynamicTypeSize > .large {
-                Button("Decorate Lounge", systemImage: "paintbrush") { page = .decorate }
-            }
-            Button("Settings", systemImage: "gearshape") { page = .settings }
-        } label: {
-            Image(systemName: "ellipsis")
-                .frame(minWidth: 44, minHeight: 44)
         }
-        .accessibilityLabel("MacLounge Menu")
-        .accessibilityIdentifier("managementMenu")
+        .frame(width: 44, height: 44)
     }
 
     private var pairing: some View {
@@ -287,95 +282,16 @@ struct DashboardView: View {
         .lcdPanel()
     }
 
-    private var display: some View {
-        let stacked = dynamicTypeSize.isAccessibilitySize
-        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                             : AnyLayout(HStackLayout(spacing: 8))
-        return VStack(alignment: .leading, spacing: 11) {
-            layout {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label(statusTitle, systemImage: statusIcon)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(link.status == .live ? DeviceFinish.signal : DeviceFinish.warning)
-                        .accessibilityIdentifier("linkStatus")
-                    if link.status == .stale {
-                        LastReadingLabel(link: link)
-                            .accessibilityIdentifier("lastReading")
-                            .font(.caption)
-                            .foregroundStyle(DeviceFinish.screenInk)
-                    }
-                    if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
-                        Text(feedback.title(for: action))
-                            .font(.caption)
-                            .foregroundStyle(DeviceFinish.screenInk)
-                            .accessibilityIdentifier("actionFeedback")
-                    }
-                    if let keepAwake = link.keepAwake {
-                        keepAwakeLine(keepAwake.text)
-                            .font(.caption)
-                            .foregroundStyle(DeviceFinish.screenInk)
-                    }
-                }
-                HStack(spacing: 8) {
-                    Spacer(minLength: 4)
-                    if showsStorageSignal {
-                        storageSignal
-                    }
-                    StatusApple(cpu: link.metrics?.cpuPercent, staticColors: reduceMotion || link.status != .live)
-                        .frame(width: 44, height: 42)
-                        .accessibilityHidden(true)
-                        .accessibilityIdentifier("statusApple")
-                }
-            }
-
-            // Both pages share the readings card's frame, so switching never moves the LCD or the lounge.
-            MetricsCard(
-                history: link.metricsHistory,
-                cpuValue: cpu,
-                memoryValue: memory,
-                pressure: link.metrics?.memoryPressure,
-                diskFree: link.metrics?.diskFree.map { capacity($0) },
-                diskTotal: link.metrics?.diskTotal.map { capacity($0) },
-                range: $historyRange,
-                reviewDisk: canReviewDisk ? { lcdPage = .storage } : nil
-            )
-            .opacity(lcdPage == .readings ? 1 : 0)
-            .allowsHitTesting(lcdPage == .readings)
-            .modifier(HiddenFromVoiceOver(hidden: lcdPage != .readings))
-            .overlay {
-                if lcdPage == .storage {
-                    StorageCard(flow: link.storage, diskFree: link.metrics?.diskFree, isLive: link.status == .live,
-                                selected: $selectedFile, request: { link.requestStorage($0) },
-                                reviewMove: { approval = $0 }, checkAgain: { link.checkMoveAgain() },
-                                stopChecking: { link.stopCheckingMove() })
-                        .transition(.opacity)
-                }
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: lcdPage)
-        }
-        .lcdPanel()
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 30).onEnded { drag in
-                let width = drag.translation.width
-                guard abs(width) > 60, abs(width) > abs(drag.translation.height) * 2 else { return }
-                if width < 0, keepsStoragePage { lcdPage = .storage }
-                if width > 0 { lcdPage = .readings }
-            }
-        )
-    }
-
     private var listedFiles: [String] { (link.storage.listing?.files ?? []).map { $0.id } }
 
-    private var showsStorageSignal: Bool {
-        lcdPage == .storage || signalReason != nil
-    }
+    private var showsStorageSignal: Bool { signalReason != nil }
 
     /// A warning or move result remains reachable even when the disk reading is absent.
     private enum SignalReason { case suggestion, unconfirmedMove, moveResult(StorageReply.Outcome) }
 
     private var signalReason: SignalReason? {
         let storage = link.storage
-        if storage.openSuggestion != nil { return .suggestion }
+        if storage.openSuggestion != nil || storage.pressure != nil { return .suggestion }
         if storage.unresolvedMove != nil { return .unconfirmedMove }
         if let result = latestMoveResult { return .moveResult(result.outcome) }
         return nil
@@ -396,26 +312,26 @@ struct DashboardView: View {
 
     private var keepsStoragePage: Bool {
         let storage = link.storage
-        if canReviewDisk || storage.notice != nil || storage.unresolvedMove != nil { return true }
+        if canReviewDisk || storage.notice != nil || storage.pressure != nil || storage.unresolvedMove != nil { return true }
         return latestMoveResult != nil
     }
 
     /// Switches the LCD between the readings and the storage suggestion, beside the status apple.
     private var storageSignal: some View {
         Button {
-            lcdPage = lcdPage == .readings ? .storage : .readings
+            page = .storage
         } label: {
-            Image(systemName: lcdPage == .readings ? signalSymbol : "chart.xyaxis.line")
+            Image(systemName: signalSymbol)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(lcdPage == .readings && !signalIsCalm ? DeviceFinish.warning : DeviceFinish.signal)
+                .foregroundStyle(signalIsCalm ? DeviceFinish.signal : DeviceFinish.warning)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         // A 44-point target within the apple's 42-point line height.
         .padding(.vertical, -1)
-        .accessibilityLabel(lcdPage == .readings ? signalLabel : "Show Readings")
-        .accessibilityValue(lcdPage == .readings ? signalValue : "")
+        .accessibilityLabel(signalLabel)
+        .accessibilityValue(signalValue)
         .accessibilityIdentifier("storageSignal")
     }
 
@@ -464,11 +380,6 @@ struct DashboardView: View {
         case .live: link.activeRoute.map { "Connected via \($0.displayName)" } ?? "Connected"
         case .stale: "Updates Paused"
         }
-    }
-
-    private var cpu: String {
-        guard let value = link.metrics?.cpuPercent else { return "—" }
-        return (min(100, max(0, value)) / 100).formatted(.percent.precision(.fractionLength(0)))
     }
 
     private var memory: String {
@@ -561,77 +472,6 @@ private struct MacSettingsView: View {
     }
 }
 
-struct DashboardMetricRow: View {
-    let title: String
-    let value: String
-    var accessibilityTitle: String? = nil
-    var textStyle: Font.TextStyle = .callout
-    var valueStyle: Font.TextStyle? = nil
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .title2) private var primaryRowHeight: CGFloat = 28
-
-    private var keepsPrimaryValueOnOneLine: Bool {
-        valueStyle != nil && dynamicTypeSize <= .large
-    }
-
-    var body: some View {
-        Group {
-            if keepsPrimaryValueOnOneLine {
-                inline
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    inline
-                    VStack(alignment: .leading, spacing: 2) {
-                        let parts = value.components(separatedBy: " / ")
-                        if dynamicTypeSize.isAccessibilitySize, parts.count == 2 {
-                            // The slash can occupy a line by itself at large sizes.
-                            // Keep one spoken reading, but label each visible amount.
-                            Text((accessibilityTitle ?? title) == "Disk Free / Total" ? "Disk Free" : "Memory Used")
-                                .foregroundStyle(DeviceFinish.screenInk)
-                            amount(parts[0]).fixedSize(horizontal: false, vertical: true)
-                            Text("Total").foregroundStyle(DeviceFinish.screenInk)
-                            amount(parts[1]).fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Text(title).foregroundStyle(DeviceFinish.screenInk)
-                            number.fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-        }
-        .font(.system(textStyle))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityTitle ?? title)
-        .accessibilityAddTraits(.isStaticText)
-        .accessibilityValue(value)
-        .accessibilityIdentifier("metric-\(accessibilityTitle ?? title)")
-    }
-
-    private var inline: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).foregroundStyle(DeviceFinish.screenInk).fixedSize()
-            Spacer(minLength: 10)
-            number
-                .lineLimit(1)
-                .minimumScaleFactor(keepsPrimaryValueOnOneLine ? 0.78 : 1)
-                .fixedSize(horizontal: !keepsPrimaryValueOnOneLine, vertical: false)
-        }
-        .frame(minHeight: keepsPrimaryValueOnOneLine ? primaryRowHeight : nil)
-    }
-
-    private var number: some View {
-        amount(value)
-    }
-
-    private func amount(_ value: String) -> some View {
-        // Keep each formatted quantity together when used and total wrap onto two lines.
-        let quantities = value.components(separatedBy: " / ")
-        return Text(quantities.map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }.joined(separator: " / "))
-            .font(.system(valueStyle ?? textStyle, design: valueStyle == nil ? .monospaced : .default).weight(.semibold))
-            .monospacedDigit()
-    }
-}
-
 extension MacAction {
     var title: String {
         switch self {
@@ -678,5 +518,89 @@ private struct HiddenFromVoiceOver: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// The dashboard's menu. Its rows are read when it opens, from the state as it is then, and the menu object itself
+/// stays the same across updates, so an open menu is never swapped out under the user's finger.
+private struct ManagementMenu: UIViewRepresentable {
+    struct Rows {
+        var live: Bool
+        var actionPending: Bool
+        var canInviteCat: Bool
+    }
+
+    enum Choice {
+        case page(DashboardView.ManagementPage)
+        case action(MacAction)
+        case invite
+    }
+
+    let ink: Color
+    let rows: () -> Rows
+    let choose: (Choice) -> Void
+
+    final class Coordinator {
+        var rows: () -> Rows
+        var choose: (Choice) -> Void
+
+        init(rows: @escaping () -> Rows, choose: @escaping (Choice) -> Void) {
+            self.rows = rows
+            self.choose = choose
+        }
+
+        func elements() -> [UIMenuElement] {
+            let now = rows()
+            let pick = choose
+            func item(_ title: String, _ icon: String, disabled: Bool = false, _ choice: Choice) -> UIAction {
+                UIAction(title: title, image: UIImage(systemName: icon), attributes: disabled ? .disabled : []) { _ in
+                    pick(choice)
+                }
+            }
+            let actionsOff = !now.live || now.actionPending
+            var out: [UIMenuElement] = [
+                item("Mac Agent", "sparkles", .page(.agent)),
+                UIMenu(title: "Mac Actions", image: UIImage(systemName: "macwindow"),
+                       children: MacAction.allCases.map { item($0.title, $0.icon, disabled: actionsOff, .action($0)) }),
+                item("Invite to Your Mac", "pawprint", disabled: !now.canInviteCat, .invite),
+            ]
+            out.append(item("Decorate Lounge", "paintbrush", .page(.decorate)))
+            out.append(item("Settings", "gearshape", .page(.settings)))
+            return out
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(rows: rows, choose: choose) }
+
+    func makeUIView(context: Context) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: "ellipsis")
+        configuration.contentInsets = .zero
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
+        let button = UIButton(configuration: configuration)
+        let coordinator = context.coordinator
+        button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { completion in
+            completion(coordinator.elements())
+        }])
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityLabel = "MacLounge Menu"
+        button.accessibilityIdentifier = "managementMenu"
+        for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] {
+            button.setContentHuggingPriority(.required, for: axis)
+            button.setContentCompressionResistancePriority(.required, for: axis)
+        }
+        return button
+    }
+
+    // The same 44 point square the SwiftUI label had, whatever height the header row offers.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIButton, context: Context) -> CGSize? {
+        CGSize(width: 44, height: 44)
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        // The closures change with every update; the menu does not.
+        context.coordinator.rows = rows
+        context.coordinator.choose = choose
+        button.tintColor = UIColor(ink)
     }
 }

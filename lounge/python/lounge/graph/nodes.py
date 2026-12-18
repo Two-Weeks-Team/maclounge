@@ -2,6 +2,8 @@ import re
 
 from cottage.core import canonical, scrub, sha, stamp
 
+from lounge import trajectory
+
 from .spec import expr
 
 
@@ -46,8 +48,8 @@ def local_step(c, n, s):
         text = e["payload"].get(tool, e["payload"].get("text", e["subject"]))
         ev = c.add_evidence(dict(event_id=eid, source_ref=tool, excerpt=text))
         if not reason:
-            c.add(
-                "tools", eid, dict(name=tool, at=stamp(), args_hash=sha(canonical(p)))
+            trajectory.local(
+                c, eid, s["run_id"], n["id"], tool, p, dict(evidence_id=ev["id"])
             )
         if ty == "read":
             return dict(s, evidence=ev)
@@ -62,9 +64,9 @@ def local_step(c, n, s):
                     decision="silent" if reason else "act",
                     evidence_ids=[ev["id"]],
                     reason_code=reason or "user_pref",
-                    rationale="흐름 조건으로 건너뜀"
+                    rationale="Skipped by workflow conditions"
                     if reason
-                    else "회의 메모만 남겼습니다.",
+                    else "Saved meeting notes only.",
                 )
             )
             s = dict(s, verdict=v, decision=v["decision"])
@@ -88,7 +90,7 @@ def local_step(c, n, s):
                 sha256=sha(content),
             ),
         )
-        c.add(
-            "tools", eid, dict(name="write_draft", at=stamp(), args_hash=sha(content))
+        trajectory.local(
+            c, eid, s["run_id"], n["id"], "write_draft", dict(kind="note"), dict(id=vid)
         )
     return s

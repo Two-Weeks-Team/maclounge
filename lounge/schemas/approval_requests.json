@@ -46,7 +46,8 @@
       "enum": [
         "send_email",
         "create_event",
-        "run_mac_action"
+        "run_mac_action",
+        "storage_action"
       ]
     },
     "verdict_id": {

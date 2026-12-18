@@ -220,8 +220,8 @@ public struct KeepAwakeOffer: Equatable, Sendable {
     /// The offer naming its task, so two running tasks are never confused.
     public func text(title: String?) -> String? {
         open.map { offer in
-            let subject = title.map { "‘\($0)’ 작업은" } ?? "이 작업은"
-            return "\(subject) \(offer.minutes)분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?"
+            let subject = title.map { "“\($0)”" } ?? "This task"
+            return "\(subject) may take about \(offer.minutes) minutes. Keep your Mac awake while it runs?"
         }
     }
 

@@ -43,6 +43,18 @@ def parser(sub):
     p.add_argument("--mail", action="store_true")
     p.add_argument("--calendar", action="store_true")
     p.add_argument("--since", default="28d")
+    p = sub.add_parser(
+        "mcp", help="grant, revoke or show the local MCP mail and calendar reads"
+    )
+    p.add_argument("action", choices=["grant", "revoke", "status"])
+    p.add_argument(
+        "--account", help="the one account these reads are for, like gmail:work"
+    )
+    p = sub.add_parser("urgent", help="let a deadline within 30 minutes through focus")
+    p.add_argument("state", choices=["on", "off", "status"])
+    p = sub.add_parser("skills", help="the packaged Agent Skills a run may use")
+    p.add_argument("state", choices=["status", "restore"])
+    p.add_argument("name", nargs="?")
     p = sub.add_parser("forget")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--all", action="store_true")
@@ -50,6 +62,14 @@ def parser(sub):
     p = sub.add_parser("eval")
     p.add_argument("--out", type=Path)
     p.add_argument("--add")
+    # Send the checked traces of synthetic events to the allowed LangSmith project; refused without an explicit opt-in.
+    p.add_argument("--push", action="store_true")
+    # langsmith-local: fix R01-R09 results in one process, score them with AgentEvals in another, uploading nothing.
+    p.add_argument(
+        "--engine",
+        choices=["replay-metrics", "langsmith-local"],
+        default="replay-metrics",
+    )
     for name, ops in (
         ("graph", "list history show rollback export import diff edit"),
         ("proposals", "list show approve reject edit"),
@@ -72,21 +92,46 @@ def execute(c, a):
             if a.preset:
                 text = personas()[a.preset - 1]
             else:
-                target = input("대상 (빈칸은 프리셋) ").strip()
+                target = input("Role (leave blank for presets) ").strip()
                 if target:
                     text = (
                         personas()[0]
                         .replace("1인 창업자", target)
-                        .replace("AI 제품 지원사업", input("목표 "))
-                        .replace("집중 중에는 보류", input("선호 "))
+                        .replace("AI 제품 지원사업", input("Goal "))
+                        .replace("집중 중에는 보류", input("Preference "))
                     )
                 else:
                     text = personas()[
-                        int(input("1 창업자 · 2 연구자 · 3 개발자 · 4 팀 리드 ") or "1")
+                        int(
+                            input(
+                                "1 Founder · 2 Researcher · 3 Developer · 4 Team lead "
+                            )
+                            or "1"
+                        )
                         - 1
                     ]
             path.write_text(text)
         return str(path)
+    if cmd == "mcp":
+        from .connections import grant_mcp, mcp_grant, revoke_mcp
+
+        if a.action == "grant":
+            return grant_mcp(c, a.account)
+        if a.action == "revoke":
+            return revoke_mcp(c)
+        grant = mcp_grant(c)
+        return grant and dict(grant, fingerprint=grant["fingerprint"][:12])
+    if cmd == "urgent":
+        from .sources import set_urgent, urgent_enabled
+
+        if a.state != "status":
+            set_urgent(c, a.state == "on")
+        return dict(urgent=urgent_enabled(c))
+    if cmd == "skills":
+        from . import skills
+
+        restored = skills.restore(c, a.name) if a.state == "restore" else []
+        return dict(skills.status(c), restored=restored)
     if cmd == "feeds":
         from .connections import refresh
 
@@ -130,11 +175,31 @@ def execute(c, a):
                     print(canonical(row), flush=True)
             time.sleep(0.5)
     if cmd == "eval":
+        if getattr(a, "push", False):
+            from . import trace_export
+
+            why = trace_export.push_allowed()
+            require(why is None, f"push refused: {why}")
+            from langsmith import Client
+
+            queued, refused = [], {}
+            for (eid,) in c.q("SELECT id FROM events ORDER BY rowid"):
+                try:
+                    queued.append(trace_export.export(c, eid)["run"])
+                except trace_export.Refused as r:
+                    refused[r.code] = refused.get(r.code, 0) + 1
+            sent = trace_export.flush(c, trace_export.langsmith_transport(Client()))
+            return dict(
+                queued=len(queued),
+                sent=len(sent),
+                refused=refused,
+                status=trace_export.status(c),
+            )
         if a.add:
             from .quality import observe
 
             event = share(a.add)
-            expected = input("기대 판정 ")
+            expected = input("Expected decision ")
             require(expected in ("act", "ask", "hold", "silent"))
             require(os.getenv("LOUNGE_MODEL"), "new examples require configured model")
             with tempfile.TemporaryDirectory() as folder:
@@ -148,6 +213,18 @@ def execute(c, a):
                 f.write(canonical(dict(event=event, result=res)) + "\n")
             return res
         folder = a.out or tempfile.mkdtemp(dir=HOME)
+        if a.engine == "langsmith-local":
+            from .evaluation import run_local
+
+            report = run_local(folder)
+            summary = {
+                k: report[k] for k in ("count", "passed", "totals", "controls_caught")
+            }
+            require(
+                report["passed"] == report["count"] and report["controls_caught"],
+                "local evaluation failed",
+            )
+            return dict(path=str(folder), evaluation=summary)
         return dict(path=str(folder), metrics=evaluate(folder))
     if cmd == "forget":
         waiting = forget(c, a.event)

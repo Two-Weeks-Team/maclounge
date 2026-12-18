@@ -6,7 +6,9 @@ from pathlib import Path
 from cottage.core import Core, stamp, uid
 from deepagents import FilesystemPermission, create_deep_agent
 
+from lounge import sandbox
 from lounge.replay import ReplayChatModel
+from lounge.telemetry import untraced
 from lounge.runner import handle
 
 from .compile import commitment
@@ -91,20 +93,18 @@ def simulate(c, base, patch, signals):
         "SELECT data FROM events WHERE json_extract(data,'$.ts')>=? ORDER BY rowid",
         stamp(days=-14),
     )
-    rows = []
-    for event in events:
-        if event["kind"] not in base["spec"]["trigger"]["event_kinds"]:
-            continue
-        old, new = [replay(s, event) for s in (base["spec"], after)]
-        rows.append(
-            dict(
-                event_id=event["id"],
-                before=old["output"],
-                after=new["output"],
-                old_path=old["nodes"],
-                new_path=new["nodes"],
-            )
-        )
+    kinds = base["spec"]["trigger"]["event_kinds"]
+    # Replaying past events under both flows runs in an isolated job: it cannot reach the ledger, the network or
+    # the user's files. Without isolation the preview is not made, and so nothing is proposed.
+    preview = sandbox.run(
+        "policy_preview",
+        dict(
+            base=base["spec"],
+            after=after,
+            events=[e for e in events if e["kind"] in kinds],
+        ),
+    )
+    rows = preview["rows"]
     changed = [r for r in rows if r["before"] != r["after"]]
     promised = {e["id"] for e in events if commitment(e["payload"])}
     small = {
@@ -118,7 +118,7 @@ def simulate(c, base, patch, signals):
         for r in changed
         if r["before"] == "email" and r["after"] == "note"
     }
-    count, old_score, new_score = dev_scores(base["spec"], after)
+    count, old_score, new_score = preview["dev"]
     return dict(
         window_days=14,
         events=len(rows),
@@ -158,6 +158,7 @@ def candidates(c, base):
     return list(out.values())
 
 
+@untraced
 def improve(c, flow="meeting", *, defer=False):
     base = c.active_graph(flow)
     if flow != "meeting" or any(n["id"] == "small" for n in base["spec"]["nodes"]):
@@ -165,7 +166,13 @@ def improve(c, flow="meeting", *, defer=False):
     signals = candidates(c, base)
     if len(signals) < 3 or any(x["flow_id"] == flow for x in c.pending_proposals()):
         return
+    if sandbox.backend() is None:
+        # The preview needs an isolated job. The proposal waits for a host that can run one.
+        return
     patch = proposal_patch(base)
+    if c.rejected_recently(flow, patch):
+        # The same change was rejected: the same question is not asked again.
+        return
     audit = []
     result = {}
 
@@ -202,9 +209,9 @@ def improve(c, flow="meeting", *, defer=False):
         result["item"] = c.create_proposal(
             dict(
                 flow_id=flow,
-                title="사내 두 명 이하 회의는 메모만 남길까요?",
-                rationale=f"후속 메일을 {len(signals)}번 거절했습니다. 지난 2주 초안 {sim['drafts']}개 중 {len(sim['changed'])}개가 메모로 바뀝니다. "
-                f"고객 약속이 있는 회의 {len(sim['commitments_kept'])}건은 그대로 준비하고, 사라지는 약속은 {len(sim['commitments_lost'])}건입니다.",
+                title="Save notes only for internal meetings of up to two people?",
+                rationale=f"You declined {len(signals)} follow-up emails. Over the past two weeks, {len(sim['changed'])} of {sim['drafts']} drafts would have become notes. "
+                f"Meetings with customer commitments kept: {len(sim['commitments_kept'])}. Commitments lost: {len(sim['commitments_lost'])}.",
                 signal_ids=[s["id"] for s in signals],
                 evidence_ids=evidence,
                 patch=patch,

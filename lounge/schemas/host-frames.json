@@ -7,19 +7,25 @@
     "proposal_decision",
     "correct",
     "cancel",
+    "amend",
+    "choose_recipient",
     "ignored",
     "action_result",
     "phone_confirm",
     "room_post",
     "room_handoff",
     "room_paste",
-    "room_stop"
+    "room_stop",
+    "storage_roots",
+    "storage_candidate"
   ],
   "generation_bound": [
     "approval_decision",
     "proposal_decision",
     "correct",
     "cancel",
+    "amend",
+    "choose_recipient",
     "phone_confirm",
     "room_paste",
     "room_stop"

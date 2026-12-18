@@ -49,6 +49,12 @@ public struct StorageFlow: Equatable, Sendable {
     public private(set) var notice: StorageNotice?
     /// How old `notice` was when the Mac last sent it.
     public private(set) var noticeAge: TimeInterval?
+    /// The disk stage the Mac judged, from caution up, while disk space is shared.
+    public private(set) var pressure: StorageAlert?
+    /// How long ago the Mac raised it, when the Mac knows.
+    public private(set) var pressureAge: TimeInterval?
+    /// Test simulators the Mac's Disk Space offers, counted, while disk space is shared.
+    public private(set) var simulators: SimulatorSummary?
     public private(set) var step: Step = .idle
     /// The latest folder listing.
     public private(set) var listing: StorageReply?
@@ -274,6 +280,10 @@ public struct StorageFlow: Equatable, Sendable {
             }
             clearReview(keepScan: false)
         }
+        // The Mac sends its stage with every poll, so an ended episode clears it here too.
+        pressure = storage.pressure
+        pressureAge = storage.pressureAge
+        simulators = storage.simulators
         if let notice = storage.notice {
             // Even the first alert may follow a manual review. A fresh list can still
             // arrive, but a selection from the old list can no longer authorize a move.
@@ -320,6 +330,9 @@ public struct StorageFlow: Equatable, Sendable {
         clearReview(keepScan: false)
         notice = nil
         noticeAge = nil
+        pressure = nil
+        pressureAge = nil
+        simulators = nil
         // The latest move keeps only what happened: its file, disks and free space measurements leave the phone,
         // also from the saved record. Once sharing resumes the full result is asked for again by the same id.
         // A move the person stopped checking is never asked about again, so its last answer stays as it is

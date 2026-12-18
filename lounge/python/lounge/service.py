@@ -12,8 +12,8 @@ from .daemon import drain
 from .executor import local_files, lookup, mock, recipient, tick
 from .graph.goals import advance
 from .graph.improve import improve
-from .runner import drive, process, resolve, resume
-from .sources import focus, report
+from .runner import drive, process, resolve, resume_or_stop
+from .sources import focus, report, urgent_now
 
 
 # One HTTP client per recipient for the life of the process; a cycle runs twice a second.
@@ -57,15 +57,25 @@ def cycle(c, mode):
             pending["mode"],
             Command(resume=True),
         )
+    recheck(c, mode)
+    # Cards the owner's notification rule kept go out when it says (see notify_policy).
+    from .notify_policy import release
+
+    # While the owner is focused (or the last cycle saw focus), kept cards wait for the focus summary.
+    release(
+        c,
+        focused=mode == "live"
+        and (bool(getattr(c, "focused", False)) or focus(c, dict(kind="")) >= FOCUS_S),
+    )
     for r in c.data(
         "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE d.id IS NULL AND json_extract(a.data,'$.expires_at')<=?",
         stamp(),
     ):
         resolve(c, r, "reject", message="expired")
     for r in c.data(
-        "SELECT a.data FROM approval_requests a JOIN approval_decisions d ON a.id=d.id JOIN verdicts v ON v.id=json_extract(a.data,'$.verdict_id') WHERE json_extract(d.data,'$.type') NOT IN ('edit','needs_review') AND json_extract(a.data,'$.legacy_v1') IS NULL AND NOT EXISTS (SELECT 1 FROM node_runs n WHERE n.event=a.event AND json_extract(n.data,'$.run_id')=json_extract(v.data,'$.run_id') AND json_extract(n.data,'$.node_id')=json_extract(v.data,'$.node_id') AND json_extract(n.data,'$.outcome')='ok')"
+        "SELECT a.data FROM approval_requests a JOIN approval_decisions d ON a.id=d.id JOIN verdicts v ON v.id=json_extract(a.data,'$.verdict_id') WHERE json_extract(d.data,'$.type') NOT IN ('edit','needs_review') AND json_extract(a.data,'$.legacy_v1') IS NULL AND NOT EXISTS (SELECT 1 FROM signals s WHERE json_extract(s.data,'$.kind')='resume_failed' AND json_extract(s.data,'$.ref_id')=a.id) AND NOT EXISTS (SELECT 1 FROM node_runs n WHERE n.event=a.event AND json_extract(n.data,'$.run_id')=json_extract(v.data,'$.run_id') AND json_extract(n.data,'$.node_id')=json_extract(v.data,'$.node_id') AND json_extract(n.data,'$.outcome')='ok')"
     ):
-        resume(c, r)
+        resume_or_stop(c, r)
     tick(c, execute=delivery(mode)[0])
     # Long-term goals read what the flows and the executor left and move on; they run no effect themselves.
     advance(c)
@@ -88,7 +98,7 @@ def cycle(c, mode):
             if (
                 mode == "live"
                 and focus(c, e) >= 1500
-                and not e["payload"].get("urgent")
+                and not urgent_now(c, e)
                 and e["kind"] not in ("day_report", "focus_summary")
             ):
                 e["payload"]["focused"] = True
@@ -102,6 +112,70 @@ def cycle(c, mode):
 
 
 FOCUS_S = 1500
+
+# A held item is looked at again when its time comes, at most this many times in all; after that it waits for the user.
+RECHECK = ("source_unavailable", "info_missing")
+LOOKS = 3
+
+
+def readable(c, e):
+    """Whether a live read of this event's own mail and calendar could be granted now. Nothing is read to find out."""
+    from .connections import mcp_grant
+
+    grant = mcp_grant(c)
+    account = (e.get("payload") or {}).get("source_account")
+    return bool(grant) and not grant["revoked_at"] and grant["account"] == account
+
+
+def recheck(c, mode):
+    """The look again a hold promised. Only live, only for a hold a live run made, and only for the item's current revision whose latest verdict is
+    this hold, with nothing asked, approved or done for it since. The timer is consumed before the look, so a failed or
+    repeated cycle never looks twice; the new verdict sets its own. A source still not readable under a grant waits
+    another hour without a model call."""
+    if mode != "live":
+        return
+    import json
+
+    from cottage import revisions
+
+    due = c.q(
+        "SELECT id,event,data FROM timers WHERE due<=? AND json_extract(data,'$.decision')='hold'"
+        " AND json_extract(data,'$.reason_code') IN (?,?) ORDER BY due",
+        stamp(),
+        *RECHECK,
+    )
+    for key, event, data in due:
+        held = json.loads(data)
+        if held.get("mode") != mode:
+            # A replay's hold is a replay's: a live cycle never takes it to a model or a connected source.
+            continue
+        e = c.get("events", event)
+        with c.tx():
+            c.q("DELETE FROM timers WHERE id=?", key)
+            if not e or not revisions.current(c, event):
+                continue
+            t = c.trace(event)
+            if (
+                not t["verdicts"]
+                or t["verdicts"][-1]["id"] != key
+                or t["approval_requests"]
+                or t["receipts"]
+                or sum(v["decision"] == "hold" for v in t["verdicts"]) > LOOKS
+            ):
+                continue
+            if held["reason_code"] == "source_unavailable" and not readable(c, e):
+                c.q(
+                    "INSERT INTO timers VALUES(?,?,?,?)",
+                    key,
+                    event,
+                    stamp(hours=1),
+                    data,
+                )
+                continue
+        try:
+            process(c, e, mode)
+        except Exception as error:
+            print("recheck failed", event, type(error).__name__, file=sys.stderr)
 
 
 def attend(c):
@@ -119,8 +193,18 @@ def attend(c):
                 "SELECT id,event FROM timers WHERE json_extract(data,'$.reason_code')='focus' ORDER BY due"
             )
         )
+        if not focused and not held:
+            # Nothing held by focus: cards kept by the owner's rule that fell due meanwhile go out as usual.
+            from .notify_policy import release
+
+            release(c)
+            return
         if not held:
             return
+        from .notify_policy import take_due
+
+        # Cards the owner's rule kept that fell due during focus join this one card instead of a card each.
+        kept = take_due(c)
         subjects = [c.get("events", event)["subject"] for _, event in held]
         for key, _ in held:
             c.q("DELETE FROM timers WHERE id=?", key)
@@ -128,9 +212,10 @@ def attend(c):
             "card",
             dict(
                 id="focus-" + held[0][0],
-                title=f"집중하는 동안 {len(held)}건을 미뤄 두었어요",
-                one_line=" · ".join(subjects),
+                title=f"집중하는 동안 {len(held) + len(kept)}건을 미뤄 두었어요",
+                one_line=" · ".join(subjects + [str(x["title"]) for x in kept]),
                 held=[event for _, event in held],
+                items=kept,
             ),
         )
         c.enqueue_bridge("cat_state", dict(state="bring", key="focus-" + held[0][0]))
@@ -149,6 +234,14 @@ def feed_loop(c, stop):
         stop.wait(1800)
 
 
+def storage_receipt(c, r):
+    rows = c.q(
+        "SELECT 1 FROM approval_requests WHERE id=? AND json_extract(data,'$.tool')='storage_action'",
+        r.get("request_id"),
+    )
+    return bool(rows)
+
+
 def run(c, mode, canvas=True):
     if mode == "live":
         from .connections import live_model
@@ -157,7 +250,13 @@ def run(c, mode, canvas=True):
     with (c.home / "runner.lock").open("a") as held:
         lock(held, wait=False)
         find = delivery(mode)[1]
-        c.recover(lambda key: find(c, key))
+        from .executor import routed
+
+        settled = c.recover(lambda key: routed(c, key, find))
+        if any(storage_receipt(c, r) for r in settled or []):
+            from .storage_actions import publish
+
+            publish(c)
         native = shutil.which("cottaged") if c.backend == "rust" else None
         daemon = subprocess.Popen(
             [native, str(c.home)]

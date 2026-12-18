@@ -379,3 +379,121 @@ def test_an_account_and_uid_that_spell_the_same_key_stay_apart(c):
         )
     )
     assert m["revision"]["object_key"] != cal["revision"]["object_key"]
+
+
+class ModelEntered(Exception):
+    pass
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """Counts every way into a model; entering one stops the run there."""
+    from lounge import agent
+
+    calls = []
+
+    def entered(*args, **kw):
+        calls.append(args)
+        raise ModelEntered
+
+    monkeypatch.setattr(agent, "lookup", entered)
+    monkeypatch.setattr(agent, "live_model", entered)
+    return calls
+
+
+def cards(c, event):
+    return c.q(
+        "SELECT body_json FROM bridge_queue WHERE kind='card' AND event=?", event
+    )
+
+
+def handled(c, e, mode="live"):
+    from lounge.runner import handle, seed
+
+    seed(c)
+    try:
+        return handle(c, e, mode)
+    except ModelEntered:
+        return None
+
+
+@pytest.mark.parametrize("mode", ["replay", "live"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "감사합니다.",
+        "안녕하세요! 좋은 하루 보내세요 :)",
+        "민지님, 고맙습니다~",
+        "자료 공유드립니다.",
+        "잘 받았습니다. 감사합니다.",
+        "Thanks!",
+    ],
+)
+def test_noop_skips_model(c, model, mode, text):
+    from lounge import trajectory
+
+    e = handled(c, mail("g1", text, thread_id="t-g"), mode)
+    t = c.trace(e["id"])
+    assert model == []
+    assert [(v["decision"], v["reason_code"]) for v in t["verdicts"]] == [
+        ("silent", "courtesy")
+    ]
+    assert not t["approval_requests"] and not cards(c, e["id"])
+    (run,) = trajectory.runs(c, e["id"])
+    assert run["calls"] == []
+
+
+def test_thanks_in_the_thread_leaves_the_commitment_alone(c, model):
+    _, m1 = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    old = propose(c, m1, "17일에 드립니다")
+    reply = handled(c, mail("m2", "감사합니다!", in_reply_to="m1"))
+    # The same thread without a reply reference: no question which commitment it changes.
+    handled(c, mail("m3", "좋은 하루 보내세요."))
+    assert model == [] and open_requests(c) == [old["id"]] and not asks(c)
+    assert reply["revision"]["object_key"] != m1["revision"]["object_key"]
+    approve(c, old)
+    assert run(c) == ["17일에 드립니다"]
+
+
+def test_thanks_with_a_correction_is_a_change(c, model):
+    _, m1 = c.ingest(mail("m1", "시안은 17일까지 드릴게요."))
+    propose(c, m1, "17일에 드립니다")
+    handled(c, mail("m2", "감사합니다. 마감은 18일로 정정합니다.", in_reply_to="m1"))
+    assert len(model) == 1 and open_requests(c) == []
+    (m2,) = [
+        e
+        for e in c.data("SELECT data FROM events")
+        if e["payload"].get("message_id") == "m2"
+    ]
+    assert m2["revision"]["object_key"] == m1["revision"]["object_key"]
+    assert m2["revision"]["revision"] == 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "안녕하세요. 내일까지 자료 부탁드립니다.",
+        "감사합니다! 회의는 3시입니다.",
+        "Thanks, can you send it by Friday?",
+        "안녕하세요. 견적서 보내 주실 수 있나요",
+    ],
+)
+def test_a_request_after_a_greeting_reaches_the_model(c, model, text):
+    handled(c, mail("g2", text, thread_id="t-g"))
+    assert len(model) == 1
+
+
+def test_a_share_with_something_in_it_is_not_courtesy():
+    from cottage.revisions import courtesy
+
+    base = dict(source="mail", kind="mail_received", subject="자료")
+    assert courtesy(dict(base, payload=dict(text="공유드립니다.")))
+    assert not courtesy(
+        dict(base, payload=dict(text="공유드립니다.", attachments=["a.pdf"]))
+    )
+    assert not courtesy(
+        dict(base, url="https://example.org/a", payload=dict(text="공유합니다"))
+    )
+    assert not courtesy(
+        dict(base, kind="calendar.ended", payload=dict(text="감사합니다"))
+    )

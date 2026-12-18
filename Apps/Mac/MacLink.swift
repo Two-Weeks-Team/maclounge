@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MacFreeSpace
 import MacLoungeHost
 import MacLoungeKit
 import OSLog
@@ -50,6 +51,20 @@ final class MacLink: ObservableObject {
     /// locked, and gone once it is answered or its task ends.
     @Published private(set) var keepAwakeNotice: String?
     @Published private(set) var storageNotice: StorageNotice?
+    /// How close the disk is to running out, on the Mac alone: it needs neither the model nor a phone.
+    @Published private(set) var storageAlert: StorageAlert?
+    /// The person's own free space goal; nil (the default) until they set one.
+    @Published private(set) var storageTarget: UInt64?
+    /// Cleanup proposals: the one folder the person chose (none, closed, until they choose one), whether the lounge has
+    /// applied it, and what the lounge's ledger says it can put back. Saved as chosen, applied or not.
+    @Published private(set) var cleanup: CleanupState = UserDefaults.standard.data(forKey: "cleanupState")
+        .flatMap { try? JSONDecoder().decode(CleanupState.self, from: $0) } ?? CleanupState() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(cleanup), forKey: "cleanupState") }
+    }
+    var cleanupFolder: URL? { cleanup.wanted.map { URL(fileURLWithPath: $0) } }
+    /// When the shown stage was raised in this run, by uptime; unknown for one restored after a relaunch, so a phone
+    /// shows it without sending the cat for an old warning.
+    private var storageRaisedAt: TimeInterval?
     /// The room saved on this Mac, and whether the registered iPhone confirmed it.
     @Published private(set) var loungeRoom: LoungeRoom?
     @Published private(set) var loungeSync: MacLoungeKeeper.Sync = .none
@@ -72,7 +87,41 @@ final class MacLink: ObservableObject {
     private var lounge = MacLoungeKeeper(file: .applicationSupport("Lounge.json", folder: "org.maclounge.mac"))
     private let overlay = VisitOverlay()
     private var storageWatch = StorageWatch()
+    /// Counted test simulators for the phone, read every ten minutes off the main thread; nil when the list or the
+    /// job record could not be read.
+    private var simulatorSummary: SimulatorSummary?
+    private var simulatorsReadAt: TimeInterval?
+    private var readingSimulators = false
+
+    private func refreshSimulators() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !readingSimulators, simulatorsReadAt.map({ now - $0 >= 600 }) ?? true else { return }
+        readingSimulators = true
+        Task.detached(priority: .utility) {
+            let summary: SimulatorSummary? = {
+                guard let devices = try? SimulatorCleanup.list(nil), let record = try? SimulatorLedger.standard.read()
+                else { return nil }
+                let rows = Simulators.classify(devices, set: SimulatorCleanup.userSet, owners: record.owners, failures: record.evidence(alive: SimulatorLedger.alive),
+                                               runningJobs: record.runningJobs(alive: SimulatorLedger.alive), now: Date())
+                let ready = rows.filter { $0.status == .ready }
+                return SimulatorSummary(candidates: ready.count,
+                                        candidateBytes: ready.compactMap(\.device.dataBytes).reduce(0, +),
+                                        kept: rows.count - ready.count)
+            }()
+            await MainActor.run {
+                self.simulatorSummary = summary
+                self.simulatorsReadAt = ProcessInfo.processInfo.systemUptime
+                self.readingSimulators = false
+            }
+        }
+    }
     private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
+    private var storagePressure = StoragePressure()
+    private var storageTrend = StorageTrend()
+    /// Jobs started through maclounge-job; read every few seconds, never written by the app.
+    private let storageJobs = StorageJobLedger.standard
+    private var runningJobs: (read: TimeInterval, jobs: StorageJobs)?
+    private let storagePressureFile = DurableFile.applicationSupport("StoragePressure.json", folder: "org.maclounge.mac")
     private var storageAssistant: StorageAssistant
     private var storageSession: StorageSession
     private var storageAvailable = true
@@ -109,7 +158,21 @@ final class MacLink: ObservableObject {
         }
         storageNotice = storageWatch.notice
         lowSpaceThreshold = storageWatch.threshold
+        if let saved = try? storagePressureFile.read(),
+           let pressure = try? JSONDecoder().decode(StoragePressure.self, from: saved) {
+            storagePressure = pressure
+        }
+        storageAlert = Self.shown(storagePressure.alert)
+        storageTarget = storagePressure.policy.target
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
+        BridgeClient.shared.storageState = { [weak self] body in self?.cleanupHost(body) }
+        // An error naming the frame that carries the current choice makes it sendable again; others change nothing.
+        BridgeClient.shared.frameRefused = { [weak self] ref in self?.cleanup.refused(frame: ref) }
+        // A choice the lounge has not applied goes again once the bridge is back.
+        BridgeClient.shared.connectedAgain = { [weak self] in
+            guard let self, self.cleanup.needsSending else { return }
+            self.sendCleanupChoice()
+        }
         overlay.onShown = { [weak self] id in
             self?.logger.notice("Cat visit on screen: \(id.uuidString, privacy: .public)")
             self?.visits.overlayShown(id)
@@ -280,15 +343,151 @@ final class MacLink: ObservableObject {
 
     /// Checks the disk reading once a second, whether or not an iPhone is connected.
     private func watchStorage(_ metrics: Metrics) {
-        guard let change = storageWatch.observe(free: metrics.diskFree, now: ProcessInfo.processInfo.systemUptime) else { return }
-        storageNotice = storageWatch.notice
-        saveStorageWatch()
-        switch change {
-        case let .opened(id):
-            logger.notice("Low disk space suggestion opened: \(id.uuidString, privacy: .public), level \(self.storageWatch.threshold, privacy: .public) bytes")
-        case let .resolved(id):
-            logger.notice("Low disk space suggestion resolved: \(id.uuidString, privacy: .public)")
+        let now = ProcessInfo.processInfo.systemUptime
+        if let change = storageWatch.observe(free: metrics.diskFree, now: now) {
+            storageNotice = storageWatch.notice
+            saveStorageWatch()
+            switch change {
+            case let .opened(id):
+                logger.notice("Low disk space suggestion opened: \(id.uuidString, privacy: .public), level \(self.storageWatch.threshold, privacy: .public) bytes")
+            case let .resolved(id):
+                logger.notice("Low disk space suggestion resolved: \(id.uuidString, privacy: .public)")
+            }
         }
+        // The share of the disk, the trend and the user's own level, judged here whatever the phone or the model do.
+        let sample = StorageSample(volume: sampler.volume, total: metrics.diskTotal, free: metrics.diskFree, now: now)
+        storageTrend.add(sample)
+        var runsOut: TimeInterval?
+        if case let .runsOut(seconds, _, _) = storageTrend.outlook(now: now) { runsOut = seconds }
+        let absolute = storageWatch.openSuggestion == nil ? nil : storageWatch.threshold
+        if runningJobs.map({ now - $0.read >= 5 }) ?? true {
+            // A jobs file that cannot be read gives no job reason; the share, the trend and the level still apply.
+            runningJobs = (try? storageJobs.read()).map { (now, $0) }
+        }
+        // What jobs under way still expect to use: their reservation against what is free, or unknown when one runs
+        // with nothing known about it.
+        var job: UInt64??
+        if let jobs = runningJobs?.jobs, !jobs.running.isEmpty {
+            job = jobs.reserved > 0 ? .some(jobs.reserved) : (jobs.runningUnknown ? .some(nil) : nil)
+        }
+        let change = storagePressure.observe(sample, absolute: absolute, runsOut: runsOut, job: job)
+        // The menu follows every reading; only a change is saved and logged.
+        storageAlert = Self.shown(storagePressure.alert)
+        guard let change else { return }
+        switch change {
+        case let .raised(alert):
+            storageRaisedAt = now
+            tellLounge(alert, outlook: storageTrend.outlook(now: now))
+            logger.notice("Disk pressure raised to \(String(describing: alert.stage), privacy: .public): free \(alert.free, privacy: .public) of \(alert.total ?? 0, privacy: .public) bytes, \(alert.why.joined(separator: "; "), privacy: .public), episode \(alert.episode.uuidString, privacy: .public), policy \(alert.policy, privacy: .public)")
+        case .updated, .lowered:
+            break
+        case let .ended(episode):
+            storageRaisedAt = nil
+            logger.notice("Disk pressure ended: episode \(episode.uuidString, privacy: .public)")
+        }
+        do {
+            try storagePressureFile.write(JSONEncoder().encode(storagePressure))
+        } catch {
+            logger.error("Could not save the disk pressure state.")
+        }
+    }
+
+    /// Tells the lounge once per stage raised, so its agent can look into why; the warning above does not wait for it.
+    /// Numbers and reasons only, no paths.
+    private func tellLounge(_ alert: StorageAlert, outlook: StorageTrend.Outlook) {
+        let record = try? storageJobs.read()
+        let jobs = record.map { StorageEvidence.jobs($0) } ?? StorageEvidence.jobsUnknown
+        let event: [String: Any] = [
+            "source": "mac_storage", "kind": "storage_pressure", "subject": alert.title,
+            "payload": [
+                "external_id": "storage:\(alert.episode.uuidString):\(alert.stage.rawValue)",
+                "stage": alert.stage.rawValue,
+                "read_disk_pressure": StorageEvidence.pressure(alert, outlook: outlook),
+                "read_storage_jobs": jobs,
+                // Whether the job record could be read, and nothing runs that it knows nothing about.
+                "jobs": record.map { $0.runningUnknown ? "unknown" : "known" } ?? "unknown",
+            ] as [String: Any],
+        ]
+        BridgeClient.shared.send("event", event)
+    }
+
+    /// The answer to "how is the disk doing?" right now, from the readings kept here: free now and an hour ago, the
+    /// person's own goal, the rate and time to run out, what running jobs still expect and, for a job named, the room it
+    /// leaves, judged as `maclounge-job check` does. Nothing is asked of a model.
+    /// With no job chosen, a need typed is checked as a first run of a new job.
+    func storageAnswer(korean: Bool, next: StorageJobKey? = nil, need: String = "") -> [String] {
+        let now = ProcessInfo.processInfo.systemUptime
+        let jobs = try? storageJobs.read()
+        let typed = DiskNowPanel.need(need)
+        var stated: UInt64?
+        if case let .bytes(n) = typed { stated = n }
+        // No job chosen means a new one: with its need blank the answer says to type it.
+        let job = next ?? .firstRun
+        return StorageAnswer.make(trend: storageTrend, now: now, free: metrics?.diskFree, total: metrics?.diskTotal,
+                                  target: storagePressure.policy.target, jobs: jobs, next: job, stated: stated,
+                                  statedInvalid: typed == .invalid, statedAmbiguous: typed == .ambiguous, volume: sampler.volume,
+                                  reserve: storagePressure.policy.jobReserve).lines(korean: korean)
+    }
+
+    /// Jobs that have run before, for choosing the next one; the record is only read.
+    var storageJobKeys: [StorageJobKey] {
+        guard let jobs = try? storageJobs.read() else { return [] }
+        var seen = Set<StorageJobKey>()
+        return jobs.done.map(\.key).reversed().filter { seen.insert($0).inserted }
+    }
+
+    /// Allows the lounge to propose cleanup in one folder, or closes it (nil). The lounge keeps the folder beside its
+    /// ledger; nothing moves until a card for one file is approved there.
+    func allowCleanup(in folder: URL?) {
+        cleanup.choose(folder)
+        sendCleanupChoice()
+    }
+
+    /// Sends the chosen folder (or the closing) as the lounge has not yet applied it. A frame the bridge could not take
+    /// stays marked unsent and goes again on the next connection; until the lounge applies it, nothing new is asked.
+    func sendCleanupChoice() {
+        cleanup.sent(BridgeClient.shared.send("storage_roots", StorageCleanup.roots(cleanupFolder)))
+    }
+
+    /// The lounge's own account of cleanup: what it applied and what its ledger can put back.
+    private func cleanupHost(_ body: [String: Any]) {
+        cleanup.host(
+            applied: body["applied"] as? String, roots: body["roots"] as? [String] ?? [],
+            shelved: CleanupState.shelved(body))
+    }
+
+    /// Asks the lounge about one file in the allowed folder: look at it, move it to the shelf, or put it back. Returns
+    /// why it was not sent, or nil once it was.
+    @discardableResult
+    func proposeCleanup(_ file: URL, want: String) -> String? {
+        guard let folder = cleanupFolder else { return "No folder has been approved for cleanup suggestions." }
+        guard let path = StorageCleanup.relative(file, in: folder) else { return "Choose a file inside the approved folder." }
+        return proposeCleanup(path: path, want: want)
+    }
+
+    @discardableResult
+    func proposeCleanup(path: String, want: String) -> String? {
+        guard cleanup.canPropose else { return cleanup.wanted == nil ? "No folder has been approved for cleanup suggestions." : cleanup.status }
+        guard let frame = StorageCleanup.candidate(path, want: want) else { return "This cleanup action is unavailable." }
+        // What can be put back changes only when the lounge reports a finished move or put-back.
+        guard BridgeClient.shared.send("storage_candidate", frame) != nil else { return "Could not send to Lounge." }
+        return nil
+    }
+
+    /// The person's own free space goal; none unless they set one. Saved with the disk pressure state.
+    func setStorageTarget(_ value: UInt64?) {
+        storagePressure.policy.target = value
+        storageTarget = value
+        do {
+            try storagePressureFile.write(JSONEncoder().encode(storagePressure))
+        } catch {
+            logger.error("Could not save the disk pressure state.")
+        }
+    }
+
+    /// The menu shows pressure from caution up; attention alone stays quiet.
+    private static func shown(_ alert: StorageAlert?) -> StorageAlert? {
+        alert.flatMap { $0.stage >= .caution ? $0 : nil }
     }
 
     private func saveStorageWatch() {
@@ -327,7 +526,11 @@ final class MacLink: ObservableObject {
         // Without sharing, only what happened to a move the phone already started is sent.
         storageSession.sharing = sharesDiskSpace
         let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
-        let storage = storageSession.outbound(notice: storageWatch.notice, noticeAge: noticeAge)
+        if sharesDiskSpace { refreshSimulators() }
+        let storage = storageSession.outbound(
+            notice: storageWatch.notice, noticeAge: noticeAge, pressure: Self.shown(storagePressure.confirmedAlert),
+            pressureAge: storageRaisedAt.map { ProcessInfo.processInfo.systemUptime - $0 },
+            simulators: simulatorSummary)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         // Rooms go only to a phone that said it reads them, and never push the poll past what the wire carries.
         let roomFrame = phoneReadsRooms ? BridgeClient.started?.roomFrame() : nil
@@ -337,7 +540,8 @@ final class MacLink: ObservableObject {
                               keepAwake: keepAwake.phoneStatus, roomCapabilities: [RoomSync.capability],
                               room: roomFrame,
                               loungeConfirm: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneConfirm : nil },
-                              loungeRefused: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.refusals.phoneNotice : nil })
+                              loungeRefused: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.refusals.phoneNotice : nil },
+                              loungeAccess: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneAccess : nil })
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -377,6 +581,7 @@ final class MacLink: ObservableObject {
         }
 
         let time = ProcessInfo.processInfo.systemUptime
+        wifiPeer.authenticated(phoneStatus, via: response.route)
         let gap = lastSeen.map { time - $0 } ?? 0
         lastSeen = time
         pollCount += 1

@@ -14,6 +14,9 @@ final class BridgeClient: ObservableObject {
   }
   static let home = URL.applicationSupportDirectory.appending(path: "Lounge")
   @Published var cards: [LoungeCard] = []
+  /// The wording of each approval request shown, by ledger generation and request: a receipt in its undo window offers
+  /// it for a change, and only a receipt from the same ledger.
+  private var wordings = [String: [String: String]]()
   @Published var state = "sleep"
   /// Lounge tasks for Keep Awake, by event.
   private(set) var tasks = LoungeTasks()
@@ -31,7 +34,24 @@ final class BridgeClient: ObservableObject {
   @Published private(set) var phoneConfirm: LoungeConfirm?
   private var phoneConfirmDeadline: Date?
   @Published var connected = false
+  /// The lounge's account of cleanup proposals (storage_state): the folders it applied and what it can put back.
+  var storageState: (([String: Any]) -> Void)?
+  /// The host answered one of the Mac's frames with an error or a refusal (its id): nothing it asked was applied.
+  var frameRefused: ((String) -> Void)?
+  /// Called each time the bridge is connected again, after the queue is written.
+  var connectedAgain: (() -> Void)?
   @Published var error = ""
+  /// A source the host could not read for a held item, by source and account: what it waits on, in the host's words.
+  /// Not a card: there is nothing to approve and nothing failed.
+  @Published private(set) var access: [String: String] = [:]
+  /// The same notices for the phone, in a stable order, while the user shares the lounge with it.
+  /// What the panel and the phone show: one line per distinct notice (two accounts waiting on the same thing read the
+  /// same, as the account is never named), in a stable order.
+  var accessLines: [String] {
+    var seen = Set<String>()
+    return access.keys.sorted().compactMap { access[$0] }.filter { seen.insert($0).inserted }
+  }
+  var phoneAccess: [String]? { access.isEmpty ? nil : accessLines }
   lazy var collector = AXCollector()
   private var socket: NWConnection?
   private var spool = [Data]()
@@ -62,11 +82,7 @@ final class BridgeClient: ObservableObject {
     default: return nil
     }
   }
-  var phoneCard: LoungeCard? {
-    guard let card = cards.last, let data = try? JSONEncoder().encode(card), data.count <= 1700
-    else { return nil }
-    return card
-  }
+  var phoneCard: LoungeCard? { cards.last?.forPhone() }
   init(home: URL) {
     directory = home
     try? FileManager.default.createDirectory(
@@ -123,7 +139,7 @@ final class BridgeClient: ObservableObject {
       let offers = decision.announce.compactMap { offerTexts[$0] }
       let text =
         offers.count == decision.announce.count && offers.count == 1
-        ? offers[0] : "라운지에서 확인할 일 \(decision.announce.count)건이 있어요"
+        ? offers[0] : "Items to review in Lounge: \(decision.announce.count)"
       lastAnnouncement = text
       NSAccessibility.post(
         element: NSApp as Any, notification: .announcementRequested,
@@ -163,6 +179,7 @@ final class BridgeClient: ObservableObject {
             queue: false)
           self.spool.forEach { self.write($0) }
           self.read(connection)
+          self.connectedAgain?()
         case .failed, .waiting, .cancelled: self.retry()
         default: break
         }
@@ -208,7 +225,7 @@ final class BridgeClient: ObservableObject {
         try Data(data.joined()).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
       }
-    } catch { self.error = "전송 대기열 저장 실패" }
+    } catch { self.error = "Could not save the outgoing queue." }
   }
 
   /// Sends the refused requests again, once the user has updated the host.
@@ -240,13 +257,13 @@ final class BridgeClient: ObservableObject {
         ) { mine, _ in mine },
     ]
     guard var data = try? JSONSerialization.data(withJSONObject: frame), data.count < 120000 else {
-      error = "입력이 너무 깁니다"
+      error = "Input is too long."
       return nil
     }
     data.append(10)
     if queue {
       guard spool.count < 1000 else {
-        error = "대기열이 가득 찼습니다"
+        error = "The outgoing queue is full."
         return nil
       }
       spool.append(data)
@@ -263,8 +280,43 @@ final class BridgeClient: ObservableObject {
     guard let card = phoneCard, reply.answers(card), pendingPhone != card.id
     else { return }
     guard card.phoneChoices.contains(reply.choice) else { return }
+    if reply.choice == "amend" {
+      guard let edited = reply.edited, amend(card, edited, device: "iphone") else { return }
+      pendingPhone = card.id
+      return
+    }
+    if reply.choice == "choose" {
+      guard let pick = reply.pick, choose(card, pick, device: "iphone") else { return }
+      pendingPhone = card.id
+      return
+    }
     pendingPhone = card.id
     decide(card, reply.choice, device: "iphone")
+  }
+
+  /// The user changed the wording of an approved request inside its undo window. The host cancels the scheduled run
+  /// at once, so the old wording never goes out, and asks for approval of the new wording if its sources carry it.
+  @discardableResult
+  func amend(_ card: LoungeCard, _ edited: [String: String], device: String = "mac") -> Bool {
+    guard let request = card.request, let wording = card.wording else { return false }
+    let args = wording.merging(edited.filter { wording[$0.key] != nil }) { _, new in new }
+    guard args != wording, let frame = send(
+      "amend", ["request_id": request, "args": args, "device": device], answering: card.generation)
+    else { return false }
+    decided.record(frame: frame, card: card.id)
+    return true
+  }
+
+  /// The user picked who a drafted reply goes to. Only the place in the card's list travels; the host reads the
+  /// address from the event and asks for approval of that reply separately.
+  @discardableResult
+  func choose(_ card: LoungeCard, _ pick: Int, device: String = "mac") -> Bool {
+    guard let people = card.candidates, people.indices.contains(pick) else { return false }
+    guard let frame = send(
+      "choose_recipient", ["verdict_id": card.id, "index": pick, "device": device], answering: card.generation)
+    else { return false }
+    decided.record(frame: frame, card: card.id)
+    return true
   }
   func decide(
     _ card: LoungeCard, _ choice: String, device: String = "mac", edited: [String: String]? = nil,
@@ -293,6 +345,7 @@ final class BridgeClient: ObservableObject {
     if kind == "ack", let ref = b["ref"] as? String {
       let stale = refusals.ack(ref, ok: b["ok"] as? Bool, reason: b["reason"] as? String, queue: &spool)
       save(refusing: true)
+      if b["ok"] as? Bool == false { frameRefused?(ref) }
       if stale { refusedAsStale(ref) }
       return
     }
@@ -300,15 +353,22 @@ final class BridgeClient: ObservableObject {
       let next = b["generation"] as? String
       let earlier = generation
       generation = next
-      if let next, let earlier, next != earlier { generationChanged() }
+      if let next, let earlier, next != earlier {
+        wordings.removeAll()
+        generationChanged()
+      }
       return
     }
     if kind == "error", b["error"] as? String == "old_generation" {
-      if let ref = b["ref"] as? String { refusedAsStale(ref) }
+      if let ref = b["ref"] as? String {
+        refusedAsStale(ref)
+        frameRefused?(ref)
+      }
       return
     }
     if kind == "error" {
-      error = "처리할 수 없는 요청입니다. 만료와 처리 상태를 확인하세요."
+      if let ref = b["ref"] as? String { frameRefused?(ref) }
+      error = "This request is no longer available. Check its status and expiration."
       // A refused decision replaces its card with a notice on the Mac and the phone. The phone then drops the reply
       // it kept repeating, and nobody waits on a decision the ledger will never take.
       if let ref = b["ref"] as? String, let id = decided.take(ref) {
@@ -325,6 +385,10 @@ final class BridgeClient: ObservableObject {
         next, event: b["event"] as? String, title: b["title"] as? String,
         estimateMinutes: (b["estimate_minutes"] as? NSNumber)?.doubleValue)
       attend(.state(next, key: "\(item)/\(next)", urgent: b["urgent"] as? Bool ?? false))
+      return
+    }
+    if kind == "storage_state" {
+      storageState?(b)
       return
     }
     if kind == "attention" {
@@ -348,6 +412,13 @@ final class BridgeClient: ObservableObject {
       askPhone(b)
       return
     }
+    if kind == "access" {
+      // One notice per source and account (the host sends the account only as a hash). "ok": that account's source
+      // was read again under a grant, and its notice goes; another account's stays.
+      guard let key = (b["key"] ?? b["source"]) as? String else { return }
+      access[key] = b["state"] as? String == "ok" ? nil : b["message"] as? String
+      return
+    }
     let id = (b["request_id"] ?? b["proposal_id"] ?? b["id"] ?? b["verdict_id"]) as? String
     guard let id else { return }
     if kind == "decided" {
@@ -363,6 +434,12 @@ final class BridgeClient: ObservableObject {
       if var card = LoungeCard.receipt(
         id: rid, state: b["state"] as? String, reason: reason, undoUntil: b["undo_until"] as? String)
       {
+        if b["state"] as? String == "pending_undo", let request = b["request_id"] as? String,
+          let wording = wordings[(generation ?? "") + "|" + request]
+        {
+          card.request = request
+          card.wording = wording
+        }
         card.generation = generation
         cards.append(card)
       }
@@ -370,12 +447,19 @@ final class BridgeClient: ObservableObject {
     }
     guard ["approval_request", "proposal", "card"].contains(kind) else { return }
     var fields = b["preview"] as? [String: String] ?? [:]
+    if kind == "approval_request", let preview = b["preview"] as? [String: String] {
+      wordings[(generation ?? "") + "|" + id] = preview
+    }
     for key in ["one_line", "question", "rationale", "canvas_path", "expires_at"] {
       fields[key] = b[key] as? String
     }
-    fields["근거"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
+    fields["Evidence"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
       .joined(separator: ", ")
-    fields["초안"] = (b["drafts"] as? [String])?.first
+    fields["Draft"] = (b["drafts"] as? [String])?.first
+    if let items = b["items"] as? [[String: Any]] {
+      // A card gathering several kept questions: each keeps its own question, evidence and draft on the Mac.
+      fields.merge(LoungeCard.itemFields(items)) { $1 }
+    }
     cards.removeAll { $0.id == id }
     // The host replays its queue on every connection. A card the ledger refused a decision on comes back as the
     // same notice, never with its choices again.
@@ -385,7 +469,7 @@ final class BridgeClient: ObservableObject {
     }
     var card = LoungeCard(
       id: id, kind: kind, title: b["title"] as? String ?? b["tool"] as? String ?? kind,
-      digest: b["digest"] as? String ?? "", fields: fields)
+      digest: b["digest"] as? String ?? "", fields: fields, candidates: b["candidates"] as? [String])
     card.generation = generation
     cards.append(card)
   }
@@ -413,6 +497,7 @@ final class BridgeClient: ObservableObject {
     // Rooms of the earlier ledger go too. A new run of the outbox makes the phone start over as well, and the host
     // sends this ledger's rooms again from the start.
     resetRooms(generation ?? UUID().uuidString)
+    access = [:]
     cursor = 0
     send("hello", ["app_version": "1", "ax_trusted": AXIsProcessTrusted(), "after_seq": 0], queue: false)
   }

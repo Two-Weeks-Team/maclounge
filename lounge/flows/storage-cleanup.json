@@ -1,0 +1,81 @@
+{
+  "spec": "lounge.graph/v1",
+  "id": "storage-cleanup",
+  "name": "저장 공간 정리 제안",
+  "trigger": {
+    "event_kinds": [
+      "storage_candidate"
+    ]
+  },
+  "state": {},
+  "nodes": [
+    {
+      "id": "t",
+      "type": "trigger",
+      "params": {},
+      "pos": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "propose",
+      "type": "storage",
+      "params": {},
+      "pos": [
+        225,
+        0
+      ]
+    },
+    {
+      "id": "approve",
+      "type": "approval",
+      "params": {
+        "actions": [
+          "storage_action"
+        ],
+        "allowed_decisions": [
+          "approve",
+          "edit",
+          "reject"
+        ]
+      },
+      "pos": [
+        450,
+        0
+      ]
+    },
+    {
+      "id": "act",
+      "type": "action",
+      "params": {
+        "tool": "storage_action"
+      },
+      "pos": [
+        675,
+        0
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "t",
+      "to": "propose"
+    },
+    {
+      "from": "propose",
+      "to": "approve"
+    },
+    {
+      "from": "approve",
+      "to": "act"
+    }
+  ],
+  "policy": {
+    "locked_nodes": [
+      "approve",
+      "act"
+    ],
+    "max_steps": 20
+  }
+}

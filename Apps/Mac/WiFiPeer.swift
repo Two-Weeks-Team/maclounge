@@ -9,11 +9,22 @@ final class WiFiPeer {
     private var registeredKey: Data?
     private var browser: NWBrowser?
     private var endpoint: NWEndpoint?
+    private let localWiFi = LocalWiFi()
+    private var hint = WiFiHint()
+    private var attemptedAddress: String?
+
+    /// Called only after the entire status has authenticated for the current registration.
+    func authenticated(_ status: PhoneStatus, via route: ConnectionRoute) {
+        let address = route == .usb ? status.wifiAddress : attemptedAddress
+        hint.learn(address, on: localWiFi.subnet, now: ProcessInfo.processInfo.systemUptime)
+    }
 
     func discover(key: Data?) {
         if key != registeredKey {
             stopBrowsing()
             registeredKey = key
+            hint = WiFiHint()
+            attemptedAddress = nil
         }
         guard browser == nil, let key, let name = try? SessionCipher.wifiServiceName(key: key) else { return }
 
@@ -50,8 +61,19 @@ final class WiFiPeer {
     }
 
     func exchange(_ poll: MacPoll, key: Data) async throws -> (PhoneReply, Data, Data)? {
-        guard key == registeredKey, let endpoint else { return nil }
-        let connection = NWConnection(to: endpoint, using: Self.parameters())
+        guard key == registeredKey else { return nil }
+        attemptedAddress = nil
+        let target: NWEndpoint
+        if let endpoint {
+            target = endpoint
+        } else {
+            // Bonjour can be visible only on the USB interfaces. Never send a poll over those.
+            guard let address = hint.address(on: localWiFi.subnet, now: ProcessInfo.processInfo.systemUptime),
+                  let ip = IPv4Address(address), let port = NWEndpoint.Port(rawValue: Wire.wifiPort) else { return nil }
+            attemptedAddress = address
+            target = .hostPort(host: .ipv4(ip), port: port)
+        }
+        let connection = NWConnection(to: target, using: Self.parameters())
         return try await WiFiPoll(connection: connection, poll: poll, key: key).run()
     }
 

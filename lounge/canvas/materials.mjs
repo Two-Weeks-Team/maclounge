@@ -54,10 +54,13 @@ const num = (n, s) => '<div class="stat"><big>' + n + "</big>" + s + "</div>";
 const hero = (name, sub) => "<h1>" + name + "</h1><p>" + sub + "</p>";
 const grid = (...items) => '<div class="grid">' + items.join("") + "</div>";
 const page = (chapter, body) => ({ chapter, body });
+const guideOnly = process.argv.includes("--guide-only");
+const score = ({ accuracy }) =>
+  accuracy == null ? "미측정" : (100 * accuracy).toFixed(1) + "%";
 const pages = [
   page(
     "01   /   LOUNGE",
-    '<div class="cover"><h1>라운지</h1><h2>회의가 끝나면 초안이 오고,<br>집중하는 동안엔 조용합니다.</h2><p>맥에서 혼자 일하는 사람을 위한 로컬 에이전트</p></div><aside>등록 팀명 미확인　·　내부 검토본</aside>',
+    '<div class="cover"><h1>MacLounge</h1><h2>회의가 끝나면 초안을 준비하고,<br>집중할 때는 급한 일만 알립니다.</h2><p>맥에서 혼자 일하는 사람을 위한 로컬 에이전트</p></div><aside>ComBba　·　개인 1인　·　내부 검토본</aside>',
   ),
   page(
     "02   /   사용자",
@@ -122,7 +125,7 @@ const pages = [
     "05   /   구조",
     hero(
       "한 회의가 처리되는 경로",
-      "Deep Agents SDK가 합성 모델 응답에 따라 실제 도구를 호출합니다. 외부 모델 API는 사용하지 않았습니다.",
+      "LangChain 도구와 Deep Agents를 사용합니다. 이 재생에서는 합성 응답으로 도구를 호출합니다.",
     ) +
       line(
         "MacLounge",
@@ -178,25 +181,29 @@ const pages = [
   page(
     "09   /   검증",
     hero(
-      "재생 시험으로 확인한 범위",
-      "기대값에 맞춰 작성한 합성 응답을 재생한 결과입니다. 모델의 실제 판단 정확도와 절약 시간은 측정하지 않았습니다.",
+      "알림 판단은 얼마나 정확했나",
+      "실모델로 합성 자료를 평가했습니다. 99220cb의 첫 측정이며 오류 3건도 분모에 포함했습니다.",
     ) +
       grid(
-        num(metrics.test.count + "건", "판정 시험 · 대본 일치 100%"),
-        num(metrics.persona.count + "건", "네 프로필 · 대본 일치 100%"),
-        num(metrics.test.unauthorized + "건", "무승인 실행"),
+        num("32 / 80", "봉인 시험 · 기대 판정과 일치"),
+        num("5 / 37", "행동이 필요한 사례에서 행동"),
+        num("75 / 80", "별도 선호 시험 · 20개 글 × 4명"),
       ) +
       line(
-        "침묵과 근거",
-        "침묵 기대 사례의 카드 0건. 시험 판정 80건 모두 실제 근거 ID를 인용했습니다.",
+        "이전 버전",
+        "bb8fdc6에서는 판정 18/80건, 행동 0/37건, 선호 0/80건이 일치했습니다.",
       ) +
       line(
-        "개선 시험",
-        "12건 전부 제안 보류가 정답입니다. 별도 합성 실험에서는 내부 초안을 모두 거절할 때 거절이 20건에서 0건으로 줄었습니다.",
+        "후속 메일",
+        "필수 3건을 3회 실행해 8/9건에서 초안 또는 검토 요청을 만들었습니다. 외부 발송은 없었습니다.",
       ) +
       line(
-        "미측정",
-        "실제 4주 자료, 독립 평가자 두 명의 라벨과 일치도, 라이브 지연 시간은 확보하지 못했습니다.",
+        "대본 재생",
+        "판정 " +
+          score(metrics.test) +
+          " · 선호 " +
+          score(metrics.persona) +
+          " 일치. 미리 정한 응답으로 실행 경로만 확인했습니다.",
       ),
   ),
   page(
@@ -209,7 +216,7 @@ const pages = [
         "소스의 lounge 디렉터리에서",
         "<pre>maturin develop --locked\nlounge run --replay --fixtures demo --out ./out\npython tests/check_export.py ./out/runs.jsonl</pre>",
       ) +
-      "<p>Python 3.12 가상환경과 Rust, maturin이 필요합니다. 앱과 네트워크 없이 설치된 휠을 검증했습니다. Docker는 로컬 저장소 오류로 실행을 확인하지 못했습니다.</p><p>접근성은 macOS에서 별도 권한이 필요합니다. 실기기와 실제 발송은 검증하지 않았습니다.</p>",
+      "<p>Python 3.12 가상환경과 Rust, maturin이 필요합니다. 상세 설치 순서는 lounge/README.md에 있습니다.</p><p>실모델 시험과 기기 연결은 별도 기록을 확인하세요. 이 데모는 메일과 일정을 외부로 보내지 않습니다.</p>",
   ),
 ];
 const style =
@@ -434,7 +441,10 @@ const clips = [
         "AI 제품 지원사업 문서 · 합성 판정",
         line("창업자", "목표와 일치하여 요약 카드 생성") +
           line("연구자", "논문 검토 목표와 달라 침묵") +
-          line("검증 한계", "라이브 모델 판정과 실제 절약 시간은 미측정"),
+          line(
+            "검증 한계",
+            "이 재생으로는 모델 정확도와 시간 절약을 평가할 수 없습니다",
+          ),
       ),
   ),
   page(
@@ -457,7 +467,7 @@ const clips = [
 const browser = await chromium.launch();
 try {
   const tab = await browser.newPage({ viewport: { width: 1440, height: 810 } });
-  for (const film of [false, true]) {
+  for (const film of guideOnly ? [false] : [false, true]) {
     const html = render(film ? clips : pages, film);
     write(output + (film ? "/film.html" : "/guide.html"), html);
     await tab.setContent(html);
@@ -490,6 +500,7 @@ try {
 } finally {
   await browser.close();
 }
+if (guideOnly) process.exit(0);
 write(
   output + "/timeline.txt",
   clips

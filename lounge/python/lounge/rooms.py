@@ -8,6 +8,7 @@ counts only from the app it was sent to, for the room and revision it was asked 
 
 import hashlib
 import json
+import re
 
 from cottage.core import canonical, require, stamp, uid
 from cottage.revisions import OWNER
@@ -193,9 +194,9 @@ def visible_fields(c, identity_id, room_id):
 def speaker(c, author_id):
     """The name a person sees for an author. An app is named by its app, never by a label it sends."""
     if author_id == "lounge":
-        return "라운지"
+        return "Lounge"
     row = one(c, "SELECT app FROM identities WHERE id=?", author_id)
-    return NAMES[row[0]] if row else "나"
+    return NAMES[row[0]] if row else "Me"
 
 
 def post(
@@ -441,9 +442,9 @@ def post_result(
     label = " · ".join(
         x
         for x in (
-            "사용자 전달" if via == "user_relay" else "",
-            "중계" if result_id.startswith("guest:") else "",
-            "이전 판본" if status == "stale" else "",
+            "Manual handoff" if via == "user_relay" else "",
+            "Relay" if result_id.startswith("guest:") else "",
+            "Previous version" if status == "stale" else "",
         )
         if x
     )
@@ -457,7 +458,172 @@ def post_result(
         revision=revision,
         label=label,
     )
+    if status == "current":
+        disagreement(c, a["room_id"], a["goal_id"], revision)
     return status
+
+
+KIND_NAMES = dict(date="date", money="amount", time="time")
+CLAUSE = re.compile(r"(?:이고|이며|그리고|,(?!\d)|;|\.\s|\n)")
+DATE_V = re.compile(
+    r"(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일|(\d{4})-(\d{1,2})-(\d{1,2})"
+)
+TIME_V = re.compile(
+    r"(오전|오후|새벽|아침|낮|저녁|밤)?\s*(\d{1,2})(?::(\d{2})|\s*시(?:\s*(\d{1,2})\s*분|\s*(반))?)"
+)
+LATE = ("오후", "저녁", "밤", "낮")
+VALUE_WORDS = re.compile(
+    r"^(?:\d|만원|천원|억|원|달러|시|분|오전|오후|새벽|아침|낮|저녁|밤)"
+)
+
+
+def values(text):
+    """Each clause's values and the words naming what they are about: (kind, issue, value). A time keeps its
+    morning or afternoon (오후 3시 is 15:00, 오전 3시 is 3:00) and a date keeps its year when one is given."""
+    from .retrieval import MONEY, UNITS, subject
+
+    out = []
+    for clause in CLAUSE.split(text):
+        if not clause.strip():
+            continue
+        issue = frozenset(w for w in subject(clause) if not VALUE_WORDS.match(w))
+        rest = clause
+        for m in DATE_V.finditer(clause):
+            y, mo, d = (
+                (m.group(1), m.group(2), m.group(3))
+                if m.group(2)
+                else (m.group(4), m.group(5), m.group(6))
+            )
+            if 1 <= int(mo) <= 12 and 1 <= int(d) <= 31:
+                out.append(
+                    (
+                        "date",
+                        issue
+                        | (
+                            {"마감"}
+                            if clause[m.end() :].lstrip().startswith("까지")
+                            else set()
+                        ),
+                        (int(y) if y else None, int(mo), int(d)),
+                    )
+                )
+        rest = DATE_V.sub(" ", rest)
+        for number, scale, currency in MONEY.findall(rest):
+            unit = "KRW" if currency == "원" else "USD"
+            out.append(
+                (
+                    "money",
+                    issue,
+                    (
+                        unit,
+                        round(float(number.replace(",", "")) * UNITS[scale or None]),
+                    ),
+                )
+            )
+        rest = MONEY.sub(" ", rest)
+        for half_day, hour, colon, minute, half in TIME_V.findall(rest):
+            h, mi = int(hour), int(colon or minute or (30 if half else 0))
+            if half_day in LATE and h < 12:
+                h += 12
+            elif half_day in ("오전", "새벽", "아침") and h == 12:
+                h = 0
+            if h <= 24 and mi < 60:
+                out.append(("time", issue, (h, mi)))
+    return out
+
+
+def same_value(kind, a, b):
+    if kind == "date":
+        return a[1:] == b[1:] and (a[0] is None or b[0] is None or a[0] == b[0])
+    return a == b
+
+
+def same_issue(a, b):
+    return a == b or (a and b and (a <= b or b <= a))
+
+
+def said(kind, value):
+    if kind == "date":
+        y, m, d = value
+        month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[m - 1]
+        return f"{month} {d}" + (f", {y}" if y else "")
+    if kind == "time":
+        return f"{value[0]}:{value[1]:02d}"
+    unit, amount = value
+    return f"{unit} {amount:,}"
+
+
+def disagreement(c, room_id, goal_id, revision):
+    """Two different apps in this room, answering the same revision, give different values for the same thing (the
+    same kind of value about the same words: 견적, 회의, 계약금). One app giving two values for two things is no
+    disagreement, nor are equal values written differently (오후 3시 and 15:00, 900만원 and 9,000,000원). Every answer
+    about one issue is weighed together with the commitment's current record: when the record states exactly one value
+    for that same issue and an answer gives it, the record settles the issue and nothing is asked; a value the record
+    gives for another issue settles nothing. Otherwise the room gets one neutral question per promise, revision and
+    issue, however many answers or resends follow. Only this room's answers are read or named; nothing runs from here."""
+    groups = []
+    for r in results(c, room_id, goal_id, revision):
+        for kind, issue, value in values(r["answer"]):
+            g = next(
+                (
+                    g
+                    for g in groups
+                    if g["kind"] == kind and same_issue(g["issue"], issue)
+                ),
+                None,
+            )
+            if g is None:
+                groups.append(g := dict(kind=kind, issue=issue, said=[]))
+            g["said"].append((r["author_id"], value))
+    source = facts(c, goal_id)
+    known = values(str(source.get("draft_context") or ""))
+    # The commitment's own deadline is about its deadline.
+    known += [
+        ("date", frozenset({"마감"}), v)
+        for k, _, v in values(str(source.get("due_at") or ""))
+        if k == "date"
+    ]
+    asked = []
+    for g in groups:
+        kind, said_ = g["kind"], g["said"]
+        if not any(
+            w != w2 and not same_value(kind, v, v2)
+            for w, v in said_
+            for w2, v2 in said_
+        ):
+            continue
+        stated = {
+            said(kind, v): v
+            for k, i, v in known
+            if k == kind and same_issue(i, g["issue"])
+        }
+        if len(stated) == 1 and any(
+            same_value(kind, v, s) for _, v in said_ for s in stated.values()
+        ):
+            continue
+        key = f"conflict:{goal_id}:{revision}:{kind}:{','.join(sorted(g['issue']))}"
+        if (
+            one(
+                c,
+                "SELECT seq FROM messages WHERE room_id=? AND author_id='lounge' AND client_message_id=?",
+                room_id,
+                key,
+            )
+            or key in asked
+        ):
+            continue
+        shown = ", ".join(sorted({said(kind, v) for _, v in said_}))
+        post(
+            c,
+            room_id,
+            "lounge",
+            key,
+            f"The apps disagree on the {KIND_NAMES[kind]} ({shown}). Check the original.",
+            goal_id=goal_id,
+            revision=revision,
+        )
+        asked.append(key)
+    return asked
 
 
 def results(c, room_id, goal_id, revision):
@@ -580,7 +746,7 @@ def ask(
             room_id,
             "lounge",
             f"ended:{seq}:{app}",
-            f"{NAMES[app]}에 보여 주기로 한 기간이 끝나 보내지 않았어요. 'lounge room renew'로 다시 허락하면 보낼 수 있어요",
+            f"Sharing with {NAMES[app]} expired. Nothing was sent. Use 'lounge room renew' to renew access.",
         )
     for app in missing:
         post(
@@ -588,6 +754,6 @@ def ask(
             room_id,
             "lounge",
             f"wait:{seq}:{app}",
-            f"{NAMES[app]} 연결을 기다리고 있어요",
+            f"Waiting for {NAMES[app]} to connect",
         )
     return dict(seq=seq, assignments=sent, waiting=missing, ended=ended)

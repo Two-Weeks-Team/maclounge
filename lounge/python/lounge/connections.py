@@ -15,13 +15,15 @@ from xml.etree import ElementTree
 import httpx
 from bs4 import BeautifulSoup
 from cottage import revisions
-from cottage.core import canonical, require, scrub
+from cottage.core import canonical, require, scrub, stamp
 
 PROVIDERS = {
     "openai": ("langchain_openai", "OPENAI_API_KEY"),
     "anthropic": ("langchain_anthropic", "ANTHROPIC_API_KEY"),
     "google_genai": ("langchain_google_genai", "GOOGLE_API_KEY"),
     "ollama": ("langchain_ollama", None),
+    # Apple's on-device model, chosen only by name; see foundation.py.
+    "apple": (None, None),
 }
 
 
@@ -34,6 +36,10 @@ def model_status():
     )
     module, key = PROVIDERS.get(provider, (None, None))
     installed = find_spec(module) is not None if module else None
+    if provider == "apple":
+        from .foundation import available
+
+        installed = model == "foundation" and available() is None
     configured = bool(os.getenv(key)) if key else None
     return dict(
         valid_format=valid,
@@ -56,7 +62,21 @@ def live_model(override=None):
             override.partition(":")[0] == name.partition(":")[0], "different provider"
         )
         name = override
-    return init_chat_model(name)
+    if name.partition(":")[0] == "apple":
+        from .foundation import FoundationChatModel
+
+        require(name == "apple:foundation", "apple:foundation only")
+        return FoundationChatModel()
+    if name.partition(":")[0] in ("ollama",):
+        return init_chat_model(name)
+    # A provider outside this Mac: no hidden retries, and every request it sends is counted against the day's budget
+    # before it leaves (model_journal).
+    from .model_journal import clients
+
+    sync, async_ = clients(name)
+    return init_chat_model(
+        name, max_retries=0, http_client=sync, http_async_client=async_
+    )
 
 
 def download(client, url):
@@ -185,10 +205,57 @@ def refresh(c, client=None):
     return count
 
 
-async def mcp_read(name, event):
-    from langchain_mcp_adapters.client import MultiServerMCPClient
+# The only MCP tools Lounge calls, with the arguments it sends. A server may list others; none is ever called.
+MCP_READS = {
+    "read_mail": {"query": "string", "limit": "integer"},
+    "read_calendar": {"start": "string", "end": "string"},
+}
 
-    url = os.environ["LOUNGE_MCP_URL"]
+
+MCP_TIMEOUT_S = 15
+
+
+class SourceUnavailable(RuntimeError):
+    """The source could not be read as granted. The event is held, never judged on a guess."""
+
+
+ACCESS = {
+    "not granted": "not_connected",
+    "revoked": "revoked",
+    "other account": "other_account",
+    "address changed": "address_changed",
+    "address not allowed": "address_changed",
+}
+WHAT = {"read_mail": "메일", "read_calendar": "일정", "read_source": "원문"}
+# The grant is given from the Mac's terminal today (README: lounge mcp grant); the notice names that, not a screen
+# the apps do not have.
+GRANT = "In Terminal on your Mac, run lounge mcp grant --account <account>."
+SAYS = {
+    "not_connected": "No permission to read {what}. " + GRANT,
+    "revoked": "Access to {what} ended. Grant permission again to resume. "
+    + GRANT,
+    "other_account": "This account needs separate permission to read {what}. Nothing was read.",
+    "address_changed": "The connection for {what} has changed. Verify the address before retrying.",
+    "unavailable": "Could not read {what}. Retrying in one hour.",
+}
+
+
+def access_notice(name, reason):
+    """What the user needs to know when a source was not read: which source, and whether it waits on their
+    permission or only on a later try. The reason's own text is not shown."""
+    state = ACCESS.get(reason, "unavailable")
+    what = WHAT.get(name, name)
+    # The source identifier resolves outstanding notices on previously paired devices.
+    label = {
+        "read_mail": "email",
+        "read_calendar": "the calendar",
+        "read_source": "the source",
+    }.get(name, name)
+    return dict(source=what, state=state, message=SAYS[state].format(what=label))
+
+
+def mcp_url():
+    url = os.environ.get("LOUNGE_MCP_URL", "")
     parts = urlsplit(url)
     require(
         parts.scheme == "http"
@@ -200,33 +267,165 @@ async def mcp_read(name, event):
         and not parts.fragment,
         "loopback MCP only",
     )
-    require(name in ("read_mail", "read_calendar"), "read tool required")
+    return url
+
+
+def mcp_grant(c):
+    rows = c.q("SELECT data FROM store_items WHERE ns='connections' AND key='mcp'")
+    return json.loads(rows[0][0]) if rows else None
+
+
+def schema(tool):
+    s = tool.args_schema
+    return s if isinstance(s, dict) else s.model_json_schema()
+
+
+def fingerprint(tools):
+    """Names, descriptions and input schemas of every tool the server lists. Any change means a new grant."""
+    return revisions._c.sha(
+        canonical(sorted([t.name, t.description or "", schema(t)] for t in tools))
+    )
+
+
+def reads_as_expected(tool):
+    s = schema(tool)
+    props = s.get("properties", {})
+    expected = MCP_READS[tool.name]
+    return set(props) == set(expected) and all(
+        props[k].get("type") == v for k, v in expected.items()
+    )
+
+
+async def mcp_tools(url):
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
     client = MultiServerMCPClient(
         {"lounge": {"transport": "streamable_http", "url": url}}
     )
-    async with asyncio.timeout(15):
-        tools = await client.get_tools(server_name="lounge")
-        selected = [t for t in tools if t.name == name]
-        require(len(selected) == 1, "missing read tool")
-        if name == "read_mail":
-            args = dict(query=scrub(event["subject"])[0][:200], limit=10)
-        else:
-            when = datetime.fromisoformat(event["ts"])
-            args = dict(
-                start=(when - timedelta(days=1)).isoformat(),
-                end=(when + timedelta(days=1)).isoformat(),
+    return await client.get_tools(server_name="lounge")
+
+
+def grant_mcp(c, account):
+    """Record the user's grant: this loopback server, this account, and the tool list as it is now."""
+    require(isinstance(account, str) and ":" in account[1:], "account like gmail:work")
+    url = mcp_url()
+    tools = asyncio.run(asyncio.wait_for(mcp_tools(url), MCP_TIMEOUT_S))
+    reads = [t for t in tools if t.name in MCP_READS]
+    require(
+        len(reads) == len(MCP_READS) and all(map(reads_as_expected, reads)),
+        "server lacks the expected read tools",
+    )
+    grant = dict(
+        id=revisions._c.uid(),
+        url=url,
+        account=account,
+        fingerprint=fingerprint(tools),
+        reads=sorted(MCP_READS),
+        granted_at=stamp(),
+        revoked_at=None,
+    )
+    c.q(
+        "INSERT OR REPLACE INTO store_items(ns,key,data) VALUES('connections','mcp',?)",
+        json.dumps(grant),
+    )
+    return dict(grant, fingerprint=grant["fingerprint"][:12])
+
+
+def revoke_mcp(c):
+    grant = mcp_grant(c)
+    require(grant, "no MCP grant")
+    grant["revoked_at"] = grant["revoked_at"] or stamp()
+    c.q(
+        "UPDATE store_items SET data=? WHERE ns='connections' AND key='mcp'",
+        json.dumps(grant),
+    )
+    return dict(revoked_at=grant["revoked_at"])
+
+
+def result_text(result):
+    """MCP text content only. Anything else is not what was granted."""
+    if isinstance(result, str):
+        return result
+    if isinstance(result, list) and all(
+        isinstance(x, dict)
+        and x.get("type") == "text"
+        and isinstance(x.get("text"), str)
+        for x in result
+    ):
+        return "\n".join(x["text"] for x in result)
+    raise SourceUnavailable("unexpected result")
+
+
+async def mcp_read(c, name, event):
+    """One granted read for the granted account. Refused when the grant was revoked, the address or the tool list
+    changed, the event belongs to another account, the server does not answer in 15 seconds, the tool fails or it
+    returns anything but text. The text that comes back is untrusted data; nothing in it is followed."""
+    require(name in MCP_READS, "read tool required")
+    grant = mcp_grant(c)
+    if not grant:
+        raise SourceUnavailable("not granted")
+    if grant["revoked_at"]:
+        raise SourceUnavailable("revoked")
+
+    def still_granted():
+        # The very grant this read started under: a revoke, or a new grant for the same address and account,
+        # ends it. Nothing read under it is used afterwards.
+        now = mcp_grant(c)
+        if not now or now["revoked_at"] or now.get("id") != grant.get("id"):
+            raise SourceUnavailable("revoked")
+
+    try:
+        url = mcp_url()
+    except ValueError as exc:
+        raise SourceUnavailable("address not allowed") from exc
+    if url != grant["url"]:
+        raise SourceUnavailable("address changed")
+    if (event.get("payload") or {}).get("source_account") != grant["account"]:
+        raise SourceUnavailable("other account")
+    if name == "read_mail":
+        args = dict(query=scrub(event["subject"])[0][:200], limit=10)
+    else:
+        when = datetime.fromisoformat(event["ts"])
+        args = dict(
+            start=(when - timedelta(days=1)).isoformat(),
+            end=(when + timedelta(days=1)).isoformat(),
+        )
+    try:
+        async with asyncio.timeout(MCP_TIMEOUT_S):
+            tools = await mcp_tools(url)
+            still_granted()
+            if fingerprint(tools) != grant["fingerprint"]:
+                raise SourceUnavailable("tool list changed")
+            (tool,) = [t for t in tools if t.name == name]
+            # As a tool call the answer carries the tool's own error status, which a plain call turns into text.
+            answer = await tool.ainvoke(
+                dict(type="tool_call", name=name, args=args, id="lounge-read")
             )
-        result = await selected[0].ainvoke(args)
-        return scrub(canonical(result)[:20000])[0]
+    except SourceUnavailable:
+        raise
+    except TimeoutError as exc:
+        raise SourceUnavailable("timeout") from exc
+    except (
+        Exception
+    ) as exc:  # connection refused, a broken session or a tool error alike
+        raise SourceUnavailable(type(exc).__name__) from exc
+    still_granted()
+    if getattr(answer, "status", "success") == "error":
+        raise SourceUnavailable("tool error")
+    return scrub(result_text(getattr(answer, "content", answer))[:20000])[0]
 
 
-def source_text(event, name, mode):
+def source_text(event, name, mode, c=None):
     payload = event["payload"]
+    # Live mail and calendar text comes only through the user's MCP grant. The event's own read_mail or
+    # read_calendar field is a recorded fixture that only replay may use; live, it is never taken for an answer.
+    if mode == "live" and name in MCP_READS:
+        if c is None:
+            raise SourceUnavailable("not granted")
+        return asyncio.run(mcp_read(c, name, event))
     if name in payload:
         return str(payload[name])
     if mode == "live":
-        if name in ("read_mail", "read_calendar") and os.getenv("LOUNGE_MCP_URL"):
-            return asyncio.run(mcp_read(name, event))
         if (
             name == "read_source"
             and event["kind"] == "user_share"
@@ -237,4 +436,12 @@ def source_text(event, name, mode):
                 media, data = download(client, event["url"])
             require(media == "text/html", "expected HTML")
             return article(data)[1]
+    if name == "read_source" and isinstance(payload.get("body"), str):
+        # A preview may accompany the actual body. Keep both, once each.
+        parts = [payload.get("text"), payload["body"]]
+        text = "\n".join(
+            dict.fromkeys(x for x in parts if isinstance(x, str) and x.strip())
+        )
+        if text:
+            return text
     return payload.get("text") or event["subject"]

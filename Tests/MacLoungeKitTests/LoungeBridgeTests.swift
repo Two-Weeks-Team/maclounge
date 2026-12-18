@@ -69,14 +69,77 @@ extension LoungeBridgeTests {
     XCTAssertEqual(card("card").phoneChoices, [])
   }
 
+  func testAReceiptInItsUndoWindowOffersAChangeOnlyWithItsWording() throws {
+    var receipt = try XCTUnwrap(LoungeCard.receipt(id: "r", state: "pending_undo", undoUntil: "2026-12-16T00:00:10.000Z"))
+    XCTAssertEqual(receipt.phoneChoices, ["cancel"])
+    receipt.request = "q"
+    receipt.wording = ["to": "a@x.invalid", "subject": "s", "body": "b"]
+    XCTAssertEqual(receipt.phoneChoices, ["cancel", "amend"])
+    let reply = LoungeReply(card: receipt, choice: "amend", edited: ["body": "c"])
+    let back = try JSONDecoder().decode(LoungeReply.self, from: JSONEncoder().encode(reply))
+    XCTAssertEqual(back.edited, ["body": "c"])
+    XCTAssertEqual(try JSONDecoder().decode(LoungeCard.self, from: JSONEncoder().encode(receipt)).wording?["body"], "b")
+  }
+
+  func testEditsStayWithTheirOwnReceiptAndOnlyRealChangesCount() throws {
+    func receipt(_ id: String, _ body: String) throws -> LoungeCard {
+      var card = try XCTUnwrap(LoungeCard.receipt(id: id, state: "pending_undo", undoUntil: "2026-12-16T00:00:10.000Z"))
+      card.request = "q-" + id
+      card.wording = ["to": id + "@x.invalid", "subject": "s", "body": body]
+      return card
+    }
+    let a = try receipt("a", "Print"), b = try receipt("b", "Different")
+    var edits = LoungeEdits()
+    edits.set("9Print", "body", in: a)
+    XCTAssertEqual(edits.changes(in: a), ["body": "9Print"])
+    // Another receipt shows its own wording and offers no change.
+    XCTAssertEqual(edits.value("body", in: b), "Different")
+    XCTAssertTrue(edits.changes(in: b).isEmpty)
+    // The same card coming again keeps what was typed.
+    XCTAssertEqual(edits.value("body", in: try receipt("a", "Print")), "9Print")
+    // Put back as it was: nothing to send, so the phone is not left waiting on an answer that never comes.
+    edits.set("Print", "body", in: a)
+    XCTAssertTrue(edits.changes(in: a).isEmpty)
+    edits.set("x", "body", in: a)
+    edits.keep(only: [b])
+    XCTAssertEqual(edits.value("body", in: a), "Print")
+    // The same id from a ledger that replaced the first starts from its own wording.
+    edits.set("7Different", "body", in: b)
+    var renewed = try receipt("b", "NewLedger")
+    renewed.generation = "g2"
+    XCTAssertEqual(edits.value("body", in: renewed), "NewLedger")
+    XCTAssertTrue(edits.changes(in: renewed).isEmpty)
+  }
+
+  func testCardFieldsReadInEnglishInTheOrderOfAMail() {
+    XCTAssertEqual(LoungeLabels.sorted(["body", "to", "subject", "expires_at"]), ["to", "subject", "body", "expires_at"])
+    XCTAssertEqual(["to", "subject", "body"].map(LoungeLabels.name), ["To", "Subject", "Body"])
+    XCTAssertEqual(LoungeLabels.name("Evidence"), "Evidence")
+  }
+
+  func testARecipientCardOffersAPickOnlyAmongSeveral() throws {
+    let several = LoungeCard(id: "v", kind: "card", title: "t", candidates: ["a@x.invalid", "b@x.invalid"])
+    XCTAssertEqual(several.phoneChoices, ["choose"])
+    // No one, or one person, is not a choice: the card shows its question and no list.
+    XCTAssertNil(LoungeCard(id: "v", kind: "card", title: "t", candidates: []).candidates)
+    XCTAssertEqual(LoungeCard(id: "v", kind: "card", title: "t", candidates: ["a@x.invalid"]).phoneChoices, [])
+    // The phone sends back the place in the list, and an earlier card without candidates still decodes.
+    let reply = LoungeReply(card: several, choice: "choose", pick: 1)
+    XCTAssertEqual(try JSONDecoder().decode(LoungeReply.self, from: JSONEncoder().encode(reply)).pick, 1)
+    let old = try JSONDecoder().decode(
+      LoungeCard.self, from: Data(#"{"id":"v","kind":"card","title":"t","digest":"","fields":{}}"#.utf8))
+    XCTAssertNil(old.candidates)
+    XCTAssertEqual(LoungeDecisions.decision(in: Data(#"{"id":"f","type":"choose_recipient","body":{"verdict_id":"v","index":1}}"#.utf8))?.card, "v")
+  }
+
   func testStoppedRunsStayVisibleWithoutCancel() {
     let waiting = LoungeCard.receipt(id: "r", state: "pending_undo", undoUntil: "2026-12-16T00:00:10.000Z")
     XCTAssertEqual(waiting?.phoneChoices, ["cancel"])
     XCTAssertEqual(waiting?.fields["undo_until"], "2026-12-16T00:00:10.000Z")
     let revised = LoungeCard.receipt(id: "r", state: "blocked", reason: "revised")
-    XCTAssertEqual(revised?.title, "내용이 바뀌어 실행을 멈췄어요")
+    XCTAssertEqual(revised?.title, "The content changed. Execution stopped.")
     XCTAssertEqual(revised?.phoneChoices, [])
-    XCTAssertEqual(LoungeCard.receipt(id: "r", state: "blocked", reason: "duplicate")?.title, "같은 작업이 이미 실행되어 다시 하지 않았어요")
+    XCTAssertEqual(LoungeCard.receipt(id: "r", state: "blocked", reason: "duplicate")?.title, "Already completed. No duplicate action was taken.")
     XCTAssertEqual(LoungeCard.receipt(id: "r", state: "unknown")?.phoneChoices, [])
     for done in ["done", "cancelled", "failed", nil] {
       XCTAssertNil(LoungeCard.receipt(id: "r", state: done))
@@ -153,7 +216,7 @@ extension LoungeBridgeTests {
     XCTAssertEqual(notice.id, card.id)
     XCTAssertNotEqual(notice, card, "the phone sees a new card and drops the reply it was holding")
     XCTAssertEqual(notice.phoneChoices, [])
-    XCTAssertNotNil(notice.fields["이유"])
+    XCTAssertNotNil(notice.fields["Reason"])
   }
 
   func testPendingSpoolIsReadWithoutCreatingAnything() throws {
@@ -207,7 +270,7 @@ extension LoungeBridgeTests {
   func testAPhoneRunHeldForWantOfConfirmationSaysSoOnBothDevices() throws {
     let card = try XCTUnwrap(LoungeCard.receipt(id: "r1", state: "blocked", reason: "phone_unconfirmed"))
     XCTAssertEqual(card.kind, "notice")
-    XCTAssertTrue(card.title.contains("iPhone 확인"))
+    XCTAssertTrue(card.title.contains("iPhone confirmation"))
     XCTAssertEqual(card.phoneChoices, [])
     // A confirmation request travels with the poll and reads back; an older phone ignores the field.
     let metrics = Metrics(cpuPercent: 1, memoryUsed: 1, memoryTotal: 2, diskFree: nil)

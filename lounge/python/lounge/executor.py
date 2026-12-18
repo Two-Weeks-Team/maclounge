@@ -75,6 +75,36 @@ def mock(c, req, receipt):
     return dict(mock=True, file=name, **plan)
 
 
+def routed(c, key, other):
+    """The lookup for a stopped run: storage runs are settled by looking at the files, the rest by `other`."""
+    from . import storage_actions
+
+    tool = c.q(
+        "SELECT json_extract(a.data,'$.tool') FROM receipts x JOIN approval_requests a ON a.id=x.request_id"
+        " WHERE json_extract(x.data,'$.idempotency_key')=?",
+        key,
+    )
+    if tool and tool[0][0] == "storage_action":
+        return storage_actions.lookup(c, key)
+    return other(c, key)
+
+
+def flow_stopped(c, req):
+    """Whether the flow run that proposed this request failed: a step of the run ended in an error, or resuming it
+    after the decision failed. A run whose flow has not been resumed yet is not this."""
+    v = c.get("verdicts", req["verdict_id"])
+    failed = v.get("run_id") and c.q(
+        "SELECT 1 FROM node_runs WHERE event=? AND json_extract(data,'$.run_id')=? AND json_extract(data,'$.outcome')='error' LIMIT 1",
+        v["event_id"],
+        v["run_id"],
+    )
+    stopped = c.q(
+        "SELECT 1 FROM signals WHERE json_extract(data,'$.kind')='resume_failed' AND json_extract(data,'$.ref_id')=? LIMIT 1",
+        req["id"],
+    )
+    return bool(failed or stopped)
+
+
 def tick(c, now=None, execute=mock):
     from .phone_confirm import gate
 
@@ -82,9 +112,42 @@ def tick(c, now=None, execute=mock):
     # A run approved on the phone waits here for the phone's confirmation; claim_executable never takes it before.
     gate(c, now)
     closed = []
+    from .runner import unsupported
+
     for req, r in c.claim_executable(now):
+        if flow_stopped(c, req):
+            # The flow that asked for this run failed after the approval (in this release or an earlier one): the run
+            # waited on a step that never accepted it, so it does not start now.
+            closed.append(c.finish(r["id"], False, dict(error="flow_stopped")))
+            c.enqueue_bridge(
+                "card",
+                dict(
+                    id=r["id"],
+                    receipt_id=r["id"],
+                    title="Approved action stopped",
+                    question="The workflow stopped after approval. Approve again to retry.",
+                ),
+                c.get("verdicts", req["verdict_id"])["event_id"],
+            )
+            continue
+        why = unsupported(c, req)
+        if why:
+            # Checked again right before the effect: nothing runs that its evidence no longer carries.
+            closed.append(
+                c.finish(r["id"], False, dict(error="unsupported", reason=why))
+            )
+            continue
+        from . import storage_actions
+
         try:
-            result = execute(c, req, r)
+            # Storage actions never go to a mail or calendar sink: they run here, on the Mac's own files.
+            result = (
+                storage_actions.execute if req["tool"] == "storage_action" else execute
+            )(c, req, r)
+        except storage_actions.Refused as exc:
+            closed.append(
+                c.finish(r["id"], False, dict(error="refused", reason=str(exc)))
+            )
         except Unknown as exc:
             closed.append(
                 c.transition(r["id"], "executing", "unknown", dict(error=str(exc)))
@@ -93,6 +156,8 @@ def tick(c, now=None, execute=mock):
             closed.append(c.finish(r["id"], False, dict(error=type(exc).__name__)))
         else:
             closed.append(c.finish(r["id"], True, result))
+        if req["tool"] == "storage_action":
+            storage_actions.publish(c)
     return closed
 
 

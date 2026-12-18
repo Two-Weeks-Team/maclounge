@@ -4,6 +4,7 @@ from pathlib import Path
 
 from cottage.core import canonical, require, scrub, sha, stamp
 
+from . import retrieval
 from .paths import DATA
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,9 @@ def correct(c, id, decision, note=""):
                 detail=dict(decision=decision, hash=sha(note)),
             )
         )
+        if decision in ("silent", "hold"):
+            # The user set this item aside: its card closes on both devices, and a reply drafted for it is not sent.
+            c.enqueue_bridge("decided", dict(id=id, verdict_id=id), event)
         return c.add(
             "preferences",
             event,
@@ -161,7 +165,52 @@ def head(path, n=16):
         return f.read(n)
 
 
-def forget_in_backups(home, event, ask=True):
+def ask_backups(home, events, everything=False):
+    """Record that the upgrade copies are to forget these events, all of each copy when everything, before the ledger
+    forgets them. The record outlives a stop at any later point, so the copies are still reached by the next forget,
+    even when the events are already gone from the ledger. It decides nothing alone: an entry applies only once its
+    events are gone from the ledger, so a forget that rolled back leaves every copy as it was."""
+    import json
+
+    from cottage.store import backup_candidates
+
+    home = Path(home)
+    record = home / "backups" / PENDING
+    names = [
+        str(p.relative_to(home))
+        for p in backup_candidates(home)
+        if not p.name.endswith(("-wal", "-shm"))
+    ]
+    if not names:
+        return
+    pending = json.loads(record.read_text()) if record.is_file() else {}
+    for name in names:
+        pending[name] = sorted(
+            {*pending.get(name, []), *events, *(["*"] if everything else [])}
+        )
+    tmp = record.with_name(PENDING + ".tmp")
+    tmp.write_text(json.dumps(pending, ensure_ascii=False, indent=1))
+    tmp.replace(record)
+
+
+def live_events(c):
+    return {e for (e,) in c.q("SELECT id FROM events")}
+
+
+def still_asked(home, event):
+    """Whether the copies still wait to forget this event, as a forget that stopped part way left them."""
+    import json
+
+    record = Path(home) / "backups" / PENDING
+    if not record.is_file():
+        return False
+    return any(
+        "*" in events or event in events
+        for events in json.loads(record.read_text()).values()
+    )
+
+
+def forget_in_backups(home, event, ask=True, live=()):
     """The copies upgrades made hold the forgotten records too, so forgetting reaches them as well.
 
     Forgetting everything removes each copy; forgetting one event takes it, and what rooms hold about its
@@ -169,7 +218,11 @@ def forget_in_backups(home, event, ask=True):
     a ledger, with its events, is touched: other commitments in a copy, a file the store did not make whatever its
     name, and the target of a link all stay. A copy that cannot be read now, because it is locked or unreadable, is
     left as it is and recorded in backups/.forget-pending.json; the next forget tries it again. Returns the copies
-    still waiting, by path from home. With ask=False, only the copies still waiting are tried again."""
+    still waiting, by path from home. With ask=False, only the copies still waiting are tried again.
+
+    live names the events still in the ledger. A recorded event among them is not forgotten yet, as when the forget
+    that recorded it rolled back or has yet to commit: it stays recorded and its copies stay as they are. A copy
+    recorded to go whole goes only once none of the events recorded with it are live."""
     import json
 
     from cottage.store import backup_candidates
@@ -189,11 +242,25 @@ def forget_in_backups(home, event, ask=True):
         pending[name] = (
             ["*"] if event is None or "*" in asked else sorted({*asked, event})
         )
+    live = set(live)
+    # Folders are tidied once a copy went whole, whether asked now or recorded by a forget that stopped.
+    everything = False
     left = {}
+    unfinished = (
+        set()
+    )  # Copies that could not be read now: shown to the user as still waiting.
     # Folders this forget emptied of the copies it removed: only those are taken away once empty.
     emptied = set()
-    for name, events in sorted(pending.items()):
+    for name, asked in sorted(pending.items()):
         path = candidates[name]
+        held = [e for e in asked if e != "*" and e in live]
+        whole = "*" in asked and not held
+        events = ["*"] if whole else [e for e in asked if e != "*" and e not in live]
+        if held:
+            # Not forgotten in the ledger: kept as recorded, and only what the ledger did forget is applied.
+            left[name] = sorted({*held, *(["*"] if "*" in asked else [])})
+        if not events:
+            continue
         try:
             if head(path) != SQLITE:
                 continue  # Not a ledger, whatever its name.
@@ -202,7 +269,8 @@ def forget_in_backups(home, event, ask=True):
                 if not LEDGER <= copy.tables:
                     # Named like an upgrade's copy, yet not a ledger: kept, and shown as not checked.
                     log.warning("%s is not a ledger copy; it is kept as it is", name)
-                    left[name] = events
+                    left[name] = asked
+                    unfinished.add(name)
                     continue
                 if events == ["*"]:
                     copy.q(
@@ -220,12 +288,14 @@ def forget_in_backups(home, event, ask=True):
                     path.with_name(path.name + "-shm"),
                 ):
                     f.unlink(missing_ok=True)
+                everything = True
                 if path.parent != home / "backups":
                     emptied.add(path.parent)
         except Exception as e:  # noqa: BLE001 - kept and tried again, never removed unchecked
             log.warning("ledger copy %s waits to be forgotten: %s", name, e)
-            left[name] = events
-    if event is None and ask:
+            left[name] = asked
+            unfinished.add(name)
+    if everything:
         for d in sorted(
             ({p.parent for p in backup_candidates(home)} | emptied) - {home / "backups"}
         ):
@@ -246,7 +316,7 @@ def forget_in_backups(home, event, ask=True):
         record.write_text(json.dumps(left, ensure_ascii=False, indent=1))
     else:
         record.unlink(missing_ok=True)
-    return sorted(left)
+    return sorted(unfinished)
 
 
 def scrub_copy(c, events):
@@ -287,6 +357,8 @@ def scrub_copy(c, events):
                     c.q("DELETE FROM graph_proposal_decisions WHERE id=?", pid)
             if "bridge_queue" in c.tables:
                 c.q("DELETE FROM bridge_queue WHERE instr(body_json,?)>0", event)
+            if {"store_items", "evidence"} <= c.tables:
+                retrieval.forget_copies(c, event)
             c.q("DELETE FROM events WHERE id=?", event)
         c.q("COMMIT")
     except BaseException:
@@ -318,6 +390,13 @@ def forget(c, event=None):
     from .graph import goals
 
     root = c.home
+    if (
+        event
+        and not c.q("SELECT 1 FROM events WHERE id=?", event)
+        and still_asked(root, event)
+    ):
+        # Already gone from the ledger by a forget that stopped before it reached every copy: finish the copies.
+        return forget_in_backups(root, event, ask=False, live=live_events(c))
     with c.tx():
         events = [event] if event else [x for (x,) in c.q("SELECT id FROM events")]
         traces = {eid: c.trace(eid) for eid in events}
@@ -363,6 +442,7 @@ def forget(c, event=None):
                 c.q("DELETE FROM graph_proposals WHERE id=?", pid)
                 c.q("DELETE FROM graph_proposal_decisions WHERE id=?", pid)
                 c.q("DELETE FROM bridge_queue WHERE instr(body_json,?)>0", pid)
+            retrieval.forget_copies(c, eid)
             c.q("DELETE FROM events WHERE id=?", eid)
         if event is None:
             for table in "store_items graph_proposals graph_proposal_decisions bridge_queue signals preferences timers seen inbox checkpoints checkpoint_writes".split():
@@ -382,10 +462,13 @@ def forget(c, event=None):
                 shutil.rmtree(path)
         for path in files:
             path.unlink(missing_ok=True)
-    if (root / "profile.md").exists():
-        profile(c)
-    waiting = forget_in_backups(root, event)
+        # Last before the commit: the copies are asked to forget too, so a stop after the commit is finished later.
+        ask_backups(root, events, everything=event is None)
     # Goals the host already started are read again, so a commitment that comes back starts over.
     goals.SEEN.pop((str(c.file), id(c)), None)
+    waiting = forget_in_backups(root, event, ask=False, live=live_events(c))
     c.q("PRAGMA wal_checkpoint(TRUNCATE)")
+    # The profile is written from what is left; a failure here no longer keeps the copies from being forgotten.
+    if (root / "profile.md").exists():
+        profile(c)
     return waiting

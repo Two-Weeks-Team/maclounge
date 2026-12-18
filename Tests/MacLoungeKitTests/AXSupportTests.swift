@@ -10,17 +10,17 @@ final class AXSupportTests: XCTestCase {
 
   func testEachAppSaysHowItIsReadOrWhyNot() {
     let notified = AXSupport.status(name: "Safari", running: true, probe: .init(notifies: true, window: true))
-    XCTAssertEqual(notified.summary, "창 변경 알림으로 읽음")
+    XCTAssertEqual(notified.summary, "Listening for window changes")
     XCTAssertEqual(notified.reason, "")
     let sampled = AXSupport.status(name: "Xcode", running: true, probe: .init(notifies: false, window: true))
     XCTAssertEqual(AXSupport.reach(.init(notifies: false, window: true)), .sampling)
-    XCTAssertTrue(sampled.summary.contains("2초"))
+    XCTAssertTrue(sampled.summary.contains("2 seconds"))
     XCTAssertFalse(sampled.reason.isEmpty)
     let chrome = AXSupport.status(name: "Google Chrome", running: true, probe: .init(notifies: true, window: false))
-    XCTAssertEqual(chrome.summary, "읽지 못함")
-    XCTAssertTrue(chrome.reason.contains("브라우저"))
-    XCTAssertTrue(AXSupport.status(name: "Mail", running: false, probe: nil).reason.contains("실행 중이 아니라"))
-    XCTAssertTrue(AXSupport.status(name: "Figma", running: true, probe: nil).reason.contains("모르는 앱"))
+    XCTAssertEqual(chrome.summary, "Unavailable")
+    XCTAssertTrue(chrome.reason.contains("browser"))
+    XCTAssertTrue(AXSupport.status(name: "Mail", running: false, probe: nil).reason.contains("not running"))
+    XCTAssertTrue(AXSupport.status(name: "Figma", running: true, probe: nil).reason.contains("Unknown app"))
   }
 
   func testLockAndSecureInputPauseReadingAndARevokedPermissionStaysOff() {

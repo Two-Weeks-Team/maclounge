@@ -49,6 +49,12 @@ struct ContentView: View {
     @State private var showGroups = false
     @State private var reviewBuilds = false
     @State private var reviewDownloads = false
+    @State private var reviewSimulators = false
+    @State private var reviewResults = false
+    @State private var reviewCaches = false
+    @State private var reviewVMs = false
+    @State private var reviewCompression = false
+    @State private var reviewDedup = false
     @State private var coverage = false
     @State private var live = DiskUsage.current()
     @State private var hovered: String?
@@ -207,9 +213,6 @@ struct ContentView: View {
     var preferences: some View {
         VStack(alignment: .leading, spacing: 15) {
             Text(t("검사 설정", "Inspection settings")).font(.headline)
-            Picker(t("언어", "Language"), selection: $model.korean) {
-                Text("English").tag(false); Text(t("한국어", "Korean")).tag(true)
-            }
             Toggle(t("개발자 정보 표시", "Show technical details"), isOn: $model.developer)
             Divider()
             if model.folder != nil {
@@ -751,7 +754,7 @@ struct ContentView: View {
         } else { start }
     }
     func returnFromCleanup() {
-        showTools = false; reviewBuilds = false; reviewDownloads = false
+        showTools = false; reviewBuilds = false; reviewDownloads = false; reviewSimulators = false; reviewResults = false; reviewCaches = false; reviewVMs = false; reviewCompression = false; reviewDedup = false
         live = DiskUsage.current()
     }
 
@@ -766,6 +769,18 @@ struct ContentView: View {
             BuildReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
         } else if reviewDownloads {
             DuplicateReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewDedup {
+            DedupReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewCompression {
+            CompressReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewVMs {
+            VMReview(korean: model.korean, done: returnFromCleanup).tint(accent)
+        } else if reviewCaches {
+            CacheReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewResults {
+            ResultReview(korean: model.korean, done: returnFromCleanup, setMoving: setMoving).tint(accent)
+        } else if reviewSimulators {
+            SimulatorReview(korean: model.korean, done: returnFromCleanup).tint(accent)
         } else if showTools {
             cleanupTools
         } else {
@@ -798,6 +813,31 @@ struct ContentView: View {
                 actionRow("hammer", t("테스트 빌드 정리", "Clean test builds"),
                           t("Disk Space 테스트 패턴과 일치하는 중복 임시 실행 파일을 검토합니다. 최신 사본은 보존합니다.",
                             "Review duplicate temporary binaries matching Disk Space test patterns. The newest stays in place.")) { reviewBuilds = true }
+                Divider()
+                actionRow("film.stack", t("시험 결과와 녹화", "Test results and recordings"),
+                          t("고른 폴더의 결과·녹화·로그를 실행별로 묶어, 실패·참조·최신 통과본은 두고 오래된 통과 실행만 옮깁니다.",
+                            "Groups a folder's results, recordings and logs by run; failed, named and newest passes stay.")) { reviewResults = true }
+                Divider()
+                actionRow("hammer", t("빌드 캐시", "Build caches"),
+                          t("Cargo·SwiftPM·Xcode 캐시를 도구 표지로 찾아, 사용 중인 것은 두고 다시 만들 수 있는 것만 옮깁니다.",
+                            "Finds Cargo, SwiftPM and Xcode caches by their own marks; ones in use stay.")) { reviewCaches = true }
+                Divider()
+                actionRow("shippingbox", t("가상 머신 디스크", "Virtual machine disks"),
+                          t("Docker·Tart·Lima·UTM 디스크를 읽기만 하고, 게스트 정리 전후의 이미지·전원·실측 변화를 비교합니다.",
+                            "Reads Docker, Tart, Lima and UTM disks and compares images, power and measured space around a guest cleanup.")) { reviewVMs = true }
+                Divider()
+                actionRow("archivebox", t("무손실 압축", "Lossless compression"),
+                          t("표본을 먼저 사본으로 압축해 보고, 10% 이상 줄 때만 내용·서명을 확인하며 제자리에서 압축합니다.",
+                            "Tries a sample on copies first; only at 10% or more saved are files compressed in place, each checked.")) { reviewCompression = true }
+                actionRow("square.on.square", t("같은 모델·패키지 파일", "Identical models and packages"),
+                          t("50MB 이상 같은 파일을 찾아, 링크·사용 중·복구용이 아닌 사본만 APFS 복제본으로 바꿉니다. 예상 회수량은 독점 할당만 셉니다.",
+                            "Finds identical files of 50 MB or more and turns only copies nothing links to, uses or keeps for recovery into APFS clones. Only bytes held alone are counted.")) { reviewDedup = true }
+            }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 12) {
+                Label(t("복원 불가 · 명령 안내만 · 개발자용", "Cannot be undone · Guidance only · Developers"), systemImage: "exclamationmark.triangle").foregroundStyle(amber).font(.headline)
+                actionRow("iphone", t("테스트 시뮬레이터", "Test simulators"),
+                          t("작업 기록으로 만든 곳을 아는 꺼진 기기만 제안합니다. MacLounge는 지우지 않고 명령을 보여 줍니다.",
+                            "Offers only shut-down devices a recorded job made. MacLounge shows the command and removes nothing.")) { reviewSimulators = true }
             }.padding(20).background(panel, in: RoundedRectangle(cornerRadius: 12))
             Spacer(minLength: 0)
         }.frame(maxWidth: 820, maxHeight: .infinity, alignment: .topLeading).padding(34)

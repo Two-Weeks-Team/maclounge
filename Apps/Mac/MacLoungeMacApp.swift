@@ -1,9 +1,32 @@
 import AppKit
 import MacFreeSpace
+import MacLoungeHost
 import MacLoungeKit
 import SwiftUI
 
+// Claim the dashboard before SwiftUI builds the delegate, USB poller or menu bar item.
 @main
+enum MacLoungeLauncher {
+    @MainActor
+    static func main() {
+        do {
+            guard let lock = try MacAppLock.acquire() else { return }
+            // Older releases do not participate in the lock yet.
+            let ids = ["org.maclounge.mac", "org.maclounge.mac.qa"]
+            for id in ids {
+                let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                if running.contains(where: {
+                    $0.processIdentifier != getpid() && $0.isFinishedLaunching && !$0.isTerminated
+                }) { return }
+            }
+            withExtendedLifetime(lock) { MacLoungeMacApp.main() }
+        } catch {
+            NSLog("MacLounge could not acquire its application lock: %@", error.localizedDescription)
+            exit(EXIT_FAILURE)
+        }
+    }
+}
+
 struct MacLoungeMacApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: MacLoungeAppDelegate
 
@@ -90,10 +113,15 @@ private struct MacMenu: View {
         Divider()
         Text(link.cpuUsageTitle)
         Text(link.memoryPressureTitle)
-        if let lowSpace = link.lowSpaceTitle { Text(lowSpace) }
+        if let alert = link.storageAlert {
+            Text(alert.title)
+            ForEach(alert.why, id: \.self) { Text($0) }
+        } else if let lowSpace = link.lowSpaceTitle {
+            Text(lowSpace)
+        }
         KeepAwakeMenuItems(link: link, keepAwake: link.keepAwake)
-        Button("라운지에 보내기…") { LoungeWindow.show() }.keyboardShortcut("l", modifiers: [.command,.shift])
-        Button("흐름…") { FlowWindow.show() }
+        Button("Send to Lounge…") { LoungeWindow.show() }.keyboardShortcut("l", modifiers: [.command,.shift])
+        Button("Workflow…") { FlowWindow.show() }
         Button("Mac Agent…") { AgentWindow.show(link.agent) }
         Button("Inspect Disk Space…") { DiskSpaceWindow.show() }
         Divider()
@@ -218,7 +246,12 @@ private struct MacView: View {
             VStack(alignment: .leading, spacing: 9) {
                 Text("Lounge").font(.headline)
                 Text(link.loungeStatusTitle).foregroundStyle(.secondary)
-                Button("Decorate Lounge…") { LoungeEditor.show(link: link) }
+                HStack {
+                    Button("Open Lounge…", systemImage: "cat") { LoungeWindow.show() }
+                        .accessibilityIdentifier("openLounge")
+                        .help("Review drafts, respond to approval requests, and manage sharing with your iPhone.")
+                    Button("Decorate Lounge…") { LoungeEditor.show(link: link) }
+                }
             }
             Divider()
             VStack(alignment: .leading, spacing: 10) {

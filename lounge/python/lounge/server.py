@@ -153,6 +153,57 @@ def app_for(c):
         )
         return dict(status=proposal(id)["status"], version=v and v["version"])
 
+    # Each person's notification rule (notify_policy): read, save against a version, preview, restore, propose and
+    # decide. A preview reads past events only; nothing is applied before an approval names its base version.
+    from . import notify_policy as policy
+
+    @app.get("/people/{person}/policy")
+    def rule(person):
+        return dict(
+            current=policy.current(c, person), versions=policy.versions(c, person)
+        )
+
+    @app.put("/people/{person}/policy")
+    def save_rule(person, body: dict):
+        return policy.save(
+            c,
+            person,
+            body.get("policy"),
+            body.get("base_version"),
+            "user",
+            body.get("reason", ""),
+        )
+
+    @app.post("/people/{person}/policy/preview")
+    def preview_rule(person, body: dict):
+        return policy.preview(c, person, body.get("policy"))
+
+    @app.post("/people/{person}/policy/restore")
+    def restore_rule(person, body: dict):
+        return policy.restore(
+            c, person, body.get("to_version"), body.get("base_version")
+        )
+
+    @app.get("/people/{person}/policy/proposals")
+    def rule_proposals(person):
+        return policy.proposals(c, person)
+
+    @app.post("/people/{person}/policy/proposals")
+    def propose_rule(person, body: dict):
+        return policy.propose(c, person, body.get("policy"), body.get("reason", ""))
+
+    @app.post("/policy-proposals/{id}/decision")
+    def decide_rule(id, body: dict):
+        return policy.decide(c, id, body.get("decision"), body.get("reason", ""))
+
+    @app.post("/people/{person}/labels")
+    def label_rule(person, body: dict):
+        return policy.label(c, person, body.get("event_id"), body.get("label"))
+
+    @app.get("/people/{person}/policy/observed")
+    def observed_rule(person, version: int):
+        return policy.observed(c, person, version)
+
     @app.websocket("/live")
     async def live(ws: WebSocket):
         if not valid(ws) or not origin(ws):
@@ -168,7 +219,11 @@ def app_for(c):
                 return
             for row in c.next_bridge(cursor):
                 cursor = row["seq"]
-                if row["type"] in ("version", "proposal", "node_run"):
+                # "decided" also tells of approval requests; only a decided flow proposal goes to the canvas.
+                if row["type"] in ("version", "proposal", "node_run") or (
+                    row["type"] == "decided"
+                    and (row.get("body") or {}).get("proposal_id")
+                ):
                     await ws.send_json(row)
 
     @app.get("/canvas/{path:path}")

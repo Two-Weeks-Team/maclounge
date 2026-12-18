@@ -2,10 +2,16 @@ import MacLoungeKit
 import SwiftUI
 
 struct RoomCat: View {
+    @Environment(\.roomScale) private var roomScale
     let visit: PhoneVisit
     let reduceMotion: Bool
     let cpu, water: BowlReading?
     let graph: Double?
+    /// Where the Mac put the cushion, the box and the yarn ball.
+    var floor: RoomMotion.Floor = .standard
+    var theme: LoungeTheme = .terracotta
+    /// Calls the cat home while it visits the Mac.
+    var callHome: (() -> Void)? = nil
     @Environment(\.scenePhase) private var phase
     @State private var start = ProcessInfo.processInfo.systemUptime
     @State private var reaction: Reaction?
@@ -13,40 +19,67 @@ struct RoomCat: View {
     @State private var rolling = false
     @State private var stroked = false
     @State private var departure: RoomMotion.Pose?
+    /// A trip to the yarn ball and back, started by a second tap on it.
+    @State private var trip: (path: RoomMotion.Trip, start: Double)?
 
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     var body: some View {
         ZStack {
-            Button {
-                let distance = now - lastRoll < 4
-                lastRoll = distance ? -10 : now
-                if !reduceMotion {
-                    withAnimation(.easeInOut(duration: distance ? 0.7 : 0.42).repeatCount(2, autoreverses: true)) {
-                        rolling = true
-                    } completion: { rolling = false }
+            prop("prop-cushion", at: floor.cushion, size: CGSize(width: 116, height: 58), lift: 42)
+            prop("prop-box", at: floor.box, size: CGSize(width: 118, height: 108), lift: 96)
+            // A plain Button can drop the second of two quick taps, so each tap is taken as it comes; assistive input
+            // still reaches a button.
+            LoungeImages.swiftUI("prop-yarn")?.resizable()
+                .frame(width: 54, height: 28)
+                .rotationEffect(.degrees(rolling ? 18 : 0))
+                .offset(x: rolling ? (lastRoll < 0 ? 26 : 12) * (floor.toy > 300 ? -1 : 1) : 0)
+                .frame(width: max(54, RoomScaleKey.touch(roomScale)), height: RoomScaleKey.touch(roomScale))
+                .contentShape(Rectangle())
+                .onTapGesture(perform: tapToy)
+                .allowsHitTesting(visit.stage == .home)
+                .accessibilityRepresentation {
+                    Button(action: tapToy) { Color.clear }
+                        .disabled(visit.stage != .home)
+                        .accessibilityLabel("Yarn ball")
                 }
-                respond(toward: 166)
-            } label: {
-                LoungeImages.swiftUI("prop-yarn")?.resizable()
-                    .frame(width: 75, height: 38)
-                    .rotationEffect(.degrees(rolling ? 18 : 0))
-                    .offset(x: rolling ? (lastRoll < 0 ? 50 : 21) : 0)
-                    .frame(width: 75, height: 48)
-                    .contentShape(Rectangle())
-            }
-            .disabled(visit.stage != .home)
-            .accessibilityLabel("Yarn ball")
-            .accessibilityIdentifier("loungeToy")
-            .position(x: 166, y: 614)
+                .accessibilityHint(visit.stage == .home ? "Rolls the ball. Tap again to invite the cat to play." : "")
+                .accessibilityIdentifier("loungeToy")
+            .position(x: floor.toy + 10, y: RoomMotion.Floor.floorY - 10)
 
-            TimelineView(.animation(minimumInterval: 1 / 26, paused: reduceMotion || phase != .active ||
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1 / 26, paused: phase != .active ||
                                     visit.stage == .away || visit.stage == .recalling)) { _ in
+                if currentPose == nil {
+                    emptyCushion
+                }
                 if let pose = currentPose {
                     cat(pose)
+                    if MotionPreference.showsCatPosition, visit.stage != .away, visit.stage != .recalling {
+                        // The clip and where the cat stands, in hundredths of the room's width.
+                        Text("\(place(pose)) \(Int((pose.x / 3.9).rounded()))")
+                            .font(.system(size: 1))
+                            .frame(width: 2, height: 2)
+                            .opacity(0.02)
+                            .accessibilityIdentifier("loungeCatPosition")
+                    }
+                    if RoomMotion.inBox(pose, floor: floor) {
+                        // The box's front stays in front of a cat sitting inside it.
+                        prop("prop-box-front", at: floor.box, size: CGSize(width: 118, height: 100), lift: 88)
+                    }
+                }
+                if MotionPreference.showsCatPosition, visit.stage == .away, let departure {
+                    // The pose the cat left from, readable after a slow menu dismissal.
+                    Text("\(place(departure)) \(Int((departure.x / 3.9).rounded()))")
+                        .font(.system(size: 1))
+                        .frame(width: 2, height: 2)
+                        .opacity(0.02)
+                        .accessibilityIdentifier("loungeDeparturePose")
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("loungeFloor")
+        .accessibilityValue(LoungeItem.allCases.sorted { spot($0) < spot($1) }.map(\.title).joined(separator: ", "))
         .onChange(of: visit.stage) { _, stage in
             if stage == .leaving { departure = homePose }
             if stage == .home {
@@ -54,6 +87,28 @@ struct RoomCat: View {
                 start = now
             }
             reaction = nil
+            trip = nil
+        }
+        .task(id: trip?.start) {
+            guard let trip else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, trip.start + trip.path.duration - now)))
+                // Back on the cushion, where the day starts again.
+                start = now
+                self.trip = nil
+            } catch { return }
+        }
+        .onChange(of: floor) { _, _ in
+            // The Mac moved the room. A cat playing goes on playing and comes back to the cushion's new spot; otherwise
+            // it starts its day again from there.
+            guard visit.stage == .home else { return }
+            reaction = nil
+            if let trip {
+                let from = reduceMotion ? trip.path.still(at: now - trip.start) : trip.path.pose(at: now - trip.start)
+                self.trip = (RoomMotion.Trip(from: from, floor: floor), now)
+            } else {
+                start = now
+            }
         }
         .task(id: reaction?.start) {
             guard let reaction else { return }
@@ -65,11 +120,63 @@ struct RoomCat: View {
         }
     }
 
+    private func spot(_ item: LoungeItem) -> Double {
+        switch item {
+        case .cushion: floor.cushion
+        case .box: floor.box
+        case .toy: floor.toy
+        }
+    }
+
+    /// A prop from the Mac's room, standing on the floor at its spot. `lift` is how far its top is above the floor.
+    private func prop(_ name: String, at x: Double, size: CGSize, lift: Double) -> some View {
+        LoungeImages.swiftUI(name)?.resizable()
+            .frame(width: size.width, height: size.height)
+            .position(x: x, y: RoomMotion.Floor.floorY - lift + size.height / 2)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+
     private var homePose: RoomMotion.Pose {
         if let reaction, now >= reaction.start {
             return reaction.pose(at: now, still: reduceMotion)
         }
-        return RoomMotion.pose(at: reduceMotion ? 0 : now - start, graph: graph)
+        if let trip {
+            let t = now - trip.start
+            if t < trip.path.duration {
+                return reduceMotion ? trip.path.still(at: t) : trip.path.pose(at: t, graph: graph)
+            }
+        }
+        if MotionPreference.catStaysOnCushion { return RoomMotion.resting(on: floor) }
+        var time = now - start
+        #if DEBUG
+        // UI tests that invite the cat from the box keep it there once it has sat down inside.
+        if MotionPreference.holdsBox { time = min(time, RoomMotion.boxTime(floor)) }
+        #endif
+        // Reduce Motion keeps the routine's clock and shows it as still poses.
+        return reduceMotion ? RoomMotion.still(at: time, floor: floor)
+            : RoomMotion.pose(at: time, graph: graph, floor: floor)
+    }
+
+    private func tapToy() {
+        guard visit.stage == .home else { return }
+        let again = now - lastRoll < 4
+        lastRoll = again ? -10 : now
+        if !reduceMotion {
+            withAnimation(.easeInOut(duration: again ? 0.7 : 0.42).repeatCount(2, autoreverses: true)) {
+                rolling = true
+            } completion: { rolling = false }
+        }
+        // The first tap catches the cat's eye; a second one soon after invites it to play.
+        if again { comePlay() } else { respond(toward: floor.toy) }
+    }
+
+    private func comePlay() {
+        guard visit.stage == .home, trip == nil else { return }
+        let from = homePose
+        reaction = nil
+        let path = RoomMotion.Trip(from: from, floor: floor)
+        trip = (path, now)
     }
 
     private var currentPose: RoomMotion.Pose? {
@@ -78,7 +185,7 @@ struct RoomCat: View {
         case .away, .recalling: return nil
         case .leaving, .coming:
             let leaving = visit.stage == .leaving
-            var pose = leaving ? (departure ?? homePose) : RoomMotion.pose(at: 0)
+            var pose = leaving ? (departure ?? homePose) : RoomMotion.pose(at: 0, floor: floor)
             guard !reduceMotion else { return pose }
             let duration = max(0.01, visit.stageEndsAt - visit.stageStartedAt)
             let t = min(1, max(0, (now - visit.stageStartedAt) / duration))
@@ -88,6 +195,7 @@ struct RoomCat: View {
             pose.frame = Int(distance * t * 16 / 40.96) % 16
             pose.clip = "walk"
             pose.tilt = 0
+            pose.y = RoomMotion.Floor.floorY
             return pose
         }
     }
@@ -118,18 +226,63 @@ struct RoomCat: View {
                     stroked = true
                     respond(toward: nil)
                 }.onEnded { drag in
-                    if !stroked { respond(toward: drag.startLocation.x < 64 ? 0 : 390) }
+                    // A tap pets the cat, as a stroke does.
+                    if !stroked { respond(toward: nil) }
                     stroked = false
                 })
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Cat")
-                .accessibilityValue(activity(pose.clip))
+                .accessibilityValue("\(theme.title), \(activity(pose))")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { respond(toward: nil) }
                 .accessibilityIdentifier("loungeCat")
                 .position(x: pose.x, y: y - 45.44)
         }
         .allowsHitTesting(visit.stage == .home)
+    }
+
+    /// While the cat is at the Mac its place on the cushion says so, and calls it home.
+    private var emptyCushion: some View {
+        Color.clear
+            .frame(width: 116, height: 70)
+            .contentShape(Rectangle())
+            .accessibilityElement()
+            .accessibilityLabel("Empty cushion")
+            .accessibilityValue("\(theme.title), \(visit.stage == .away && visit.acknowledged ? "Visiting your Mac" : visit.stage == .away ? "Heading to your Mac…" : "Coming home…")")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(callHome == nil ? "" : "Calls the cat home.")
+            .accessibilityAction { callHome?() }
+            .accessibilityIdentifier("loungeCat")
+            .position(x: floor.cushion, y: RoomMotion.Floor.floorY - 30)
+    }
+
+    private func onCushion(_ pose: RoomMotion.Pose) -> Bool {
+        abs(pose.x - floor.cushion) < 1 && abs(pose.y - RoomMotion.Floor.cushionY) < 1
+    }
+
+    /// Where the cat is, for UI tests: on the cushion, in the box, looking at or playing with the ball.
+    private func place(_ pose: RoomMotion.Pose) -> String {
+        if RoomMotion.inBox(pose, floor: floor) { return "box-" + (pose.clip == "listen" || pose.clip == "stand" ? "rest" : pose.clip) }
+        let side = floor.toy < pose.x ? "l" : "r"
+        if ["left", "right"].contains(pose.clip), reaction?.target == floor.toy {
+            return (onCushion(pose) ? "cushion-look-" : "look-") + side
+        }
+        if pose.clip == "swat" { return "play-" + side }
+        if onCushion(pose) { return ["settle", "listen", "stand", "purr"].contains(pose.clip) ? "rest" : "cushion-" + pose.clip }
+        return pose.clip
+    }
+
+    /// What the cat is doing, as VoiceOver reads it after the room's theme.
+    private func activity(_ pose: RoomMotion.Pose) -> String {
+        if RoomMotion.inBox(pose, floor: floor) { return "in the paper box" }
+        if ["left", "right"].contains(pose.clip), reaction?.target == floor.toy { return "watching the yarn ball" }
+        if pose.clip == "swat" || (trip != nil && !onCushion(pose)) { return "playing with the yarn ball" }
+        // A pet reads as purring for the whole reaction, not the frames that lead into it.
+        if let reaction, reaction.target == nil, now >= reaction.start, !["sleep", "tuck"].contains(reaction.base.clip) {
+            return "purring"
+        }
+        if onCushion(pose), ["settle", "listen", "stand"].contains(pose.clip) { return "resting" }
+        return activity(pose.clip).lowercased()
     }
 
     private func activity(_ clip: String) -> String {
@@ -145,6 +298,7 @@ struct RoomCat: View {
         case "roll": "Rolling over"
         case "stretch": "Stretching"
         case "happy": "Hopping"
+        case "swat": "Playing with the yarn ball"
         case "wave": "Waving"
         case "knead": "Kneading"
         case "lower": "Leaning over the bowl"
@@ -156,7 +310,7 @@ struct RoomCat: View {
 
     // Finish a jump or turn before interrupting the route. Freeze the tour during the reaction.
     private func respond(toward x: Double?) {
-        guard visit.stage == .home, reaction == nil else { return }
+        guard visit.stage == .home, reaction == nil, trip == nil else { return }
         let time = now
         var delay = 0.0
         var pose = homePose
@@ -165,7 +319,7 @@ struct RoomCat: View {
                           "stretch", "roll", "happy"].contains(pose.clip)
             if !moving && (pose.clip != "walk" || pose.frame == 0) { break }
             delay += 1 / 30
-            pose = RoomMotion.pose(at: time - start + delay, graph: graph)
+            pose = RoomMotion.pose(at: time - start + delay, graph: graph, floor: floor)
         }
         reaction = Reaction(base: pose, target: x, start: time + delay)
     }
@@ -174,12 +328,14 @@ struct RoomCat: View {
 private struct Reaction {
     let base: RoomMotion.Pose
     let start: Double
+    let target: Double?
     let frames: [(String, Int)]
     var end: Double { start + Double(frames.count) / 18 }
 
     init(base: RoomMotion.Pose, target: Double?, start: Double) {
         self.base = base
         self.start = start
+        self.target = target
         var sequence: [(String, Int)] = []
         func transition(_ clip: String, _ from: Int, to: Int) {
             for i in stride(from: from, to: to, by: from > to ? -1 : 1) { sequence.append((clip, i)) }
@@ -204,7 +360,8 @@ private struct Reaction {
             indices = [0,0,0,1,3,5,7,7,6,5,4,3,2,1,0]
         } else if let target {
             action = (target - base.x) * base.direction < 0 ? "left" : "right"
-            indices = [0,1,2,3,4,5,6,7,8,8,8,8,7,6,5,3,2,0]
+            // A look that holds long enough to be seen and read out.
+            indices = [0,1,2,3,4,5,6,7] + Array(repeating: 8, count: 30) + [7,6,5,3,2,0]
         } else {
             action = "purr"
             indices = [0,1,1,2,2,3,3,3,3,4,4,4,4,3,3,3,4,4,4,5,5,6,6,7]

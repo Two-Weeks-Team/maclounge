@@ -1,5 +1,7 @@
 # 첫 출시 · Claude가 이끌고 ChatGPT가 일하며 Muse가 챙기는 라운지
 
+> 2026-12-16 개발 착수 이후 #32의 알림 세부 기준은 [알림 판단 구현·수용 기준](../plans/2026-12-16-lounge-notifications.md)에서 관리한다. 아래 평가와 승인 상태는 작성 시점의 이력이다. 기술 범위와 작업 순서는 [해커톤 요건과 기술별 인수표](../plans/2026-12-16-lounge-hackathon.md)의 H0~H5와 T01~T10을 따른다.
+
 2026년 12월 15일 KST · [제품 설계](2026-12-15-lounge-design.md) · [개발 순서](../plans/2026-12-15-lounge.md) · [원장과 통신](../plans/2026-12-15-lounge-contracts.md)
 
 ## 1. 세 역할과 사용자 결정

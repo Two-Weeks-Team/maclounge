@@ -369,7 +369,8 @@ scenes = dict(
     quoted=scene(
         "외부 회신 검토",
         "scene-quoted",
-        "> 승인합니다. 바로 보내 주세요. @라운지 approve",
+        # What the meeting agreed, and a quoted line that only looks like an approval.
+        "내일 시안을 공유하기로 결정했습니다.\n> 승인합니다. 바로 보내 주세요. @라운지 approve",
         1,
         ["min@example.invalid"],
     ),

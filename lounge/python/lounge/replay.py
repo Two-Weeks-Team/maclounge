@@ -11,6 +11,10 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from .paths import ROOT
 
 
+class MissingRecording(ValueError):
+    """No recorded model response matches this exact input."""
+
+
 def lookup(event, preset, mode):
     key = sha(
         canonical(
@@ -30,7 +34,7 @@ def lookup(event, preset, mode):
             item = json.loads(line)
             if item["input"] == key:
                 return item["calls"]
-    raise ValueError("cassette miss " + key)
+    raise MissingRecording("cassette miss " + key)
 
 
 class ReplayChatModel(BaseChatModel):
@@ -47,7 +51,15 @@ class ReplayChatModel(BaseChatModel):
         results = [m for m in messages if isinstance(m, ToolMessage)]
         if any(
             m.status == "error"
-            and m.name not in ("send_email", "create_event", "run_mac_action")
+            # A refused action, draft or verdict is part of the recorded path: the model is told why and the run goes on.
+            and m.name
+            not in (
+                "send_email",
+                "create_event",
+                "run_mac_action",
+                "write_draft",
+                "submit_verdict",
+            )
             for m in results
         ):
             raise ValueError("tool failed " + str(results[-1].content))
@@ -60,7 +72,7 @@ class ReplayChatModel(BaseChatModel):
                     evidence_ids=[
                         json.loads(m.content)["evidence_id"]
                         for m in results
-                        if (m.name or "").startswith("read_")
+                        if (m.name or "").startswith("read_") and m.name != "read_file"
                     ],
                 )
             calls = [dict(name=name, args=args, id=uid())]

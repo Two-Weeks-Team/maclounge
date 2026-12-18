@@ -8,8 +8,25 @@ struct LivingRoomView<Header: View>: View {
     @Binding var range: HistoryRange
     let memoryText, diskText: String
     let review: (() -> Void)?
+    /// A message the cat shows once, such as a new storage suggestion.
+    var announcement: String? = nil
+    /// At large text sizes the header and captions sit above the room at their own size instead of inside the
+    /// drawn room, where they would cover it.
+    var headerAbove = false
+    /// The room the Mac decorated: its theme and where the cushion, the box and the yarn ball stand.
+    var layout = LoungeLayout.standard()
+    /// A page covers the room: nothing in it, the header included, is offered to VoiceOver.
+    var covered = false
     @ViewBuilder let header: () -> Header
-    @State private var memory = false
+    /// Which history the TV shows: `automatic` turns between CPU and memory every five seconds; `cpu` and `memory` keep one.
+    @AppStorage("historyGraphDisplay") private var display = "automatic"
+    @State private var rotated = false
+    @Environment(\.scenePhase) private var scenePhase
+    private var memory: Bool { display == "automatic" ? rotated : display == "memory" }
+    #if DEBUG
+    /// When the cat started to leave, for UI tests that time the Mac's offer against it.
+    @State private var departureStart: TimeInterval?
+    #endif
 
     private var cpu: BowlReading? { BowlReading(percent: link.metrics?.cpuPercent) }
     private var water: BowlReading? {
@@ -19,39 +36,113 @@ struct LivingRoomView<Header: View>: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let scale = viewport.size.width / 390
+            // The room is drawn for a portrait iPhone. Wider screens and landscape keep its proportions and scroll
+            // instead of cropping the floor, the bowls or the cat.
+            let scale = min(viewport.size.width / 390, 1.4)
+            // The header and its menu stay out of the scrolling room: a menu button inside a scroll view does not open
+            // reliably, and the status and menu should stay in reach wherever the room is scrolled.
+            VStack(spacing: 6) {
+                if headerAbove, !covered {
+                    header().padding(.top, 49)
+                }
+                ScrollView {
+                    VStack(spacing: 8) {
+                        if headerAbove { captions }
+                        room
+                            .environment(\.roomScale, scale)
+                            .frame(width: 390, height: 844)
+                            .scaleEffect(scale, anchor: .top)
+                            .frame(width: 390 * scale, height: 844 * scale)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("livingRoom")
+            .accessibilityValue("\(dark ? "Dark" : "Light"), \(layout.theme.title)")
+            .overlay(alignment: .top) {
+                // Under a page the header is left out, so VoiceOver and UI queries meet only the page.
+                if !headerAbove, !covered {
+                    VStack(spacing: 5) {
+                        header()
+                        captions
+                    }
+                    .padding(.top, 49 * min(scale, 1.1))
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        #if DEBUG
+        .onChange(of: link.visit.stage) { _, stage in
+            guard ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestHeldVisitClock") else { return }
+            if stage == .leaving { departureStart = link.visit.stageStartedAt }
+            if stage == .home { departureStart = nil }
+        }
+        #endif
+        .background(dark ? Color.black : Color(red: 0.94, green: 0.88, blue: 0.79))
+    }
+
+    @ViewBuilder private var captions: some View {
+        visitCaption
+        if let announcement {
+            Text(announcement)
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 12).frame(minHeight: 44)
+                .background(.regularMaterial, in: Capsule())
+                .accessibilityIdentifier("loungeAnnouncement")
+        }
+    }
+
+    private var room: some View {
             ZStack {
                 RoomWindow(dark: dark, reduceMotion: reduceMotion)
+                ThemeWash(theme: layout.theme, dark: dark)
                 television.position(x: 172, y: 343)
                 Image(systemName: "apple.logo")
                     .font(.system(size: 14)).foregroundStyle(DeviceFinish.caseInk).position(x: 172, y: 438)
                     .accessibilityHidden(true)
-                drive.position(x: 222, y: 491)
+                // A Mac that keeps its disk space to itself shows no reading; before the first reading the drive waits.
+                if link.metrics == nil || link.metrics?.diskFree != nil {
+                    drive.position(x: 222, y: 491)
+                }
                 bowl(cpu, isWater: false).position(x: 103, y: 729.5)
                 bowl(water, isWater: true).position(x: 287, y: 729.5)
                 RoomCat(visit: link.visit, reduceMotion: reduceMotion, cpu: cpu, water: water,
-                        graph: (memory ? water : cpu).map { 1 - $0.remaining })
-                VStack(spacing: 5) {
-                    header()
-                    visitCaption
-                    Spacer()
-                }
-                .padding(.top, 49)
+                        graph: (memory ? water : cpu).map { 1 - $0.remaining }, floor: RoomMotion.Floor(layout),
+                        theme: layout.theme, callHome: { link.callCatHome() })
             }
-            .frame(width: 390, height: 844)
-            .scaleEffect(scale)
-            .position(x: viewport.size.width / 2, y: viewport.size.height / 2)
-            .buttonStyle(.plain)
-        }
-        .background(dark ? Color.black : Color(red: 0.94, green: 0.88, blue: 0.79))
+    }
+
+    private static var displays: [(String, String)] {
+        [("automatic", "Automatic"), ("cpu", "Keep CPU"), ("memory", "Keep Memory")]
     }
 
     private var television: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Button(memory ? "Memory Usage" : "CPU Usage") { memory.toggle() }
+            // Each control keeps 44 points on screen however far the room is scaled down to fit.
+            RoomTouch { touch in HStack(spacing: 0) {
+                Menu {
+                    ForEach(Self.displays, id: \.0) { key, title in
+                        Button {
+                            display = key
+                        } label: {
+                            if display == key { Label(title, systemImage: "checkmark") } else { Text(title) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(memory ? "Memory Usage" : "CPU Usage")
+                        Image(systemName: display == "automatic" ? "arrow.triangle.2.circlepath" : "pin.fill")
+                            .font(.system(size: 10))
+                    }
                     .font(.system(size: 14, weight: .semibold))
-                    .frame(height: 44)
+                    .frame(height: touch)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Graph")
+                .accessibilityValue(Self.displays.first { $0.0 == display }?.1 ?? "Automatic")
+                .accessibilityIdentifier("historyDisplay")
                 Spacer()
                 ForEach(HistoryRange.allCases) { item in
                     Button {
@@ -61,13 +152,13 @@ struct LivingRoomView<Header: View>: View {
                             .font(.system(size: 12, weight: .medium))
                             .frame(width: 40, height: 24)
                             .background(.white.opacity(item == range ? 0.15 : 0), in: Capsule())
-                            .frame(width: 44, height: 44)
+                            .frame(width: touch, height: touch)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(item.displayName)
                     .accessibilityAddTraits(item == range ? .isSelected : [])
                 }
-            }
+            } }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let now = ProcessInfo.processInfo.systemUptime
                 let samples = link.metricsHistory.samples(in: range, at: now)
@@ -87,8 +178,18 @@ struct LivingRoomView<Header: View>: View {
                 }
                 .frame(height: 70)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(memory ? "Memory History" : "CPU History")
-                .accessibilityValue("\(range.displayName), \(samples.count) readings")
+                .accessibilityLabel(memory ? "Memory Usage History" : "CPU Usage History")
+                .accessibilityValue(historyValue(samples))
+                .accessibilityIdentifier("metricsHistory")
+            }
+            .task(id: "\(display) \(scenePhase == .active)") {
+                // Automatic turns between the two every five seconds while the app is in front.
+                guard display == "automatic", scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    if Task.isCancelled { break }
+                    rotated.toggle()
+                }
             }
             HStack {
                 Text("\(range.displayName) ago")
@@ -97,11 +198,12 @@ struct LivingRoomView<Header: View>: View {
             }
             .padding(.trailing, 36)
             HStack(spacing: 5) {
-                if let pressure = link.metrics?.memoryPressure {
-                    Image(systemName: pressure == .normal ? "circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(pressure.displayColor)
-                        .accessibilityLabel("Memory pressure \(pressure.displayName)")
-                }
+                let pressure = link.metrics?.memoryPressure
+                Image(systemName: pressure.map { $0 == .normal ? "circle.fill" : "exclamationmark.triangle.fill" } ?? "circle")
+                    .foregroundStyle(pressure?.displayColor ?? .gray)
+                    .accessibilityLabel("Memory Pressure")
+                    .accessibilityValue(pressure?.displayName ?? "Unavailable")
+                    .accessibilityIdentifier("pressureStatus")
                 Text("Memory used")
                 Spacer()
                 Text(memoryText).fontWeight(.semibold)
@@ -117,13 +219,33 @@ struct LivingRoomView<Header: View>: View {
         .minimumScaleFactor(0.8)
     }
 
+    private func historyValue(_ samples: [MetricsHistory.Sample]) -> String {
+        let latest = samples.last.flatMap { memory ? $0.usage : $0.cpuPercent.map { $0 / 100 } }
+        let now = latest.map { "now \(Int(($0 * 100).rounded())) percent" } ?? "no reading yet"
+        let count = samples.count == 1 ? "1 reading" : "\(samples.count) readings"
+        return "\(range.displayName), 0 to 100 percent, \(count), \(now)"
+    }
+
     @ViewBuilder private var drive: some View {
         if let review {
             Button(action: review) { diskReading }
+                .accessibilityLabel("Disk Free")
+                .accessibilityValue(diskValue)
+                .accessibilityHint("Opens Mac Storage")
                 .accessibilityIdentifier("diskFree")
         } else {
-            diskReading.accessibilityElement(children: .combine)
+            diskReading.accessibilityElement(children: .ignore)
+                .accessibilityLabel("Disk Free")
+                .accessibilityValue(diskValue)
+                .accessibilityIdentifier("diskFree")
         }
+    }
+
+    /// Free space, and the disk's size when the Mac reports it.
+    private var diskValue: String {
+        guard link.metrics?.diskFree != nil else { return "Unavailable" }
+        guard let total = link.metrics?.diskTotal, total > 0 else { return diskText }
+        return "\(diskText) / \(ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .decimal))"
     }
 
     private var diskReading: some View {
@@ -146,7 +268,8 @@ struct LivingRoomView<Header: View>: View {
 
     private func bowl(_ reading: BowlReading?, isWater: Bool) -> some View {
         Button {
-            memory = isWater
+            // Choosing a bowl keeps its history on the TV.
+            display = isWater ? "memory" : "cpu"
         } label: {
             ZStack(alignment: .topLeading) {
                 if let reading {
@@ -196,7 +319,7 @@ struct LivingRoomView<Header: View>: View {
 
     private var visitText: String? {
         switch link.visit.stage {
-        case .home: LoungeScene.notice(for: link.visit.outcome)
+        case .home: VisitNotice.text(for: link.visit.outcome)
         case .leaving: "Heading to your Mac…"
         case .away: link.visit.acknowledged ? "Visiting your Mac" : "Heading to your Mac…"
         case .recalling, .coming: "Coming home…"
@@ -207,6 +330,9 @@ struct LivingRoomView<Header: View>: View {
         if let visitText {
             HStack {
                 Text(visitText).accessibilityIdentifier("visitStatus")
+                    #if DEBUG
+                    .accessibilityValue(Text(verbatim: departureStart.map { String($0) } ?? ""))
+                    #endif
                 if link.visit.stage == .away || link.visit.stage == .leaving {
                     Button("Call Home") { link.callCatHome() }
                         .buttonStyle(.borderedProminent)
@@ -218,4 +344,57 @@ struct LivingRoomView<Header: View>: View {
             .background(.regularMaterial, in: Capsule())
         }
     }
+}
+
+/// The Mac's theme on the living room's walls and floor. A color blend keeps the art's brightness, so text on the wall
+/// keeps its contrast; the window's sky is left as it is.
+struct ThemeWash: View {
+    let theme: LoungeTheme
+    let dark: Bool
+
+    var body: some View {
+        let wash = theme.livingWash
+        let color = Color(red: wash.red, green: wash.green, blue: wash.blue)
+        ZStack {
+            color.opacity(dark ? 0.22 : 0.34)
+                .mask {
+                    Path { path in
+                        path.addRect(CGRect(x: 0, y: 0, width: 390, height: 540))
+                        path.addRect(CGRect(x: 44, y: 100, width: 204, height: 158))
+                    }
+                    .fill(style: FillStyle(eoFill: true))
+                }
+            color.opacity(dark ? 0.14 : 0.22)
+                .frame(width: 390, height: 304)
+                .position(x: 195, y: 692)
+        }
+        .blendMode(.color)
+        .frame(width: 390, height: 844)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+/// How much the drawn room is scaled to fit the screen, so controls inside it can keep their touch size.
+struct RoomScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1
+
+    /// The side, in the room's own points, of a control that is 44 points on screen at this scale.
+    /// Rounded up with a point to spare, since the screen snaps the scaled frame to its pixels.
+    static func touch(_ scale: CGFloat) -> CGFloat { scale >= 1 ? 44 : (44 / max(scale, 0.1)).rounded(.up) + 1 }
+}
+
+extension EnvironmentValues {
+    var roomScale: CGFloat {
+        get { self[RoomScaleKey.self] }
+        set { self[RoomScaleKey.self] = newValue }
+    }
+}
+
+/// Hands its content the side, in the drawn room's points, that a control needs to measure 44 points on screen.
+struct RoomTouch<Content: View>: View {
+    @Environment(\.roomScale) private var scale
+    @ViewBuilder let content: (CGFloat) -> Content
+
+    var body: some View { content(RoomScaleKey.touch(scale)) }
 }

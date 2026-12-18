@@ -1,5 +1,7 @@
 """Two rooms follow the same promise. Goals, approvals, app answers and grants must stay with their own room."""
 
+import copy
+
 import pytest
 from cottage.core import Core, stamp
 from lounge import rooms
@@ -89,7 +91,7 @@ def test_two_rooms_on_one_promise_share_one_approval_and_keep_their_own_goals(c,
     assert len(finish_cards(c)) == 1
     for room in (team["a"], team["b"]):
         lines = [m for m in rooms.messages(c, room) if m["author_id"] == "lounge"]
-        assert [m["body"] for m in lines] == ["약속한 답장을 보냈어요"]
+        assert [m["body"] for m in lines] == ["Simulation complete. No email was sent."]
     # Repeating changes nothing.
     advance(c)
     assert len(finish_cards(c)) == 1 and len(files(c)) == 1
@@ -192,7 +194,7 @@ def test_chatgpt_away_leaves_one_waiting_line_and_no_answer(c, team):
     lines = [
         m["body"] for m in rooms.messages(c, team["a"]) if m["author_id"] == "lounge"
     ]
-    assert lines == ["ChatGPT 연결을 기다리고 있어요"]
+    assert lines == ["Waiting for ChatGPT to connect"]
     assert c.q("SELECT count(*) FROM assignments") in ([(0,)], [[0]])
 
 
@@ -265,7 +267,7 @@ def test_a_share_that_ran_out_says_so_and_comes_back_when_renewed(c, team):
     (line,) = [
         m["body"] for m in rooms.messages(c, team["a"]) if m["author_id"] == "lounge"
     ]
-    assert "기간이 끝나" in line and "renew" in line
+    assert "Sharing with" in line and "renew" in line
     renewed = rooms.renew(c, team["a"])
     assert len(renewed) == 3
     assert rooms.renew(c, team["a"]) == [], "nothing to renew while shares hold"
@@ -289,3 +291,217 @@ def test_a_revoked_share_is_never_renewed(c, team):
     c.q("UPDATE grants SET until=? WHERE room_id=?", stamp(hours=-1), team["a"])
     assert len(rooms.renew(c, team["a"])) == 2
     assert not rooms.visible_fields(c, team["ids"]["claude"], team["a"])
+
+
+def conflict_lines(c, room):
+    return [
+        m["body"]
+        for m in rooms.messages(c, room)
+        if m["author_id"] == "lounge" and "disagree on" in m["body"]
+    ]
+
+
+def test_conflict_asks_once(c, team):
+    """Claude, ChatGPT and Muse answer about different revisions and values. An answer on the older revision does not
+    count; values the current record settles ask nothing; values it cannot settle ask one neutral question in this room
+    only, however many answers and resends follow. Nothing runs before the person settles it."""
+    handle(c, SCENES["promise_17"], "replay")
+    handle(c, SCENES["promise_18"], "replay")
+    ids = team["ids"]
+    rev = rooms.ledger_revision(c, team["a"], KEY)
+    assert rev == 2
+    out = rooms.ask(
+        c,
+        team["a"],
+        "m1",
+        "다들 확인해 줘",
+        KEY,
+        mentions=["chatgpt", "claude", "muse"],
+    )
+    by = {
+        rooms.one(c, "SELECT recipient_id FROM assignments WHERE id=?", x)[0]: x
+        for x in out["assignments"]
+    }
+    assert set(by) == set(ids.values())
+    # ChatGPT cites the first revision: kept apart as stale, it is no side of a disagreement.
+    assert (
+        rooms.post_result(
+            c, by[ids["chatgpt"]], "r1", ids["chatgpt"], 1, "마감은 12월 17일입니다"
+        )
+        == "stale"
+    )
+    # Claude and Muse disagree on the date; the current record says the 18th, which settles it.
+    rooms.post_result(
+        c, by[ids["claude"]], "r1", ids["claude"], rev, "마감은 12월 18일입니다"
+    )
+    rooms.post_result(
+        c, by[ids["muse"]], "r1", ids["muse"], rev, "마감은 12월 19일로 보입니다"
+    )
+    assert conflict_lines(c, team["a"]) == []
+    # An amount nobody's record states: one question.
+    rooms.post_result(
+        c, by[ids["claude"]], "r2", ids["claude"], rev, "견적은 900만원입니다"
+    )
+    rooms.post_result(
+        c, by[ids["muse"]], "r2", ids["muse"], rev, "견적은 1,000만원입니다"
+    )
+    assert conflict_lines(c, team["a"]) == [
+        "The apps disagree on the amount (KRW 10,000,000, KRW 9,000,000). Check the original."
+    ]
+    # Resent, and a third value: still one question.
+    assert (
+        rooms.post_result(
+            c, by[ids["muse"]], "r2", ids["muse"], rev, "견적은 1,000만원입니다"
+        )
+        == "duplicate"
+    )
+    rooms.post_result(
+        c, by[ids["muse"]], "r3", ids["muse"], rev, "견적은 950만원일 수도 있어요"
+    )
+    assert len(conflict_lines(c, team["a"])) == 1
+    # The other room following the same promise hears nothing of it, and nothing ran.
+    assert conflict_lines(c, team["b"]) == []
+    assert not any("900만원" in m["body"] for m in rooms.messages(c, team["b"]))
+    assert c.q("SELECT count(*) FROM receipts") in ([(0,)], [[0]])
+
+
+@pytest.mark.parametrize(
+    "claude,muse,asked",
+    [
+        ("회의는 10:00입니다", "회의는 11:00입니다", 1),
+        ("회의는 10시 반입니다", "회의는 10:30입니다", 0),
+        ("회의는 오전 3시입니다", "회의는 오후 3시입니다", 1),
+        ("회의는 오후 3시입니다", "회의는 15:00입니다", 0),
+        ("마감은 2026년 2월 9일입니다", "마감은 2027년 2월 9일입니다", 1),
+        ("계약금은 100만원이고 잔금은 900만원입니다", None, 0),
+        (
+            "계약금은 100만원이고 잔금은 900만원입니다",
+            "계약금은 100만원이고 잔금은 900만원입니다",
+            0,
+        ),
+        ("계약금은 100만원입니다", "잔금은 900만원입니다", 0),
+        ("견적은 900만원입니다", "견적은 800만원입니다", 1),
+        ("견적은 900만원입니다", "견적은 9,000,000원입니다", 0),
+    ],
+)
+def test_only_two_apps_saying_different_things_about_one_issue_ask(
+    c, team, claude, muse, asked
+):
+    """One app naming two things is no disagreement, nor are equal values written differently. A time keeps its
+    morning or afternoon, a date its year."""
+    handle(c, SCENES["promise_17"], "replay")
+    ids = team["ids"]
+    rev = rooms.ledger_revision(c, team["a"], KEY)
+    out = rooms.ask(
+        c,
+        team["a"],
+        "m1",
+        "다들 확인해 줘",
+        KEY,
+        mentions=["chatgpt", "claude", "muse"],
+    )
+    by = {
+        rooms.one(c, "SELECT recipient_id FROM assignments WHERE id=?", x)[0]: x
+        for x in out["assignments"]
+    }
+    for app, text in (("claude", claude), ("muse", muse)):
+        if text is not None:
+            assert (
+                rooms.post_result(c, by[ids[app]], "r1", ids[app], rev, text)
+                == "current"
+            )
+            assert (
+                rooms.post_result(c, by[ids[app]], "r1", ids[app], rev, text)
+                == "duplicate"
+            )
+    assert len(conflict_lines(c, team["a"])) == asked
+    assert conflict_lines(c, team["b"]) == []
+
+
+@pytest.mark.parametrize(
+    "source,answers,asked",
+    [
+        # The record says the deposit is 100: the deposit answers are settled by it.
+        (
+            "계약금은 100만원입니다.",
+            ["계약금은 100만원입니다", "계약금은 200만원입니다"],
+            0,
+        ),
+        (
+            "계약금은 100만원입니다.",
+            [
+                "계약금은 100만원입니다",
+                "계약금은 200만원입니다",
+                "계약금은 300만원입니다",
+            ],
+            0,
+        ),
+        # A value the record gives for the deposit settles nothing about the balance.
+        (
+            "계약금은 100만원입니다.",
+            ["잔금은 100만원입니다", "잔금은 200만원입니다"],
+            1,
+        ),
+        (
+            "",
+            [
+                "계약금은 100만원이고 잔금은 900만원입니다",
+                "계약금은 200만원이고 잔금은 800만원입니다",
+            ],
+            2,
+        ),
+        (
+            "",
+            [
+                "계약금은 100만원입니다",
+                "계약금은 200만원입니다",
+                "계약금은 300만원입니다",
+            ],
+            1,
+        ),
+        # The record's 17th is its delivery deadline: it settles the deadline, not a payment date.
+        ("", ["제안서 마감은 12월 17일입니다", "제안서 마감은 12월 18일입니다"], 0),
+        ("", ["입금일은 12월 17일입니다", "입금일은 12월 18일입니다"], 1),
+    ],
+)
+def test_every_answer_on_an_issue_is_weighed_with_the_record(
+    c, team, source, answers, asked
+):
+    scene = copy.deepcopy(SCENES["promise_17"])
+    if source:
+        scene["payload"]["read_mail"] += " " + source
+    c.ingest(scene)
+    ids = team["ids"]
+    rev = rooms.ledger_revision(c, team["a"], KEY)
+    out = rooms.ask(
+        c,
+        team["a"],
+        "m1",
+        "다들 확인해 줘",
+        KEY,
+        mentions=["chatgpt", "claude", "muse"],
+    )
+    by = {
+        rooms.one(c, "SELECT recipient_id FROM assignments WHERE id=?", x)[0]: x
+        for x in out["assignments"]
+    }
+    for app, text in zip(("claude", "muse", "chatgpt"), answers):
+        assert (
+            rooms.post_result(c, by[ids[app]], "r1", ids[app], rev, text) == "current"
+        )
+    assert len(conflict_lines(c, team["a"])) == asked
+    assert conflict_lines(c, team["b"]) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "shown"),
+    [
+        ("date", (None, 12, 27), "Dec 27"),
+        ("date", (2027, 2, 9), "Feb 9, 2027"),
+        ("money", ("KRW", 9000000), "KRW 9,000,000"),
+        ("money", ("USD", 1000), "USD 1,000"),
+        ("time", (9, 5), "9:05"),
+    ],
+)
+def test_disagreement_display_uses_english_units(kind, value, shown):
+    assert rooms.said(kind, value) == shown

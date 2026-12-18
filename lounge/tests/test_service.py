@@ -81,7 +81,7 @@ def test_cli(tmp_path):
         )
 
     run("init", "--preset", "1")
-    assert len(json.loads(run("graph", "list"))) == 3
+    assert len(json.loads(run("graph", "list"))) == 5
     assert json.loads(run("graph", "rollback", "meeting", "--to", "1"))["version"] == 2
     assert json.loads(run("doctor"))["backend"] in ("rust", "ref")
 
