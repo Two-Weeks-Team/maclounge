@@ -601,7 +601,7 @@ def release(c, now=None, focused=False):
         "card",
         dict(
             id=key,
-            title=f"미결 {len(items)}건을 모아 알려드려요",
+            title=f"Pending items to review: {len(items)}",
             one_line=" · ".join(str(x["title"]) for x in items),
             items=items,
         ),

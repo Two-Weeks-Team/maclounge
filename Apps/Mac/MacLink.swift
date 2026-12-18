@@ -460,17 +460,17 @@ final class MacLink: ObservableObject {
     /// why it was not sent, or nil once it was.
     @discardableResult
     func proposeCleanup(_ file: URL, want: String) -> String? {
-        guard let folder = cleanupFolder else { return "정리 제안을 허용한 폴더가 없습니다." }
-        guard let path = StorageCleanup.relative(file, in: folder) else { return "허용한 폴더 안의 파일만 제안할 수 있습니다." }
+        guard let folder = cleanupFolder else { return "No folder has been approved for cleanup suggestions." }
+        guard let path = StorageCleanup.relative(file, in: folder) else { return "Choose a file inside the approved folder." }
         return proposeCleanup(path: path, want: want)
     }
 
     @discardableResult
     func proposeCleanup(path: String, want: String) -> String? {
-        guard cleanup.canPropose else { return cleanup.wanted == nil ? "정리 제안을 허용한 폴더가 없습니다." : cleanup.status }
-        guard let frame = StorageCleanup.candidate(path, want: want) else { return "할 수 없는 정리 요청입니다." }
+        guard cleanup.canPropose else { return cleanup.wanted == nil ? "No folder has been approved for cleanup suggestions." : cleanup.status }
+        guard let frame = StorageCleanup.candidate(path, want: want) else { return "This cleanup action is unavailable." }
         // What can be put back changes only when the lounge reports a finished move or put-back.
-        guard BridgeClient.shared.send("storage_candidate", frame) != nil else { return "라운지에 보내지 못했습니다." }
+        guard BridgeClient.shared.send("storage_candidate", frame) != nil else { return "Could not send to Lounge." }
         return nil
     }
 
@@ -581,6 +581,7 @@ final class MacLink: ObservableObject {
         }
 
         let time = ProcessInfo.processInfo.systemUptime
+        wifiPeer.authenticated(phoneStatus, via: response.route)
         let gap = lastSeen.map { time - $0 } ?? 0
         lastSeen = time
         pollCount += 1

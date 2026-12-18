@@ -83,6 +83,23 @@ def receipt(c, request):
     return rows[0] if rows else None
 
 
+def reply_result_title(result):
+    """A completed executor step can be a simulation or a local file, even on recovery."""
+    result = result if isinstance(result, dict) else {}
+    path = result.get("path")
+    if result.get("mock") is True or (
+        isinstance(path, str) and path.startswith("mock/")
+    ):
+        return "Simulation complete. No email was sent."
+    if result.get("local_only") is True or (
+        isinstance(path, str) and path.startswith("outbox/") and path.endswith(".eml")
+    ):
+        return "Reply saved as a file on this Mac. No email was sent."
+    if result.get("delivered") == "mail" and result.get("id"):
+        return "The connected service received the reply."
+    return "Task complete. Reply delivery is unconfirmed."
+
+
 def card_once(c, id, event, **body):
     if not c.q(
         "SELECT 1 FROM bridge_queue WHERE kind='card' AND json_extract(body_json,'$.id')=?",
@@ -170,8 +187,8 @@ def build_goal_graph(c):
             "goal-remind:" + s["request_id"],
             s["event_id"],
             decision="ask",
-            title="아직 결정을 기다리고 있어요",
-            question="준비한 답장을 보낼지 결정해 주세요. 다시 묻지 않습니다.",
+            title="Your decision is pending",
+            question="Review the prepared reply. This is the last reminder.",
             goal=thread(s["owner"], s["room"], s["goal"]),
         )
         return {}
@@ -203,13 +220,14 @@ def build_goal_graph(c):
 
     def finish(s):
         g = thread(s["owner"], s["room"], s["goal"])
+        completed = receipt(c, s["request_id"]) if s.get("outcome") == "done" else None
         titles = dict(
-            done="약속한 답장을 보냈어요",
-            budget="계속 바뀌어서 멈췄어요. 직접 확인해 주세요",
-            unknown="결과를 확인하지 못했어요. 다시 보내지 않았어요",
-            rejected="거절해서 이 약속은 여기서 멈췄어요",
-            expired="결정 기한이 지나 보내지 않았어요. 필요하면 다시 준비할게요",
-            resolved="직접 답장해서 이 약속은 마무리됐어요",
+            done=reply_result_title((completed or {}).get("result")),
+            budget="Work stopped after repeated changes. Review this item manually.",
+            unknown="Could not confirm the result. No retry was sent.",
+            rejected="You rejected the reply. Work stopped.",
+            expired="The approval expired. Nothing was sent.",
+            resolved="You replied directly. This task is complete.",
         )
         if s.get("outcome") in titles and s["room"] != PERSONAL:
             # The owner hears it once, from the personal goal. A room gets its own line in its own history.

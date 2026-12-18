@@ -49,9 +49,9 @@ final class StorageCleanupTests: XCTestCase {
   }
 
   func testTheCardNamesEachPart() {
-    XCTAssertEqual(LoungeLabels.name("root"), "허용한 폴더")
-    XCTAssertEqual(LoungeLabels.name("path"), "파일")
-    XCTAssertEqual(LoungeLabels.name("kind"), "할 일")
+    XCTAssertEqual(LoungeLabels.name("root"), "Allowed folder")
+    XCTAssertEqual(LoungeLabels.name("path"), "File")
+    XCTAssertEqual(LoungeLabels.name("kind"), "Action")
   }
 
   /// The frames the Mac sends, kept as a fixture the lounge's own test replays (lounge/fixtures/storage-cleanup-frames.json).
@@ -113,14 +113,14 @@ final class StorageCleanupTests: XCTestCase {
     XCTAssertFalse(s.confirmed)
     XCTAssertTrue(s.needsSending)
     XCTAssertFalse(s.canPropose)
-    XCTAssertTrue(s.status.contains("보내지 못했습니다"))
+    XCTAssertTrue(s.status.contains("Could not send"))
     // The lounge still holds the folder open until the closing arrives; the shelf list stays the lounge's.
     XCTAssertEqual(s.applied, [path(folder)])
     XCTAssertEqual(s.shelved, [moved])
     // Sent again once connected, and applied.
     s.sent("f2")
     XCTAssertFalse(s.needsSending)
-    XCTAssertTrue(s.status.contains("기다리는"))
+    XCTAssertTrue(s.status.contains("Waiting"))
     s.host(applied: "f2", roots: [], shelved: [])
     XCTAssertTrue(s.confirmed)
     XCTAssertFalse(s.canPropose)
@@ -178,7 +178,7 @@ final class StorageCleanupTests: XCTestCase {
     XCTAssertTrue(state.needsSending, "the withdrawal can be sent again")
     XCTAssertFalse(state.canPropose)
     XCTAssertEqual(state.applied, [root], "the lounge still holds the folder until it says otherwise")
-    XCTAssertTrue(state.status.contains("적용하지 못했습니다"))
+    XCTAssertTrue(state.status.contains("could not disable suggestions"))
 
     // Saved and reloaded (the app restarted): still sendable.
     var reloaded = try JSONDecoder().decode(CleanupState.self, from: JSONEncoder().encode(state))

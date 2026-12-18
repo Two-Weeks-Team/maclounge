@@ -92,17 +92,22 @@ def execute(c, a):
             if a.preset:
                 text = personas()[a.preset - 1]
             else:
-                target = input("대상 (빈칸은 프리셋) ").strip()
+                target = input("Role (leave blank for presets) ").strip()
                 if target:
                     text = (
                         personas()[0]
                         .replace("1인 창업자", target)
-                        .replace("AI 제품 지원사업", input("목표 "))
-                        .replace("집중 중에는 보류", input("선호 "))
+                        .replace("AI 제품 지원사업", input("Goal "))
+                        .replace("집중 중에는 보류", input("Preference "))
                     )
                 else:
                     text = personas()[
-                        int(input("1 창업자 · 2 연구자 · 3 개발자 · 4 팀 리드 ") or "1")
+                        int(
+                            input(
+                                "1 Founder · 2 Researcher · 3 Developer · 4 Team lead "
+                            )
+                            or "1"
+                        )
                         - 1
                     ]
             path.write_text(text)
@@ -194,7 +199,7 @@ def execute(c, a):
             from .quality import observe
 
             event = share(a.add)
-            expected = input("기대 판정 ")
+            expected = input("Expected decision ")
             require(expected in ("act", "ask", "hold", "silent"))
             require(os.getenv("LOUNGE_MODEL"), "new examples require configured model")
             with tempfile.TemporaryDirectory() as folder:

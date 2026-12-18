@@ -11,6 +11,10 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from .paths import ROOT
 
 
+class MissingRecording(ValueError):
+    """No recorded model response matches this exact input."""
+
+
 def lookup(event, preset, mode):
     key = sha(
         canonical(
@@ -30,7 +34,7 @@ def lookup(event, preset, mode):
             item = json.loads(line)
             if item["input"] == key:
                 return item["calls"]
-    raise ValueError("cassette miss " + key)
+    raise MissingRecording("cassette miss " + key)
 
 
 class ReplayChatModel(BaseChatModel):

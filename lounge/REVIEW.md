@@ -14,7 +14,7 @@ python3 tests/check_export.py out/runs.jsonl
 wc -l out/runs.jsonl
 ```
 
-TTY가 없는 환경에서는 `-it`을 빼고 `--network none`을 붙일 수 있다. 기록 25줄 중 18줄은 이벤트다. 나머지는 흐름 버전 5줄과 제안 및 승인 기록이다. 모의 실행 파일은 `out` 아래의 실행별 디렉터리 `mock/`에 2개 생긴다. UUID와 시각은 매번 다르다. 이전 결과와 비교하려면 `python3 tests/compare_export.py 이전기록.jsonl out/runs.jsonl`을 사용한다.
+TTY가 없는 환경에서는 `-it`을 빼고 `--network none`을 붙일 수 있다. 현재 데모 기록 27줄 중 18줄은 이벤트다. 나머지는 흐름 버전 7줄과 제안 및 승인 기록 각 1줄이다. 모의 실행 파일은 `out` 아래의 실행별 디렉터리 `mock/`에 2개 생긴다. UUID와 시각은 매번 다르다. 이전 결과와 비교하려면 `python3 tests/compare_export.py 이전기록.jsonl out/runs.jsonl`을 사용한다.
 
 ## R01–R09 재현과 기록 대조
 

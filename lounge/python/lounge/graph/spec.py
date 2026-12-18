@@ -56,7 +56,7 @@ def parse_condition(source):
             raise ValueError
         return visit(ast.parse(source, mode="eval").body)
     except (SyntaxError, ValueError, RecursionError):
-        raise GraphError("schema", message="잘못된 조건식") from None
+        raise GraphError("schema", message="Invalid condition") from None
 
 
 def expr(source, env):
@@ -108,7 +108,7 @@ def ref_expr(source, env):
 
         return visit(ast.parse(source, mode="eval").body)
     except (SyntaxError, ValueError, KeyError, RecursionError):
-        raise GraphError("schema", message="잘못된 조건식") from None
+        raise GraphError("schema", message="Invalid condition") from None
 
 
 def routes(spec, n):

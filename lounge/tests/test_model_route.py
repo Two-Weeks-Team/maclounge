@@ -341,4 +341,93 @@ def test_live_act_must_prepare_a_draft_before_finishing(c):
         trajectory.call(c, e["id"], "run", "node", name, name, {})
         trajectory.answer(c, e["id"], "run", "node", name, name, "success")
         g.wrap_model_call(req, answer)
-    assert choices == ["required", None]
+    # Only the private draft may be written. Once saved, do not pay for a closing message.
+    assert choices == ["write_draft"]
+
+
+@pytest.mark.parametrize("source,kind", [("feed", "posting"), ("paste", "user_share")])
+def test_public_context_before_first_paid_call(c, models, monkeypatch, source, kind):
+    from lounge.runner import handle
+
+    monkeypatch.setenv("OPENAI_API_KEY", "only-for-unit-tests")
+    monkeypatch.setenv("LOUNGE_MODEL", "openai:unit")
+    monkeypatch.setenv("LOUNGE_MODEL_ROUTES", "{}")
+    monkeypatch.setenv("LOUNGE_MODEL_COSTS", '{"openai:unit":0.01}')
+    built, plan = models
+    public = source == "feed"
+    plan.extend([["read_prior_state", {}], ["read_source", {}]])
+    if public:
+        plan.append(["read_file", {"file_path": "/skills/reading-triage/SKILL.md"}])
+    plan.append(
+        [
+            "submit_verdict",
+            lambda a: dict(
+                decision="silent",
+                reason_code="ineligible",
+                rationale="Unrelated.",
+                evidence_ids=a.source(),
+                claims=[],
+            ),
+        ]
+    )
+    e = handle(
+        c,
+        dict(
+            source=source,
+            kind=kind,
+            subject="Review",
+            payload={"text": "Unrelated meeting."},
+        ),
+        "live",
+    )
+    t = c.trace(e["id"])
+    assert built == ["openai:unit"]
+    calls = [r for r in t["tools"] if r["phase"] == "call"][1:]
+    assert [r["name"] for r in calls] == [s[0] for s in plan]
+    paid = [r for r in t["tools"] if r["phase"] == "model"]
+    assert len(paid) == (1 if public else 3)
+    assert calls[-1]["role"] == "assistant"
+    if public:
+        assert all(r["role"] == "system" for r in calls[:-1])
+        assert paid[0]["seq"] > calls[2]["seq"]
+        assert paid[0]["input_bytes"] == paid[0]["context_bytes"] > 100
+    assert t["verdicts"][0]["decision"] == "silent"
+    assert not t["drafts"] and not t["approval_requests"] and not t["receipts"]
+
+
+def test_public_checklist_is_complete_without_an_external_proposal(
+    c, models, monkeypatch
+):
+    from lounge.runner import handle
+
+    monkeypatch.setenv("OPENAI_API_KEY", "only-for-unit-tests")
+    monkeypatch.setenv("LOUNGE_MODEL", "openai:unit")
+    monkeypatch.setenv("LOUNGE_MODEL_ROUTES", "{}")
+    monkeypatch.setenv("LOUNGE_MODEL_COSTS", '{"openai:unit":0.01}')
+    _, plan = models
+    plan.extend(
+        [
+            ["read_prior_state", {}],
+            ["read_source", {}],
+            ["read_file", {"file_path": "/skills/reading-triage/SKILL.md"}],
+            submit("act", lambda a: a.source(), lambda a: []),
+            [
+                "write_draft",
+                dict(kind="checklist", content="Review scope and materials."),
+            ],
+        ]
+    )
+    event = handle(
+        c,
+        dict(
+            source="feed",
+            kind="posting",
+            subject="Review",
+            payload={"text": "Please review the materials."},
+        ),
+        "live",
+    )
+    t = c.trace(event["id"])
+    assert t["verdicts"][0]["decision"] == "act"
+    assert len(t["drafts"]) == 1 and not t["approval_requests"] and not t["receipts"]
+    assert sum(r["phase"] == "model" for r in t["tools"]) == 2

@@ -91,7 +91,7 @@ def test_two_rooms_on_one_promise_share_one_approval_and_keep_their_own_goals(c,
     assert len(finish_cards(c)) == 1
     for room in (team["a"], team["b"]):
         lines = [m for m in rooms.messages(c, room) if m["author_id"] == "lounge"]
-        assert [m["body"] for m in lines] == ["약속한 답장을 보냈어요"]
+        assert [m["body"] for m in lines] == ["Simulation complete. No email was sent."]
     # Repeating changes nothing.
     advance(c)
     assert len(finish_cards(c)) == 1 and len(files(c)) == 1
@@ -194,7 +194,7 @@ def test_chatgpt_away_leaves_one_waiting_line_and_no_answer(c, team):
     lines = [
         m["body"] for m in rooms.messages(c, team["a"]) if m["author_id"] == "lounge"
     ]
-    assert lines == ["ChatGPT 연결을 기다리고 있어요"]
+    assert lines == ["Waiting for ChatGPT to connect"]
     assert c.q("SELECT count(*) FROM assignments") in ([(0,)], [[0]])
 
 
@@ -267,7 +267,7 @@ def test_a_share_that_ran_out_says_so_and_comes_back_when_renewed(c, team):
     (line,) = [
         m["body"] for m in rooms.messages(c, team["a"]) if m["author_id"] == "lounge"
     ]
-    assert "기간이 끝나" in line and "renew" in line
+    assert "Sharing with" in line and "renew" in line
     renewed = rooms.renew(c, team["a"])
     assert len(renewed) == 3
     assert rooms.renew(c, team["a"]) == [], "nothing to renew while shares hold"
@@ -297,7 +297,7 @@ def conflict_lines(c, room):
     return [
         m["body"]
         for m in rooms.messages(c, room)
-        if m["author_id"] == "lounge" and "서로 달라요" in m["body"]
+        if m["author_id"] == "lounge" and "disagree on" in m["body"]
     ]
 
 
@@ -346,7 +346,7 @@ def test_conflict_asks_once(c, team):
         c, by[ids["muse"]], "r2", ids["muse"], rev, "견적은 1,000만원입니다"
     )
     assert conflict_lines(c, team["a"]) == [
-        "앱들의 답에서 금액이 서로 달라요 (10,000,000원, 9,000,000원). 원문에서 어느 쪽이 맞는지 확인해 주세요"
+        "The apps disagree on the amount (KRW 10,000,000, KRW 9,000,000). Check the original."
     ]
     # Resent, and a third value: still one question.
     assert (
@@ -491,3 +491,17 @@ def test_every_answer_on_an_issue_is_weighed_with_the_record(
         )
     assert len(conflict_lines(c, team["a"])) == asked
     assert conflict_lines(c, team["b"]) == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "shown"),
+    [
+        ("date", (None, 12, 27), "Dec 27"),
+        ("date", (2027, 2, 9), "Feb 9, 2027"),
+        ("money", ("KRW", 9000000), "KRW 9,000,000"),
+        ("money", ("USD", 1000), "USD 1,000"),
+        ("time", (9, 5), "9:05"),
+    ],
+)
+def test_disagreement_display_uses_english_units(kind, value, shown):
+    assert rooms.said(kind, value) == shown

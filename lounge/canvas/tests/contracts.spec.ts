@@ -24,7 +24,7 @@ test.describe("what the host answers", () => {
   });
 
   test("broken JSON, missing fields, unknown kinds and wrong values are refused", () => {
-    expect(C.parseText(C.Patch, "{ops: [}").code).toBe("JSON 형식 오류");
+    expect(C.parseText(C.Patch, "{ops: [}").code).toBe("Invalid JSON");
     const { base_hash, ...noHash } = proposal.patch;
     expect(C.check(C.Patch, noHash).ok).toBe(false);
     expect(
@@ -58,7 +58,7 @@ test.describe("what the host answers", () => {
     ).toBe(true);
     expect(C.paramValue({ type: "integer" }, "1.5").ok).toBe(false);
     expect(C.paramValue({ type: "array" }, '"a"').ok).toBe(false);
-    expect(C.paramValue({ type: "string" }, "그대로").value).toBe("그대로");
+    expect(C.paramValue({ type: "string" }, "as is").value).toBe("as is");
   });
 
   test("a proposal made from another version, or already decided, is stale", () => {
@@ -92,18 +92,18 @@ test.describe("the canvas", () => {
   test("a malformed or broken patch is never sent", async ({ page }) => {
     const sent = await open(page);
     await page.getByText(proposal.title).first().click();
-    await page.getByText("패치 편집").click();
+    await page.getByText("Edit patch").click();
     const box = page.locator("textarea");
     for (const [text, why] of [
-      ["{ops: [}", "JSON 형식 오류"],
+      ["{ops: [}", "Invalid JSON"],
       [
         JSON.stringify({ ...proposal.patch, ops: [{ op: "drop_table" }] }),
-        "형식 오류",
+        "Invalid format",
       ],
-      [JSON.stringify({ ...proposal.patch, base_version: 99 }), "기준 판본"],
+      [JSON.stringify({ ...proposal.patch, base_version: 99 }), "based on a different version"],
     ]) {
       await box.fill(text);
-      await page.getByRole("button", { name: "수정 후 승인" }).click();
+      await page.getByRole("button", { name: "Approve with edits" }).click();
       await expect(page.getByRole("alert")).toContainText(why);
     }
     await page.screenshot({
@@ -112,7 +112,7 @@ test.describe("the canvas", () => {
     });
     expect(sent).toEqual([]);
     await box.fill(JSON.stringify(proposal.patch));
-    await page.getByRole("button", { name: "수정 후 승인" }).click();
+    await page.getByRole("button", { name: "Approve with edits" }).click();
     await expect.poll(() => sent.length).toBe(1);
     expect(sent[0].patch.base_hash).toBe(proposal.patch.base_hash);
   });
@@ -134,10 +134,10 @@ test.describe("the canvas", () => {
     const sent = await open(page);
     await page.getByText(proposal.title).first().click();
     await expect(page.getByRole("status")).toContainText(
-      "지금 판본과 다르거나",
+      "differs from the current version",
     );
-    await page.getByText("패치 편집").click();
-    for (const name of ["거절", "승인", "수정 후 승인"])
+    await page.getByText("Edit patch").click();
+    for (const name of ["Reject", "Approve", "Approve with edits"])
       await expect(
         page.getByRole("button", { name, exact: true }),
       ).toBeDisabled();
@@ -159,7 +159,7 @@ test.describe("the canvas", () => {
     const sent = await open(page);
     await page.getByText(proposal.title).first().click();
     await expect(
-      page.getByRole("button", { name: "승인", exact: true }),
+      page.getByRole("button", { name: "Approve", exact: true }),
     ).toBeEnabled();
     await expect.poll(() => !!socket).toBe(true);
     socket.send("not json");
@@ -169,7 +169,7 @@ test.describe("the canvas", () => {
     );
     await expect(page.locator("body")).toHaveAttribute("data-dropped", "3");
     await expect(
-      page.getByRole("button", { name: "승인", exact: true }),
+      page.getByRole("button", { name: "Approve", exact: true }),
     ).toBeEnabled();
     socket.send(
       JSON.stringify({
@@ -179,7 +179,7 @@ test.describe("the canvas", () => {
       }),
     );
     await expect(
-      page.getByRole("button", { name: "승인", exact: true }),
+      page.getByRole("button", { name: "Approve", exact: true }),
     ).toBeDisabled();
     await expect(page.getByRole("status")).toBeVisible();
     expect(sent).toEqual([]);
@@ -188,15 +188,15 @@ test.describe("the canvas", () => {
   test("a malformed answer keeps the screen it had", async ({ page }) => {
     await open(page);
     await expect(
-      page.getByRole("heading", { name: "회의 앞뒤", exact: true }),
+      page.getByRole("heading", { name: "Meeting prep & follow-up", exact: true }),
     ).toBeVisible();
     await page.route("**/flows/reading/heat", (r) =>
       r.fulfill({ json: { t: { runs: "many" } } }),
     );
-    await page.getByRole("button", { name: "읽을거리", exact: true }).click();
-    await expect(page.getByRole("alert")).toContainText("응답 형식 오류");
+    await page.getByRole("button", { name: "Reading", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("Response: Invalid format");
     await expect(
-      page.getByRole("heading", { name: "회의 앞뒤", exact: true }),
+      page.getByRole("heading", { name: "Meeting prep & follow-up", exact: true }),
     ).toBeVisible();
   });
 
@@ -213,8 +213,8 @@ test.describe("the canvas", () => {
     await page.locator('[data-id="notes"]').click();
     const field = page.getByLabel("actions");
     await field.fill('"send_email"');
-    await expect(page.getByRole("alert")).toContainText("형식 오류");
-    await page.getByRole("button", { name: "저장", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText("Invalid format");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(() => puts.length).toBe(1);
     expect(puts[0].nodes.find((n) => n.id === "notes").params.actions).toEqual([
       "send_email",
@@ -237,7 +237,7 @@ for (const [variant, change] of [
     await page.route("**/flows/meeting/versions", async (r) =>
       r.fulfill({ json: change(await (await r.fetch()).json()) }),
     );
-    await page.getByRole("button", { name: "회의 앞뒤", exact: true }).click();
+    await page.getByRole("button", { name: "Meeting prep & follow-up", exact: true }).click();
     await expect(page.getByRole("alert")).toBeVisible();
     expect(errors).toEqual([]);
     expect(await page.locator("aside [data-hash]").count()).toBe(before);
@@ -255,11 +255,11 @@ test("the screen stays when a flow comes without its policy", async ({
     delete s.policy;
     await r.fulfill({ json: s });
   });
-  await page.getByRole("button", { name: "회의 앞뒤", exact: true }).click();
+  await page.getByRole("button", { name: "Meeting prep & follow-up", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   expect(errors).toEqual([]);
   await expect(
-    page.getByRole("heading", { name: "회의 앞뒤", exact: true }),
+    page.getByRole("heading", { name: "Meeting prep & follow-up", exact: true }),
   ).toBeVisible();
   await expect(page.locator("aside [data-hash]").first()).toBeVisible();
 });

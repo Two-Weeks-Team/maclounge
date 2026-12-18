@@ -176,11 +176,13 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let room: RoomFrame?
     /// The nonce of a run confirmation, sent while this phone still holds the approval it gave in this session.
     public let loungeConfirmed: String?
+    /// Optional handoff hint, carried only inside the encrypted USB response.
+    public let wifiAddress: String?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
                 catStage: PhoneVisit.Stage? = nil, keepAwakeStop: UUID? = nil, roomCapabilities: [String]? = nil,
-                room: RoomFrame? = nil, loungeConfirmed: String? = nil) {
+                room: RoomFrame? = nil, loungeConfirmed: String? = nil, wifiAddress: String? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
@@ -192,12 +194,14 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         self.roomCapabilities = roomCapabilities
         self.room = room
         self.loungeConfirmed = loungeConfirmed
+        self.wifiAddress = wifiAddress
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
+        wifiAddress = try? container.decodeIfPresent(String.self, forKey: .wifiAddress)
         loungeConfirmed = try? container.decodeIfPresent(String.self, forKey: .loungeConfirmed)
         agent = try? container.decodeIfPresent(AgentRequest.self, forKey: .agent)
         loungeReply = try? container.decodeIfPresent(LoungeReply.self, forKey: .loungeReply)

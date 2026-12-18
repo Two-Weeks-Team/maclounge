@@ -48,11 +48,11 @@ public enum StorageCleanup {
   /// How the approval card names each part of a storage action.
   public static func label(_ key: String) -> String? {
     switch key {
-    case "kind": "할 일"
-    case "root": "허용한 폴더"
-    case "path": "파일"
-    case "identity": "파일 식별값"
-    case "sha256": "내용 해시"
+    case "kind": "Action"
+    case "root": "Allowed folder"
+    case "path": "File"
+    case "identity": "File ID"
+    case "sha256": "Content hash"
     default: nil
     }
   }
@@ -60,9 +60,9 @@ public enum StorageCleanup {
   /// What a kind does, in the person's words.
   public static func describe(_ kind: String) -> String {
     switch kind {
-    case "inspect": "크기만 확인 (아무것도 바꾸지 않음)"
-    case "trash": "선반으로 옮기기 (되돌릴 수 있음, 공간은 아직 비지 않음)"
-    case "restore": "원래 자리로 되돌리기"
+    case "inspect": "Check size only. No changes will be made."
+    case "trash": "Move to the shelf. You can restore it. This does not free space yet."
+    case "restore": "Restore to the original location"
     default: kind
     }
   }
@@ -152,14 +152,14 @@ public struct CleanupState: Codable, Equatable, Sendable {
 
   /// One line for the settings screen.
   public var status: String {
-    if unsent { return wanted == nil ? "정리 제안 끄기를 라운지에 보내지 못했습니다. 연결되면 다시 보냅니다." : "허용한 폴더를 라운지에 보내지 못했습니다. 연결되면 다시 보냅니다." }
+    if unsent { return wanted == nil ? "Could not send the request to disable suggestions. Retrying on reconnect." : "Could not send the approved folder. Retrying on reconnect." }
     if refused != nil, !confirmed {
       return wanted == nil
-        ? "라운지가 정리 제안 끄기를 적용하지 못했습니다. 다시 보내 주세요. 연결되면 다시 보냅니다."
-        : "라운지가 이 폴더를 적용하지 못했습니다. 다시 보내 주세요. 연결되면 다시 보냅니다."
+        ? "Lounge could not disable suggestions. Try again or wait for reconnection."
+        : "Lounge could not apply this folder. Try again or wait for reconnection."
     }
-    if pending != nil || !confirmed { return wanted == nil ? "라운지가 정리 제안을 끄기를 기다리는 중입니다." : "라운지가 이 폴더를 적용하기를 기다리는 중입니다." }
-    return wanted == nil ? "정리 제안이 꺼져 있습니다." : "라운지가 이 폴더만 정리 제안에 씁니다."
+    if pending != nil || !confirmed { return wanted == nil ? "Waiting for Lounge to disable cleanup suggestions." : "Waiting for Lounge to apply this folder." }
+    return wanted == nil ? "Cleanup suggestions are off." : "Lounge suggests cleanup only in this folder."
   }
 
   /// The storage_state frame's body, as the lounge sends it.

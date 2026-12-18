@@ -9,7 +9,7 @@ test("a refresh that comes back after an approval does not reopen the approved p
 }) => {
   await page.goto(url());
   await page
-    .getByText("사내 두 명 이하 회의는 메모만 남길까요?")
+    .getByText("Save notes only for internal meetings of up to two people?")
     .first()
     .click();
   await expect(page.locator("tbody tr")).toHaveCount(7);
@@ -23,13 +23,13 @@ test("a refresh that comes back after an approval does not reopen the approved p
     );
     await route.fulfill({ response: upstream });
   });
-  await page.getByRole("button", { name: "승인", exact: true }).click();
-  await expect(page.getByText("활성 v2")).toBeVisible();
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(page.getByText("Active v2")).toBeVisible();
   await page.waitForTimeout(1700);
   // Both delays happened: the decision, and a read of the proposal that started after it.
   expect(slowed[0]).toBe("POST");
   expect(slowed.slice(1)).toContain("GET");
   await expect(page.locator("tbody tr")).toHaveCount(0);
-  await expect(page.getByText(/이 제안은 지금 판본/)).toHaveCount(0);
+  await expect(page.getByText(/This proposal differs from the current version/)).toHaveCount(0);
   await expect(page.locator('.workspace [data-id="small"]')).toBeVisible();
 });

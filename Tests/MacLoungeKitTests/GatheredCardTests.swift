@@ -15,7 +15,7 @@ final class GatheredCardTests: XCTestCase {
   func read(_ b: [String: Any]) -> LoungeCard {
     var fields: [String: String] = [:]
     for key in ["one_line", "question", "rationale"] { fields[key] = b[key] as? String }
-    fields["근거"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
+    fields["Evidence"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
       .joined(separator: ", ")
     if let items = b["items"] as? [[String: Any]] { fields.merge(LoungeCard.itemFields(items)) { $1 } }
     var card = LoungeCard(id: b["id"] as? String ?? "", kind: "card", title: b["title"] as? String ?? "card",
@@ -30,18 +30,18 @@ final class GatheredCardTests: XCTestCase {
       let card = read(frame)
       let items = frame["items"] as? [[String: Any]] ?? []
       // Each gathered question is on the Mac with its own question and evidence.
-      XCTAssertEqual(card.fields.keys.filter { $0.hasSuffix(" 질문") }.count, items.count, name)
-      XCTAssertEqual(card.fields.keys.filter { $0.hasSuffix(" 근거") }.count, items.count, name)
+      XCTAssertEqual(card.fields.keys.filter { $0.hasSuffix(" Question") }.count, items.count, name)
+      XCTAssertEqual(card.fields.keys.filter { $0.hasSuffix(" Evidence") }.count, items.count, name)
       for (n, item) in items.enumerated() {
-        XCTAssertEqual(card.fields[String(format: "%02d 질문", n + 1)], item["question"] as? String, name)
-        XCTAssertEqual(card.fields[String(format: "%02d 제목", n + 1)], item["title"] as? String, name)
+        XCTAssertEqual(card.fields[String(format: "%02d Question", n + 1)], item["question"] as? String, name)
+        XCTAssertEqual(card.fields[String(format: "%02d Title", n + 1)], item["title"] as? String, name)
       }
       // The phone always gets the card: whole when it fits, else its title and a line pointing to the Mac.
       let phone = try XCTUnwrap(card.forPhone(), name)
       XCTAssertLessThanOrEqual(try JSONEncoder().encode(phone).count, LoungeCard.phoneLimit, name)
       XCTAssertEqual([phone.id, phone.kind, phone.digest, phone.generation], [card.id, card.kind, card.digest, "g1"])
       if try JSONEncoder().encode(card).count > LoungeCard.phoneLimit {
-        XCTAssertEqual(phone.fields, ["one_line": "건별 질문·근거·초안은 Mac에서 확인하세요."], name)
+        XCTAssertEqual(phone.fields, ["one_line": "Review each question, source and draft on your Mac."], name)
         XCTAssertEqual(phone.title, card.title, name)
       } else {
         XCTAssertEqual(phone, card, name)
@@ -54,12 +54,12 @@ final class GatheredCardTests: XCTestCase {
     for count in [9, 10, 99, 100, 101, 120] {
       let items: [[String: Any]] = (1...count).map { ["title": "질문 \($0)", "question": "확인할까요 \($0)?"] }
       let fields = LoungeCard.itemFields(items)
-      let order = LoungeLabels.sorted(fields.keys).filter { $0.hasSuffix(" 질문") }
+      let order = LoungeLabels.sorted(fields.keys).filter { $0.hasSuffix(" Question") }
       XCTAssertEqual(order.map { fields[$0]! }, (1...count).map { "확인할까요 \($0)?" }, "\(count)")
       let card = LoungeCard(id: "digest-\(count)", kind: "card", title: "미결 \(count)건을 모아 알려드려요", fields: fields)
       let phone = try XCTUnwrap(card.forPhone())
       XCTAssertEqual(phone.title, "미결 \(count)건을 모아 알려드려요")
-      if phone != card { XCTAssertEqual(phone.fields, ["one_line": "건별 질문·근거·초안은 Mac에서 확인하세요."]) }
+      if phone != card { XCTAssertEqual(phone.fields, ["one_line": "Review each question, source and draft on your Mac."]) }
     }
   }
 

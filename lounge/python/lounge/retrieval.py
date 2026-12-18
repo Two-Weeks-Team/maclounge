@@ -79,6 +79,8 @@ def attachments(data):
 
 def candidates(c, e, kind, as_of):
     """Current records of this account the kind covers, as (event, source, text) without the event itself."""
+    if e.get("source") == "feed":
+        return
     account = scope(e)["account"]
     thread = (e.get("payload") or {}).get("thread_id")
     rows = c.q(
@@ -90,7 +92,7 @@ def candidates(c, e, kind, as_of):
     )
     for eid, raw in rows:
         data = json.loads(raw)
-        if account_of(data) != account:
+        if data.get("source") == "feed" or account_of(data) != account:
             continue
         p = data.get("payload") or {}
         mail = data.get("source") == "mail"
@@ -119,6 +121,19 @@ def retrieve(c, e, kind, question, as_of, seen=()):
     if kind not in KINDS:
         raise ValueError("kind")
     want = terms(question)
+    # A model may translate a search into English even though the request and
+    # its correction are in Korean. Reuse the request's own words only within
+    # the current mail thread, never for an account-wide or calendar search.
+    original = body(e)
+    if (
+        kind in ("thread", "attachment")
+        and e.get("source") == "mail"
+        and (e.get("payload") or {}).get("thread_id")
+        and re.search(r"[가-힣]", original)
+        and re.search(r"[A-Za-z]", question)
+        and not re.search(r"[가-힣]", question)
+    ):
+        want.update(terms(original))
     found = []
     for eid, data, source, text in candidates(c, e, kind, as_of):
         best = None
@@ -302,7 +317,7 @@ def ancestors(c, x, account, limit=50):
         seen.add(parent)
         out.append(parent)
         rows = c.data(
-            "SELECT data FROM events WHERE json_extract(data,'$.payload.message_id')=? ORDER BY rowid DESC",
+            "SELECT data FROM events WHERE json_extract(data,'$.source')='mail' AND json_extract(data,'$.payload.message_id')=? ORDER BY rowid DESC",
             parent,
         )
         x = next((r for r in rows if account_of(r) == account), None)
@@ -325,6 +340,8 @@ def linked(c, a, b):
     not taken for the same work, however alike their words."""
     if not a or not b or account_of(a) != account_of(b):
         return False
+    if (a.get("source") == "feed") != (b.get("source") == "feed"):
+        return False
     pa, pb = a.get("payload", {}), b.get("payload", {})
     ka, kb = (
         pa.get("external_id") or a.get("url"),
@@ -335,6 +352,8 @@ def linked(c, a, b):
     ta, tb = pa.get("thread_id"), pb.get("thread_id")
     if ta and ta == tb and bare_subject(a) == bare_subject(b):
         return True
+    if a.get("source") == "feed":
+        return False
     account = account_of(a)
     ma, mb = pa.get("message_id"), pb.get("message_id")
     return bool(

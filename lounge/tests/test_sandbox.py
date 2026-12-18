@@ -217,9 +217,15 @@ def minimal_pdf(text):
     return out
 
 
-def test_the_profile_names_what_a_job_may_reach():
+def test_the_profile_names_what_a_job_may_reach(monkeypatch):
+    # Exercise the macOS policy text on Linux CI without running Apple's otool.
+    # The host-specific job tests above still run with real library discovery.
+    if sys.platform != "darwin":
+        monkeypatch.setattr(sandbox, "mac_libraries", lambda: ("/opt/test/lib",))
     profile = sandbox.profile(
         Path("/tmp/job"), [Path("/tmp/job")], [Path("/tmp/ledger")]
     )
     assert "(deny network*)" in profile and "(deny process-exec)" in profile
     assert json.dumps(str(Path("/tmp/ledger").resolve())) in profile
+    if sys.platform != "darwin":
+        assert '(subpath "/opt/test/lib")' in profile

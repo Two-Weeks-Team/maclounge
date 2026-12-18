@@ -34,14 +34,14 @@ const api = async (
   try {
     data = await response.json();
   } catch {
-    throw { code: "응답 형식 오류" };
+    throw { code: "Invalid response" };
   }
   if (!response.ok) {
     const e = check(C.ApiError, data);
-    throw e.ok ? e.value : { code: "응답 형식 오류" };
+    throw e.ok ? e.value : { code: "Invalid response" };
   }
   const r = check(schema, data);
-  if (!r.ok) throw { code: "응답 " + r.code };
+  if (!r.ok) throw { code: "Response: " + r.code };
   return r.value as any;
 };
 import { evaluate } from "./expression";
@@ -62,12 +62,12 @@ function Preview({ condition }) {
                   event: { kind: "page_dwell", payload: { seconds: 120 } },
                   seconds: 120,
                 })
-                  ? "참"
-                  : "거짓",
+                  ? "true"
+                  : "false",
               );
           })
           .catch(() => {
-            if (ok) setResult("식 오류");
+            if (ok) setResult("Expression error");
           }),
       200,
     );
@@ -76,24 +76,33 @@ function Preview({ condition }) {
       clearTimeout(timer);
     };
   }, [condition]);
-  return <small>120초 문서 예시 · {result}</small>;
+  return <small>Example: a page read for 120 s · {result}</small>;
 }
 const labels = {
-  trigger: "시작",
-  attention: "관심",
-  agent: "판단",
-  branch: "분기",
-  action: "실행",
-  approval: "승인",
-  card: "카드",
-  draft: "초안",
-  dedupe: "중복",
-  rhythm: "시각",
-  wait: "대기",
-  filter: "조건",
-  read: "조회",
-  storage: "정리 제안",
+  trigger: "Trigger",
+  attention: "Attention",
+  agent: "Agent",
+  branch: "Branch",
+  action: "Action",
+  approval: "Approval",
+  card: "Card",
+  draft: "Draft",
+  dedupe: "Dedupe",
+  rhythm: "Schedule",
+  wait: "Wait",
+  filter: "Filter",
+  read: "Lookup",
+  storage: "Cleanup suggestion",
 };
+// Display names for the built-in flows. The stored id and name stay as they are; another flow shows its own name.
+const FLOW_NAMES = {
+  focus: "Focus & daily report",
+  meeting: "Meeting prep & follow-up",
+  reading: "Reading",
+  storage: "Storage check",
+  "storage-cleanup": "Storage cleanup suggestions",
+};
+const flowName = (f) => FLOW_NAMES[f?.id] ?? f?.name;
 const defaults = {
   card: { template: "summary" },
   attention: { min_dwell_s: 120 },
@@ -163,15 +172,15 @@ function Board({
               <>
                 <small>
                   {labels[n.type]}{" "}
-                  {spec.policy.locked_nodes.includes(n.id) ? " · 잠금" : ""}
+                  {spec.policy.locked_nodes.includes(n.id) ? " · locked" : ""}
                 </small>
                 <b>{n.id}</b>
                 <small>
                   {count
                     ? count.runs +
-                      "회 · 거절 " +
+                      " runs · rejected " +
                       count.rejections +
-                      " · 수정 " +
+                      " · edited " +
                       count.corrections
                     : ""}{" "}
                   {status?.outcome} {status?.ms != null && status.ms + " ms"}
@@ -196,7 +205,7 @@ function Board({
             source: n.id,
             target: c.to || c.else,
             id: n.id + i,
-            label: c.if ? "조건 " + (i + 1) : "그 외",
+            label: c.if ? "Case " + (i + 1) : "Otherwise",
             deletable: false,
           })),
         ),
@@ -314,7 +323,9 @@ function App() {
       C.Spec,
     );
     if (!C.sameFlow(flow, v, s))
-      throw { code: "다른 흐름의 판본이 섞여 있어 화면을 바꾸지 않았습니다" };
+      throw {
+        code: "A version from another flow came back, so the screen was not changed",
+      };
     setFlows(f);
     setProposals(p);
     setVersions(v.reverse());
@@ -388,7 +399,7 @@ function App() {
       .catch(fail);
     return () => socket?.close();
   }, []);
-  if (!spec) return <h2>{error.code || "라운지 연결 중"}</h2>;
+  if (!spec) return <h2>{error.code || "Connecting to Lounge…"}</h2>;
   const node = spec.nodes.find((n) => n.id === selected);
   const base = "/flows/" + spec.id;
   const update = async (path, method, body, flow = spec.id) => {
@@ -403,17 +414,21 @@ function App() {
   const outdated = !!proposal && (locked || stale(proposal, active));
   const decide = async (choice) => {
     if (outdated)
-      return fail({ code: "이전 판본 기준 제안이라 결정할 수 없습니다" });
+      return fail({
+        code: "This proposal is based on an earlier version and cannot be decided",
+      });
     let edited = null;
     if (choice === "edit") {
       const p = parseText(C.Patch, patch);
-      if (!p.ok) return fail({ code: "패치 " + p.code });
+      if (!p.ok) return fail({ code: "Patch: " + p.code });
       if (
         p.value.flow_id !== proposal.flow_id ||
         p.value.base_version !== proposal.patch.base_version ||
         p.value.base_hash !== proposal.patch.base_hash
       )
-        return fail({ code: "패치의 기준 판본이 제안과 다릅니다" });
+        return fail({
+          code: "The patch is based on a different version than the proposal",
+        });
       edited = p.value;
     }
     ++turn.current;
@@ -451,18 +466,18 @@ function App() {
   return (
     <div className="app">
       <aside>
-        <h1>◒ 라운지</h1>
-        <h4>내 흐름</h4>
+        <h1>◒ Lounge</h1>
+        <h4>My flows</h4>
         {flows.map((f) => (
           <button
             key={f.id}
             className={spec.id === f.id && !proposal ? "chosen" : ""}
             onClick={() => load(f.id).catch(fail)}
           >
-            {f.name}
+            {flowName(f)}
           </button>
         ))}
-        <h4>변경 제안 · {proposals.length}</h4>
+        <h4>Proposed changes · {proposals.length}</h4>
         {proposals.map((p) => (
           <button
             className="idea"
@@ -472,21 +487,21 @@ function App() {
             {p.title}
           </button>
         ))}
-        <h4>{spec.name} · 버전 기록</h4>
+        <h4>{flowName(spec)} · Version history</h4>
         {versions.map((v) => (
           <div data-hash={v.spec_hash} key={v.version}>
             <small>
               v{v.version} · {v.author} · {v.created_at.slice(0, 10)}
             </small>
             {v.active ? (
-              <b>활성 v{v.version}</b>
+              <b>Active v{v.version}</b>
             ) : (
               <button
                 onClick={() =>
                   update(base + "/rollback", "POST", { to_version: v.version })
                 }
               >
-                v{v.version}로 되돌리기
+                Roll back to v{v.version}
               </button>
             )}
           </div>
@@ -503,27 +518,27 @@ function App() {
             <header>
               <h2>{proposal.title}</h2>
               <button disabled={outdated} onClick={() => decide("reject")}>
-                거절
+                Reject
               </button>
               <button
                 className="primary"
                 disabled={outdated}
                 onClick={() => decide("approve")}
               >
-                승인
+                Approve
               </button>
             </header>
             {outdated && (
               <p role="status" className="stale">
-                이 제안은 지금 판본과 다르거나 이미 결정됐습니다. 새로 불러온
-                내용을 확인하세요.
+                This proposal differs from the current version or has already
+                been decided. Check what was just loaded.
               </p>
             )}
             <p>{proposal.rationale}</p>
             <div className="pair">
               {["before", "after"].map((side, i) => (
                 <div className="plot" key={side}>
-                  <b>{i ? "변경 후" : "변경 전"}</b>
+                  <b>{i ? "After" : "Before"}</b>
                   <Board
                     spec={proposal[side]}
                     other={proposal[i ? "before" : "after"]}
@@ -533,36 +548,36 @@ function App() {
                 </div>
               ))}
             </div>
-            <h3>달라지는 회의 · {proposal.simulation.changed.length}건</h3>
+            <h3>Meetings that change · {proposal.simulation.changed.length}</h3>
             <table>
               <tbody>
                 {proposal.simulation.changed.map((r, i) => (
                   <tr key={i} onClick={() => mark(r)}>
-                    <td>회의 {i + 1}</td>
+                    <td>Meeting {i + 1}</td>
                     <td>{r.event_id.slice(-8)}</td>
-                    <td>{r.before === "email" ? "메일 초안" : r.before}</td>
+                    <td>{r.before === "email" ? "Email draft" : r.before}</td>
                     <td>→</td>
-                    <td>{r.after === "note" ? "메모" : r.after}</td>
+                    <td>{r.after === "note" ? "Note" : r.after}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
             <details>
-              <summary>패치 편집</summary>
+              <summary>Edit patch</summary>
               <textarea
                 rows={12}
                 value={patch}
                 onChange={(e) => edit(e.target.value)}
               />
               <button disabled={outdated} onClick={() => decide("edit")}>
-                수정 후 승인
+                Approve with edits
               </button>
             </details>
           </>
         ) : (
           <>
             <header>
-              <h2>{spec.name}</h2>
+              <h2>{flowName(spec)}</h2>
               <select value={kind} onChange={(e) => choose(e.target.value)}>
                 {Object.keys(schema).map((k) => (
                   <option key={k} value={k}>
@@ -575,7 +590,7 @@ function App() {
                 onDragStart={(e) => e.dataTransfer.setData("text/plain", kind)}
                 onClick={() => add(kind)}
               >
-                {labels[kind]} 추가
+                Add {labels[kind].toLowerCase()} node
               </button>
               <button
                 className="primary"
@@ -588,7 +603,7 @@ function App() {
                   });
                 }}
               >
-                저장
+                Save
               </button>
             </header>
             <div
@@ -649,19 +664,19 @@ function App() {
               </article>
             ) : (
               <p>
-                노드를 선택하고 새 노드를 추가하면 두 노드가 연결됩니다.
-                연결선을 끌어서 경로를 바꿀 수 있습니다.
+                Select a node, then add a new one to connect the two. Drag an
+                edge to change the path.
               </p>
             )}
             <select
-              aria-label="재생할 사례"
+              aria-label="Case to replay"
               onChange={(e) =>
                 api(base + "/replay", "POST", { event_id: e.target.value })
                   .then(mark)
                   .catch(fail)
               }
             >
-              <option>사례 재생</option>
+              <option>Replay a case</option>
               {events.map((e) => (
                 <option value={e.id} key={e.id}>
                   {e.subject}
@@ -679,22 +694,27 @@ function App() {
 // proposals and restores that name the version they were made from. A preview changes nothing.
 // The Mac's owner ("나") is the one whose cards the rule times; the others show how two rules differ.
 const PEOPLE = ["민지", "도윤", "나"];
+// The ids above are stored keys and stay as they are; only the names shown change.
+const NAMES = { 민지: "Minji", 도윤: "Doyun", 나: "Me" };
+const personName = (p) => NAMES[p] ?? p;
+const ruleTitle = (p) =>
+  p === "나" ? "My notification rules" : personName(p) + "'s notification rules";
 const MEASURES = [
-  ["interventions", "개입 수"],
-  ["per_day", "하루 평균"],
-  ["fatigue", "피로 표시 / 평가한 알림"],
-  ["missed_before_due", "기한 뒤 알림 / 알려야 했던 업무"],
-  ["unnecessary", "불필요 / 판정된 개입"],
+  ["interventions", "Interventions"],
+  ["per_day", "Daily average"],
+  ["fatigue", "Fatigue signs / rated alerts"],
+  ["missed_before_due", "Alerts after the deadline / tasks that needed one"],
+  ["unnecessary", "Unnecessary / judged interventions"],
 ];
 const STATUS = {
-  pending: "결정 대기",
-  approved: "승인됨",
-  rejected: "거절됨",
-  stale: "이전 판본 기준이라 적용 안 됨",
-  blocked: "중요 약속이 밀려 막힘",
+  pending: "Awaiting decision",
+  approved: "Approved",
+  rejected: "Rejected",
+  stale: "Not applied: based on an earlier version",
+  blocked: "Blocked: an important commitment would slip",
 };
 const shownValue = (v) =>
-  v === null || v === undefined ? "미측정" : String(v);
+  v === null || v === undefined ? "Not measured" : String(v);
 function Notifications() {
   const [person, choose] = useState(PEOPLE[0]),
     [state, setState] = useState<any>(),
@@ -730,14 +750,16 @@ function Notifications() {
     } catch (e) {
       fail(
         e.code === "important_lost"
-          ? { code: "중요 약속이 기한 뒤로 밀려 저장하지 않았습니다" }
+          ? {
+              code: "Not saved: an important commitment would slip past its deadline",
+            }
           : e.code === "stale"
-            ? { code: "다른 기기에서 먼저 바뀌었습니다. 다시 읽어 주세요" }
+            ? { code: "Changed on another device first. Reload and try again." }
             : e,
       );
     }
   };
-  if (!state || !draft) return <h2>{error.code || "규칙 읽는 중"}</h2>;
+  if (!state || !draft) return <h2>{error.code || "Loading rules…"}</h2>;
   const v = state.current.version;
   const field = (k, label, type = "text") => (
     <label>
@@ -760,18 +782,18 @@ function Notifications() {
       <nav>
         {PEOPLE.map((p) => (
           <button key={p} aria-pressed={p === person} onClick={() => choose(p)}>
-            {p}
+            {personName(p)}
           </button>
         ))}
       </nav>
       <h2>
-        {state.current.person}의 알림 규칙 · v{v}
+        {ruleTitle(state.current.person)} · v{v}
       </h2>
-      {field("timezone", "시간대")}
+      {field("timezone", "Time zone")}
       <label>
-        조용한 시간 시작
+        Quiet hours start
         <input
-          aria-label="조용한 시간 시작"
+          aria-label="Quiet hours start"
           value={draft.quiet[0]}
           onChange={(e) =>
             setDraft({ ...draft, quiet: [e.target.value, draft.quiet[1]] })
@@ -779,22 +801,22 @@ function Notifications() {
         />
       </label>
       <label>
-        조용한 시간 끝
+        Quiet hours end
         <input
-          aria-label="조용한 시간 끝"
+          aria-label="Quiet hours end"
           value={draft.quiet[1]}
           onChange={(e) =>
             setDraft({ ...draft, quiet: [draft.quiet[0], e.target.value] })
           }
         />
       </label>
-      {field("max_per_day", "하루 최대", "number")}
-      {field("min_gap_minutes", "최소 간격(분)", "number")}
-      {field("digest_at", "요약 시각")}
+      {field("max_per_day", "Max per day", "number")}
+      {field("min_gap_minutes", "Minimum gap (min)", "number")}
+      {field("digest_at", "Digest time")}
       <label>
-        중요 약속은 바로
+        Important commitments right away
         <input
-          aria-label="중요 약속은 바로"
+          aria-label="Important commitments right away"
           type="checkbox"
           checked={draft.important_override}
           onChange={(e) =>
@@ -815,7 +837,7 @@ function Notifications() {
             ),
           )}
         >
-          미리보기
+          Preview
         </button>
         <button
           onClick={run(async () => {
@@ -823,7 +845,7 @@ function Notifications() {
             await load();
           })}
         >
-          저장
+          Save
         </button>
         <button
           onClick={run(async () => {
@@ -831,10 +853,10 @@ function Notifications() {
             await load();
           })}
         >
-          제안으로 남기기
+          Save as proposal
         </button>
         <select
-          aria-label="복원할 판본"
+          aria-label="Version to restore"
           value=""
           onInput={(e) => {
             const to = Number((e.target as HTMLSelectElement).value);
@@ -847,7 +869,7 @@ function Notifications() {
             })();
           }}
         >
-          <option value="">판본 복원</option>
+          <option value="">Restore a version</option>
           {state.versions.slice(0, -1).map((x) => (
             <option key={x.version} value={x.version}>
               v{x.version}
@@ -857,25 +879,26 @@ function Notifications() {
       </div>
       {error.code && <p role="alert">{error.code}</p>}
       {view && (
-        <section aria-label="미리보기">
+        <section aria-label="Preview">
           <p>
-            과거 사례 {view.events}건 중 {view.changed.length}건이 바뀝니다
-            (예상치, 실제 관측 아님)
+            {view.changed.length} of {view.events} past cases would change
+            (estimate, not observed)
           </p>
           {view.important_lost.length > 0 && (
             <p role="alert">
-              중요 약속 {view.important_lost.length}건이 기한 뒤로 밀립니다
+              {view.important_lost.length} important commitments would slip
+              past their deadline
             </p>
           )}
           {view.rejected_before.length > 0 && (
-            <p>앞서 거절한 제안 {view.rejected_before.length}건</p>
+            <p>Previously rejected proposals: {view.rejected_before.length}</p>
           )}
           <table>
             <thead>
               <tr>
-                <th>측정</th>
-                <th>지금</th>
-                <th>바꾸면</th>
+                <th>Measure</th>
+                <th>Now</th>
+                <th>If changed</th>
               </tr>
             </thead>
             <tbody>
@@ -890,10 +913,10 @@ function Notifications() {
           </table>
         </section>
       )}
-      <ul aria-label="제안">
+      <ul aria-label="Proposals">
         {items.map((p) => (
           <li key={p.id} data-status={p.status}>
-            v{p.base_version} 기준 · {STATUS[p.status]}
+            Based on v{p.base_version} · {STATUS[p.status]}
             {p.status === "pending" && (
               <>
                 <button
@@ -907,7 +930,7 @@ function Notifications() {
                     await load();
                   })}
                 >
-                  승인
+                  Approve
                 </button>
                 <button
                   onClick={run(async () => {
@@ -919,7 +942,7 @@ function Notifications() {
                     await load();
                   })}
                 >
-                  거절
+                  Reject
                 </button>
               </>
             )}

@@ -446,14 +446,14 @@ def propose(c, n, s, mode):
 
     listed = [x for x in (e["payload"].get("candidates") or []) if isinstance(x, dict)]
     if len(listed) != 1:
-        return hold("other", "파일은 한 번에 하나씩 제안합니다.")
+        return hold("other", "Suggest one file at a time.")
     x = listed[0]
     want = x.get("want", "inspect")
     if want not in STORAGE_KINDS or want not in (x.get("kinds") or ["inspect"]):
-        return hold("ineligible", "이 파일에 허락된 일이 아닙니다.")
+        return hold("ineligible", "You have not allowed this action for this file.")
     roots = storage_roots(c.home)
     if not roots:
-        return hold("info_missing", "정리할 수 있는 폴더가 정해지지 않았습니다.")
+        return hold("info_missing", "No folder is approved for cleanup.")
     found = []
     read.append(True)
     for root in roots:
@@ -476,16 +476,18 @@ def propose(c, n, s, mode):
         # The same name under two allowed folders: which file is meant is not settled, so nothing is asked.
         return hold(
             "conflict",
-            "같은 이름의 파일이 허용한 폴더 여러 곳에 있어 어느 파일인지 정할 수 없습니다: "
+            "Multiple approved folders contain a file with this name: "
             + ", ".join(os.path.basename(a["root"]) + "/" + a["path"] for a in found),
         )
     if not found:
-        return hold("info_missing", "목록의 파일을 지금 그대로 읽을 수 없습니다.")
+        return hold(
+            "info_missing", "The listed file is no longer available as recorded."
+        )
     (args,) = found
     what = dict(
-        inspect="크기만 확인",
-        trash="선반으로 옮기기(되돌릴 수 있음)",
-        restore="원래 자리로 되돌리기",
+        inspect="Check size only",
+        trash="Move to shelf (reversible)",
+        restore="Restore to original location",
     )[want]
     # Which folder and which file, as the approval card shows them: the folder by name, the file under it.
     ev = c.add_evidence(
@@ -502,7 +504,7 @@ def propose(c, n, s, mode):
             evidence_ids=[ev["id"]],
             decision="act",
             reason_code="user_pref",
-            rationale="Mac이 목록에 올린 파일입니다. 승인 전에는 아무것도 바뀌지 않습니다.",
+            rationale="This file is on the Mac inventory. Nothing changes before approval.",
         )
     )
     interrupt(

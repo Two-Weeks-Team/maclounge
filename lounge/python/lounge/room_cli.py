@@ -118,8 +118,8 @@ def run(c, a):
         answers=[
             dict(
                 who=rooms.NAMES[app]
-                + (" · 사용자 전달" if via == "user_relay" else "")
-                + (" · 중계" if result_id.startswith("guest:") else ""),
+                + (" · Manual handoff" if via == "user_relay" else "")
+                + (" · Relay" if result_id.startswith("guest:") else ""),
                 answer=text,
                 # An answer counts only while the promise is still at the revision it answered.
                 counts=status == "current"

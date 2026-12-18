@@ -194,9 +194,9 @@ def visible_fields(c, identity_id, room_id):
 def speaker(c, author_id):
     """The name a person sees for an author. An app is named by its app, never by a label it sends."""
     if author_id == "lounge":
-        return "라운지"
+        return "Lounge"
     row = one(c, "SELECT app FROM identities WHERE id=?", author_id)
-    return NAMES[row[0]] if row else "나"
+    return NAMES[row[0]] if row else "Me"
 
 
 def post(
@@ -442,9 +442,9 @@ def post_result(
     label = " · ".join(
         x
         for x in (
-            "사용자 전달" if via == "user_relay" else "",
-            "중계" if result_id.startswith("guest:") else "",
-            "이전 판본" if status == "stale" else "",
+            "Manual handoff" if via == "user_relay" else "",
+            "Relay" if result_id.startswith("guest:") else "",
+            "Previous version" if status == "stale" else "",
         )
         if x
     )
@@ -463,7 +463,7 @@ def post_result(
     return status
 
 
-KIND_NAMES = dict(date="날짜가", money="금액이", time="시각이")
+KIND_NAMES = dict(date="date", money="amount", time="time")
 CLAUSE = re.compile(r"(?:이고|이며|그리고|,(?!\d)|;|\.\s|\n)")
 DATE_V = re.compile(
     r"(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일|(\d{4})-(\d{1,2})-(\d{1,2})"
@@ -545,11 +545,12 @@ def same_issue(a, b):
 def said(kind, value):
     if kind == "date":
         y, m, d = value
-        return (f"{y}년 " if y else "") + f"{m}월 {d}일"
+        month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[m - 1]
+        return f"{month} {d}" + (f", {y}" if y else "")
     if kind == "time":
         return f"{value[0]}:{value[1]:02d}"
     unit, amount = value
-    return f"{amount:,}원" if unit == "KRW" else f"{amount:,}달러"
+    return f"{unit} {amount:,}"
 
 
 def disagreement(c, room_id, goal_id, revision):
@@ -617,7 +618,7 @@ def disagreement(c, room_id, goal_id, revision):
             room_id,
             "lounge",
             key,
-            f"앱들의 답에서 {KIND_NAMES[kind]} 서로 달라요 ({shown}). 원문에서 어느 쪽이 맞는지 확인해 주세요",
+            f"The apps disagree on the {KIND_NAMES[kind]} ({shown}). Check the original.",
             goal_id=goal_id,
             revision=revision,
         )
@@ -745,7 +746,7 @@ def ask(
             room_id,
             "lounge",
             f"ended:{seq}:{app}",
-            f"{NAMES[app]}에 보여 주기로 한 기간이 끝나 보내지 않았어요. 'lounge room renew'로 다시 허락하면 보낼 수 있어요",
+            f"Sharing with {NAMES[app]} expired. Nothing was sent. Use 'lounge room renew' to renew access.",
         )
     for app in missing:
         post(
@@ -753,6 +754,6 @@ def ask(
             room_id,
             "lounge",
             f"wait:{seq}:{app}",
-            f"{NAMES[app]} 연결을 기다리고 있어요",
+            f"Waiting for {NAMES[app]} to connect",
         )
     return dict(seq=seq, assignments=sent, waiting=missing, ended=ended)

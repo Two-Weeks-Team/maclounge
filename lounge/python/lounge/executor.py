@@ -124,8 +124,8 @@ def tick(c, now=None, execute=mock):
                 dict(
                     id=r["id"],
                     receipt_id=r["id"],
-                    title="승인한 일을 실행하지 않습니다",
-                    question="처리 흐름이 승인 뒤에 멈춰 실행하지 않았어요. 다시 하려면 새로 승인해 주세요.",
+                    title="Approved action stopped",
+                    question="The workflow stopped after approval. Approve again to retry.",
                 ),
                 c.get("verdicts", req["verdict_id"])["event_id"],
             )

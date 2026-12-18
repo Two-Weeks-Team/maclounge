@@ -63,7 +63,7 @@ def incoming(c, f):
             dict(
                 source="mac_storage",
                 kind="storage_candidate",
-                subject="정리 후보",
+                subject="Cleanup candidate",
                 payload=dict(
                     external_id=b["id"],
                     candidates=[dict(path=b["path"], want=b["want"], kinds=b["kinds"])],

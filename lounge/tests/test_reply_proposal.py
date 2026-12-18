@@ -133,7 +133,7 @@ def test_a_flow_that_cannot_go_on_after_approval_cancels_the_run(
         for b in c.trace(t["verdicts"][0]["event_id"])["bridge"]
         if b["type"] == "card"
     ]
-    assert any("예약을 취소" in str(b["body"].get("question")) for b in bridge)
+    assert any("cancelled the scheduled action" in str(b["body"].get("question")) for b in bridge)
     monkeypatch.setattr(runner, "resume", real)
     copy = tmp_path / "copy"
     shutil.copytree(c.home, copy)

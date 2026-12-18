@@ -10,6 +10,7 @@ from langgraph.types import interrupt
 
 from lounge import trajectory
 from lounge.agent import build_agent
+from lounge.replay import MissingRecording
 
 from .nodes import local_step
 from .spec import expr, routes, validate
@@ -42,7 +43,7 @@ def close_calls(c, eid, run, node):
                 x["tool_call_id"],
                 x["name"],
                 "cancelled",
-                "실행이 멈춰 답하지 않았습니다.",
+                "The run stopped without a reply.",
             )
 
 
@@ -118,7 +119,9 @@ def step(c, n, s, mode, config):
         if mode == "live" and e["payload"].get("focused") and not e.get("urgent"):
             ev = c.add_evidence(
                 dict(
-                    event_id=eid, source_ref="activity", excerpt="편집기 집중 25분 이상"
+                    event_id=eid,
+                    source_ref="activity",
+                    excerpt="Editor focus for at least 25 minutes",
                 )
             )
             trajectory.local(
@@ -136,7 +139,7 @@ def step(c, n, s, mode, config):
                     evidence_ids=[ev["id"]],
                     decision="hold",
                     reason_code="focus",
-                    rationale="집중 시간에 들어온 항목입니다.",
+                    rationale="This item arrived during focus time.",
                     recheck_at=stamp(hours=1),
                     run_id=s["run_id"],
                     flow_id=s["flow"],
@@ -182,7 +185,38 @@ def step(c, n, s, mode, config):
                 c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
                 return dict(s, decision="hold", verdict=v, stop=True)
             p = dict(p, model=route["model"], route=route)
-        agent = build_agent(c, s, dict(p, node_id=n["id"]), mode)
+        try:
+            agent = build_agent(c, s, dict(p, node_id=n["id"]), mode)
+        except MissingRecording:
+            # A paired Mac can report real pressure during offline QA. Preserve the
+            # observation without sending data to a model or inventing a diagnosis.
+            if (mode, e["source"], e["kind"]) != (
+                "replay",
+                "mac_storage",
+                "storage_pressure",
+            ):
+                raise
+            observation = e["payload"].get("read_disk_pressure") or e["subject"]
+            ev = c.add_evidence(
+                dict(event_id=eid, source_ref="read_disk_pressure", excerpt=observation)
+            )
+            v = c.record_verdict(
+                dict(
+                    event_id=eid,
+                    decision="hold",
+                    reason_code="info_missing",
+                    recheck_at=stamp(hours=1),
+                    rationale="This alert has no recorded investigation. Analysis is on hold.",
+                    evidence_ids=[ev["id"]],
+                    run_id=s["run_id"],
+                    flow_id=s["flow"],
+                    version=s["version"],
+                    node_id=n["id"],
+                    mode=mode,
+                )
+            )
+            c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
+            return dict(s, decision="hold", verdict=v, stop=True)
         try:
             agent.invoke(
                 {

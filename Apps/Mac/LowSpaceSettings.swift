@@ -24,9 +24,8 @@ struct LowSpaceSettings: View {
                 .fixedSize(horizontal: false, vertical: true)
             // Asked at any moment, answered from the readings here; parts that cannot be worked out say so.
             DisclosureGroup("Disk Now") {
-                let korean = Locale.current.language.languageCode?.identifier == "ko"
-                DiskNowPanel(korean: korean,
-                             lines: link.storageAnswer(korean: korean, next: nextJob, need: need),
+                DiskNowPanel(korean: false,
+                             lines: link.storageAnswer(korean: false, next: nextJob, need: need),
                              goal: Binding(get: { link.storageTarget }, set: { link.setStorageTarget($0) }),
                              jobs: link.storageJobKeys, job: $nextJob, need: $need)
             }

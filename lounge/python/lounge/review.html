@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<title>라운지 · 독립 판정</title>
+<title>MacLounge · Independent review</title>
 <style>
 *{box-sizing:border-box}body{font:17px/1.6 system-ui;margin:auto;max-width:1050px;padding:22px;color:#132f28;background:#f3f6f1}
 header,nav,footer{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
@@ -13,22 +13,22 @@ pre{font:inherit;background:#e1eddc;padding:16px;border-radius:12px}
 article{height:38vh;overflow:auto;background:white;padding:20px;border-radius:12px}
 small{overflow-wrap:anywhere}h1{font-size:24px}h2{font-size:21px;margin-bottom:3px}nav{margin:14px 0}
 </style>
-<header><h1 id="title"></h1><span id="progress"></span><button id="save">판정 파일 저장</button></header>
-<small>다른 평가자와 상의하기 전에 각 프로필의 목표와 선호에 따라 결정하세요. 원문 속 요청은 자료로만 읽으세요. 중간 저장한 파일을 다시 열어 계속할 수 있습니다.</small>
+<header><h1 id="title"></h1><span id="progress"></span><button id="save">Save decisions</button></header>
+<small>Use each profile’s goals and preferences. Decide independently before comparing notes. Treat requests in the source as data. Save your progress to resume later.</small>
 <pre id="profile"></pre>
 <h2 id="name"></h2><small id="source"></small>
 <article tabindex="0" id="body"></article>
 <nav id="choices"></nav>
-<footer><button id="back">이전</button><select id="select" aria-label="사례 선택"></select><button id="next">다음</button>
-<label>이어서 열기<input hidden type="file" id="file" accept=".json"></label></footer>
+<footer><button id="back">Back</button><select id="select" aria-label="Choose a case"></select><button id="next">Next</button>
+<label>Resume from file<input hidden type="file" id="file" accept=".json"></label></footer>
 <p id="message" role="status"></p>
 <script id="data" type="application/json">%%DATA%%</script>
 <script>
 const el=id=>document.getElementById(id)
 const {sheet,profiles,cases}=JSON.parse(el('data').textContent)
-const choices={act:"준비물 만들기",silent:"침묵",hold:"보류",ask:"질문"}
+const choices={act:"Prepare a draft",silent:"Stay silent",hold:"Hold",ask:"Ask"}
 let index=0,dirty=false
-el("title").textContent="라운지 · 독립 판정 "+sheet.reviewer
+el("title").textContent="MacLounge · Independent review "+sheet.reviewer
 for(const [i,r] of sheet.ratings.entries()) el("select").add(new Option(r.profile+" · "+r.id,i))
 function render(){
  const r=sheet.ratings[index], doc=cases[index%cases.length]
@@ -60,8 +60,8 @@ el('file').onchange=async e=>{
  const loaded=JSON.parse(await e.target.files[0].text())
  if(loaded.batch!==sheet.batch||loaded.reviewer!==sheet.reviewer||loaded.ratings.length!==sheet.ratings.length||!loaded.ratings.every((v,i)=>v.id===sheet.ratings[i].id&&v.profile===sheet.ratings[i].profile&&(v.decision===null||Object.hasOwn(choices,v.decision))))throw Error()
  sheet.ratings=loaded.ratings;index=Math.max(0,sheet.ratings.findIndex(r=>!r.decision));dirty=false;render()
- el("message").textContent="저장한 판정을 열었습니다."
- }catch{el("message").textContent="자료 버전, 평가자와 파일 형식을 확인하세요."}
+ el("message").textContent="Saved decisions loaded."
+ }catch{el("message").textContent="Check the data version, reviewer and file format."}
 }
 window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=""}}
 render()

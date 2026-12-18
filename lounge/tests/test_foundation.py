@@ -433,7 +433,7 @@ def test_the_decision_sees_what_tells_records_apart_and_what_could_not_be_read()
         prior("blocked")
     )
     assert seen(prior("blocked")) != seen(prior("done"))
-    denied = seen(("read_mail", "error", "원문을 읽지 못했습니다: not granted"))
+    denied = seen(("read_mail", "error", "Could not read the source: not granted"))
     assert "권한" in denied and "not granted" not in denied
     assert "로컬 기록에서 찾은 것 없음" in seen(
         ("search_records", "success", json.dumps(dict(items=[])))

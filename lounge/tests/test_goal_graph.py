@@ -45,7 +45,7 @@ def test_date_missing_from_the_source_never_reaches_approval(c):
     assert t["verdicts"][0]["decision"] == "hold"
     assert not t["approval_requests"]
     (card,) = [b for b in t["bridge"] if b["type"] == "card"]
-    assert "근거" in card["body"]["question"]
+    assert "source" in card["body"]["question"]
     assert not tick(c, stamp(days=1)) and not files(c)
 
 
@@ -109,7 +109,7 @@ def test_rule_keeps_customer_commitment(c):
     assert sim["commitments_lost"] == []
     assert kept["event"]["id"] in sim["commitments_kept"]
     assert unclear["event"]["id"] in sim["commitments_kept"]
-    assert "고객 약속" in p["rationale"]
+    assert "customer commitments" in p["rationale"]
     before = c.data("SELECT data FROM receipts")
     c.decide_proposal(p["id"], "approve")
     assert (

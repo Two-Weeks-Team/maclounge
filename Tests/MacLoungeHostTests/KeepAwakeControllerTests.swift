@@ -134,7 +134,7 @@ final class KeepAwakeControllerTests: XCTestCase {
     func testTheCatOffersOnceForALongTaskAndYesHoldsOnlyThatTask() {
         let keep = controller()
         keep.update(tasks: ["lounge:a": .running], estimates: ["lounge:a": 40 * 60], onBattery: false)
-        XCTAssertEqual(keep.offer.text, "이 작업은 40분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?")
+        XCTAssertEqual(keep.offer.text, "This task may take about 40 minutes. Keep your Mac awake while it runs?")
         XCTAssertTrue(starts.isEmpty, "An offer starts nothing.")
         keep.acceptOffer()
         XCTAssertNil(keep.offer.open)

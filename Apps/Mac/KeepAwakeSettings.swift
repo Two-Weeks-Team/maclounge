@@ -110,8 +110,8 @@ struct KeepAwakeMenuItems: View {
         // The cat asks once for a long lounge task. Either answer closes the offer.
         if let key = keepAwake.offer.open?.key, let offer = keepAwake.offer.text(title: link.keepAwakeTitle(key)) {
             Text(offer)
-            Button("작업하는 동안 깨워 두기") { keepAwake.acceptOffer() }
-            Button("괜찮아요") { keepAwake.declineOffer() }
+            Button("Keep Mac Awake During This Task") { keepAwake.acceptOffer() }
+            Button("No Thanks") { keepAwake.declineOffer() }
         }
         if let status = keepAwake.status {
             Text(status)

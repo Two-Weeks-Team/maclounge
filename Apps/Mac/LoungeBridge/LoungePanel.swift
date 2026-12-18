@@ -11,29 +11,29 @@ struct LoungePanel: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Label("라운지", systemImage: "cat").font(.title.bold())
-        Text(client.connected ? client.state : "연결 대기 중").foregroundStyle(.secondary)
+        Label("Lounge", systemImage: "cat").font(.title.bold())
+        Text(client.connected ? client.state : "Waiting for connection").foregroundStyle(.secondary)
         Spacer()
-        Button("단톡방") { RoomWindow.show() }
-        Button("흐름") { FlowWindow.show() }
+        Button("Group Chat") { RoomWindow.show() }
+        Button("Workflow") { FlowWindow.show() }
       }
-      Toggle("등록한 iPhone에 카드와 승인 요청 보내기", isOn: $client.shareWithPhone)
+      Toggle("Send cards and approval requests to the paired iPhone", isOn: $client.shareWithPhone)
       if trusted {
         // The switch shows what the collector does, so a permission revoked while it ran shows as off.
         Toggle(
-          "허용 앱의 문서 체류 시간 수집",
+          "Track time spent on documents in allowed apps",
           isOn: Binding(get: { collector.collecting }, set: { collector.enable($0) }))
         AXAppList(collector: collector, on: collector.collecting)
       } else {
-        Button("손쉬운 사용 권한 요청…") {
+        Button("Request Accessibility Access…") {
           let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
           trusted = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
         }
-        Text("권한을 허용한 뒤 수집을 별도로 켜세요.").foregroundStyle(.secondary)
+        Text("After granting access, turn on tracking here.").foregroundStyle(.secondary)
       }
       HStack {
-        TextField("주소 또는 텍스트", text: $share)
-        Button("라운지에 보내기") {
+        TextField("URL or text", text: $share)
+        Button("Send to Lounge") {
           client.send(
             "event",
             [
@@ -52,7 +52,7 @@ struct LoungePanel: View {
           Label(notice, systemImage: "exclamationmark.triangle")
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("loungeRefusedNotice")
-          Button("다시 보내기") { client.sendRefusedAgain() }
+          Button("Retry") { client.sendRefusedAgain() }
             .accessibilityIdentifier("loungeRefusedRetry")
         }
       }
@@ -100,17 +100,17 @@ struct ApprovalView: View {
         }
       }
       if card.kind == "approval_request" || card.kind == "proposal" {
-        TextField("거절 사유 (선택)", text: $reason)
+        TextField("Reason for rejecting (optional)", text: $reason)
         HStack {
-          Button("거절") { client.decide(card, "reject", reason: reason) }
+          Button("Reject") { client.decide(card, "reject", reason: reason) }
           if card.kind == "proposal" {
-            Button("비교 보기") { FlowWindow.show(card.fields["canvas_path"] ?? "/canvas/") }
+            Button("Compare") { FlowWindow.show(card.fields["canvas_path"] ?? "/canvas/") }
           }
           Spacer()
           if fields.isEmpty {
-            Button("승인") { client.decide(card, "approve") }.buttonStyle(.borderedProminent)
+            Button("Approve") { client.decide(card, "approve") }.buttonStyle(.borderedProminent)
           } else {
-            Button("수정 후 다시 검토") {
+            Button("Edit and Review Again") {
               var edited = card.fields.merging(fields) { _, b in b }
               edited["expires_at"] = nil
               client.decide(card, "edit", edited: edited)
@@ -132,11 +132,11 @@ struct ApprovalView: View {
           let _ = formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
           if let end = formatter.date(from: card.fields["undo_until"] ?? ""), end > time.date {
             HStack {
-              Button("되돌리기 · \(Int(ceil(end.timeIntervalSince(time.date))))초") {
+              Button("Undo · \(Int(ceil(end.timeIntervalSince(time.date))))s") {
                 client.decide(card, "cancel")
               }
               if card.wording != nil, !edits.changes(in: card).isEmpty {
-                Button("문구 수정 · 원래 예약 취소 후 새로 승인 받기") { client.amend(card, edits.changes(in: card)) }
+                Button("Cancel Scheduled Action and Review Edits") { client.amend(card, edits.changes(in: card)) }
                   .accessibilityIdentifier("loungeAmend")
               }
             }
@@ -145,15 +145,15 @@ struct ApprovalView: View {
       } else if let people = card.candidates {
         // Who the drafted reply is for. Picking one asks for approval of that reply; nothing is sent yet.
         ForEach(Array(people.enumerated()), id: \.offset) { pick, person in
-          Button("\(person)에게 보내도록 승인 요청") { client.choose(card, pick) }
+          Button("Request approval to send to \(person)") { client.choose(card, pick) }
             .accessibilityIdentifier("loungeRecipient\(pick)")
         }
         // Stops this reply: the card closes and a later pick asks for nothing. It also tells the lounge such
         // proposals were not wanted.
-        Button("이 회신은 보내지 않기") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
+        Button("Do Not Send This Reply") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
           .accessibilityIdentifier("loungeRecipientNone")
       } else {
-        Button("이건 아니에요") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
+        Button("Dismiss") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
       }
     }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(
       .quaternary, in: RoundedRectangle(cornerRadius: 12))
@@ -166,7 +166,7 @@ struct ApprovalView: View {
   static func show() {
     if window == nil {
       let panel = NSWindow(contentViewController: NSHostingController(rootView: LoungePanel()))
-      panel.title = "라운지"
+      panel.title = "Lounge"
       panel.styleMask = [.titled, .closable, .miniaturizable, .resizable]
       panel.setContentSize(NSSize(width: 560, height: 530))
       panel.isReleasedWhenClosed = false
@@ -190,7 +190,7 @@ struct ApprovalView: View {
       contentRect: NSRect(x: 0, y: 0, width: 1080, height: 750),
       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    window.title = "라운지 흐름"
+    window.title = "Lounge Workflow"
     window.contentView = web
     window.center()
     window.makeKeyAndOrderFront(nil)
@@ -212,7 +212,7 @@ struct AXAppList: View {
         Label(reason, systemImage: "pause.circle").foregroundStyle(.orange)
       }
       if collector.statuses.isEmpty {
-        Text("AGENTS.md의 '# 허용 앱'에 적은 앱만 읽어요. 아직 적은 앱이 없어요.").foregroundStyle(.secondary)
+        Text("List apps under '# Allowed Apps' in AGENTS.md to enable tracking. The list is empty.").foregroundStyle(.secondary)
       }
       ForEach(collector.statuses) { app in
         VStack(alignment: .leading, spacing: 1) {
@@ -221,7 +221,7 @@ struct AXAppList: View {
         }
         .accessibilityElement(children: .combine)
       }
-      Text("화면 내용·음성·일정은 이 수집에 포함되지 않고, 각각 따로 동의해야 해요.").font(.caption).foregroundStyle(.secondary)
+      Text("Screen content, audio and calendar access each require separate permission.").font(.caption).foregroundStyle(.secondary)
     }
     .onAppear { collector.refreshStatuses() }
   }

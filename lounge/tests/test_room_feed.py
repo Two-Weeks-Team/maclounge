@@ -61,26 +61,26 @@ def test_a_first_message_shows_the_task_and_what_to_do_next(c, room):
     )
     assert errors(c) == []
     lines = [(x["author"], x["text"]) for x in out(c, "room_line")]
-    assert lines[0] == ("나", "초안 써 줘")
-    assert any(a == "라운지" and "전달문 복사" in t for a, t in lines)
+    assert lines[0] == ("Me", "초안 써 줘")
+    assert any(a == "Lounge" and "Copy Handoff" in t for a, t in lines)
     (task,) = out(c, "room_info")[-1]["tasks"]
     assert (task["app"], task["state"], task["next"]) == (
         "ChatGPT",
-        "직접 전달 대기",
-        "전달문 복사",
+        "Awaiting handoff",
+        "Copy Handoff",
     )
     frame(c, "room_handoff", assignment_id=task["id"])
     (h,) = out(c, "room_handoff")
-    assert "[ChatGPT에게]" in h["text"] and "초안 써 줘" in h["text"]
-    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "사용자 전달 중"
+    assert "[To ChatGPT]" in h["text"] and "초안 써 줘" in h["text"]
+    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "Waiting for reply"
     frame(c, "room_paste", assignment_id=task["id"], text="초안입니다")
     answer = out(c, "room_line")[-1]
     assert (answer["author"], answer["text"], answer["label"]) == (
         "ChatGPT",
         "초안입니다",
-        "사용자 전달",
+        "Manual handoff",
     )
-    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "답변 도착"
+    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "Reply received"
 
 
 def test_named_apps_and_team_requests_go_where_the_user_said(c, room):
@@ -140,7 +140,7 @@ def test_a_room_with_several_promises_never_picks_one_on_its_own(c, room):
     before = len(out(c, "room_info")[-1]["tasks"])
     frame(c, "room_post", room_id=room, client_message_id="m2", text="이건 어느 약속?")
     assert len(out(c, "room_info")[-1]["tasks"]) == before
-    assert "골라 주세요" in out(c, "room_line")[-1]["text"]
+    assert "Select a commitment" in out(c, "room_line")[-1]["text"]
     frame(
         c,
         "room_post",
@@ -181,9 +181,9 @@ def test_a_stopped_handoff_shows_stopped_and_a_corrected_promise_shows_the_old_t
     from lounge.room_feed import publish
 
     publish(c, room)
-    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "이전 판본 과제"
+    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "Previous version"
     frame(c, "room_stop", assignment_id=task["id"])
-    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "중단됨"
+    assert out(c, "room_info")[-1]["tasks"][0]["state"] == "Stopped"
 
 
 def test_a_message_written_on_an_older_revision_makes_no_task_and_says_what_changed(
@@ -207,7 +207,7 @@ def test_a_message_written_on_an_older_revision_makes_no_task_and_says_what_chan
     )
     assert c.q("SELECT count(*) FROM assignments")[0][0] == 0
     said = out(c, "room_line")[-1]["text"]
-    assert "판본 1 → 2" in said and "다시 골라" in said
+    assert "Version 1 → 2" in said and "select it again" in said
     frame(
         c,
         "room_post",
@@ -446,7 +446,7 @@ def test_lines_written_against_an_older_revision_are_forgotten_with_it(c, room):
     assert set(bodies(c, KEY)) == {FORGOTTEN}
     assert "고객 건 요약해 줘" in bodies(c, other)
     queued = " ".join(b for (b,) in c.q("SELECT body_json FROM bridge_queue"))
-    assert "비밀 메모" not in queued and "약속이 바뀌어" not in queued
+    assert "비밀 메모" not in queued and "commitment changed" not in queued
 
 
 def test_forgetting_everything_while_a_run_is_going_leaves_every_file(c, room):

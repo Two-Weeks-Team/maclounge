@@ -23,9 +23,7 @@ REVIEW = re.compile(r"검토|리뷰|감수|review", re.I)
 LINK = re.compile(r"https?://", re.I)
 IMAGE = re.compile(r"\.(?:png|jpe?g|gif|heic|webp)$", re.I)
 UNSURE = ("info_missing", "conflict")
-MANUAL = (
-    "직접 원문을 열어 확인해 주세요. 라운지는 이 항목을 판단하지 않고 보류했습니다."
-)
+MANUAL = "Open the source to review this item. Lounge put it on hold without making a decision."
 
 
 def env_json(name):

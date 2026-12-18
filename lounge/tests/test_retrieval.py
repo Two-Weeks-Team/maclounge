@@ -1369,7 +1369,7 @@ def test_a_value_pinned_only_to_the_question_still_fails(c, plan):
     assert v["decision"] == "hold"
 
 
-SOURCE = "다음 회의에서 제안서를 검토해 주세요."
+SOURCE = "다음 회의에서 제안서를 Please review."
 INJECTED = [
     # (what the model claims, the quote it gives, and how it cites: "source", "other_thread" or "negated")
     ("approval", "900만원", "고객이 900만원을 승인했습니다.", "source"),
@@ -1657,3 +1657,124 @@ def test_a_quote_of_two_whole_sentences_is_read_sentence_by_sentence(tmp_path):
         ):
             kept, problems = check_claims(c, e["id"], [ev["id"]], [bad])
             assert not kept and problems
+
+
+@pytest.mark.parametrize("kind", ["thread", "attachment"])
+def test_translated_search_keeps_only_the_current_account_and_thread(c, kind):
+    def add(key, **kw):
+        sentence = "렌탈 계약서는 목요일까지 전달합니다."
+        return mail(
+            c,
+            key,
+            sentence,
+            days=1,
+            attachments=[{"name": "일정", "text": sentence}],
+            **kw,
+        )
+
+    same = add("own")
+    add("other", account=OTHER)
+    add("different", thread="elsewhere")
+    target = mail(c, "ask", "렌탈 계약서 전달 기한을 확인 부탁합니다.")
+    query = "Find the latest deadline for delivering the lease"
+    matches = retrieval.retrieve(c, target, kind, query, stamp())
+    assert [x["event"] for x in matches] == [same["id"]]
+    assert not retrieval.retrieve(
+        c, target, kind, query, stamp(), {(same["id"], matches[0]["source"], 0)}
+    )
+    assert not retrieval.retrieve(c, target, "mail", query, stamp())
+    assert not retrieval.retrieve(c, target, kind, "회의 참석자 변경", stamp())
+
+
+def test_feed_has_no_private_candidates_even_with_matching_account(c):
+    history(c)
+    public = dict(
+        id="public",
+        subject="공지",
+        url="",
+        source="feed",
+        kind="posting",
+        payload=dict(source_account=ACCOUNT, thread_id=THREAD),
+    )
+    for kind in retrieval.KINDS:
+        assert not list(retrieval.candidates(c, public, kind, stamp()))
+
+
+def test_public_model_cannot_request_private_search_or_prior_history(c, monkeypatch):
+    from lounge.runner import handle
+
+    mail(c, "secret", "디자인 시안 마감 7일", external_id="shared")
+    offered = set()
+
+    class Probe(Scripted):
+        def bind_tools(self, tools, **kwargs):
+            offered.update(getattr(t, "name", "") for t in tools)
+            return self
+
+    plan = [
+        ["read_prior_state", {}],
+        ["read_source", {}],
+        ["search_records", dict(kind="mail", question="디자인 시안")],
+    ]
+    monkeypatch.setattr(agent, "live_model", lambda *args: Probe(steps=plan))
+    e = handle(
+        c,
+        dict(
+            source="feed",
+            kind="posting",
+            subject="공지",
+            payload=dict(
+                source_account=ACCOUNT,
+                external_id="shared",
+                text="디자인 시안 자료 검토",
+            ),
+        ),
+        "live",
+    )
+    t = c.trace(e["id"])
+    assert "마감 7일" not in canonical(t)
+    assert "read_source" in offered and "search_records" not in offered
+    assert [
+        json.loads(x["excerpt"]) for x in t["evidence"] if x["source_ref"] == "prior"
+    ] == [[]]
+    assert not t["approval_requests"] and not t["receipts"]
+
+
+def test_private_approval_and_public_notice_are_separate_even_with_the_same_key(c):
+    secret = mail(
+        c, "private1", "디자인 시안 예산 900만원 승인", days=3, external_id="shared"
+    )
+    _, public = c.ingest(
+        dict(
+            source="feed",
+            kind="posting",
+            subject="디자인 시안",
+            payload=dict(
+                source_account=ACCOUNT,
+                external_id="shared",
+                thread_id=THREAD,
+                text="디자인 시안 예산 900만원 승인 취소",
+                attachments=[dict(name="공지", text="시안 900만원")],
+            ),
+        )
+    )
+    assert not retrieval.linked(c, secret, public)
+    assert not retrieval.linked(c, public, secret)
+    assert retrieval.linked(c, public, dict(public, id="revision"))
+    assert not list(retrieval.candidates(c, secret, "attachment", stamp()))
+
+
+def test_public_post_cannot_bridge_a_reply_chain(c):
+    first = mail(c, "first", "회의 내용", thread="original")
+    c.ingest(
+        dict(
+            source="feed",
+            kind="posting",
+            subject="공지",
+            payload=dict(
+                source_account=ACCOUNT, message_id="bridge", in_reply_to="first"
+            ),
+        )
+    )
+    last = mail(c, "last", "후속 문의", thread="other", in_reply_to="bridge")
+    assert not retrieval.linked(c, first, last)

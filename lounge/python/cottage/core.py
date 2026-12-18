@@ -794,7 +794,7 @@ class Core(History, Persistence, Proposals):
                         "card",
                         dict(
                             id=r["id"],
-                            title="실행 중단 · 결과를 확인하세요",
+                            title="Execution stopped. Check the result.",
                             receipt_id=r["id"],
                         ),
                         self.q("SELECT event FROM receipts WHERE id=?", r["id"])[0][0],

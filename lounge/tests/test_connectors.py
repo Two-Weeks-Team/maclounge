@@ -567,7 +567,7 @@ def test_a_source_not_read_tells_the_devices_what_it_waits_on(reason, state, ask
     n = access_notice("read_calendar", reason)
     assert n["source"] == "일정" and n["state"] == state
     # Permission is asked for only where permission is what is missing; the reason's own text is never shown.
-    assert ("권한" in n["message"]) == asks and reason not in n["message"]
+    assert ("permission" in n["message"]) == asks and reason not in n["message"]
 
 
 @pytest.mark.parametrize("backend", ["ref", "rust"])
@@ -1379,7 +1379,7 @@ def test_a_drafted_reply_with_several_attendees_and_no_proposal_asks_who_by_name
     assert not t["approval_requests"] and len(asked) == 1
     assert (
         asked[0]["candidates"] == ["a@example.invalid", "b@example.invalid"]
-        and "누구에게" in asked[0]["question"]
+        and "Who should receive" in asked[0]["question"]
     )
 
 
@@ -1479,7 +1479,7 @@ def test_a_reply_about_proofreading_is_not_stopped_for_a_person(
     if stops:
         # A wrong person in charge is still stopped, and the card says it is the person, not a date.
         assert not t["approval_requests"] and [x["reason"] for x in cards] == ["person"]
-        assert "담당자" in cards[0]["question"]
+        assert "person responsible" in cards[0]["question"]
     else:
         assert [r["args"]["subject"] for r in t["approval_requests"]] == [
             subject
@@ -1548,7 +1548,7 @@ def test_a_recipient_card_with_no_one_to_pick_offers_no_list(
         for b in c.trace(e["id"])["bridge"]
         if b["type"] == "card" and b["body"].get("reason") == "recipient"
     ]
-    assert "candidates" not in card and "확인하지 못했어요" in card["question"]
+    assert "candidates" not in card and "confirm the recipient" in card["question"]
 
 
 @pytest.mark.parametrize("backend", ["ref", "rust"])

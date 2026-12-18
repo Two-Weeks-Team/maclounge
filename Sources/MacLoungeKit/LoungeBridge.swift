@@ -108,11 +108,11 @@ extension LoungeCard {
     for (n, item) in items.enumerated() {
       let digits = String(n + 1)
       let number = String(repeating: "0", count: width - digits.count) + digits
-      fields[number + " 제목"] = item["title"] as? String
-      fields[number + " 질문"] = item["question"] as? String
-      fields[number + " 근거"] = (item["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
+      fields[number + " Title"] = item["title"] as? String
+      fields[number + " Question"] = item["question"] as? String
+      fields[number + " Evidence"] = (item["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
         .joined(separator: ", ")
-      fields[number + " 초안"] = (item["drafts"] as? [String])?.first
+      fields[number + " Draft"] = (item["drafts"] as? [String])?.first
     }
     return fields.filter { !$0.value.isEmpty }
   }
@@ -132,8 +132,8 @@ extension LoungeCard {
     if fits(card) { return card }
     guard card.phoneChoices.isEmpty else { return nil }
     // The title already says how many; the line only says where to read each one.
-    let gathered = fields.keys.contains { $0.hasSuffix(" 질문") || $0.hasSuffix(" 제목") }
-    let line = gathered ? "건별 질문·근거·초안은 Mac에서 확인하세요." : "내용이 길어 Mac에서 확인하세요."
+    let gathered = fields.keys.contains { $0.hasSuffix(" Question") || $0.hasSuffix(" Title") }
+    let line = gathered ? "Review each question, source and draft on your Mac." : "View the full details on your Mac."
     var short = LoungeCard(id: id, kind: kind, title: String(title.prefix(60)), digest: digest, fields: ["one_line": line])
     short.generation = generation
     return fits(short) ? short : nil
@@ -148,17 +148,17 @@ extension LoungeCard {
   {
     switch state {
     case "pending_undo":
-      return LoungeCard(id: id, kind: "receipt", title: "승인됨", fields: ["undo_until": undoUntil ?? ""])
+      return LoungeCard(id: id, kind: "receipt", title: "Approved", fields: ["undo_until": undoUntil ?? ""])
     case "blocked":
       let title =
         switch reason {
-        case "duplicate": "같은 작업이 이미 실행되어 다시 하지 않았어요"
-        case "phone_unconfirmed": "iPhone 확인이 없어 실행을 보류했어요. 새 요청에서 다시 승인해 주세요"
-        default: "내용이 바뀌어 실행을 멈췄어요"
+        case "duplicate": "Already completed. No duplicate action was taken."
+        case "phone_unconfirmed": "Waiting for iPhone confirmation. Approve the new request to continue."
+        default: "The content changed. Execution stopped."
         }
       return LoungeCard(id: id, kind: "notice", title: title)
     case "unknown":
-      return LoungeCard(id: id, kind: "notice", title: "실행 결과를 확인해 주세요")
+      return LoungeCard(id: id, kind: "notice", title: "Check the result")
     default:
       return nil
     }
@@ -168,8 +168,8 @@ extension LoungeCard {
   /// keeps waiting on an answer that will never come, and the reason shows on both.
   public static func refused(id: String) -> LoungeCard {
     LoungeCard(
-      id: id, kind: "notice", title: "이 결정은 반영되지 않았어요",
-      fields: ["이유": "만료됐거나 이미 처리된 요청이에요. 최신 카드를 확인해 주세요."])
+      id: id, kind: "notice", title: "Decision not applied",
+      fields: ["Reason": "This request expired or was already handled. Check the latest card."])
   }
   public var phoneChoices: [String] {
     switch kind {
@@ -249,23 +249,26 @@ public struct LoungeEdits: Equatable, Sendable {
 /// What a card's fields are called on screen. The keys stay as the host sent them; only the label is shown.
 public enum LoungeLabels {
   static let order = [
-    "question", "one_line", "to", "subject", "title", "start", "end", "body", "description", "초안", "근거",
+    "question", "one_line", "to", "subject", "title", "start", "end", "body", "description", "Draft", "Evidence",
     "rationale", "expires_at", "undo_until",
   ]
   public static func name(_ key: String) -> String {
     switch key {
-    case "to": "받는 사람"
-    case "subject", "title": "제목"
-    case "body": "본문"
-    case "description": "설명"
-    case "start": "시작"
-    case "end": "끝"
-    case "question": "질문"
-    case "rationale": "이유"
-    case "one_line": "요약"
-    case "expires_at": "승인 기한"
-    case "undo_until": "되돌릴 수 있는 시각"
-    case "canvas_path": "비교 화면"
+    case "초안": "Draft"
+    case "근거": "Evidence"
+    case "이유": "Reason"
+    case "to": "To"
+    case "subject", "title": "Subject"
+    case "body": "Body"
+    case "description": "Description"
+    case "start": "Start"
+    case "end": "End"
+    case "question": "Question"
+    case "rationale": "Reason"
+    case "one_line": "Summary"
+    case "expires_at": "Approve by"
+    case "undo_until": "Undo until"
+    case "canvas_path": "Compare"
     default: StorageCleanup.label(key) ?? key
     }
   }

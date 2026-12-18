@@ -74,9 +74,8 @@ final class Inspector: ObservableObject {
         return Bundle.module.url(forResource: "Engine", withExtension: nil)
     }()
     var moving = false
-    @Published var korean: Bool {
-        didSet { preferences.set(korean, forKey: "diskSpaceKorean") }
-    }
+    // Never inherit the obsolete language override from a previous installation.
+    let korean = false
     @Published var developer = false
     @Published var contentInspection = ContentInspection.off {
         didSet {
@@ -147,7 +146,6 @@ final class Inspector: ObservableObject {
         self.probe = probe
         self.runtimePaths = runtimePaths ?? Self.runtimes
         self.preferences = preferences
-        korean = preferences.bool(forKey: "diskSpaceKorean")
     }
 
     func copies(at index: Int) -> [URL]? {

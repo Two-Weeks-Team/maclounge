@@ -20,9 +20,9 @@ def local_call(c, assignment_id):
 
 
 PURPOSE_TEXT = dict(
-    draft="초안을 써 주세요",
-    review="검토해 주세요",
-    follow_up="다음 확인 시점을 알려 주세요",
+    draft="Please prepare a draft",
+    review="Please review",
+    follow_up="Suggest a time to follow up",
 )
 
 
@@ -42,11 +42,11 @@ def export(c, assignment_id):
         "SELECT i.app,a.purpose FROM assignments a JOIN identities i ON i.id=a.recipient_id WHERE a.id=?",
         assignment_id,
     )
-    lines = [f"[{rooms.NAMES[app]}에게] {PURPOSE_TEXT[purpose]}"]
+    lines = [f"[To {rooms.NAMES[app]}] {PURPOSE_TEXT[purpose]}"]
     if shown.get(rooms.INSTRUCTION):
-        lines.append(f"요청: {shown[rooms.INSTRUCTION]}")
+        lines.append(f"Request: {shown[rooms.INSTRUCTION]}")
     lines += [f"- {k}: {v}" for k, v in sorted(shown.items()) if k != rooms.INSTRUCTION]
-    lines.append(f"(과제 {assignment_id})")
+    lines.append(f"(Task {assignment_id})")
     return dict(call=call_of(c, call_id), app=app, text="\n".join(lines))
 
 

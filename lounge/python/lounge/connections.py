@@ -229,17 +229,14 @@ ACCESS = {
 WHAT = {"read_mail": "메일", "read_calendar": "일정", "read_source": "원문"}
 # The grant is given from the Mac's terminal today (README: lounge mcp grant); the notice names that, not a screen
 # the apps do not have.
-GRANT = "Mac 터미널에서 lounge mcp grant --account <계정>"
+GRANT = "In Terminal on your Mac, run lounge mcp grant --account <account>."
 SAYS = {
-    "not_connected": "{what} 읽기 권한이 없어 읽지 않았습니다. "
-    + GRANT
-    + "으로 권한을 주면 다시 확인합니다.",
-    "revoked": "{what} 읽기 권한이 철회되어 읽지 않았습니다. "
-    + GRANT
-    + "으로 다시 권한을 주면 확인합니다.",
-    "other_account": "권한을 준 계정과 다른 계정의 {what}이라 읽지 않았습니다. 이 계정의 {what} 읽기 권한이 따로 필요합니다.",
-    "address_changed": "{what} 연결 주소가 권한을 준 것과 달라 읽지 않았습니다. 연결을 다시 확인해 주세요.",
-    "unavailable": "{what}을 잠시 읽지 못했습니다. 1시간 뒤 다시 확인합니다.",
+    "not_connected": "No permission to read {what}. " + GRANT,
+    "revoked": "Access to {what} ended. Grant permission again to resume. "
+    + GRANT,
+    "other_account": "This account needs separate permission to read {what}. Nothing was read.",
+    "address_changed": "The connection for {what} has changed. Verify the address before retrying.",
+    "unavailable": "Could not read {what}. Retrying in one hour.",
 }
 
 
@@ -248,7 +245,13 @@ def access_notice(name, reason):
     permission or only on a later try. The reason's own text is not shown."""
     state = ACCESS.get(reason, "unavailable")
     what = WHAT.get(name, name)
-    return dict(source=what, state=state, message=SAYS[state].format(what=what))
+    # The source identifier resolves outstanding notices on previously paired devices.
+    label = {
+        "read_mail": "email",
+        "read_calendar": "the calendar",
+        "read_source": "the source",
+    }.get(name, name)
+    return dict(source=what, state=state, message=SAYS[state].format(what=label))
 
 
 def mcp_url():
@@ -436,7 +439,9 @@ def source_text(event, name, mode, c=None):
     if name == "read_source" and isinstance(payload.get("body"), str):
         # A preview may accompany the actual body. Keep both, once each.
         parts = [payload.get("text"), payload["body"]]
-        text = "\n".join(dict.fromkeys(x for x in parts if isinstance(x, str) and x.strip()))
+        text = "\n".join(
+            dict.fromkeys(x for x in parts if isinstance(x, str) and x.strip())
+        )
         if text:
             return text
     return payload.get("text") or event["subject"]

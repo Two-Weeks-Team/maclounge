@@ -142,7 +142,7 @@ export function parseText<T>(schema: z.ZodType<T>, text: string): Checked<T> {
   try {
     raw = JSON.parse(text);
   } catch {
-    return { ok: false, code: "JSON 형식 오류" };
+    return { ok: false, code: "Invalid JSON" };
   }
   return check(schema, raw);
 }
@@ -153,7 +153,8 @@ export function check<T>(schema: z.ZodType<T>, raw: unknown): Checked<T> {
   const first = r.error.issues[0];
   return {
     ok: false,
-    code: "형식 오류: " + (first.path.join(".") || "값") + " · " + first.code,
+    code:
+      "Invalid format: " + (first.path.join(".") || "value") + " · " + first.code,
   };
 }
 

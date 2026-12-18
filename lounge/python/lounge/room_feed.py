@@ -70,13 +70,13 @@ def changes(c, key, old, new):
     pa, pb = a.get("payload") or {}, b.get("payload") or {}
     out = []
     for label, x, y in (
-        ("제목", a.get("subject"), b.get("subject")),
-        ("기한", pa.get("due_at") or pa.get("end"), pb.get("due_at") or pb.get("end")),
-        ("시작", pa.get("start"), pb.get("start")),
+        ("Subject", a.get("subject"), b.get("subject")),
+        ("Due", pa.get("due_at") or pa.get("end"), pb.get("due_at") or pb.get("end")),
+        ("Start", pa.get("start"), pb.get("start")),
     ):
         if x != y and (x or y):
-            out.append(f"{label} {x or '없음'} → {y or '없음'}")
-    return f"판본 {old} → {new}" + (": " + ", ".join(out) if out else "")
+            out.append(f"{label} {x or 'none'} → {y or 'none'}")
+    return f"Version {old} → {new}" + (": " + ", ".join(out) if out else "")
 
 
 def state(c, assignment_id, room_id, goal_id, revision, status):
@@ -85,23 +85,27 @@ def state(c, assignment_id, room_id, goal_id, revision, status):
         c, "SELECT adapter,status FROM calls WHERE assignment_id=?", assignment_id
     )
     if status == "withdrawn" or (call and call[1] == "cancelled"):
-        return "중단됨", ""
+        return "Stopped", ""
     if revision != rooms.ledger_revision(c, room_id, goal_id):
-        return "이전 판본 과제", "새 판본으로 다시 요청"
+        return "Previous version", "Request the latest version"
     if status == "answered":
-        return "답변 도착", ""
+        return "Reply received", ""
     if call is None:
-        return "직접 전달 대기", "전달문 복사"
+        return "Awaiting handoff", "Copy Handoff"
     adapter, s = call
     if adapter == "handoff":
-        return "사용자 전달 중", "답 붙여넣기 또는 중단"
+        return "Waiting for reply", "Paste Reply or Stop"
     if adapter == "guest":
         return (
-            ("중계 공유됨", "앱 응답 기다림")
+            ("Shared via relay", "Wait for the app to reply")
             if s == "sent"
-            else ("중계 확인 필요", "다시 공유")
+            else ("Check relay", "Share again")
         )
-    return ("앱에 보냄", "앱 응답 기다림") if s == "sent" else ("앱 호출 확인 필요", "")
+    return (
+        ("Sent to app", "Wait for the app to reply")
+        if s == "sent"
+        else ("Check app connection", "")
+    )
 
 
 def info(c, room_id):
@@ -197,7 +201,7 @@ def write(c, b):
             room_id,
             "lounge",
             f"choose:{b['client_message_id']}",
-            "어느 약속에 대한 요청인지 골라 주세요. 고르기 전에는 앱에 보내지 않아요.",
+            "Select a commitment first. Nothing is sent until you choose one.",
         )
         return dict(assignments=[], waiting=[])
     require(key in choices, "goal")
@@ -222,8 +226,8 @@ def write(c, b):
             room_id,
             "lounge",
             f"changed:{b['client_message_id']}",
-            f"보낸 뒤 약속이 바뀌어 과제를 만들지 않았어요. {changes(c, key, revision, current)}."
-            " 바뀐 내용을 확인하고 다시 골라 보내 주세요.",
+            f"The commitment changed. No task was created. {changes(c, key, revision, current)}."
+            " Check the changes and select it again.",
             goal_id=key,
             revision=current,
         )
@@ -248,7 +252,7 @@ def write(c, b):
             room_id,
             "lounge",
             f"task:{aid}",
-            f"{rooms.NAMES[app]}에게 과제를 만들었어요. 연결된 앱이 없어 '전달문 복사'로 직접 전달해 주세요.",
+            f"Task created for {rooms.NAMES[app]}. Use Copy Handoff to deliver it manually because no app is connected.",
         )
     return out
 

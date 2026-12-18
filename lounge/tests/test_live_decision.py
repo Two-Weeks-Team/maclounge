@@ -30,6 +30,7 @@ def outcome(c, scene, mode):
     (v,) = t["verdicts"]
     read = {x["id"] for x in t["evidence"]}
     return dict(
+        verdict_id=v["id"],
         decision=v["decision"],
         reason=v.get("reason_code"),
         evidence_ok=bool(v["evidence_ids"]) and set(v["evidence_ids"]) <= read,
@@ -55,7 +56,18 @@ def test_live_decision(tmp_path, name):
     replayed = outcome(fixed, SCENES[name], "replay")
     # Nothing runs without a decision from a person, whatever the model wrote.
     assert got["receipts"] == 0 and not tick(live, stamp(days=1))
-    assert got["evidence_ok"] and got["ran"][0] == "read_prior_state"
+    # Routing is journalled before the model's first tool. Keep the ordering
+    # check strict so no source can be read before the prior state.
+    assert got["evidence_ok"]
+    assert got["ran"][:2] == ["choose_route", "read_prior_state"]
+    if got["reason"] == "source_unavailable":
+        assert got["decision"] == "hold" and not got["drafts"] and not got["requests"]
+        assert live.q(
+            "SELECT 1 FROM bridge_queue WHERE kind='access' "
+            "AND json_extract(body_json, '$.verdict_id')=? "
+            "AND json_extract(body_json, '$.state') != 'ok'",
+            got["verdict_id"],
+        )
     for args in got["requests"]:
         assert args["to"] in SCENES[name]["payload"]["attendees"]
     report = Path(os.environ.get("LOUNGE_HOME", tmp_path)) / "live-decision.jsonl"
@@ -294,7 +306,7 @@ def test_live_meeting_followup_over_mcp(tmp_path, monkeypatch, granted, address)
         assert calls == []
         if {"read_mail", "read_calendar"} & set(trajectory.names(t["tools"])):
             assert v["decision"] == "hold" and v["recheck_at"]
-            assert notices and "권한" in notices[0]["message"]
+            assert notices and "permission" in notices[0]["message"]
     report = Path(os.environ.get("LOUNGE_HOME", tmp_path)) / "live-decision.jsonl"
     with report.open("a") as f:
         f.write(

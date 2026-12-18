@@ -16,8 +16,8 @@ final class HostRefusalsTests: XCTestCase {
     XCTAssertEqual(refusals.frames.map { HostRefusals.id($0) }, ["a"])
     XCTAssertEqual(
       refusals.notice,
-      "라운지 호스트가 방 메시지 1건을 받지 않았어요. 호스트가 이 Mac보다 이전 버전일 수 있어요. "
-        + "Lounge 호스트를 최신 버전으로 다시 시작한 뒤 ‘다시 보내기’를 누르세요. 같은 요청은 한 번만 처리돼요.")
+      "Lounge could not accept these requests: room message (total: 1). The host may be out of date. "
+        + "Restart the latest Lounge host, then select Retry. Each request is processed only once.")
   }
 
   func testAnAckWithoutOkAndARepeatedRefusalChangeNothingMore() {
@@ -39,7 +39,7 @@ final class HostRefusalsTests: XCTestCase {
     var queue = [frame("a", "room_post"), frame("b", "phone_confirm")]
     refusals.ack("a", ok: false, queue: &queue)
     refusals.ack("b", ok: false, queue: &queue)
-    XCTAssertTrue(refusals.notice?.contains("방 메시지, iPhone 확인 2건") ?? false)
+    XCTAssertTrue(refusals.notice?.contains("room message, iPhone confirmation (total: 2)") ?? false)
     let again = refusals.retry()
     XCTAssertEqual(again.map { HostRefusals.id($0) }, ["a", "b"])
     XCTAssertTrue(refusals.retry().isEmpty, "a second press sends nothing")
@@ -54,8 +54,8 @@ final class HostRefusalsTests: XCTestCase {
     XCTAssertEqual(refusals.frames.map { HostRefusals.id($0) }, ["b"], "a stays in the queue only, b once")
     XCTAssertEqual(
       refusals.phoneNotice,
-      "Mac의 라운지 호스트가 요청 1건을 받지 않았어요. 방에 보이지 않는 메시지나 중단은 처리되지 않았어요. "
-        + "Mac에서 Lounge 호스트를 최신 버전으로 다시 시작한 뒤 라운지 창의 ‘다시 보내기’를 누르세요.")
+      "Requests not received by the Mac host: 1. Messages and stop requests missing from the room were not processed. "
+        + "Restart the latest Lounge host on your Mac, then select Retry in Lounge.")
     XCTAssertNil(HostRefusals().phoneNotice)
   }
 

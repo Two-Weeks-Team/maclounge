@@ -92,6 +92,7 @@ final class PhoneLink: ObservableObject {
     private var foreground = false
     private var listeners: [ConnectionRoute: NWListener] = [:]
     private var wifiServiceRegistered = false
+    private let localWiFi = LocalWiFi()
     private var connections: [ObjectIdentifier: (connection: NWConnection, route: ConnectionRoute)] = [:]
     private var deadlines: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var lastReceivedAt: TimeInterval?
@@ -793,7 +794,8 @@ final class PhoneLink: ObservableObject {
                                      storage: outboundStorage,
                                      loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage,
                                      keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
-                                     room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed)
+                                     room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
+                                     wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if let action {

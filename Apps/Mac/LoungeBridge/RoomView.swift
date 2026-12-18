@@ -29,7 +29,7 @@ struct RoomView: View {
       if let room {
         detail(room).padding(16)
       } else {
-        Text("방이 없어요. `lounge room new <이름>`으로 만들면 여기와 iPhone에 보여요.")
+        Text("No rooms yet. Run 'lounge room new <name>' to add a room here and on iPhone.")
           .foregroundStyle(.secondary).padding(16)
         Spacer()
       }
@@ -48,7 +48,7 @@ struct RoomView: View {
       guard now?.revision != chosenRevision else { return }
       self.goal = nil
       self.chosenRevision = nil
-      changed = "고른 약속이 판본 \(chosenRevision)에서 \(now?.revision.map(String.init) ?? "목록 밖")로 바뀌었어요. 대화에서 바뀐 내용을 확인하고 다시 골라 주세요."
+      changed = "The selected commitment changed from version \(chosenRevision) to \(now?.revision.map(String.init) ?? "removed"). Review the conversation and select it again."
     }
     .onAppear { pick(room?.info?.preselected) }
   }
@@ -61,8 +61,8 @@ struct RoomView: View {
           ForEach(room.lines) { line in
             VStack(alignment: .leading, spacing: 2) {
               HStack {
-                Text(verbatim: line.author).bold()
-                if !line.label.isEmpty { Text(verbatim: line.label).font(.caption).foregroundStyle(.secondary) }
+                Text(verbatim: line.displayAuthor).bold()
+                if !line.displayLabel.isEmpty { Text(verbatim: line.displayLabel).font(.caption).foregroundStyle(.secondary) }
               }
               Text(verbatim: line.text).textSelection(.enabled)
             }
@@ -70,22 +70,22 @@ struct RoomView: View {
         }
       }
       if let tasks = room.info?.tasks, !tasks.isEmpty {
-        GroupBox("과제") {
+        GroupBox("Tasks") {
           VStack(alignment: .leading, spacing: 8) {
             ForEach(tasks) { task in row(task) }
           }.frame(maxWidth: .infinity, alignment: .leading)
         }
       }
       if let copied = client.copiedHandoff {
-        Text("전달문을 클립보드에 복사했어요. 앱에 붙여 넣고, 받은 답은 아래에 붙여 넣으세요.")
+        Text("Handoff copied. Paste it into the app, then paste the reply below.")
           .font(.footnote).foregroundStyle(.secondary).help(copied)
       }
-      GroupBox("보내기") {
+      GroupBox("Send") {
         VStack(alignment: .leading, spacing: 8) {
-          Picker("약속", selection: $goal) {
-            Text("고르기").tag(String?.none)
+          Picker("Commitment", selection: $goal) {
+            Text("Select").tag(String?.none)
             ForEach(room.info?.goals ?? []) { item in
-              Text(verbatim: item.title + (item.revision.map { " · 판본 \($0)" } ?? "") + (item.followed ? "" : " · 새로 연결"))
+              Text(verbatim: item.title + (item.revision.map { " · Version \($0)" } ?? "") + (item.followed ? "" : " · Link now"))
                 .tag(Optional(item.key))
             }
           }
@@ -99,11 +99,11 @@ struct RoomView: View {
                     if on { apps.insert(app.key) } else { apps.remove(app.key) }
                   }))
             }
-            Toggle("팀 전체", isOn: $team)
+            Toggle("Entire team", isOn: $team)
           }
           HStack {
-            TextField("메시지", text: $text, axis: .vertical).lineLimit(1...4)
-            Button("보내기") {
+            TextField("Message", text: $text, axis: .vertical).lineLimit(1...4)
+            Button("Send") {
               guard let address = room.info?.address(goal, mentions: apps.sorted(), team: team),
                 address.revision == chosenRevision
               else { return }
@@ -116,8 +116,8 @@ struct RoomView: View {
           if let changed { Text(verbatim: changed).foregroundStyle(.orange) }
           Text(
             goal == nil
-              ? "어느 약속에 대한 요청인지 고르면 보낼 수 있어요."
-              : "아무도 고르지 않으면 ChatGPT가 먼저 받아요. 앱 밖으로 보내는 일은 하나씩 승인해야 해요."
+              ? "Select a commitment before sending."
+              : "If you leave the selection blank, ChatGPT goes first. Each external action needs your approval."
           ).font(.footnote).foregroundStyle(.secondary)
         }
       }
@@ -131,28 +131,28 @@ struct RoomView: View {
 
   @ViewBuilder private func row(_ task: RoomInfo.Task) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(verbatim: "\(task.app) · \(task.state)").bold()
-      Text(verbatim: "\(task.goal) · 판본 \(task.revision)").foregroundStyle(.secondary)
-      switch task.next {
-      case "전달문 복사":
-        Button("전달문 복사") { client.copyHandoff(task.id) }
-      case "답 붙여넣기 또는 중단":
+      Text(verbatim: "\(task.app) · \(task.displayState)").bold()
+      Text(verbatim: "\(task.goal) · Version \(task.revision)").foregroundStyle(.secondary)
+      switch task.displayNext {
+      case "Copy Handoff":
+        Button("Copy Handoff") { client.copyHandoff(task.id) }
+      case "Paste Reply or Stop":
         HStack {
           TextField(
-            "받은 답",
+            "Reply",
             text: Binding(get: { answers[task.id] ?? "" }, set: { answers[task.id] = $0 }),
             axis: .vertical
           ).lineLimit(1...4)
-          Button("답 붙여넣기") {
+          Button("Paste Reply") {
             client.paste(answers[task.id] ?? "", for: task.id)
             answers[task.id] = nil
           }.disabled((answers[task.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          Button("중단", role: .destructive) { client.stop(task.id) }
+          Button("Stop", role: .destructive) { client.stop(task.id) }
         }
       case "":
         EmptyView()
       default:
-        Text(verbatim: "다음: " + task.next).font(.footnote)
+        Text(verbatim: "Next: " + task.displayNext).font(.footnote)
       }
     }
   }
@@ -169,7 +169,7 @@ struct RoomView: View {
       contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    window.title = "라운지 단톡방"
+    window.title = "Lounge Group Chat"
     window.contentViewController = NSHostingController(rootView: RoomView())
     window.center()
     window.makeKeyAndOrderFront(nil)

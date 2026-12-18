@@ -64,9 +64,9 @@ def local_step(c, n, s):
                     decision="silent" if reason else "act",
                     evidence_ids=[ev["id"]],
                     reason_code=reason or "user_pref",
-                    rationale="흐름 조건으로 건너뜀"
+                    rationale="Skipped by workflow conditions"
                     if reason
-                    else "회의 메모만 남겼습니다.",
+                    else "Saved meeting notes only.",
                 )
             )
             s = dict(s, verdict=v, decision=v["decision"])

@@ -209,9 +209,9 @@ def improve(c, flow="meeting", *, defer=False):
         result["item"] = c.create_proposal(
             dict(
                 flow_id=flow,
-                title="사내 두 명 이하 회의는 메모만 남길까요?",
-                rationale=f"후속 메일을 {len(signals)}번 거절했습니다. 지난 2주 초안 {sim['drafts']}개 중 {len(sim['changed'])}개가 메모로 바뀝니다. "
-                f"고객 약속이 있는 회의 {len(sim['commitments_kept'])}건은 그대로 준비하고, 사라지는 약속은 {len(sim['commitments_lost'])}건입니다.",
+                title="Save notes only for internal meetings of up to two people?",
+                rationale=f"You declined {len(signals)} follow-up emails. Over the past two weeks, {len(sim['changed'])} of {sim['drafts']} drafts would have become notes. "
+                f"Meetings with customer commitments kept: {len(sim['commitments_kept'])}. Commitments lost: {len(sim['commitments_lost'])}.",
                 signal_ids=[s["id"] for s in signals],
                 evidence_ids=evidence,
                 patch=patch,

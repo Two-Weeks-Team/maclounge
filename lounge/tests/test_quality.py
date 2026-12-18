@@ -53,3 +53,23 @@ def test_savings():
             dict(flow="reading", seconds=60, avoided=False),
         ]
     ) == {"reading": 50}
+
+
+def test_persona_errors_stay_visible_even_without_cards():
+    from lounge.quality import persona_breakdown
+
+    rows = [
+        dict(preset=0, expected="act", actual="act", card=False),
+        dict(preset=1, expected="silent", actual="act", card=False),
+        dict(preset=1, expected="silent", actual="hold", card=False),
+        dict(preset=0, expected="silent", actual="silent", card=False),
+        dict(preset=1, expected="act", actual="error", card=False),
+    ]
+    result = persona_breakdown(rows)
+    assert result["by_goal"]["act"] == {"act": 1, "error": 1}
+    assert result["by_goal"]["silent"] == {"act": 1, "hold": 1, "silent": 1}
+    assert result["by_preset"] == {
+        "0": {"correct": 2, "count": 2},
+        "1": {"correct": 0, "count": 3},
+    }
+    assert persona_breakdown([]) == {"by_goal": {}, "by_preset": {}}

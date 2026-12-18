@@ -166,5 +166,5 @@ def test_the_gathered_card_the_mac_reads_matches_what_release_sends(c):
     (shown,) = cards(c)
     assert set(shown) == set(fixture["2"])
     assert [set(x) for x in shown["items"]] == [set(x) for x in fixture["2"]["items"]]
-    assert shown["title"] == fixture["2"]["title"] == "미결 2건을 모아 알려드려요"
+    assert shown["title"] == fixture["2"]["title"] == "Pending items to review: 2"
     assert set(fixture["focus"]) >= {"id", "title", "one_line", "held", "items"}

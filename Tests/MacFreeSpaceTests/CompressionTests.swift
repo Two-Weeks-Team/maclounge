@@ -99,7 +99,9 @@ final class CompressionTests: XCTestCase {
         let log = try file("build.log", text)
         XCTAssertEqual(setxattr(log, "org.maclounge.tag", "kept", 4, 0, XATTR_NOFOLLOW), 0)
         // Signed code, written out byte by byte: a cloned copy would keep the system file's compression.
-        let tool = try file("tool", try Data(contentsOf: URL(fileURLWithPath: "/bin/zsh")), mode: 0o755)
+        // Use a compressible signed executable above the 1 MiB scan threshold. On APFS
+        // the compressed copy of /bin/zsh can occupy more blocks than its original.
+        let tool = try file("tool", try Data(contentsOf: URL(fileURLWithPath: "/bin/bash")), mode: 0o755)
         let facts = try [log, tool].map { try XCTUnwrap(Compression.facts($0)) }
         XCTAssertEqual(facts[1].signatureValid, true)
         let before = [log, tool].map { Compression.allocated($0)! }

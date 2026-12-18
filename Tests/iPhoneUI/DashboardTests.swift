@@ -14,7 +14,7 @@ final class DashboardTests: XCTestCase {
         for (index, choice) in ["approve", "cancel", "reject"].enumerated() {
             let receipt = choice == "cancel"
             let card = LoungeCard(id: "synthetic-\(index)", kind: receipt ? "receipt" : "approval_request",
-                                  title: receipt ? "승인됨" : "시안 검토", digest: receipt ? "" : "test-digest-\(index)",
+                                  title: receipt ? "Approved" : "시안 검토", digest: receipt ? "" : "test-digest-\(index)",
                                   fields: receipt ? [:] : ["to": "min@example.invalid", "body": "시안을 정리합니다."])
             let update = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card)
             XCTAssertNil(try poll(update, key: key).loungeReply)
@@ -50,7 +50,7 @@ final class DashboardTests: XCTestCase {
         let proposal = LoungeCard(id: "synthetic-proposal", kind: "proposal", title: "흐름 변경", digest: "proposal-digest")
         let shown = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: proposal)
         try withDashboardUpdates(shown, key: key) {
-            XCTAssertTrue(app.staticTexts["흐름 변경은 Mac에서 비교한 뒤 결정하세요."].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Compare workflow changes on your Mac before deciding."].waitForExistence(timeout: 5))
             XCTAssertTrue(app.staticTexts["Open Mac Agent in MacLounge on your Mac and turn on Allow iPhone requests."].exists)
             XCTAssertFalse(app.buttons["lounge-approve"].exists)
             XCTAssertFalse(app.buttons["lounge-reject"].exists)
@@ -99,7 +99,7 @@ final class DashboardTests: XCTestCase {
         let key = try registerTestMac(in: app)
         let card = LoungeCard(id: "01a284f0-bfa5-721d-bfd9-2b74d700713f", kind: "card", title: "회의 자료 확인 부탁드립니다",
                               fields: ["one_line": "회의 자료를 확인할까요?", "question": "확인할까요?",
-                                       "근거": "read_mail · 회의 자료 확인 부탁드립니다"])
+                                       "Evidence": "read_mail · 회의 자료 확인 부탁드립니다"])
         let header = app.staticTexts.matching(NSPredicate(format: "label == %@", "라운지 · 회의 자료 확인 부탁드립니다"))
         let question = app.staticTexts["질문 · 확인할까요?"]
         try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil), key: key) {
@@ -2637,7 +2637,7 @@ extension DashboardTests {
         let key = try registerTestMac(in: app)
         let mac = RoomMac()
         mac.change {
-            $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 1, author: "라운지", text: "방을 열었어요"))
+            $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 1, author: "Lounge", text: "방을 열었어요"))
         }
         openManagementMenu(in: app)
         XCTAssertTrue(app.buttons["Mac Agent"].waitForExistence(timeout: 5))
@@ -2659,7 +2659,7 @@ extension DashboardTests {
         let goals = [RoomInfo.Goal(key: "k1", title: "제안서 PDF", revision: 2, followed: true),
                      RoomInfo.Goal(key: "k2", title: "견적 회신", revision: 1, followed: true)]
         mac.change {
-            $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 1, author: "라운지", text: "방을 열었어요"))
+            $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 1, author: "Lounge", text: "방을 열었어요"))
             $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: []))
         }
         try withRoomUpdates(mac, key: key) {
@@ -2686,10 +2686,10 @@ extension DashboardTests {
             mac.change {
                 $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 2, author: "나", text: "초안 써 줘"))
                 $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(
-                    seq: 3, author: "라운지", text: "Claude에게 과제를 만들었어요. '전달문 복사'로 직접 전달해 주세요."))
+                    seq: 3, author: "Lounge", text: "Claude에게 과제를 만들었어요. '전달문 복사'로 직접 전달해 주세요."))
                 $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
                     RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "직접 전달 대기",
-                                  next: "전달문 복사"),
+                                  next: "Copy Handoff"),
                 ]))
             }
             let task = app.descendants(matching: .any)["roomTask"].firstMatch
@@ -2709,7 +2709,7 @@ extension DashboardTests {
             mac.change {
                 $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
                     RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "사용자 전달 중",
-                                  next: "답 붙여넣기 또는 중단"),
+                                  next: "Paste Reply or Stop"),
                 ]))
             }
             let answer = app.descendants(matching: .any)["roomAnswer"].firstMatch
@@ -2723,7 +2723,7 @@ extension DashboardTests {
             let stop = app.buttons["roomStop"]
             XCTAssertTrue(revealed(stop, in: app))
             stop.tap()
-            let confirm = app.buttons["과제 중단"]
+            let confirm = app.buttons["stop task"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 3))
             confirm.tap()
             XCTAssertTrue(wait { mac.tasks.contains { $0.action == .stop } }, "the stop reached the Mac")
@@ -2740,7 +2740,7 @@ extension DashboardTests {
                 $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 4, author: "Claude", text: "초안입니다",
                                                                     label: "사용자 전달"))
                 // The lounge's note comes in the same batch, after the answer.
-                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 5, author: "라운지", text: "답이 도착했어요"))
+                $0.add(roomID: "r1", name: "제안서 방", line: RoomLine(seq: 5, author: "Lounge", text: "답이 도착했어요"))
                 $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
                     RoomInfo.Task(id: "a1", app: "Claude", goal: "제안서 PDF", revision: 2, state: "답변 도착", next: ""),
                 ]))

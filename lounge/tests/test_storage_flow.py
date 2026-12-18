@@ -199,7 +199,7 @@ def test_without_a_readable_job_record_the_run_holds_to_look_again(c, monkeypatc
     t = c.trace(e["id"])
     (v,) = t["verdicts"]
     assert v["decision"] == "hold" and v["recheck_at"]
-    assert "미상" in v["rationale"]
+    assert "unavailable" in v["rationale"]
     assert not t["drafts"] and not t["approval_requests"]
 
 
@@ -351,3 +351,19 @@ def test_each_job_named_keeps_its_own_state(c, monkeypatch, text, shown):
     )
     _, t = run(c, act(text), monkeypatch, MIXED)
     assert bool(t["drafts"]) is shown
+
+
+def test_unrecorded_mac_pressure_in_replay_is_visible_without_inference(c, monkeypatch):
+    built = scripted(monkeypatch, [])
+    e = pressure(c)
+    cycle(c, "replay")
+    t = c.trace(e["id"])
+    (v,) = t["verdicts"]
+    assert (v["decision"], v["reason_code"], v["mode"]) == (
+        "hold",
+        "info_missing",
+        "replay",
+    )
+    assert v["evidence_ids"] and "no recorded investigation" in v["rationale"]
+    assert not built and not t["approval_requests"] and not t["receipts"]
+    assert c.q("SELECT processed FROM events WHERE id=?", e["id"])[0][0] == 1

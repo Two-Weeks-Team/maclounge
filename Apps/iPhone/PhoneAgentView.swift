@@ -10,16 +10,16 @@ struct PhoneAgentView: View {
     var body: some View {
         Form {
             if let card = link.loungeCard, link.status == .live {
-                Section("라운지 · " + card.title) {
+                Section("Lounge · " + card.title) {
                     ForEach(LoungeLabels.sorted(card.fields.keys), id: \.self) { key in
                         Text(verbatim: LoungeLabels.name(key) + " · " + (card.fields[key] ?? ""))
                     }
                     if card.phoneChoices.contains("approve") {
-                        Button("승인") { link.loungeReply = LoungeReply(card: card, choice: "approve") }
+                        Button("Approve") { link.loungeReply = LoungeReply(card: card, choice: "approve") }
                             .accessibilityIdentifier("lounge-approve")
                     }
                     if card.phoneChoices.contains("reject") {
-                        Button("거절", role: .destructive) { link.loungeReply = LoungeReply(card: card, choice: "reject") }
+                        Button("Reject", role: .destructive) { link.loungeReply = LoungeReply(card: card, choice: "reject") }
                             .accessibilityIdentifier("lounge-reject")
                     }
                     if card.phoneChoices.contains("amend"), let wording = card.wording {
@@ -33,33 +33,33 @@ struct PhoneAgentView: View {
                         }
                         let changes = edits.changes(in: card)
                         if !changes.isEmpty {
-                            Button("문구 수정 · 원래 예약 취소 후 새로 승인 받기") {
+                            Button("Cancel Scheduled Action and Review Edits") {
                                 link.loungeReply = LoungeReply(card: card, choice: "amend", edited: changes)
                             }
                             .accessibilityIdentifier("lounge-amend")
                         }
                     }
                     if card.phoneChoices.contains("cancel") {
-                        Button("되돌리기") { link.loungeReply = LoungeReply(card: card, choice: "cancel") }
+                        Button("Undo") { link.loungeReply = LoungeReply(card: card, choice: "cancel") }
                             .accessibilityIdentifier("lounge-cancel")
                     }
                     if card.phoneChoices.contains("choose"), let people = card.candidates {
                         // Who the drafted reply is for: only the place in this list goes to the Mac.
                         ForEach(Array(people.enumerated()), id: \.offset) { pick, person in
-                            Button("\(person)에게 보내도록 승인 요청") {
+                            Button("Request approval to send to \(person)") {
                                 link.loungeReply = LoungeReply(card: card, choice: "choose", pick: pick)
                             }
                             .accessibilityIdentifier("lounge-recipient-\(pick)")
                         }
                     }
                     if card.kind == "proposal" {
-                        Text("흐름 변경은 Mac에서 비교한 뒤 결정하세요.").foregroundStyle(.secondary)
+                        Text("Compare workflow changes on your Mac before deciding.").foregroundStyle(.secondary)
                     }
                 }.disabled(link.loungeReply != nil)
                 .onChange(of: LoungeEdits.key(card)) { _, _ in edits.keep(only: [card]) }
             }
             if link.status == .live, !link.loungeAccess.isEmpty {
-                Section("라운지 · 읽지 못한 자료") {
+                Section("Lounge · Unavailable Sources") {
                     // The same words can come for two items; each line is its own row.
                     ForEach(Array(link.loungeAccess.enumerated()), id: \.offset) { Text(verbatim: $0.element).foregroundStyle(.secondary) }
                 }

@@ -111,10 +111,10 @@ extension LoungeBridgeTests {
     XCTAssertTrue(edits.changes(in: renewed).isEmpty)
   }
 
-  func testCardFieldsReadInKoreanInTheOrderOfAMail() {
+  func testCardFieldsReadInEnglishInTheOrderOfAMail() {
     XCTAssertEqual(LoungeLabels.sorted(["body", "to", "subject", "expires_at"]), ["to", "subject", "body", "expires_at"])
-    XCTAssertEqual(["to", "subject", "body"].map(LoungeLabels.name), ["받는 사람", "제목", "본문"])
-    XCTAssertEqual(LoungeLabels.name("근거"), "근거")
+    XCTAssertEqual(["to", "subject", "body"].map(LoungeLabels.name), ["To", "Subject", "Body"])
+    XCTAssertEqual(LoungeLabels.name("Evidence"), "Evidence")
   }
 
   func testARecipientCardOffersAPickOnlyAmongSeveral() throws {
@@ -137,9 +137,9 @@ extension LoungeBridgeTests {
     XCTAssertEqual(waiting?.phoneChoices, ["cancel"])
     XCTAssertEqual(waiting?.fields["undo_until"], "2026-12-16T00:00:10.000Z")
     let revised = LoungeCard.receipt(id: "r", state: "blocked", reason: "revised")
-    XCTAssertEqual(revised?.title, "내용이 바뀌어 실행을 멈췄어요")
+    XCTAssertEqual(revised?.title, "The content changed. Execution stopped.")
     XCTAssertEqual(revised?.phoneChoices, [])
-    XCTAssertEqual(LoungeCard.receipt(id: "r", state: "blocked", reason: "duplicate")?.title, "같은 작업이 이미 실행되어 다시 하지 않았어요")
+    XCTAssertEqual(LoungeCard.receipt(id: "r", state: "blocked", reason: "duplicate")?.title, "Already completed. No duplicate action was taken.")
     XCTAssertEqual(LoungeCard.receipt(id: "r", state: "unknown")?.phoneChoices, [])
     for done in ["done", "cancelled", "failed", nil] {
       XCTAssertNil(LoungeCard.receipt(id: "r", state: done))
@@ -216,7 +216,7 @@ extension LoungeBridgeTests {
     XCTAssertEqual(notice.id, card.id)
     XCTAssertNotEqual(notice, card, "the phone sees a new card and drops the reply it was holding")
     XCTAssertEqual(notice.phoneChoices, [])
-    XCTAssertNotNil(notice.fields["이유"])
+    XCTAssertNotNil(notice.fields["Reason"])
   }
 
   func testPendingSpoolIsReadWithoutCreatingAnything() throws {
@@ -270,7 +270,7 @@ extension LoungeBridgeTests {
   func testAPhoneRunHeldForWantOfConfirmationSaysSoOnBothDevices() throws {
     let card = try XCTUnwrap(LoungeCard.receipt(id: "r1", state: "blocked", reason: "phone_unconfirmed"))
     XCTAssertEqual(card.kind, "notice")
-    XCTAssertTrue(card.title.contains("iPhone 확인"))
+    XCTAssertTrue(card.title.contains("iPhone confirmation"))
     XCTAssertEqual(card.phoneChoices, [])
     // A confirmation request travels with the poll and reads back; an older phone ignores the field.
     let metrics = Metrics(cpuPercent: 1, memoryUsed: 1, memoryTotal: 2, diskFree: nil)

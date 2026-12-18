@@ -116,7 +116,7 @@ def drive(c, e, flow, mode, state):
                 hold_unprepared(
                     c,
                     v,
-                    "검증한 회신 초안과 제안한 본문이 달라 준비를 멈췄습니다. ",
+                    "The proposed message differs from the verified draft. Preparation stopped. ",
                 )
                 raise ValueError("draft")
             c.request_approval(asked)
@@ -128,7 +128,11 @@ def drive(c, e, flow, mode, state):
                 d["verdict_id"] == v["id"] for d in trace["drafts"]
             ):
                 # Nothing was prepared: the verdict says so instead of an act with nothing behind it.
-                hold_unprepared(c, v, "근거에 없는 내용이 있어 준비를 멈췄습니다. ")
+                hold_unprepared(
+                    c,
+                    v,
+                    "The message contains unsupported information. Preparation stopped. ",
+                )
             if str(exc) == "recipient":
                 ask_recipient(c, e, v)
             else:
@@ -164,16 +168,16 @@ def drive(c, e, flow, mode, state):
 
 
 BLOCKED = dict(
-    date="원문 근거에 없는 날짜가 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
-    person="원문 근거에 없는 담당자가 있어 준비를 멈췄어요. 원문을 확인해 주세요.",
-    draft="제안한 회신이 확인한 초안과 달라 준비를 멈췄어요. 원문을 확인해 주세요.",
+    date="The source does not support the date. Check the original.",
+    person="The source does not confirm the person responsible. Check the original.",
+    draft="The reply differs from the verified draft. Check the original.",
 )
 
 
 REFUSED_EDIT = dict(
-    date="고친 문구에 원문에 없는 날짜·금액·시각이 있어 새 승인 요청을 만들지 않았어요. 예약했던 원래 문구도 취소되어 보내지 않아요.",
-    person="고친 문구에 원문에 없는 담당자가 있어 새 승인 요청을 만들지 않았어요. 예약했던 원래 문구도 취소되어 보내지 않아요.",
-    recipient="고친 받는 사람이 원문과 맞지 않아 새 승인 요청을 만들지 않았어요. 예약했던 원래 문구도 취소되어 보내지 않아요.",
+    date="Unsupported date, amount or time. The previous action was cancelled and no new request was created.",
+    person="Unverified assignee. The previous action was cancelled and no new request was created.",
+    recipient="Recipient mismatch. The previous action was cancelled and no new request was created.",
 )
 
 
@@ -207,12 +211,10 @@ def ask_recipient(c, e, v):
         reason="recipient",
     )
     if len(people) > 1:
-        card.update(
-            question="회신 초안을 썼어요. 누구에게 보낼까요?", candidates=people
-        )
+        card.update(question="Who should receive this draft?", candidates=people)
     else:
         card.update(
-            question="회신 초안을 썼지만 받는 사람을 원문에서 확인하지 못했어요. 원문을 확인해 주세요."
+            question="Draft ready. Check the original to confirm the recipient."
         )
     c.enqueue_bridge("card", card, e["id"])
 
@@ -330,8 +332,8 @@ def process(c, e, mode):
             e,
             mode,
             "courtesy",
-            "인사·감사·공유만 있는 입력",
-            "인사나 감사만 있어 알리지 않습니다.",
+            "Greeting, thanks or information only",
+            "No alert for greetings or thanks.",
         )
     if not revisions.current(c, e["id"]):
         # A later revision arrived before this one ran: the old text never reaches a model, a card or an alert.
@@ -340,8 +342,8 @@ def process(c, e, mode):
             e,
             mode,
             "superseded",
-            "새 판본이 먼저 도착함",
-            "이미 바뀐 내용이라 알리지 않습니다.",
+            "Newer version received",
+            "No alert for an outdated version.",
         )
     # Read from the text and the clock here, never from the payload: a sender cannot mark its own mail urgent.
     e["urgent"] = urgent_now(c, e)
@@ -508,12 +510,12 @@ def resume_or_stop(c, r):
                 dict(
                     id=uid(),
                     receipt_id=rows[0]["id"],
-                    title="승인한 일을 실행하지 않습니다"
+                    title="Approved action stopped"
                     if stopped
-                    else "승인한 일의 처리를 확인하지 못했습니다",
-                    question="처리 중 오류가 나서 예약을 취소했어요. 다시 하려면 새로 승인해 주세요."
+                    else "Could not confirm the approved action",
+                    question="An error cancelled the scheduled action. Approve again to retry."
                     if stopped
-                    else "이미 실행 단계에 들어가 취소하지 못했어요. 결과를 확인해 주세요.",
+                    else "The action already started. Check its result.",
                 ),
                 v["event_id"],
             )
@@ -598,12 +600,12 @@ def amend(c, request_id, edited_args, device="cli", at=None):
                 dict(
                     id=uid(),
                     receipt_id=rec["id"],
-                    title="수정한 문구를 보내지 않습니다",
+                    title="Edited message will not be sent",
                     # The devices show the question line: what happened to the old run is said there too.
                     question=REFUSED_EDIT[blocked_part(why)],
-                    body="근거에 없는 내용이 있어 새 승인 요청을 만들지 않았습니다 ("
+                    body="No new request was created because the source does not support the edits ("
                     + why
-                    + "). 예약했던 원래 문구도 취소했습니다. 다시 쓰려면 새로 승인하세요.",
+                    + "). The previous action was cancelled. Approve again to retry.",
                 ),
                 v["event_id"],
             )
@@ -639,7 +641,7 @@ def resume(c, r):
     )
     decision = dict(type=d["type"])
     if d["type"] == "reject":
-        decision.update(message=d["message"] or "거절")
+        decision.update(message=d["message"] or "Rejected")
     elif edited:
         decision = dict(
             type="edit",

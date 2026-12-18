@@ -362,7 +362,7 @@ def test_the_volume_changing_by_itself_is_not_counted_as_freed(c, root, monkeypa
 
 
 def listing(
-    c, path, want, kinds=("inspect", "trash", "restore"), extra=(), subject="정리 후보"
+    c, path, want, kinds=("inspect", "trash", "restore"), extra=(), subject="Cleanup candidate"
 ):
     return c.ingest(
         dict(
@@ -501,7 +501,7 @@ def test_a_put_back_of_a_name_moved_in_two_folders_is_held(
             flow,
             "cache/build/old.bin",
             "trash",
-            subject="정리 후보 " + os.path.basename(r),
+            subject="Cleanup candidate " + os.path.basename(r),
         )
         cycle(flow, "replay")
         (done,) = go(flow, e)

@@ -6,9 +6,9 @@ run() {
  python ../tests/canvas_host.py > "$LOUNGE_HOME/server.log" 2>&1 &
  pid=$!
  echo "$LOUNGE_HOME/server.log"
- for i in {1..120};do
+ for i in {1..360};do
   kill -0 "$pid" || { tail -20 "$LOUNGE_HOME/server.log";exit 1; }
-  if test -s "$LOUNGE_HOME/token" && curl -sf http://127.0.0.1:7788/canvas/ >/dev/null;then
+  if test -s "$LOUNGE_HOME/token" && curl --max-time 2 -sf http://127.0.0.1:7788/canvas/ >/dev/null && kill -0 "$pid";then
    status=0
    LOUNGE_TEST_TOKEN=$(cat "$LOUNGE_HOME/token") "$@" || status=$?
    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true

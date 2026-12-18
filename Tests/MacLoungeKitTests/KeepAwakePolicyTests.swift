@@ -165,7 +165,7 @@ final class KeepAwakePolicyTests: XCTestCase {
         XCTAssertFalse(offer.consider(key: "lounge:a", estimate: 5 * 60, mode: .off), "short task")
         XCTAssertFalse(offer.consider(key: "lounge:a", estimate: 40 * 60, mode: .untilStopped), "already on")
         XCTAssertTrue(offer.consider(key: "lounge:a", estimate: 40 * 60, mode: .off))
-        XCTAssertEqual(offer.text, "이 작업은 40분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?")
+        XCTAssertEqual(offer.text, "This task may take about 40 minutes. Keep your Mac awake while it runs?")
         XCTAssertFalse(offer.consider(key: "lounge:b", estimate: 60 * 60, mode: .off), "one offer at a time")
         offer.close("lounge:a")
         for _ in 0..<100 { XCTAssertFalse(offer.consider(key: "lounge:a", estimate: 40 * 60, mode: .off)) }
@@ -189,6 +189,6 @@ final class KeepAwakePolicyTests: XCTestCase {
         XCTAssertTrue(offer.consider(key: "lounge:a", estimate: 40 * 60, mode: .off))
         XCTAssertEqual(
             offer.text(title: "시안 회신 · since 14:03"),
-            "‘시안 회신 · since 14:03’ 작업은 40분쯤 걸려요. 작업하는 동안만 Mac이 잠들지 않게 할까요?")
+            "“시안 회신 · since 14:03” may take about 40 minutes. Keep your Mac awake while it runs?")
     }
 }

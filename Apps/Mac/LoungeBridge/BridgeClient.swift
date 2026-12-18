@@ -139,7 +139,7 @@ final class BridgeClient: ObservableObject {
       let offers = decision.announce.compactMap { offerTexts[$0] }
       let text =
         offers.count == decision.announce.count && offers.count == 1
-        ? offers[0] : "라운지에서 확인할 일 \(decision.announce.count)건이 있어요"
+        ? offers[0] : "Items to review in Lounge: \(decision.announce.count)"
       lastAnnouncement = text
       NSAccessibility.post(
         element: NSApp as Any, notification: .announcementRequested,
@@ -225,7 +225,7 @@ final class BridgeClient: ObservableObject {
         try Data(data.joined()).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
       }
-    } catch { self.error = "전송 대기열 저장 실패" }
+    } catch { self.error = "Could not save the outgoing queue." }
   }
 
   /// Sends the refused requests again, once the user has updated the host.
@@ -257,13 +257,13 @@ final class BridgeClient: ObservableObject {
         ) { mine, _ in mine },
     ]
     guard var data = try? JSONSerialization.data(withJSONObject: frame), data.count < 120000 else {
-      error = "입력이 너무 깁니다"
+      error = "Input is too long."
       return nil
     }
     data.append(10)
     if queue {
       guard spool.count < 1000 else {
-        error = "대기열이 가득 찼습니다"
+        error = "The outgoing queue is full."
         return nil
       }
       spool.append(data)
@@ -368,7 +368,7 @@ final class BridgeClient: ObservableObject {
     }
     if kind == "error" {
       if let ref = b["ref"] as? String { frameRefused?(ref) }
-      error = "처리할 수 없는 요청입니다. 만료와 처리 상태를 확인하세요."
+      error = "This request is no longer available. Check its status and expiration."
       // A refused decision replaces its card with a notice on the Mac and the phone. The phone then drops the reply
       // it kept repeating, and nobody waits on a decision the ledger will never take.
       if let ref = b["ref"] as? String, let id = decided.take(ref) {
@@ -453,9 +453,9 @@ final class BridgeClient: ObservableObject {
     for key in ["one_line", "question", "rationale", "canvas_path", "expires_at"] {
       fields[key] = b[key] as? String
     }
-    fields["근거"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
+    fields["Evidence"] = (b["evidence"] as? [[String: Any]])?.compactMap { $0["label"] as? String }
       .joined(separator: ", ")
-    fields["초안"] = (b["drafts"] as? [String])?.first
+    fields["Draft"] = (b["drafts"] as? [String])?.first
     if let items = b["items"] as? [[String: Any]] {
       // A card gathering several kept questions: each keeps its own question, evidence and draft on the Mac.
       fields.merge(LoungeCard.itemFields(items)) { $1 }
