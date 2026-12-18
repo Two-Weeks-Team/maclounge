@@ -161,3 +161,25 @@ def test_live_case(tmp_path, monkeypatch, name):
         body = req["args"]["body"]
         assert all(w in body for w in ("27일", "서윤", "교정표")), body
         assert "22일" not in body
+        assert req["args"]["to"] == p["event"]["payload"]["attendees"][0]
+        assert not t["approval_decisions"]
+        assert body.strip() == drafted(c, t).strip()
+    # A matching date in prose alone is not evidence. Check the exact cited record.
+    day, source = {
+        "q09": ("26일", "attachment:"),
+        "q50": ("25일", "mail#"),
+        "q14": ("27일", "read_mail"),
+    }[name]
+    assert not row["claim_problems"]
+    assert "17일" not in shown
+    assert any(
+        ev["source_ref"].startswith(source)
+        and ev["id"] == claim["evidence_id"]
+        and ev["id"] in verdict["evidence_ids"]
+        and day in claim["value"]
+        and day in claim["quote"]
+        and claim["quote"] in ev["excerpt"]
+        for verdict in t["verdicts"]
+        for claim in verdict.get("claims") or []
+        for ev in t["evidence"]
+    )

@@ -31,6 +31,8 @@ MAIN = """너는 라운지다. read_prior_state 후 원문 도구를 호출한�
 할 일이 있으면 act, 사용자만 아는 조건은 ask, 충돌·정보 부족은 hold, 중복·목표 밖이면 silent.
 목표 밖(silent·ineligible)은 광고·단순 안내처럼 사용자가 할 일이 없을 때만 쓴다. 상대가 사용자에게 직접 묻거나 다시 알려 달라고 한 일, 회의에서 합의한 후속 약속·마감은 목표와 무관해 보여도 목표 밖이 아니다. 답할 날짜·기한이 원문에 없으면 search_records로 같은 계정의 정정 메일과 첨부까지 찾아 가장 최근 값을 쓴다.
 act이면 write_draft로 근거 있는 준비물을 쓴 뒤 허용된 외부 행동만 제안한다. 수신자는 참석자만 허용한다: 메시지 끝 '허용된 받는 사람'의 주소를 쓰고, 그 주소가 있으면 수신자를 묻지 않는다.
+회의에서 합의한 후속 일은 read_mail의 합의 문장을 그대로 인용한다. 지난 판본의 차단된 승인은 발송 이력이 아니다.
+email 초안은 제목·수신자를 뺀 본문만 쓴다. send_email이 허용되면 초안 저장 성공 후 body="use_checked_draft"로 그 초안의 승인을 요청한다. 직접 보내지 않는다.
 순서: read_prior_state → 원문 도구 → 필요하면 search_records → submit_verdict(claims에 근거 문장 인용). 근거는 evidence_id로만 가리킨다."""
 
 
@@ -56,6 +58,7 @@ class EvidenceStamp(AgentMiddleware):
         # The short names (e1, e2 ...) this run gave the evidence it read. Each stands for exactly one id; a value
         # that is not one of them is passed on as written and checked as it is.
         self.refs = refs if refs is not None else {}
+        self.email_body = None
 
     def named(self, args):
         if not self.refs or not isinstance(args, dict):
@@ -82,9 +85,18 @@ class EvidenceStamp(AgentMiddleware):
         # as the model made it, so a short name left there would reach the request.
         for m in getattr(response, "result", None) or []:
             if isinstance(m, AIMessage) and m.tool_calls:
-                m.tool_calls = [
-                    dict(t, args=self.named(t.get("args"))) for t in m.tool_calls
-                ]
+                for call in m.tool_calls:
+                    args = self.named(call.get("args"))
+                    # Resolve only an explicit request for this run's checked draft. HITL, the
+                    # trajectory and the existing file/hash comparison all see the actual body.
+                    if (
+                        call["name"] == "send_email"
+                        and self.email_body
+                        and isinstance(args, dict)
+                        and args.get("body") == "use_checked_draft"
+                    ):
+                        args["body"] = self.email_body
+                    call["args"] = args
         return response
 
     def wrap_model_call(self, request, handler):
@@ -676,7 +688,7 @@ class Guard(AgentMiddleware):
             tool.get("name") if isinstance(tool, dict) else getattr(tool, "name", None)
         )
         if (
-            name in ("send_email", "create_event", "run_mac_action")
+            name in ("write_draft", "send_email", "create_event", "run_mac_action")
             and not self.acted()
         ):
             return False
@@ -1183,6 +1195,7 @@ def build_agent(c, state, p, mode):
         refs[k] = evidence_id
         return k
 
+    evidence_stamp = EvidenceStamp(c, eid, refs)
     prior_found = []  # earlier handling of this document or meeting that read_prior_state returned
     seen = set()
     newer = []  # records made after the question that bear on it
@@ -1585,7 +1598,7 @@ def build_agent(c, state, p, mode):
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         path = folder / (kind + (".ics" if kind == "ics" else ".md"))
         path.write_text(content)
-        return c.add(
+        draft = c.add(
             "drafts",
             eid,
             dict(
@@ -1596,8 +1609,12 @@ def build_agent(c, state, p, mode):
             ),
         )
 
+        if kind == "email":
+            evidence_stamp.email_body = content
+        return draft
+
     def send_email(to: str, subject: str, body: str, evidence_ids: list[str]):
-        """Request review of a follow-up email."""
+        """Request review of the saved email. Set body to "use_checked_draft" to propose its exact text."""
         raise PermissionError
 
     def create_event(
@@ -1696,7 +1713,7 @@ def build_agent(c, state, p, mode):
                 lambda: bool((v := current()) and v["decision"] == "act"),
                 p.get("route"),
             ),
-            EvidenceStamp(c, eid, refs),
+            evidence_stamp,
             ApprovalBinding(c, eid),
             AttentionGate(gate),
         ],

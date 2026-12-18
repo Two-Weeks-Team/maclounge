@@ -343,3 +343,18 @@ def test_a_run_reads_its_earlier_handling_and_its_source_before_deciding(c, plan
     assert answers["submit_verdict"][0] == "denied"
     (v,) = t["verdicts"]
     assert v["decision"] == "act" and len(t["approval_requests"]) == 1
+
+
+def test_use_checked_draft_binds_the_exact_text_before_review(c, plan):
+    t = run(c, plan, DRAFT, "use_checked_draft")
+    (req,) = t["approval_requests"]
+    assert req["args"] == dict(to=ASKER, subject="시안 기한", body=DRAFT)
+    assert not t["receipts"]
+    resolve(c, req, "reject")
+    assert not c.trace(t["verdicts"][0]["event_id"])["receipts"]
+
+
+def test_draft_reference_cannot_reuse_another_runs_email(c, plan):
+    run(c, plan, DRAFT, None)
+    t = run(c, plan, None, "use_checked_draft")
+    assert not t["approval_requests"] and not t["receipts"]
