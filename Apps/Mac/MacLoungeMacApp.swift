@@ -223,7 +223,12 @@ private struct MacView: View {
             VStack(alignment: .leading, spacing: 9) {
                 Text("Lounge").font(.headline)
                 Text(link.loungeStatusTitle).foregroundStyle(.secondary)
-                Button("Decorate Lounge…") { LoungeEditor.show(link: link) }
+                HStack {
+                    Button("Open Lounge…", systemImage: "cat") { LoungeWindow.show() }
+                        .accessibilityIdentifier("openLounge")
+                        .help("Review drafts, respond to approval requests, and manage sharing with your iPhone.")
+                    Button("Decorate Lounge…") { LoungeEditor.show(link: link) }
+                }
             }
             Divider()
             VStack(alignment: .leading, spacing: 10) {
