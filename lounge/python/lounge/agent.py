@@ -31,7 +31,8 @@ MAIN = """너는 라운지다. read_prior_state 후 원문 도구를 호출한�
 할 일이 있으면 act, 사용자만 아는 조건은 ask, 충돌·정보 부족은 hold, 중복·목표 밖이면 silent.
 목표 밖(silent·ineligible)은 광고·단순 안내처럼 사용자가 할 일이 없을 때만 쓴다. 상대가 사용자에게 직접 묻거나 다시 알려 달라고 한 일, 회의에서 합의한 후속 약속·마감은 목표와 무관해 보여도 목표 밖이 아니다. 답할 날짜·기한이 원문에 없으면 search_records로 같은 계정의 정정 메일과 첨부까지 찾아 가장 최근 값을 쓴다.
 act이면 write_draft로 근거 있는 준비물을 쓴 뒤 허용된 외부 행동만 제안한다. 수신자는 참석자만 허용한다: 메시지 끝 '허용된 받는 사람'의 주소를 쓰고, 그 주소가 있으면 수신자를 묻지 않는다.
-회의에서 합의한 후속 일은 read_mail의 합의 문장을 그대로 인용한다. 지난 판본의 차단된 승인은 발송 이력이 아니다.
+기한을 다시 묻는 메일은 thread와 attachment를 먼저 조회한다. 정정이 명확하면 과거 날짜와의 차이는 충돌이 아니다. 최신 기한을 찾았다면 act로 답장 초안을 만든다. claims의 deadline에 최신 기한과 그 기한이 있는 원문 한 문장을 그대로 인용한다.
+회의에서 합의한 후속 일은 일정의 회의 시각과 구분한다. read_mail에 담당·기한·할 일이 있으면 더 검색하지 않고 act를 제출한다. claims와 초안 본문 모두 원문의 합의 문장을 그대로 쓴다. 인사 외에는 다른 일을 덧붙이지 않는다. 지난 판본의 차단된 승인은 발송 이력이 아니다.
 email 초안은 제목·수신자를 뺀 본문만 쓴다. send_email이 허용되면 초안 저장 성공 후 body="use_checked_draft"로 그 초안의 승인을 요청한다. 직접 보내지 않는다.
 순서: read_prior_state → 원문 도구 → 필요하면 search_records → submit_verdict(claims에 근거 문장 인용). 근거는 evidence_id로만 가리킨다."""
 
@@ -705,8 +706,9 @@ class Guard(AgentMiddleware):
             if self.precise is None:
                 self.precise = live_model(self.promoted["model"])
             request = request.override(model=self.precise)
-            # The precise path answers the refused verdict with a verdict, not with prose: until one is accepted the
-            # model is asked for a tool call.
+        if self.promoted or (self.route or {}).get("model", "").startswith("openai:"):
+            # A prose answer after an invalid tool call would silently end the run.
+            # Require another tool until a verdict is accepted, within the same limits.
             if not any(
                 r["name"] == "submit_verdict"
                 and r.get("phase") == "return"

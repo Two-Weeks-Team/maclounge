@@ -298,3 +298,22 @@ def test_the_days_calls_count_every_run(c, models, monkeypatch):
 def test_a_review_or_link_in_the_body_takes_the_precise_path(c, body):
     e = mail(c, "m1", "", body=body)
     assert model_route.choose(c, e)["path"] == "precise"
+
+
+def test_openai_retry_requires_a_verdict_tool_until_accepted(c):
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage
+
+    e = mail(c, "missing", "기한을 다시 알려주세요.")
+    g = agent.Guard(c, e["id"], "run", "node", ["submit_verdict"],
+                    route={"model": "openai:test"})
+    req = SimpleNamespace(messages=[], tool_choice=None)
+    req.override = lambda **kw: SimpleNamespace(**{**vars(req), **kw})
+    choices = []
+
+    def answer(request):
+        choices.append(request.tool_choice)
+        return AIMessage(content="")
+
+    g.wrap_model_call(req, answer)
+    assert choices == ["required"]
