@@ -317,3 +317,28 @@ def test_openai_retry_requires_a_verdict_tool_until_accepted(c):
 
     g.wrap_model_call(req, answer)
     assert choices == ["required"]
+
+
+def test_live_act_must_prepare_a_draft_before_finishing(c):
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage
+    from lounge import trajectory
+
+    e = mail(c, "draft", "자료를 정리해주세요.")
+    g = agent.Guard(
+        c, e["id"], "run", "node", ["submit_verdict", "write_draft"],
+        acted=lambda: True, route={"model": "openai:test"},
+    )
+    req = SimpleNamespace(messages=[], tool_choice=None)
+    req.override = lambda **kw: SimpleNamespace(**{**vars(req), **kw})
+    choices = []
+
+    def answer(request):
+        choices.append(request.tool_choice)
+        return AIMessage(content="")
+
+    for name in ("submit_verdict", "write_draft"):
+        trajectory.call(c, e["id"], "run", "node", name, name, {})
+        trajectory.answer(c, e["id"], "run", "node", name, name, "success")
+        g.wrap_model_call(req, answer)
+    assert choices == ["required", None]

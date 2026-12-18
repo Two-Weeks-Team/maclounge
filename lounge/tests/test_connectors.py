@@ -1706,3 +1706,15 @@ def test_a_follow_up_may_give_the_meeting_its_own_time_from_the_records(said, pr
         "회의 합의입니다. " + agreed,
     ]
     assert mail_wording(said + "\n" + agreed, claims, "", read) == problems
+
+
+@pytest.mark.parametrize("payload,want", [
+    ({"body": "본문에만 있는 내용"}, "본문에만 있는 내용"),
+    ({"text": "요약", "body": "상세 조건"}, "요약\n상세 조건"),
+    ({"text": "중복", "body": "중복"}, "중복"),
+])
+def test_live_source_preserves_supplied_body(payload, want):
+    from lounge.connections import source_text
+
+    event = dict(source="mail", kind="mail_received", subject="제목", payload=payload)
+    assert source_text(event, "read_source", "live") == want

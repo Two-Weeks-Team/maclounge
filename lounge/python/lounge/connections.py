@@ -433,4 +433,10 @@ def source_text(event, name, mode, c=None):
                 media, data = download(client, event["url"])
             require(media == "text/html", "expected HTML")
             return article(data)[1]
+    if name == "read_source" and isinstance(payload.get("body"), str):
+        # A preview may accompany the actual body. Keep both, once each.
+        parts = [payload.get("text"), payload["body"]]
+        text = "\n".join(dict.fromkeys(x for x in parts if isinstance(x, str) and x.strip()))
+        if text:
+            return text
     return payload.get("text") or event["subject"]
