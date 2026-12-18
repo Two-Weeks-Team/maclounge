@@ -79,7 +79,7 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(update, key: key) {
             openManagementMenu(in: app)
             tapMenuItem("Mac Agent", in: app)
-            let line = app.staticTexts["요약 · 건별 질문·근거·초안은 Mac에서 확인하세요."]
+            let line = app.staticTexts["Summary · Review each question, source and draft on your Mac."]
             guard line.waitForExistence(timeout: 5) else { return XCTFail("Missing gathered card") }
             XCTAssertFalse(app.buttons["lounge-approve"].exists)
             XCTAssertFalse(app.buttons["lounge-reject"].exists)
@@ -100,8 +100,8 @@ final class DashboardTests: XCTestCase {
         let card = LoungeCard(id: "01a284f0-bfa5-721d-bfd9-2b74d700713f", kind: "card", title: "회의 자료 확인 부탁드립니다",
                               fields: ["one_line": "회의 자료를 확인할까요?", "question": "확인할까요?",
                                        "Evidence": "read_mail · 회의 자료 확인 부탁드립니다"])
-        let header = app.staticTexts.matching(NSPredicate(format: "label == %@", "라운지 · 회의 자료 확인 부탁드립니다"))
-        let question = app.staticTexts["질문 · 확인할까요?"]
+        let header = app.staticTexts.matching(NSPredicate(format: "label == %@", "Lounge · 회의 자료 확인 부탁드립니다"))
+        let question = app.staticTexts["Question · 확인할까요?"]
         try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil), key: key) {
             openManagementMenu(in: app)
             tapMenuItem("Mac Agent", in: app)
@@ -2440,7 +2440,7 @@ final class DashboardTests: XCTestCase {
         let previousUpdates = dashboardUpdates
         dashboardUpdates = updates
         defer { dashboardUpdates = previousUpdates }
-        let queue = DispatchQueue(label: "org.maclounge.uitest.dashboard-updates")
+        let queue = DispatchQueue(label: "org.maclounge.uitest.dashboard-updates", qos: .userInteractive)
         let timer = DispatchSource.makeTimerSource(queue: queue)
         let stopped = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock<Result<ActionRequest?, Error>>(initialState: .success(nil))
@@ -2504,7 +2504,7 @@ final class DashboardTests: XCTestCase {
     private func exchange(_ makeRequest: (Data) throws -> MacRequest) throws -> (PhoneReply, Data) {
         let port = try XCTUnwrap(NWEndpoint.Port(rawValue: Wire.usbPort))
         let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
-        connection.start(queue: DispatchQueue(label: "org.maclounge.uitest"))
+        connection.start(queue: DispatchQueue(label: "org.maclounge.uitest", qos: .userInteractive))
         defer { connection.cancel() }
 
         let nonce = try receive(SessionCipher.challengeLength, stage: Self.challengeStage, on: connection)
@@ -2694,8 +2694,8 @@ extension DashboardTests {
             }
             let task = app.descendants(matching: .any)["roomTask"].firstMatch
             XCTAssertTrue(task.waitForExistence(timeout: 8))
-            XCTAssertTrue(task.label.contains("직접 전달 대기"), task.label)
-            XCTAssertTrue(task.label.contains("다음: 전달문 복사"), task.label)
+            XCTAssertTrue(task.label.contains("Awaiting handoff"), task.label)
+            XCTAssertTrue(task.label.contains("Next: Copy Handoff"), task.label)
             XCTAssertTrue(wait { !app.descendants(matching: .any)["roomPending"].exists }, "the Mac confirmed the post")
             saveScreenshot(app, named: "Room - waiting for handoff")
             // The user copies the handoff on the phone: the Mac asks the host and sends the text back.
@@ -2704,7 +2704,7 @@ extension DashboardTests {
             handoff.tap()
             let copied = app.descendants(matching: .any)["roomHandoffCopied"].firstMatch
             XCTAssertTrue(wait { revealed(copied, in: app) }, "the copy is confirmed")
-            XCTAssertTrue(copied.label.contains("복사했어요"), copied.label)
+            XCTAssertTrue(copied.label.contains("Handoff copied."), copied.label)
             saveScreenshot(app, named: "Room - handoff copied")
             mac.change {
                 $0.update(roomID: "r1", name: "제안서 방", info: RoomInfo(goals: goals, tasks: [
@@ -2723,7 +2723,7 @@ extension DashboardTests {
             let stop = app.buttons["roomStop"]
             XCTAssertTrue(revealed(stop, in: app))
             stop.tap()
-            let confirm = app.buttons["stop task"]
+            let confirm = app.buttons["Stop Task"]
             XCTAssertTrue(confirm.waitForExistence(timeout: 3))
             confirm.tap()
             XCTAssertTrue(wait { mac.tasks.contains { $0.action == .stop } }, "the stop reached the Mac")
@@ -2746,7 +2746,7 @@ extension DashboardTests {
                 ]))
             }
             XCTAssertTrue(element(containing: "초안입니다", in: app).waitForExistence(timeout: 8))
-            XCTAssertTrue(wait { task.label.contains("답변 도착") }, task.label)
+            XCTAssertTrue(wait { task.label.contains("Reply received") }, task.label)
             // The copy notice belonged to the step before: it goes once the answer is in.
             XCTAssertTrue(wait { !copied.exists }, "the copy notice goes once the answer is in")
             // The answer is also named next to the message field, where a small screen with the keyboard up still shows it.
@@ -2757,7 +2757,7 @@ extension DashboardTests {
             // Showing it takes the conversation to that line and clears the notice.
             app.buttons["roomArrivedShow"].tap()
             let line = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label BEGINSWITH %@", "Claude, 사용자 전달")).firstMatch
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "Claude, Manual handoff")).firstMatch
             XCTAssertTrue(wait { line.exists && !line.frame.isEmpty && app.frame.contains(line.frame) && line.isHittable },
                           "the answer's line is on screen")
             XCTAssertTrue(wait { !arrived.exists }, "the notice goes once the line is shown")
@@ -2773,13 +2773,13 @@ extension DashboardTests {
             }
             let changed = app.descendants(matching: .any)["roomGoalChanged"].firstMatch
             XCTAssertTrue(wait { revealed(changed, in: app) }, "the change shows")
-            XCTAssertTrue(changed.label.contains("판본 2에서 3"), changed.label)
+            XCTAssertTrue(changed.label.contains("from version 2 to 3"), changed.label)
             reveal(send, in: app)
             XCTAssertFalse(send.isEnabled)
             // With the keyboard still up and the send button in view, the reason it stopped is right there, whole.
             let blocked = app.descendants(matching: .any)["roomSendBlocked"].firstMatch
             XCTAssertTrue(wait { revealed(blocked, in: app) }, "why sending stopped shows by the send button")
-            XCTAssertTrue(blocked.label.contains("판본 2에서 3"), blocked.label)
+            XCTAssertTrue(blocked.label.contains("from version 2 to 3"), blocked.label)
             XCTAssertTrue(app.frame.contains(blocked.frame), "the whole notice is on screen")
             saveScreenshot(app, named: "Room - promise changed")
         }
