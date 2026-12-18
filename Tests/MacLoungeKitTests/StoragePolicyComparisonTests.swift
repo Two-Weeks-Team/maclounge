@@ -20,6 +20,7 @@ final class StoragePolicyComparisonTests: XCTestCase {
         let stage: String?
         let runsOut: Double?
         let free: UInt64
+        var policy: Int?
     }
 
     struct Result: Encodable {
@@ -33,19 +34,19 @@ final class StoragePolicyComparisonTests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent("lounge/quality/storage_series.json")
     }
 
-    func run(_ c: Case) -> Result {
+    func run(_ c: Case, interval: Double = 5) -> Result {
         var watch = StorageWatch()
         var pressure = StoragePressure()
         var trend = StorageTrend()
         var fixed: [Mark] = [], stepwise: [Mark] = []
         // A fixed 5-second sample for this comparison. The Mac app reads free space on every poll (about once a second,
         // MacLink.run) and re-reads its job record every 5 seconds; a 1-second sample can raise and end at other times
-        // (the dip case raises earlier and ends earlier), so these results are of this sample, not of a device.
+        // so the short-lived drop is also checked at the app's usual cadence.
         // Between two recorded points the free space moves in a straight line.
         var readings: [(Double, UInt64)] = []
         for (i, point) in c.points.enumerated() {
             let next = i + 1 < c.points.count ? c.points[i + 1] : [point[0] + 30, point[1]]
-            for step in stride(from: 0.0, to: next[0] - point[0], by: 5) {
+            for step in stride(from: 0.0, to: next[0] - point[0], by: interval) {
                 let share = step / (next[0] - point[0])
                 readings.append((point[0] + step, UInt64(point[1] + (next[1] - point[1]) * share)))
             }
@@ -63,7 +64,8 @@ final class StoragePolicyComparisonTests: XCTestCase {
             if case let .runsOut(seconds, _, _) = trend.outlook(now: now) { runsOut = seconds }
             switch pressure.observe(sample, runsOut: runsOut) {
             case let .raised(alert)?:
-                stepwise.append(Mark(t: now, change: "raised", stage: "\(alert.stage)", runsOut: runsOut, free: free))
+                stepwise.append(Mark(t: now, change: "raised", stage: "\(alert.stage)", runsOut: runsOut, free: free,
+                                     policy: alert.policy))
             case let .updated(alert)?:
                 stepwise.append(Mark(t: now, change: "updated", stage: "\(alert.stage)", runsOut: runsOut, free: free))
             case let .lowered(alert)?:
@@ -79,7 +81,14 @@ final class StoragePolicyComparisonTests: XCTestCase {
     func testBothPoliciesReadTheSameRecordsAndAreWrittenForScoring() throws {
         let series = try JSONDecoder().decode(Series.self, from: Data(contentsOf: Self.fixture))
         XCTAssertEqual(series.cases.count, 7)
-        let results = series.cases.map(run)
+        let results = series.cases.map { run($0) }
+        let dip = try XCTUnwrap(series.cases.first { $0.id == "dip" })
+        for interval in [1.0, 5.0] {
+            let changes = run(dip, interval: interval).stepwise
+            XCTAssertTrue(changes.contains { $0.stage == "urgent" }, "show the current danger locally")
+            XCTAssertFalse(changes.contains { $0.change == "raised" }, "short spike at \(interval)s")
+            XCTAssertEqual(changes.last?.change, "ended")
+        }
         let by = Dictionary(uniqueKeysWithValues: results.map { ($0.id, $0) })
         // The Mac this was found on: the fixed watch stays silent at 19.96 GB of 994.66 GB; the share raises a warning.
         XCTAssertTrue(by["found"]!.fixed.isEmpty)

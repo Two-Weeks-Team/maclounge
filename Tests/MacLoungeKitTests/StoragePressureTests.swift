@@ -59,6 +59,39 @@ final class StoragePressureTests: XCTestCase {
         XCTAssertEqual(held.stage, .caution)
     }
 
+    func testAbruptDropShowsImmediatelyButOnlyInterruptsIfItPersists() throws {
+        var pressure = StoragePressure()
+        _ = pressure.observe(sample(250_000_000_000, at: 0))
+        for second in 1...45 {
+            let change = pressure.observe(sample(14_000_000_000, at: Double(second)))
+            if case .raised = change { XCTFail("unconfirmed rapid change"); break }
+            XCTAssertEqual(pressure.alert?.stage, .urgent)
+            XCTAssertTrue(pressure.delivered.isEmpty)
+            XCTAssertNil(pressure.confirmedAlert)
+        }
+        var restored = try JSONDecoder().decode(StoragePressure.self, from: JSONEncoder().encode(pressure))
+        guard case let .raised(alert) = restored.observe(sample(14_000_000_000, at: 46)) else {
+            return XCTFail("persistent pressure must interrupt")
+        }
+        XCTAssertEqual(alert.stage, .urgent)
+        XCTAssertEqual(restored.confirmedAlert, alert)
+        XCTAssertNil(restored.observe(sample(14_000_000_000, at: 47)))
+    }
+
+    func testIndependentRisksAndBrokenContinuityEndTheShortConfirmation() {
+        var initial = StoragePressure()
+        _ = initial.observe(sample(250_000_000_000, at: 0))
+        _ = initial.observe(sample(14_000_000_000, at: 1))
+        for check in 0...5 {
+            var pressure = initial
+            if check == 5 { _ = pressure.observe(sample(nil, at: 2)) }
+            let change = pressure.observe(sample(check == 0 ? 9_000_000_000 : 14_000_000_000, at: check == 4 ? 60 : 3),
+                                          absolute: check == 1 ? 15_000_000_000 : nil,
+                                          runsOut: check == 2 ? 120 : nil, job: check == 3 ? 20_000_000_000 : nil)
+            guard case .raised = change else { return XCTFail("missed risk \(check)") }
+        }
+    }
+
     func testAGapOrMissingReadingRestartsHoldingAndConfirming() {
         var pressure = StoragePressure()
         _ = pressure.observe(sample(found, at: 0))

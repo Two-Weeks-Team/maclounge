@@ -36,7 +36,7 @@ public enum StorageReason: Codable, Hashable, Sendable {
 
 /// The starting policy. Each value can be changed; the version goes with every judgement it made.
 public struct StoragePolicy: Codable, Equatable, Sendable {
-    public var version = 1
+    public var version = 2
     public var attention = 0.15
     public var caution = 0.10
     public var warning = 0.05
@@ -200,6 +200,12 @@ public struct StoragePressure: Codable, Equatable, Sendable {
     private var lastWarning: TimeInterval?
     private var recoveredSince: TimeInterval?
     private var lastAt: TimeInterval?
+    private var lastClearAt: TimeInterval?
+    private var dropSince: TimeInterval?
+
+    /// A sudden drop is visible on the Mac at once. Do not consume the phone's
+    /// once-per-stage cue until the drop is confirmed.
+    public var confirmedAlert: StorageAlert? { delivered.isEmpty ? nil : alert }
 
     public init(policy: StoragePolicy = StoragePolicy()) { self.policy = policy }
 
@@ -216,6 +222,8 @@ public struct StoragePressure: Codable, Equatable, Sendable {
         cautionSince = nil
         lastWarning = nil
         recoveredSince = nil
+        lastClearAt = nil
+        dropSince = nil
     }
 
     /// Handles one reading. `absolute` is whether the user's alert level (the old 15 GB / 120 s watch) holds now;
@@ -237,9 +245,35 @@ public struct StoragePressure: Codable, Equatable, Sendable {
             breakRun()
             return nil
         }
+        let wasProvisional = dropSince != nil
         if let last = lastAt, sample.now - last > StorageLimits.longestSampleGap || sample.now < last { breakRun() }
+        var visibleLevel = ratioLevel
         if let ratio = sample.ratio {
-            judgeRatio(ratio, now: sample.now)
+            if policy.version == 1 { policy.version = 2 }
+            let raw = ratioStage(ratio)
+            if raw == .clear { lastClearAt = sample.now }
+            // A very fast allocation from healthy space can be temporary. Never wait on
+            // a cold start, a thin absolute reserve, an independent risk or a broken run.
+            let sudden = lastClearAt.map { sample.now - $0 <= 30 } ?? false
+            let forecast = runsOut.map { $0 <= policy.runsOutWithin } ?? false
+            // Two similar warning readings still confirm a stable low-water mark.
+            // An urgent trough can have a flat bottom before temporary space returns.
+            let stableWarning = raw == .warning && stage == .warning && lastWarning != nil &&
+                alert.map { abs(Double($0.free) - Double(free)) <= Double(free) * 0.01 } == true
+            if raw >= .warning, ratioLevel < .caution, delivered.isEmpty, free > 10_000_000_000,
+               absolute == nil, !forecast, job == nil, !stableWarning, sudden || dropSince != nil {
+                dropSince = dropSince ?? sample.now
+            } else {
+                dropSince = nil
+            }
+            if let start = dropSince, sample.now - start < 45 {
+                visibleLevel = raw
+                lastWarning = sample.now
+            } else {
+                dropSince = nil
+                judgeRatio(ratio, now: sample.now)
+                visibleLevel = ratioLevel
+            }
         } else {
             // No usable total: the share is unknown, which is neither better nor worse. The share's stage stays, and
             // readings on either side of this one are not in a row.
@@ -247,7 +281,7 @@ public struct StoragePressure: Codable, Equatable, Sendable {
         }
         var found: [StorageReason] = []
         if let target = policy.target, free < target { found.append(.belowTarget(short: target - free)) }
-        if ratioLevel > .clear, let line = policy.line(ratioLevel) { found.append(.ratio(stage: ratioLevel, limit: line)) }
+        if visibleLevel > .clear, let line = policy.line(visibleLevel) { found.append(.ratio(stage: visibleLevel, limit: line)) }
         if let absolute { found.append(.absolute(threshold: absolute)) }
         if let runsOut, runsOut <= policy.runsOutWithin { found.append(.runsOut(hours: runsOut / 3600)) }
         if let job {
@@ -273,7 +307,8 @@ public struct StoragePressure: Codable, Equatable, Sendable {
         let current = StorageAlert(episode: episode!, volume: sample.volume, stage: next, reasons: reasons,
                                    policy: policy.version, free: free, total: sample.total, date: sample.date)
         alert = current
-        if next > before, next >= .caution, delivered.insert(next.rawValue).inserted { return .raised(current) }
+        if dropSince == nil, next >= .caution, (next > before || wasProvisional || delivered.isEmpty),
+           delivered.insert(next.rawValue).inserted { return .raised(current) }
         if next < before { return .lowered(current) }
         if next != before || Set(reasons) != Set(reasonsBefore) { return .updated(current) }
         return nil

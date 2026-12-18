@@ -23,6 +23,13 @@ def test_the_records_are_synthetic_and_labelled():
     assert all("alert" in c["expect"] for c in rows)
 
 
+def test_follow_up_keeps_the_policy_version_read_on_the_mac():
+    mark = dict(stage="warning", free=19_960_000_000, policy=2)
+    assert "정책 판본 2" in sc.pressure_text(case("found"), mark)
+    del mark["policy"]
+    assert "정책 판본 1" in sc.pressure_text(case("found"), mark)
+
+
 def test_scoring_counts_a_miss_a_false_alarm_a_repeat_lead_and_forecast():
     decline = case("decline")
     marks = [

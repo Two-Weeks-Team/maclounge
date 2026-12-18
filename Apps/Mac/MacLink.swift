@@ -528,7 +528,7 @@ final class MacLink: ObservableObject {
         let noticeAge = storageWatch.notice?.openedAt.map { max(0, Date().timeIntervalSince($0)) }
         if sharesDiskSpace { refreshSimulators() }
         let storage = storageSession.outbound(
-            notice: storageWatch.notice, noticeAge: noticeAge, pressure: storageAlert,
+            notice: storageWatch.notice, noticeAge: noticeAge, pressure: Self.shown(storagePressure.confirmedAlert),
             pressureAge: storageRaisedAt.map { ProcessInfo.processInfo.systemUptime - $0 },
             simulators: simulatorSummary)
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.

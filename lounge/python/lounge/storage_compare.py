@@ -73,7 +73,7 @@ def pressure_text(case, mark):
     free, total = mark["free"] / 1e9, case["total"] / 1e9
     stage = STAGES.get(mark.get("stage"), mark.get("stage") or "고정 기준")
     lines = [
-        f"단계: {stage} (합성 사례 {case['id']}, 정책 판본 1)",
+        f"단계: {stage} (합성 사례 {case['id']}, 정책 판본 {mark.get('policy', 1)})",
         f"여유: {free:.2f}GB / 전체 {total:.2f}GB ({free / total * 100:.1f}%)",
     ]
     if mark.get("runsOut"):
