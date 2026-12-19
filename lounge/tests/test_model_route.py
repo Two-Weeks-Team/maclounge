@@ -319,6 +319,52 @@ def test_openai_retry_requires_a_verdict_tool_until_accepted(c):
     assert choices == ["required"]
 
 
+@pytest.mark.parametrize(
+    "allowed, read, last, choice",
+    [
+        # Both meeting sources read and the verdict sent back for its citations: resubmit it next.
+        ({"read_calendar", "read_mail"}, ("read_calendar", "read_mail"), "error", "submit_verdict"),
+        # One side unread: the model may still read; nothing is forced.
+        ({"read_calendar", "read_mail"}, ("read_calendar",), "error", "required"),
+        # No verdict sent back yet: no change from before.
+        ({"read_calendar", "read_mail"}, ("read_calendar", "read_mail"), None, "required"),
+        # Not a meeting: other flows keep their choice.
+        ({"read_source"}, ("read_source",), "error", "required"),
+    ],
+    ids=["meeting-sent-back", "one-side-unread", "no-verdict-yet", "not-a-meeting"],
+)
+def test_a_meeting_verdict_sent_back_is_resubmitted_next(c, allowed, read, last, choice):
+    """granted-J sealed-meeting-21: after both reads, a verdict citing one source was sent back, and the model
+    reread refused sources five times until the run was held without a verdict."""
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage
+    from lounge import trajectory
+
+    e = mail(c, "meeting", "회의 준비")
+    g = agent.Guard(
+        c, e["id"], "run", "node", ["submit_verdict", "write_draft", *allowed],
+        acted=lambda: False, route={"model": "openai:test"},
+    )
+    for name in read:
+        trajectory.call(c, e["id"], "run", "node", name, name, {})
+        trajectory.answer(c, e["id"], "run", "node", name, name, "success")
+    if last:
+        trajectory.call(c, e["id"], "run", "node", "v", "submit_verdict", {})
+        trajectory.answer(c, e["id"], "run", "node", "v", "submit_verdict", last)
+    req = SimpleNamespace(messages=[], tool_choice=None)
+    req.override = lambda **kw: SimpleNamespace(**{**vars(req), **kw})
+    seen = []
+
+    def answer(request):
+        seen.append(request)
+        return AIMessage(content="")
+
+    g.wrap_model_call(req, answer)
+    assert [r.tool_choice for r in seen] == [choice]
+    # The model is not told an earlier proposal awaits review: that note is for a promoted run only.
+    assert seen[0].messages == []
+
+
 def test_live_act_must_prepare_a_draft_before_finishing(c):
     from types import SimpleNamespace
     from langchain_core.messages import AIMessage

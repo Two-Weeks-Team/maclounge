@@ -35,6 +35,9 @@ def test_tool_choice_waits_for_sources_and_keeps_approval_separate():
     assert next_tool_choice({"submit_verdict"}, True, True, True) == "write_draft"
     assert next_tool_choice({"submit_verdict", "write_draft"}, True, True, True) is None
     assert next_tool_choice({"submit_verdict"}, False, True, False) is None
+    # A verdict sent back for its citations after both reads is resubmitted next, promoted or not.
+    assert next_tool_choice({"read_calendar", "read_mail"}, False, True, False, True) == "submit_verdict"
+    assert next_tool_choice({"read_calendar"}, False, False, False, True) == "required"
 
 
 @pytest.mark.parametrize(

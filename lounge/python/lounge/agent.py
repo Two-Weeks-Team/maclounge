@@ -876,10 +876,11 @@ def ready_for_review(done, allowed):
     return bool(done & allowed & {*SOURCE_TOOLS, "read_mac_activity"})
 
 
-def next_tool_choice(done, promoted, sourced, draft_due):
-    """Constrain only the next step, never the decision or any external action."""
+def next_tool_choice(done, promoted, sourced, draft_due, resubmit=False):
+    """Constrain only the next step, never the decision or any external action. A verdict sent back for its
+    citations after both sources were read is resubmitted next; what it decides stays the model's."""
     if "submit_verdict" not in done:
-        return "submit_verdict" if promoted and sourced else "required"
+        return "submit_verdict" if (promoted or resubmit) and sourced else "required"
     if draft_due and "write_draft" not in done:
         return "write_draft"
     return None
@@ -1029,17 +1030,32 @@ class Guard(AgentMiddleware):
                 if r.get("phase") == "return"
                 and r.get("name") in ("read_calendar", "read_mail")
             }
+            # A meeting verdict sent back for its citations once both sources were read: the next call resubmits it
+            # instead of rereading what the run already holds. The same checks and retry limit apply to it.
+            verdicts = [
+                r
+                for r in trajectory.rows(self.c, self.e, self.run)
+                if r.get("phase") == "return" and r.get("name") == "submit_verdict"
+            ]
+            pair = {"read_calendar", "read_mail"}
+            resubmit = (
+                pair <= self.allowed
+                and pair <= done
+                and bool(verdicts)
+                and verdicts[-1].get("status") == "error"
+            )
             choice = next_tool_choice(
                 done,
                 bool(self.promoted),
                 ready_for_review(done | tried, self.allowed),
                 "write_draft" in self.allowed and self.acted(),
+                resubmit,
             )
             if choice:
                 # Only OpenAI adapters here accept a named function in this format.
                 named = selected.startswith("openai:")
                 request = request.override(tool_choice=choice if named else "required")
-                if named and choice == "submit_verdict":
+                if named and choice == "submit_verdict" and self.promoted:
                     request = request.override(
                         messages=review_messages(request.messages)
                     )
@@ -1889,9 +1905,10 @@ def build_agent(c, state, p, mode):
                     if claim_retry["left"]:
                         claim_retry["left"] -= 1
                         raise ToolException(
-                            "회의 준비에는 이번에 읽은 read_calendar와 read_mail의 서로 다른 "
-                            "근거 번호가 필요합니다. 두 원문을 인용해 submit_verdict를 다시 "
-                            "호출하세요. 확인할 수 없으면 hold하세요."
+                            "A meeting verdict needs two different evidence ids, one from the"
+                            " read_calendar and one from the read_mail you ran in this run. Both are"
+                            " already read: do not read again. Call submit_verdict again citing both,"
+                            " or submit hold if they do not support the verdict."
                         )
                     problems.append(
                         dict(claim=None, reason="meeting sources not cited")
