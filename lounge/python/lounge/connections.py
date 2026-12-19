@@ -238,6 +238,13 @@ SAYS = {
     "address_changed": "The connection for {what} has changed. Verify the address before retrying.",
     "unavailable": "Could not read {what}. Retrying in one hour.",
 }
+# Where permission, not a passing failure, keeps a meeting's calendar and mail unread.
+PERMISSION_STATES = ("not_connected", "revoked", "other_account")
+SAYS_BOTH = {
+    "not_connected": "No permission to read the calendar and email. " + GRANT,
+    "revoked": "Access to the calendar and email ended. " + GRANT,
+    "other_account": "This account needs separate permission to read the calendar and email. Nothing was read.",
+}
 
 
 def access_notice(name, reason):

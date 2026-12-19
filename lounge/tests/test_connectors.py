@@ -459,6 +459,15 @@ def test_a_source_that_cannot_be_read_holds_the_event(monkeypatch, tmp_path, cas
         ("hold", "source_unavailable")
     ]
     assert not t["approval_requests"] and not t["receipts"] and calls == []
+    notice = json.loads(
+        c.q(
+            "SELECT body_json FROM bridge_queue WHERE kind='access' AND event=?",
+            e["id"],
+        )[0][0]
+    )
+    assert "Who owns the follow-up" in notice["message"]
+    assert "Who owns the follow-up" in t["verdicts"][0]["rationale"]
+    assert "PLANTED" not in notice["message"] and not t["drafts"]
     assert "PLANTED" not in json.dumps(t["evidence"], ensure_ascii=False)
     assert not c.q(
         "SELECT 1 FROM bridge_queue WHERE kind IN ('card','error') AND event=?", e["id"]

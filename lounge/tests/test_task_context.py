@@ -327,6 +327,18 @@ def test_review_clue_is_separate_from_evidence_and_never_sets_verdict(
 
     c = Core(tmp_path / "db", backend)
     seed(c)
+    from lounge.notify_policy import label, owner
+
+    for subject in ("Alpha", "Beta"):
+        old = c.ingest(
+            dict(
+                source="feed",
+                kind="posting",
+                subject=subject,
+                payload={"text": "공식 안내에는 " + subject},
+            )
+        )[1]
+        label(c, owner(), old["id"], "needed")
     text = "공식 안내에는 목요일, 요약에는 토요일입니다."
     seen = []
 
@@ -356,6 +368,8 @@ def test_review_clue_is_separate_from_evidence_and_never_sets_verdict(
     )
     t = c.trace(e["id"])
     assert len(seen) == 1 and ("review_note" in seen[0]) == shown
+    assert ("preference_hint" in seen[0]) == shown
+    assert "Recent feedback" not in str(t["evidence"])
     assert seen[0]["text"] == text
     assert any(r["excerpt"] == text for r in t["evidence"])
     assert t["verdicts"][0]["decision"] == "silent"

@@ -285,3 +285,39 @@ def test_a_repeated_event_keeps_its_first_record_and_the_days_count(c):
     assert policy.observed(c, "민지", 1)["interventions"] == 1
     b = at(c, "two", "2026-12-17T11:02:00Z")
     assert policy.apply(c, "민지", b)["outcome"] == "digest"
+
+
+def test_post_feedback_stays_local_and_can_change(c):
+    def post(text, account="qa:mine", source="feed"):
+        return c.ingest(
+            dict(
+                source=source,
+                kind="posting",
+                subject=text,
+                payload=dict(text=text, source_account=account),
+            )
+        )[1]
+
+    one = post("Journal paper review ALPHA")
+    two = post("Journal paper review BETA")
+    for item, who in [
+        (one, "Me"),
+        (one, "Me"),
+        (two, "Other"),
+        (post("Journal paper review private", source="mail"), "Me"),
+        (post("Journal paper review remote", "qa:other"), "Me"),
+    ]:
+        policy.label(c, who, item["id"], "unnecessary")
+    now = post("Journal paper request")
+    assert not policy.feedback_hint(c, "Me", now)
+    policy.label(c, "Me", two["id"], "unnecessary")
+    clue = policy.feedback_hint(c, "Me", now)
+    assert "unnecessary" in clue and "BETA" not in clue
+    assert not policy.feedback_hint(c, "Me", post("Journal deadline 2026"))
+    assert not policy.feedback_hint(c, "Me", post("Journal paper", source="paste"))
+    policy.label(c, "Me", one["id"], "needed")
+    assert not policy.feedback_hint(c, "Me", now)
+    policy.label(c, "Me", two["id"], "needed")
+    assert "needed" in policy.feedback_hint(c, "Me", now)
+    policy.label(c, "Me", two["id"], "fatigue")
+    assert not policy.feedback_hint(c, "Me", now)
