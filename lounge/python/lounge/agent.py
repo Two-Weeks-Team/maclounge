@@ -1946,9 +1946,10 @@ def build_agent(c, state, p, mode):
                     " 날짜·금액·승인 주장이 없으면 claims=[]로 두고 알림 evidence_id만 인용해"
                     " submit_verdict를 다시 호출하세요. 확인할 수 없으면 hold하세요."
                 )
+            public_post = e.get("source") == "feed" and e.get("kind") == "posting"
             if (
                 mode == "live"
-                and e["kind"].startswith("calendar.")
+                and (e["kind"].startswith("calendar.") or public_post)
                 and decision in ("act", "ask")
                 and claim_retry["left"]
                 and problems
@@ -1958,6 +1959,14 @@ def build_agent(c, state, p, mode):
                 # Never invent a binding for an omitted reference or an empty
                 # quote. The retry must pass all the same checks.
                 claim_retry["left"] -= 1
+                if public_post:
+                    # base-K fresh-3-3: a claim's evidence id lost two characters. The id is not repaired here.
+                    raise ToolException(
+                        "A claim cites an evidence id that is not one of this run's records. Use the exact evidence_id"
+                        " returned by read_source. If the verdict states no date, amount or approval, set claims=[]"
+                        " and cite the post's evidence_id in evidence_ids. Call submit_verdict again, or submit hold"
+                        " if you cannot."
+                    )
                 raise ToolException(
                     "인용이 빠졌습니다. 이미 읽은 원문의 근거 번호와 빈칸이 아닌 인용 문장을 "
                     "각 주장에 명시해 submit_verdict를 다시 호출하세요. 확인할 수 없으면 hold하세요."
