@@ -289,6 +289,7 @@ def test_unresolved_changes_take_priority_over_topic_filter():
     policy = guidance("feed", "posting")
     assert policy.index("재확인") < policy.index("silent(ineligible)")
     assert "hold(conflict)" in policy
+    assert "출처 이름만으로 확정된 것으로 보지 않는다" in policy
 
 
 @pytest.mark.parametrize(
@@ -297,6 +298,9 @@ def test_unresolved_changes_take_priority_over_topic_filter():
         ("공식 공지에는 화요일, 요약에는 수요일로 적혀 있습니다.", "대조"),
         ("원문은 4월 11일, 요약본은 4월 12일", "대조"),
         ("원문은 4월 11일, 요약본도 4월 11일", ""),
+        # A source's name alone does not settle which of two dates holds.
+        ("요약에는 3월 2일, 공식 안내에는 3월 6일 마감으로 나왔습니다.", "출처 이름만으로"),
+        ("원문은 4월 11일, 요약본은 4월 12일", "정정·변경·확정"),
         ("매주 월요일과 수요일에 운동합니다.", ""),
         ("장학금에 증빙 파일을 제출해 주세요.", "목표"),
         ("기업 설명회에 신청하세요.", ""),
