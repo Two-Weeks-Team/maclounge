@@ -8,7 +8,7 @@ The lounge finds evidence in documents and meetings you read and prepares drafts
 
 ## Run without a key
 
-Start at the repository root. Use macOS or Linux, Python 3.12, Rust stable and Node 22.12 or later. Installing dependencies needs internet access. Run the three command blocks below in the same shell. requirements.lock pins every Python dependency with its hashes, Cargo.lock pins the Rust crates and canvas/package-lock.json pins the npm packages.
+Start at the repository root. Use macOS or Linux, Python 3.12, Rust stable and Node 22.12 or later. Installing dependencies needs internet access. Run the three command blocks below in the same shell. requirements.lock pins every runtime Python dependency with its hashes. maturin and pytest are installed separately for building and testing. Cargo.lock pins the Rust crates and canvas/package-lock.json pins the npm packages.
 
 ```sh
 python3.12 -m venv .venv

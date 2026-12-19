@@ -2191,7 +2191,7 @@ b235b15a8573c414f975c9e289dcad465b2661e9ddfd5dccbdb30621d5c650e2  inputs.jsonl
 
 ## 2026-12-16 · #32 알림 기준선
 
-[알림 판단 구현·수용 기준](../docs/superpowers/plans/2026-12-16-lounge-notifications.md)의 A~D를 추가한 이유를 기록한다. 대상은 PR #34의 `94a0009f2ea9c4e9833ca80f6ce9fd85a698142e`다. [재현 절차](README.md#알림-판단-기준선)대로 깨끗한 사본에서 기존 관련 시험 118건 통과, 4건 미실시, 종료 0이었다. 허용 모델과 명시적 실행 설정이 없어 실제 추론은 측정하지 않았다. 실행 안내의 명령을 다시 실행했다. readme.log에서 같은 118건 통과와 4건 미실시, R01~R09 재생은 Python과 Rust 각 9건 통과, 종료 0을 확인했다.
+[알림 판단 구현·수용 기준](../docs/superpowers/plans/2026-12-16-lounge-notifications.md)의 A~D를 추가한 이유를 기록한다. 대상은 PR #34의 `94a0009f2ea9c4e9833ca80f6ce9fd85a698142e`다. [재현 절차](README.md#notification-baseline)대로 깨끗한 사본에서 기존 관련 시험 118건 통과, 4건 미실시, 종료 0이었다. 허용 모델과 명시적 실행 설정이 없어 실제 추론은 측정하지 않았다. 실행 안내의 명령을 다시 실행했다. readme.log에서 같은 118건 통과와 4건 미실시, R01~R09 재생은 Python과 Rust 각 9건 통과, 종료 0을 확인했다.
 
 | 독립 합성 검사 | Python과 Rust 관찰 결과 | 판단 |
 |---|---|---|

@@ -39,6 +39,7 @@ jobs:
           npx playwright install --with-deps chromium
           cd ..
           maturin develop --locked --extras eval
+          pip check
           python -m pytest -qs
           LOUNGE_REF=1 python -m pytest tests/test_expression.py
           (cd canvas && bash check.sh)
