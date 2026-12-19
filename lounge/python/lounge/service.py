@@ -128,6 +128,27 @@ def readable(c, e):
     return bool(grant) and not grant["revoked_at"] and grant["account"] == account
 
 
+def meeting_over(e, hours=2):
+    """Whether the meeting a reminder announced has started. Without a start time, a reminder older than `hours` counts."""
+    from datetime import datetime, timedelta, timezone
+
+    def when(value):
+        try:
+            t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        # A calendar row without an offset is in this Mac's local time.
+        return t if t.tzinfo else t.astimezone()
+
+    start = when((e.get("payload") or {}).get("start") or "")
+    if start is None:
+        sent = when(e.get("ts") or "")
+        if sent is None:
+            return False
+        start = sent + timedelta(hours=hours)
+    return datetime.now(timezone.utc) >= start
+
+
 def recheck(c, mode):
     """The look again a hold promised. Only live, only for a hold a live run made, and only for the item's current revision whose latest verdict is
     this hold, with nothing asked, approved or done for it since. The timer is consumed before the look, so a failed or
@@ -153,6 +174,11 @@ def recheck(c, mode):
             # A replay's hold is a replay's: a live cycle never takes it to a model or a connected source.
             continue
         e = c.get("events", event)
+        if e and e.get("kind") == "calendar.upcoming" and meeting_over(e):
+            # Preparation for a meeting that has already started helps no one, whether it waited on a hold or on
+            # access after a checklist: the promise ends here. Other work, a meeting's follow-up included, goes on.
+            c.q("DELETE FROM timers WHERE id=?", key)
+            continue
         if when > now and not (e and readable(c, e)):
             continue
         with c.tx():

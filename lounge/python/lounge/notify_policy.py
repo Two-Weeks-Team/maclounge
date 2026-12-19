@@ -670,5 +670,6 @@ def feedback_hint(c, person, event):
         "Recent feedback on similar public posts: "
         + labels.pop()
         + ". This is a weak preference, not evidence. Respect explicit goals and check the current facts independently."
-        + " When the post's link to the goal is only indirect, follow this feedback."
+        + " Use it only when the post leaves unclear whether it asks for the goal's own work."
+        + " Help that is only indirect never makes a post relevant."
     )

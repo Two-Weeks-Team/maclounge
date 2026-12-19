@@ -59,11 +59,116 @@ FOCUS_NOTE = (
     "\nWhether the owner is focusing is applied by the Mac when a card is delivered, not in this decision."
     " Never ask the owner whether they are focusing; decide on the post itself, and a local checklist is still allowed."
 )
-FOCUS_ASK = re.compile(r"(?i)\bfocus|집중|방해 금지|do not disturb")
+FOCUS_ASK = re.compile(
+    r"(?i)\b(?:in|into|during|on) (?:a |your )?focus\b|\bfocus(?:ing|ed)?\b(?! areas?\b)"
+    r"(?=.*\b(?:you|your|now|currently|right now)\b)|\b(?:are|is) you\b.*\bfocus(?:ing|ed)?\b(?! areas?\b)"
+    r"|집중\s*(?:중|모드|시간)|방해 금지|do not disturb"
+)
 
 
 def is_public_post(event):
     return event.get("source") == "feed" and event.get("kind") == "posting"
+
+
+FROM_NOTICE = re.compile(r"(?i)^\W*from the notification\W*$")
+TO_CONFIRM = re.compile(r"(?i)^\W*to confirm\W*$")
+# What a checklist made without the sources may ask to confirm. Each item names one of these subjects; the saved
+# checklist lists the subjects in this order, whatever the model's wording.
+CONFIRM_SUBJECTS = {
+    "Agenda": ("agenda", "topics", "topic", "purpose"),
+    "Attendees": ("attendees", "attendee", "participants", "participant"),
+    "Location": ("location", "place", "room", "venue"),
+    "Meeting link": ("link",),
+    "Time": ("time", "start", "duration"),
+    "Materials to prepare": (
+        "materials",
+        "material",
+        "preparation",
+        "prepare",
+        "documents",
+        "slides",
+        "requirements",
+    ),
+    "Related email threads": ("threads", "thread"),
+}
+# Words that only say what to check and where. None of them states a fact about the meeting on its own, and the
+# saved checklist does not keep them.
+CONFIRM_WORDS = frozenset(
+    "a an the and or any from in for to of on with by using via confirm confirmation check verify review"
+    " needs need needed items item calendar email emails mail inbox sources source those these were was are is"
+    " not available unavailable what which who where when meeting related details access once after granted"
+    " it this if until be demo presentation session call discussion".split()
+)
+
+
+def notice_checklist(content, notification):
+    """The checklist kept for a meeting whose calendar and mail cannot be read, and why it could not be kept.
+
+    Known facts are whole lines of the notification in quotes, each once. Everything else is a subject to confirm,
+    named only with words that ask a question, never state an answer. The saved text is rebuilt from those two
+    parts, so nothing the notification did not say can be stored as known."""
+    lines = [line.strip() for line in content.splitlines()]
+    starts = [i for i, line in enumerate(lines) if FROM_NOTICE.match(line)]
+    checks = [i for i, line in enumerate(lines) if TO_CONFIRM.match(line)]
+    if len(starts) != 1 or len(checks) != 1 or starts[0] > checks[0]:
+        return [
+            "the two sections must each appear once, 'From the notification' first"
+        ], ""
+    whole = {" ".join(x.split()) for x in notification.splitlines() if x.strip()}
+    problems = [
+        "text before the sections: " + line
+        for line in lines[: starts[0]]
+        if line.strip(" -*#>\t")
+    ]
+    quotes = []
+    for line in lines[starts[0] + 1 : checks[0]]:
+        body = line.strip(" -*•>\t")
+        if not body:
+            continue
+        quoted = re.fullmatch(r'["“”]([^"“”]+)["“”]', body)
+        said = " ".join(quoted.group(1).split()) if quoted else ""
+        if not quoted or said not in whole:
+            problems.append("not a whole quoted line of the notification: " + body)
+        elif said in quotes:
+            problems.append("repeated: " + body)
+        else:
+            quotes.append(said)
+    if not quotes:
+        problems.append("'From the notification' quotes nothing")
+    # Words the notification itself used may be repeated; they add nothing it did not say.
+    heard = {w.casefold() for w in re.findall(r"\w+", notification)}
+    subjects = set()
+    for line in lines[checks[0] + 1 :]:
+        if not line.strip(" -*•>\t"):
+            continue
+        if line.lstrip().startswith("#"):
+            problems.append("another section after 'To confirm': " + line)
+            continue
+        words = [w.casefold() for w in re.findall(r"\w+", line)]
+        named = {s for s, keys in CONFIRM_SUBJECTS.items() if set(keys) & set(words)}
+        known = {k for keys in CONFIRM_SUBJECTS.values() for k in keys}
+        other = [
+            w
+            for w in words
+            if w not in known and w not in CONFIRM_WORDS and w not in heard
+        ]
+        if other:
+            problems.append(
+                "'To confirm' may only name what to check, not state it: " + line
+            )
+        subjects |= named
+    if not subjects:
+        problems.append(
+            "'To confirm' names nothing to check (" + ", ".join(CONFIRM_SUBJECTS) + ")"
+        )
+    if problems:
+        return problems, ""
+    rendered = "## From the notification\n"
+    rendered += "".join(f'- "{q}"\n' for q in quotes)
+    rendered += "\n## To confirm\n"
+    rendered += "".join(f"- {s}\n" for s in CONFIRM_SUBJECTS if s in subjects)
+    rendered += "- Check these in the calendar and email once access is granted.\n"
+    return [], rendered
 
 
 def base_instructions(event):
@@ -912,7 +1017,8 @@ class Guard(AgentMiddleware):
                 read = self.public_context(done)
                 if read is not None:
                     return read
-            # A meeting source refused for want of permission was still looked at: a promoted run reviews what it has.
+            # A meeting source already tried, whether refused or failed, was still looked at: a promoted run reviews
+            # what it has. A failure other than permission has already been held by held().
             tried = {
                 r["name"]
                 for r in trajectory.rows(self.c, self.e, self.run)
@@ -2048,28 +2154,17 @@ def build_agent(c, state, p, mode):
                 raise ToolException(
                     "Write kind=checklist with two sections: 'From the notification' and 'To confirm'."
                 )
-            # Each line given as known quotes the notification; anything else belongs under 'To confirm'.
-            said = " ".join(
-                c.data(
-                    "SELECT data FROM evidence WHERE id=?", notice_only["notification"]
-                )[0]["excerpt"].split()
-            )
-            known = re.split(r"(?im)^\W*to confirm\W*$", content)[0]
-            known = re.split(r"(?im)^\W*from the notification\W*$", known)[-1]
-            unquoted = [
-                line.strip()
-                for line in known.splitlines()
-                if line.strip(" -*#\t")
-                and not any(
-                    q.strip() and " ".join(q.split()) in said
-                    for q in re.findall(r'["“”]([^"“”]+)["“”]', line)
-                )
-            ]
-            if unquoted:
+            said = c.data(
+                "SELECT data FROM evidence WHERE id=?", notice_only["notification"]
+            )[0]["excerpt"]
+            wrong, content = notice_checklist(content, said)
+            if wrong:
                 raise ToolException(
-                    "Under 'From the notification', quote the notification exactly in double quotes on each line."
-                    " Move anything else to 'To confirm': "
-                    + "; ".join(unquoted[:3])
+                    "Write 'From the notification' first, with each line one whole line of the notification"
+                    " in double quotes and nothing else, then 'To confirm' listing only what to check"
+                    " (agenda, attendees, location, meeting link, time, materials to prepare, related email threads)."
+                    " Nothing may come before them or after them. Problems: "
+                    + "; ".join(wrong[:3])
                 )
         missing = retrieval.supported(c, eid, v["evidence_ids"], content)
         missing += [

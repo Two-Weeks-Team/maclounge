@@ -4,7 +4,7 @@ import json
 import re
 
 import pytest
-from cottage.core import Core, stamp
+from cottage.core import Core, canonical, stamp
 from test_connectors import mcp_server, synthetic_mcp
 from test_retrieval import Scripted
 
@@ -19,7 +19,7 @@ MEETING = dict(
     ),
 )
 CHECKLIST = (
-    "## From the notification\n- \"Demo meeting in 30 minutes\"\n\n"
+    '## From the notification\n- "Demo meeting in 30 minutes"\n\n'
     "## To confirm\n- Agenda and attendees in the calendar\n- Related email threads\n"
 )
 
@@ -54,7 +54,9 @@ def offline_plan(content=CHECKLIST, cite=True, before=()):
 
 def granted_plan():
     def both(a):
-        return [x["evidence_id"] for n in ("read_calendar", "read_mail") for x in a.json(n)]
+        return [
+            x["evidence_id"] for n in ("read_calendar", "read_mail") for x in a.json(n)
+        ]
 
     return [
         ["read_prior_state", {}],
@@ -131,19 +133,25 @@ def test_a_checklist_comes_from_the_notification_alone(monkeypatch, lounge):
     [
         (offline_plan(cite=False), "uncited"),
         (
-            offline_plan(before=[["search_records", dict(kind="mail", question="demo")]]),
+            offline_plan(
+                before=[["search_records", dict(kind="mail", question="demo")]]
+            ),
             "searched",
         ),
         (offline_plan(content="Bring the demo laptop."), "no sections"),
         (
             offline_plan(
-                content=CHECKLIST.replace("## To confirm", "- Attendees: Mina and Joon\n## To confirm")
+                content=CHECKLIST.replace(
+                    "## To confirm", "- Attendees: Mina and Joon\n## To confirm"
+                )
             ),
             "guessed",
         ),
     ],
 )
-def test_without_the_notification_or_its_sections_nothing_is_kept(monkeypatch, lounge, plan, why):
+def test_without_the_notification_or_its_sections_nothing_is_kept(
+    monkeypatch, lounge, plan, why
+):
     from lounge.runner import handle
 
     c, looks, plans = lounge
@@ -153,7 +161,9 @@ def test_without_the_notification_or_its_sections_nothing_is_kept(monkeypatch, l
         e = handle(c, MEETING, "live")
     t = c.trace(e["id"])
     refused = [
-        x for x in t["tools"] if x.get("name") == "search_records" and x.get("phase") == "return"
+        x
+        for x in t["tools"]
+        if x.get("name") == "search_records" and x.get("phase") == "return"
     ]
     if why == "searched":
         # Refused, and the checklist still rests on the notification alone.
@@ -166,7 +176,9 @@ def test_without_the_notification_or_its_sections_nothing_is_kept(monkeypatch, l
 
 
 @pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
-def test_no_answer_asks_once_and_the_grant_resumes_the_same_work_once(monkeypatch, lounge, tmp_path):
+def test_no_answer_asks_once_and_the_grant_resumes_the_same_work_once(
+    monkeypatch, lounge, tmp_path
+):
     from lounge.connections import grant_mcp
     from lounge.runner import handle
     from lounge.service import cycle
@@ -196,10 +208,15 @@ def test_no_answer_asks_once_and_the_grant_resumes_the_same_work_once(monkeypatc
     t = c2.trace(e["id"])
     assert [v["decision"] for v in t["verdicts"]] == ["act", "act"]
     assert [d["type"] for d in t["drafts"]] == ["checklist", "brief"]
-    assert t["verdicts"][-1]["rationale"] == "Checked the calendar and email for this meeting."
+    assert (
+        t["verdicts"][-1]["rationale"]
+        == "Checked the calendar and email for this meeting."
+    )
     notices = access(c2, e["id"])
     assert notices[0]["state"] == "not_connected" and notices[-1]["state"] == "ok"
-    assert not c2.q("SELECT 1 FROM timers WHERE json_extract(data,'$.resume')='notice_only'")
+    assert not c2.q(
+        "SELECT 1 FROM timers WHERE json_extract(data,'$.resume')='notice_only'"
+    )
     assert not t["approval_requests"] and not t["receipts"]
 
 
@@ -219,3 +236,133 @@ def test_a_withdrawn_or_other_grant_reads_nothing(monkeypatch, lounge, case):
     t = c.trace(e["id"])
     assert calls == [] and [d["type"] for d in t["drafts"]] == ["checklist"]
     assert [n["state"] for n in access(c, e["id"])] == [case]
+
+
+@pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
+@pytest.mark.parametrize(
+    "content",
+    [
+        CHECKLIST.replace('minutes"', 'minutes" with Mina and Joon'),
+        "Attendees: Mina and Joon\n" + CHECKLIST,
+        "## From the notification\n\n## To confirm\n- Agenda\n",
+        '## To confirm\n- Agenda\n## From the notification\n- "Demo meeting in 30 minutes"\n',
+        CHECKLIST.replace('minutes"\n', 'minutes"\n- "Demo meeting in 30 minutes"\n'),
+        CHECKLIST.replace('"Demo meeting in 30 minutes"', '"Demo meeting"'),
+        '## From the notification\n- "Demo meeting in 30 minutes"\n\n## To confirm\n',
+        CHECKLIST + '\n## From the notification\n- "Demo meeting in 30 minutes"\n',
+        CHECKLIST + "\n## Already settled\n- The agenda is final.\n",
+        CHECKLIST + "\nThe meeting will be held on the third floor.\n",
+        CHECKLIST + "\n- Location confirmed: the third floor.\n",
+        CHECKLIST.replace("Related email threads", "Attendees: Priya, Tomas"),
+    ],
+    ids=[
+        "after-quote",
+        "preface",
+        "empty",
+        "reversed",
+        "repeated",
+        "partial",
+        "nothing-to-confirm",
+        "twice",
+        "third-section",
+        "trailing-statement",
+        "stated-in-list",
+        "named-in-list",
+    ],
+)
+def test_a_checklist_states_nothing_the_notification_did_not_say(lounge, content):
+    from lounge.runner import handle
+
+    c, looks, plans = lounge
+    plans.append(offline_plan(content=content))
+    e = handle(c, MEETING, "live")
+    t = c.trace(e["id"])
+    assert not t["drafts"] and not t["approval_requests"] and not t["receipts"]
+
+
+def test_real_notice_checklists_still_pass():
+    from lounge.agent import notice_checklist
+
+    said = "30분 후 시연 회의 · meeting 9\n30분 후 시연 회의\nReceived: 2026-12-19T07:18:32.800Z"
+    for text in [
+        'From the notification\n- "30분 후 시연 회의 · meeting 9"\n\nTo confirm\n- Agenda\n- Attendees\n- Location',
+        '## From the notification\n- "30분 후 시연 회의 · meeting 9"\n\n## To confirm\n- Agenda: confirm from the calendar or email.',
+        "From the notification\n- “30분 후 시연 회의”\n\nTo confirm\n- Check the calendar and email for the agenda.",
+    ]:
+        wrong, saved = notice_checklist(text, said)
+        assert wrong == [] and saved.startswith(
+            '## From the notification\n- "30분 후 시연 회의'
+        )
+        assert "## To confirm\n- Agenda\n" in saved
+
+
+@pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
+@pytest.mark.parametrize("started", ["start", "old reminder"])
+def test_a_meeting_that_has_started_is_not_prepared_after_a_grant(
+    monkeypatch, lounge, started
+):
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle
+    from lounge.service import cycle
+
+    c, looks, plans = lounge
+    calls = []
+    plans.extend([offline_plan(), granted_plan()])
+    with mcp_server(monkeypatch, synthetic_mcp(calls)):
+        e = handle(c, MEETING, "live")
+        row = c.get("events", e["id"])
+        if started == "start":
+            row["payload"]["start"] = stamp(minutes=-5)
+        else:
+            row["ts"] = stamp(hours=-3)
+        c.q("UPDATE events SET data=? WHERE id=?", canonical(row), e["id"])
+        grant_mcp(c, "gmail:work")
+        cycle(c, "live")
+    assert len(looks) == 1 and calls == []
+    assert not c.q(
+        "SELECT 1 FROM timers WHERE json_extract(data,'$.resume')='notice_only'"
+    )
+
+
+@pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
+def test_the_saved_checklist_holds_only_quotes_and_subjects(lounge):
+    from lounge.runner import handle
+
+    c, looks, plans = lounge
+    plans.append(
+        offline_plan(
+            content='From the notification\n- "Demo meeting in 30 minutes"\n\nTo confirm\n'
+            "- Confirm the agenda and attendees from the calendar; those sources were unavailable.\n"
+        )
+    )
+    e = handle(c, MEETING, "live")
+    t = c.trace(e["id"])
+    saved = (c.home / t["drafts"][0]["path"].lstrip("/")).read_text()
+    assert saved == (
+        '## From the notification\n- "Demo meeting in 30 minutes"\n\n'
+        "## To confirm\n- Agenda\n- Attendees\n"
+        "- Check these in the calendar and email once access is granted.\n"
+    )
+
+
+@pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
+def test_a_held_meeting_is_not_prepared_once_it_has_started(monkeypatch, lounge):
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle
+    from lounge.service import cycle
+
+    c, looks, plans = lounge
+    calls = []
+    # Read nothing and submit nothing: the run holds for want of a source.
+    plans.extend([offline_plan()[:3], granted_plan()])
+    with mcp_server(monkeypatch, synthetic_mcp(calls)):
+        e = handle(c, MEETING, "live")
+        assert c.trace(e["id"])["verdicts"][-1]["decision"] == "hold"
+        row = c.get("events", e["id"])
+        row["payload"]["start"] = stamp(minutes=-5)
+        c.q("UPDATE events SET data=? WHERE id=?", canonical(row), e["id"])
+        c.q("UPDATE timers SET due=?", stamp(minutes=-1))
+        grant_mcp(c, "gmail:work")
+        cycle(c, "live")
+    assert len(looks) == 1 and calls == [] and not c.trace(e["id"])["drafts"]
+    assert not c.q("SELECT 1 FROM timers WHERE event=?", e["id"])
