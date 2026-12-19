@@ -1904,6 +1904,32 @@ def build_agent(c, state, p, mode):
                 dict(claim=None, reason="rationale " + w) for w in storage_wrong
             ]
             if (
+                notice_ready()
+                and decision == "act"
+                and claim_retry["left"]
+                and problems
+                and all(
+                    x["reason"]
+                    in (
+                        "quote not in evidence",
+                        "value not in quote",
+                        "not cited",
+                        "notification not cited",
+                    )
+                    for x in problems
+                )
+            ):
+                # A checklist from the notification alone rests on quoting it. One chance to quote it as written; a second
+                # miss is held like any other unsupported claim. Nothing is corrected on the model's behalf.
+                claim_retry["left"] -= 1
+                raise ToolException(
+                    "알림 인용이 알림 원문과 맞지 않습니다: "
+                    + ", ".join(sorted({x["reason"] for x in problems}))
+                    + ". quote에는 알림 원문의 한 줄을 필드 이름이나 기호를 붙이지 않고 그대로 쓰고,"
+                    " 날짜·금액·승인 주장이 없으면 claims=[]로 두고 알림 evidence_id만 인용해"
+                    " submit_verdict를 다시 호출하세요. 확인할 수 없으면 hold하세요."
+                )
+            if (
                 mode == "live"
                 and e["kind"].startswith("calendar.")
                 and decision in ("act", "ask")
@@ -2077,6 +2103,10 @@ def build_agent(c, state, p, mode):
             if decision == "hold" and notice_ready():
                 # Held while permission is missing: looked at again once the sources can be read, not before.
                 reason_code = "source_unavailable"
+                # Nothing is written after a hold, so the explanation must not say a checklist was prepared.
+                rationale = rationale.replace(
+                    "Prepared from the notification only.", "Nothing was prepared."
+                )
             v = c.record_verdict(
                 dict(
                     event_id=eid,

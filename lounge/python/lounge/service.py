@@ -128,24 +128,28 @@ def readable(c, e):
     return bool(grant) and not grant["revoked_at"] and grant["account"] == account
 
 
-def meeting_over(e, hours=2):
-    """Whether the meeting a reminder announced has started. Without a start time, a reminder older than `hours` counts."""
-    from datetime import datetime, timedelta, timezone
+def meeting_over(e):
+    """Whether the meeting a reminder announced has started, by the start time the calendar gave.
 
-    def when(value):
-        try:
-            t = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        # A calendar row without an offset is in this Mac's local time.
-        return t if t.tzinfo else t.astimezone()
+    An all-day meeting (a date with no time) counts as started only once that day is over. Without a start time
+    nothing is assumed: the reminder's own time says nothing about when the meeting begins."""
+    from datetime import date, datetime, timedelta, timezone
 
-    start = when((e.get("payload") or {}).get("start") or "")
-    if start is None:
-        sent = when(e.get("ts") or "")
-        if sent is None:
-            return False
-        start = sent + timedelta(hours=hours)
+    value = str((e.get("payload") or {}).get("start") or "")
+    if not value:
+        return False
+    try:
+        if len(value) == 10:
+            # A whole day, in this Mac's local time.
+            start = datetime.combine(
+                date.fromisoformat(value) + timedelta(days=1), datetime.min.time()
+            ).astimezone()
+        else:
+            start = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            # A calendar row without an offset is in this Mac's local time.
+            start = start if start.tzinfo else start.astimezone()
+    except ValueError:
+        return False
     return datetime.now(timezone.utc) >= start
 
 

@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import date, timedelta
 
 import pytest
 from cottage.core import Core, canonical, stamp
@@ -297,7 +298,7 @@ def test_real_notice_checklists_still_pass():
 
 
 @pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
-@pytest.mark.parametrize("started", ["start", "old reminder"])
+@pytest.mark.parametrize("started", ["start", "all-day yesterday"])
 def test_a_meeting_that_has_started_is_not_prepared_after_a_grant(
     monkeypatch, lounge, started
 ):
@@ -314,7 +315,7 @@ def test_a_meeting_that_has_started_is_not_prepared_after_a_grant(
         if started == "start":
             row["payload"]["start"] = stamp(minutes=-5)
         else:
-            row["ts"] = stamp(hours=-3)
+            row["payload"]["start"] = (date.today() - timedelta(days=1)).isoformat()
         c.q("UPDATE events SET data=? WHERE id=?", canonical(row), e["id"])
         grant_mcp(c, "gmail:work")
         cycle(c, "live")
@@ -366,3 +367,82 @@ def test_a_held_meeting_is_not_prepared_once_it_has_started(monkeypatch, lounge)
         cycle(c, "live")
     assert len(looks) == 1 and calls == [] and not c.trace(e["id"])["drafts"]
     assert not c.q("SELECT 1 FROM timers WHERE event=?", e["id"])
+
+
+def misquoted_verdict(a):
+    said = notification(a)
+    return dict(
+        decision="act",
+        reason_code="eligible_due_soon",
+        rationale="Prepare for the demo.",
+        evidence_ids=[said],
+        claims=[
+            dict(
+                kind="other",
+                value="Demo meeting in 30 minutes",
+                evidence_id=said,
+                quote='"subject":"Demo meeting in 30 minutes · design review"',
+                polarity="positive",
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
+def test_a_misquoted_notification_is_asked_once_to_quote_it_as_written(lounge):
+    from lounge.runner import handle
+
+    c, looks, plans = lounge
+    plan = offline_plan()
+    plans.append(plan[:3] + [["submit_verdict", misquoted_verdict]] + plan[3:])
+    e = handle(c, MEETING, "live")
+    t = c.trace(e["id"])
+    assert [v["decision"] for v in t["verdicts"]] == ["act"]
+    assert [d["type"] for d in t["drafts"]] == ["checklist"]
+    assert t["verdicts"][-1]["rationale"].endswith(
+        "Prepared from the notification only."
+    )
+
+
+@pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
+def test_a_second_misquote_holds_and_says_nothing_was_prepared(lounge):
+    from lounge.runner import handle
+
+    c, looks, plans = lounge
+    plans.append(
+        offline_plan()[:3]
+        + [["submit_verdict", misquoted_verdict], ["submit_verdict", misquoted_verdict]]
+    )
+    e = handle(c, MEETING, "live")
+    t = c.trace(e["id"])
+    v = t["verdicts"][-1]
+    assert v["decision"] == "hold" and v["reason_code"] == "source_unavailable"
+    assert (
+        "Prepared" not in v["rationale"] and "Nothing was prepared." in v["rationale"]
+    )
+    assert v["rejected_claims"][0]["reason"] == "quote not in evidence"
+    assert not t["drafts"] and not t["approval_requests"] and not t["receipts"]
+
+
+@pytest.mark.parametrize("lounge", ["ref", "rust"], indirect=True)
+@pytest.mark.parametrize("when", ["all-day today", "no start, old reminder"])
+def test_a_meeting_not_known_to_have_started_still_resumes(monkeypatch, lounge, when):
+    from lounge.connections import grant_mcp
+    from lounge.runner import handle
+    from lounge.service import cycle
+
+    c, looks, plans = lounge
+    calls = []
+    plans.extend([offline_plan(), granted_plan()])
+    with mcp_server(monkeypatch, synthetic_mcp(calls)):
+        e = handle(c, MEETING, "live")
+        row = c.get("events", e["id"])
+        if when == "all-day today":
+            row["payload"]["start"] = date.today().isoformat()
+        else:
+            # The reminder's own time says nothing about when the meeting begins.
+            row["ts"] = stamp(hours=-30)
+        c.q("UPDATE events SET data=? WHERE id=?", canonical(row), e["id"])
+        grant_mcp(c, "gmail:work")
+        cycle(c, "live")
+    assert len(looks) == 2 and sorted(x[0] for x in calls) == ["calendar", "mail"]
