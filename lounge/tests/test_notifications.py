@@ -2,6 +2,8 @@
 version it was made from, concurrent edits refused, restore giving the same outcomes, rejected proposals never applied,
 and measures with an unmeasured zero denominator."""
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from cottage.core import Core, canonical, stamp
 from fastapi.testclient import TestClient
@@ -254,7 +256,10 @@ def at(c, id, ts):
 
 @pytest.mark.parametrize("how", ["save", "restore", "approve"])
 def test_no_way_of_changing_the_rule_pushes_a_promise_past_its_deadline(c, how):
-    risky = dict(DAY, important_override=False, max_per_day=0)
+    # Keep the digest after the deadline whatever the wall clock says. A fixed 09:00 digest
+    # arrives before a deadline one hour away when the test runs between 08:00 and 09:00 UTC.
+    later = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%H:%M")
+    risky = dict(DAY, important_override=False, max_per_day=0, digest_at=later)
     if how == "restore":
         policy.save(c, "민지", risky, 0)
         policy.save(c, "민지", DAY, 1)
