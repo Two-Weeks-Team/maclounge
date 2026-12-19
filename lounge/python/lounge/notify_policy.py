@@ -618,3 +618,58 @@ def take_due(c, now=None):
     ready = due(c, now)
     mark_sent(c, ready, now, "focus")
     return [entry(i) for i, _ in ready]
+
+
+def feedback_hint(c, person, event):
+    """Use explicit feedback on distinct public posts, never clicks or private records."""
+    from .retrieval import WORD
+
+    if event["source"] != "feed" or event["kind"] != "posting":
+        return ""
+
+    def words(item):
+        payload = item.get("payload") or {}
+        text = payload.get("text") or payload.get("body") or item.get("subject")
+        if not isinstance(text, str):
+            return frozenset()
+        return frozenset(
+            w
+            for w in WORD.findall(text[:20000].casefold())
+            if not w.isdecimal()
+            and w
+            not in {"to", "the", "and", "of", "for", "please", "주세요", "안내", "대한"}
+        )
+
+    topic = words(event)
+    if len(topic) < 2:
+        return ""
+    account = (event.get("payload") or {}).get("source_account")
+    if account is not None and not isinstance(account, str):
+        return ""
+    rows = c.q(
+        "SELECT e.data,json_extract(s.data,'$.detail.label') FROM signals s JOIN events e ON e.id=s.event"
+        " WHERE json_extract(s.data,'$.kind')=? AND json_extract(s.data,'$.detail.person')=?"
+        " AND json_extract(s.data,'$.at')>=? AND json_extract(e.data,'$.source')='feed'"
+        " AND json_extract(e.data,'$.kind')='posting' AND json_extract(e.data,'$.payload.source_account') IS ?"
+        " AND e.id<>? ORDER BY s.rowid DESC LIMIT 200",
+        LABELS,
+        person,
+        stamp(days=-14),
+        account,
+        event["id"],
+    )
+    votes = {}
+    for data, value in rows:
+        old = words(json.loads(data))
+        if len(old & topic) >= 2:
+            votes.setdefault(old, value)
+    labels = {v for v in votes.values() if v in ("unnecessary", "needed")}
+    if len(labels) != 1 or sum(v in labels for v in votes.values()) < 2:
+        return ""
+    return (
+        "Recent feedback on similar public posts: "
+        + labels.pop()
+        + ". This is a weak preference, not evidence. Respect explicit goals and check the current facts independently."
+        + " Use it only when the post leaves unclear whether it asks for the goal's own work."
+        + " Help that is only indirect never makes a post relevant."
+    )

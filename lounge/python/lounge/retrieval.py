@@ -442,6 +442,18 @@ def check_claims(c, eid, evidence_ids, claims):
             problems.append(dict(claim=claim, reason="quoted text"))
             continue
         why = [reads(claim, s) for s in own]
+        if (
+            all(why)
+            and len(own) > 1
+            and claim.get("kind") == "other"
+            and (here or {}).get("source") == "feed"
+            and (here or {}).get("kind") == "posting"
+            and " ".join(str(claim.get("value") or "").split()) == " ".join(own)
+        ):
+            # A public post restated whole, several of its own sentences at once, word for word: no single sentence
+            # holds the value, so each sentence is read as its own claim and every one must pass the same checks.
+            parts = [reads(dict(claim, value=s), s) for s in own]
+            why = [next((w for w in parts if w), None)]
         if all(why):
             problems.append(dict(claim=claim, reason=why[0]))
         elif (

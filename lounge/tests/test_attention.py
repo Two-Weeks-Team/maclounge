@@ -67,7 +67,7 @@ def test_focus_holds_then_one_summary(c):
     after = frames(c, seq)
     cards = [f["body"] for f in after if f["type"] == "card"]
     assert len(cards) == 1 and cards[0]["held"] == [a["id"], b["id"]]
-    assert "2건" in cards[0]["title"]
+    assert "2 items" in cards[0]["title"]
     assert [f["body"] for f in after if f["type"] == "attention"] == [
         dict(focused=False)
     ]
@@ -240,3 +240,86 @@ def test_a_deadline_cancelled_before_it_ran_never_alerts(c, judge):
     assert [v["reason_code"] for v in c.trace(old["id"])["verdicts"]] == ["superseded"]
     assert [v["reason_code"] for v in c.trace(new["id"])["verdicts"]] == ["focus"]
     assert judge == [] and shown(c) == ([], [])
+
+
+@pytest.mark.parametrize("remaining", [0, 1])
+def test_resolved_during_focus_is_not_brought_back(c, remaining):
+    focus(c, 0)
+    done = c.ingest(dict(source="feed", kind="posting", subject="Handled"))[1]
+    if remaining:
+        c.ingest(dict(source="feed", kind="posting", subject="Still open"))
+    for _ in range(3):
+        cycle(c, "live")
+    held = c.trace(done["id"])["verdicts"][-1]
+    c.record_verdict(
+        dict(
+            event_id=done["id"],
+            decision="silent",
+            reason_code="duplicate",
+            rationale="Already handled",
+            evidence_ids=held["evidence_ids"],
+        )
+    )
+    c.q(
+        "UPDATE events SET data=json_set(data,'$.ts',?) WHERE json_extract(data,'$.kind')='focus_summary'",
+        stamp(minutes=-40),
+    )
+    cycle(c, "live")
+    cycle(Core(c.path, c.backend), "live")
+    cards = [f["body"] for f in frames(c, 0) if f["type"] == "card"]
+    assert [card["one_line"] for card in cards] == ["Still open"] * remaining
+    assert not c.q(
+        "SELECT 1 FROM timers WHERE json_extract(data,'$.reason_code')='focus'"
+    )
+
+
+
+def test_a_deadline_moved_closer_during_focus_alerts_once_for_the_new_time(c, judge):
+    focus(c, 0)
+    old = deadline(c, "3시간 뒤 제안서 마감입니다. 검토해 주세요.", message="m1")
+    for _ in range(2):
+        cycle(c, "live")
+    assert [v["reason_code"] for v in c.trace(old["id"])["verdicts"]] == ["focus"]
+    assert judge == [] and shown(c) == ([], [])
+    new = deadline(
+        c, "마감이 앞당겨져 30분 뒤 제안서 마감입니다. 검토해 주세요.", message="m2", in_reply_to="m1"
+    )
+    for _ in range(3):
+        cycle(c, "live")
+    cycle(Core(c.path, c.backend), "live")
+    (v,) = c.trace(new["id"])["verdicts"]
+    cards, _ = shown(c)
+    # The new time breaks through once; the earlier time is never shown.
+    assert v["decision"] == "ask" and len(judge) == 1
+    assert [(x["verdict_id"], x["urgent"]) for x in cards] == [(v["id"], True)]
+    c.q(
+        "UPDATE events SET data=json_set(data,'$.ts',?) WHERE json_extract(data,'$.kind')='focus_summary'",
+        stamp(minutes=-40),
+    )
+    for _ in range(2):
+        cycle(c, "live")
+    summary = [f["body"] for f in frames(c, 0) if f["type"] == "card" and f["body"].get("held")]
+    assert all(old["id"] not in s["held"] for s in summary)
+
+
+def test_a_deadline_moved_later_during_focus_waits_for_the_summary_once(c, judge):
+    focus(c, 0)
+    old = deadline(c, "30분 뒤 제안서 마감입니다. 검토해 주세요.", message="m1")
+    for _ in range(2):
+        cycle(c, "live")
+    first, _ = shown(c)
+    assert len(first) == 1 and len(judge) == 1
+    new = deadline(c, "제안서 마감이 내일 오후 6시로 연기되었습니다.", message="m2", in_reply_to="m1")
+    for _ in range(3):
+        cycle(c, "live")
+    assert [v["reason_code"] for v in c.trace(new["id"])["verdicts"]] == ["focus"]
+    # No second interruption for a later time.
+    assert len(shown(c)[0]) == 1 and len(judge) == 1
+    c.q(
+        "UPDATE events SET data=json_set(data,'$.ts',?) WHERE json_extract(data,'$.kind')='focus_summary'",
+        stamp(minutes=-40),
+    )
+    for core in (c, c, Core(c.path, c.backend)):
+        cycle(core, "live")
+    summary = [f["body"] for f in frames(c, 0) if f["type"] == "card" and f["body"].get("held")]
+    assert [s["held"] for s in summary] == [[new["id"]]]

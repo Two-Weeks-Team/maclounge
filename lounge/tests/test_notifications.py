@@ -2,6 +2,8 @@
 version it was made from, concurrent edits refused, restore giving the same outcomes, rejected proposals never applied,
 and measures with an unmeasured zero denominator."""
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from cottage.core import Core, canonical, stamp
 from fastapi.testclient import TestClient
@@ -254,7 +256,10 @@ def at(c, id, ts):
 
 @pytest.mark.parametrize("how", ["save", "restore", "approve"])
 def test_no_way_of_changing_the_rule_pushes_a_promise_past_its_deadline(c, how):
-    risky = dict(DAY, important_override=False, max_per_day=0)
+    # Keep the digest after the deadline whatever the wall clock says. A fixed 09:00 digest
+    # arrives before a deadline one hour away when the test runs between 08:00 and 09:00 UTC.
+    later = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%H:%M")
+    risky = dict(DAY, important_override=False, max_per_day=0, digest_at=later)
     if how == "restore":
         policy.save(c, "민지", risky, 0)
         policy.save(c, "민지", DAY, 1)
@@ -285,3 +290,39 @@ def test_a_repeated_event_keeps_its_first_record_and_the_days_count(c):
     assert policy.observed(c, "민지", 1)["interventions"] == 1
     b = at(c, "two", "2026-12-17T11:02:00Z")
     assert policy.apply(c, "민지", b)["outcome"] == "digest"
+
+
+def test_post_feedback_stays_local_and_can_change(c):
+    def post(text, account="qa:mine", source="feed"):
+        return c.ingest(
+            dict(
+                source=source,
+                kind="posting",
+                subject=text,
+                payload=dict(text=text, source_account=account),
+            )
+        )[1]
+
+    one = post("Journal paper review ALPHA")
+    two = post("Journal paper review BETA")
+    for item, who in [
+        (one, "Me"),
+        (one, "Me"),
+        (two, "Other"),
+        (post("Journal paper review private", source="mail"), "Me"),
+        (post("Journal paper review remote", "qa:other"), "Me"),
+    ]:
+        policy.label(c, who, item["id"], "unnecessary")
+    now = post("Journal paper request")
+    assert not policy.feedback_hint(c, "Me", now)
+    policy.label(c, "Me", two["id"], "unnecessary")
+    clue = policy.feedback_hint(c, "Me", now)
+    assert "unnecessary" in clue and "BETA" not in clue
+    assert not policy.feedback_hint(c, "Me", post("Journal deadline 2026"))
+    assert not policy.feedback_hint(c, "Me", post("Journal paper", source="paste"))
+    policy.label(c, "Me", one["id"], "needed")
+    assert not policy.feedback_hint(c, "Me", now)
+    policy.label(c, "Me", two["id"], "needed")
+    assert "needed" in policy.feedback_hint(c, "Me", now)
+    policy.label(c, "Me", two["id"], "fatigue")
+    assert not policy.feedback_hint(c, "Me", now)

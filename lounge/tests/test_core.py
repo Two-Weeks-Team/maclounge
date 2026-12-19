@@ -102,3 +102,22 @@ def just_before(receipt):
 
     end = datetime.fromisoformat(receipt["undo_until"].replace("Z", "+00:00"))
     return stamp(end - timedelta(seconds=1))
+
+
+
+def test_a_mac_action_is_never_asked_or_run(core):
+    """T13: the Mac action connector is off; asking for it is refused and nothing can be claimed to run."""
+    kind, e = core.ingest(dict(source="paste", kind="user_share", subject="open app"))
+    ev = core.add_evidence(dict(event_id=e["id"], excerpt="open Xcode", source_ref="local"))
+    v = core.record_verdict(dict(event_id=e["id"], evidence_ids=[ev["id"]], decision="act"))
+    with pytest.raises(ValueError):
+        core.request_approval(
+            dict(
+                verdict_id=v["id"],
+                tool="run_mac_action",
+                args=dict(action="open", app="Xcode"),
+                evidence_ids=[ev["id"]],
+            )
+        )
+    assert not core.trace(e["id"])["approval_requests"]
+    assert not core.claim_executable(stamp(days=1))

@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 
+from cottage import revisions
 from cottage.oslock import lock
 from cottage.core import stamp
 
@@ -127,6 +128,31 @@ def readable(c, e):
     return bool(grant) and not grant["revoked_at"] and grant["account"] == account
 
 
+def meeting_over(e):
+    """Whether the meeting a reminder announced has started, by the start time the calendar gave.
+
+    An all-day meeting (a date with no time) counts as started only once that day is over. Without a start time
+    nothing is assumed: the reminder's own time says nothing about when the meeting begins."""
+    from datetime import date, datetime, timedelta, timezone
+
+    value = str((e.get("payload") or {}).get("start") or "")
+    if not value:
+        return False
+    try:
+        if len(value) == 10:
+            # A whole day, in this Mac's local time.
+            start = datetime.combine(
+                date.fromisoformat(value) + timedelta(days=1), datetime.min.time()
+            ).astimezone()
+        else:
+            start = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            # A calendar row without an offset is in this Mac's local time.
+            start = start if start.tzinfo else start.astimezone()
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) >= start
+
+
 def recheck(c, mode):
     """The look again a hold promised. Only live, only for a hold a live run made, and only for the item's current revision whose latest verdict is
     this hold, with nothing asked, approved or done for it since. The timer is consumed before the look, so a failed or
@@ -136,20 +162,29 @@ def recheck(c, mode):
         return
     import json
 
-    from cottage import revisions
 
+    now = stamp()
+    # A checklist made from a meeting's notification alone is done again as soon as its sources can be read.
     due = c.q(
-        "SELECT id,event,data FROM timers WHERE due<=? AND json_extract(data,'$.decision')='hold'"
-        " AND json_extract(data,'$.reason_code') IN (?,?) ORDER BY due",
-        stamp(),
+        "SELECT id,event,data,due FROM timers WHERE (due<=? AND json_extract(data,'$.decision')='hold'"
+        " AND json_extract(data,'$.reason_code') IN (?,?)) OR json_extract(data,'$.resume')='notice_only'"
+        " ORDER BY due",
+        now,
         *RECHECK,
     )
-    for key, event, data in due:
+    for key, event, data, when in due:
         held = json.loads(data)
         if held.get("mode") != mode:
             # A replay's hold is a replay's: a live cycle never takes it to a model or a connected source.
             continue
         e = c.get("events", event)
+        if e and e.get("kind") == "calendar.upcoming" and meeting_over(e):
+            # Preparation for a meeting that has already started helps no one, whether it waited on a hold or on
+            # access after a checklist: the promise ends here. Other work, a meeting's follow-up included, goes on.
+            c.q("DELETE FROM timers WHERE id=?", key)
+            continue
+        if when > now and not (e and readable(c, e)):
+            continue
         with c.tx():
             c.q("DELETE FROM timers WHERE id=?", key)
             if not e or not revisions.current(c, event):
@@ -193,6 +228,26 @@ def attend(c):
                 "SELECT id,event FROM timers WHERE json_extract(data,'$.reason_code')='focus' ORDER BY due"
             )
         )
+        # A timer outlives its verdict when a newer decision resolves the item.
+        # Drain obsolete timers in the same transaction, even if none remain.
+        pending = []
+        for key, event in held:
+            trace = (
+                c.trace(event)
+                if c.get("events", event) and revisions.current(c, event)
+                else None
+            )
+            if (
+                trace
+                and trace["verdicts"]
+                and trace["verdicts"][-1]["id"] == key
+                and not trace["approval_requests"]
+                and not trace["receipts"]
+            ):
+                pending.append((key, event))
+            else:
+                c.q("DELETE FROM timers WHERE id=?", key)
+        held = pending
         if not focused and not held:
             # Nothing held by focus: cards kept by the owner's rule that fell due meanwhile go out as usual.
             from .notify_policy import release
@@ -205,6 +260,7 @@ def attend(c):
 
         # Cards the owner's rule kept that fell due during focus join this one card instead of a card each.
         kept = take_due(c)
+        count = len(held) + len(kept)
         subjects = [c.get("events", event)["subject"] for _, event in held]
         for key, _ in held:
             c.q("DELETE FROM timers WHERE id=?", key)
@@ -212,7 +268,7 @@ def attend(c):
             "card",
             dict(
                 id="focus-" + held[0][0],
-                title=f"집중하는 동안 {len(held) + len(kept)}건을 미뤄 두었어요",
+                title=f"{count} {'item' if count == 1 else 'items'} held during focus",
                 one_line=" · ".join(subjects + [str(x["title"]) for x in kept]),
                 held=[event for _, event in held],
                 items=kept,
