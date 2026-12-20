@@ -1,17 +1,29 @@
 # MacLounge
 
+**Your Mac checks what changed and drafts a reply. You decide on your Mac or iPhone.**
+
+[![LangChain 1.7.0](https://img.shields.io/badge/LangChain-1.7.0-0B5553?style=flat-square)](lounge/python/lounge/agent.py)
+[![LangGraph 1.3.3](https://img.shields.io/badge/LangGraph-1.3.3-126657?style=flat-square)](lounge/python/lounge/graph/compile.py)
+[![Deep Agents 0.7.53](https://img.shields.io/badge/Deep_Agents-0.7.53-17664B?style=flat-square)](lounge/python/lounge/agent.py)
+[![LangSmith 0.18.0](https://img.shields.io/badge/LangSmith-0.18.0-2A5A80?style=flat-square)](lounge/python/lounge/evaluation.py)
+[![Agent Skills 5 skills](https://img.shields.io/badge/Agent_Skills-5_skills-405677?style=flat-square)](lounge/python/skills)
+[![AgentEvals 0.0.9](https://img.shields.io/badge/AgentEvals-0.0.9-534D81?style=flat-square)](lounge/tests/test_local_evaluation.py)
+
+<p align="center">
+  <a href="docs/images/agent/room.webp"><img src="docs/images/agent/room.webp" width="23%" alt="iPhone living room with a sleeping cat, live Mac memory chart and disk space"></a>
+  <a href="docs/images/agent/mac-review.webp"><img src="docs/images/agent/mac-review.webp" width="46%" alt="Mac Lounge window showing a proposed client reply and a choice to approve or reject"></a>
+  <a href="docs/images/agent/request.webp"><img src="docs/images/agent/request.webp" width="23%" alt="The same draft on iPhone 13 with Approve and Reject controls"></a>
+</p>
+
+The TV in the cat’s room shows live Mac activity. The other two screens show the same pending reply on a Mac and an iPhone 13 in a USB test with synthetic data. Tap a screenshot to zoom in. The phone’s separate “Connect Mac Agent” prompt is for [optional Mac commands](#ask-the-maclounge-cat).
+
+[Watch the demo](#a-deadline-changes) · [Replay it locally](#try-the-agent) · [Hackathon entry](#hackathon-contribution) · [Technology map](docs/architecture.md#technology-map) · [Results](docs/evaluation.md) · [Build the apps](#build-and-connect)
+
+## A deadline changes
+
 **You approved a reply promising delivery on December 22. Then the deadline moved to December 27.**
 
-MacLounge blocks the old approval, checks the follow-up email and drafts a correction. You review the new version on your Mac or iPhone. The demo keeps everything local and sends no email.
-
-[![macOS 14+ and iOS 17+](https://img.shields.io/badge/macOS_14%2B-iOS_17%2B-405567?style=flat-square)](Package.swift)
-[![SwiftUI](https://img.shields.io/badge/SwiftUI-native-C74B25?style=flat-square)](Apps)
-[![Python 3.12 demo](https://img.shields.io/badge/Python-3.12-306998?style=flat-square)](lounge/README.md)
-[![Deep Agents 0.7.53](https://img.shields.io/badge/Deep_Agents-0.7.53-14665B?style=flat-square)](lounge/pyproject.toml)
-[![Rust ledger](https://img.shields.io/badge/Rust-SQLite-714937?style=flat-square)](lounge/crates)
-[![MIT license](https://img.shields.io/badge/license-MIT-475568?style=flat-square)](LICENSE)
-
-[Hackathon entry](#hackathon-contribution) · [Try the agent](#try-the-agent) · [iPhone dashboard](#what-it-does) · [Build the apps](#build-and-connect) · [Architecture](#architecture) · [Decision flow](#decision-flow) · [Evidence](#what-we-tested) · [Contribute](#contribute)
+MacLounge blocks the old approval, checks the follow-up email and drafts a correction. Changing the draft requires another decision. In this replay you reject it. Nothing is sent.
 
 <p align="center">
   <a href="https://github.com/Two-Weeks-Team/maclounge/raw/e89d118988ed3b2b0f4ccd79e883b373934d929d/docs/demo/review.mp4">
@@ -50,13 +62,45 @@ The numbers beside the criteria are their weights. The measurements come from th
 | Check a revised deadline or review a meeting draft | [Lounge](lounge/README.md) · Run the separate agent service or try a scripted workflow without an account. |
 | Ask the cat to arrange a window | [Mac Agent](#ask-the-maclounge-cat) · Optional Codex CLI integration. Review the proposed Mac action before running it. |
 
+## One paper, four different jobs
+
+A paper review landed on the founder’s checklist as well as the researcher’s. We narrowed the founder’s work to funding applications and made each role’s responsibilities explicit.
+
+<p align="center">
+  <a href="docs/images/agent/profiles-before.webp"><img width="48%" src="docs/images/agent/profiles-before.webp" alt="Before, all four profiles got a checklist. Three were unnecessary."></a>
+  <a href="docs/images/agent/profiles-after.webp"><img width="48%" src="docs/images/agent/profiles-after.webp" alt="After, only the researcher got a checklist."></a>
+</p>
+
+These two views show **one synthetic post** in the submission’s replay viewer. The researcher keeps the checklist. The other three agents stay quiet. Across the same 20 posts we used to refine the profiles, extra checklists fell from four to zero. [See the intermediate setting and eight additional posts](docs/evaluation.md#where-the-agent-changed).
+
 ## Try the agent
 
-From the repository root, use Docker and Python 3 on macOS or Linux. The image build downloads dependencies. The demo runs with networking disabled, synthetic inputs and scripted model responses. It needs no API key, Apple device or personal data.
+From the repository root, build the demo and its test image with Docker. Building downloads dependencies. Both examples below run offline without keys, a phone or personal data.
+
+```sh
+docker build -t maclounge:demo ./lounge
+docker build -t maclounge:review -f lounge/tests/Dockerfile.review ./lounge
+docker run --rm --network none maclounge:review
+```
+
+Look for `old=blocked date=Dec27 decision=reject new_receipts=0` twice and **2 passed**. The [replay test](lounge/tests/test_deadline_replay.py) feeds [seven recorded tool calls](lounge/tests/fixtures/deadline.jsonl) into the workflow. Rust and the Python reference ledger each check the same draft hash, refuse the outdated date and block a late approval. The edit and rejection are scripted.
+
+**Score 33 recorded cases with LangSmith and AgentEvals** in a separate container.
+
+```sh
+docker run --rm --network none maclounge:review lounge eval --engine langsmith-local --out /tmp/score
+```
+
+Check for `"controls_caught":true` and `"count":33,"passed":33`. Wait for the remaining checks to finish. [How local scoring works](lounge/README.md#local-evaluation).
+
+<details>
+<summary>Explore a different workflow with mock receipts and a rollback</summary>
+
+
+Use the demo image above and Python 3 on macOS or Linux.
 
 ```sh
 out="$(mktemp -d)"
-docker build -t maclounge:demo ./lounge
 docker run --rm --network none --user "$(id -u):$(id -g)" \
   -v "$out:/out" maclounge:demo lounge run --replay --fixtures demo
 python3 lounge/tests/check_export.py "$out/runs.jsonl"
@@ -66,7 +110,23 @@ Expected output from the checker is **27 records, 18 events and 2 mock receipts*
 
 [Run the meeting example, compare ledger backends or start the local editor](lounge/README.md#run-without-a-key)
 
+</details>
+
 ## Architecture
+
+[![macOS 14+ and iOS 17+](https://img.shields.io/badge/macOS_14%2B-iOS_17%2B-405567?style=flat-square)](Package.swift)
+[![SwiftUI](https://img.shields.io/badge/SwiftUI-native-C74B25?style=flat-square)](Apps)
+[![Python 3.12 demo](https://img.shields.io/badge/Python-3.12-306998?style=flat-square)](lounge/README.md)
+[![Rust ledger](https://img.shields.io/badge/Rust-SQLite-714937?style=flat-square)](lounge/crates)
+[![MIT license](https://img.shields.io/badge/license-MIT-475568?style=flat-square)](LICENSE)
+
+[![MCP · read only](https://img.shields.io/badge/MCP-read_only-226959?style=flat-square)](lounge/python/lounge/connections.py)
+[![Middleware · tool limits](https://img.shields.io/badge/Middleware-tool_limits-226959?style=flat-square)](lounge/python/lounge/agent.py)
+[![Zod · contracts](https://img.shields.io/badge/Zod-contracts-226959?style=flat-square)](lounge/canvas/contracts.ts)
+[![Agentic RAG · evidence](https://img.shields.io/badge/Agentic_RAG-evidence-226959?style=flat-square)](lounge/python/lounge/retrieval.py)
+[![Sandbox · isolated jobs](https://img.shields.io/badge/Sandbox-isolated_jobs-226959?style=flat-square)](lounge/python/lounge/sandbox.py)
+
+**[Follow all eleven technologies from implementation to tests](docs/architecture.md#technology-map)** · [Decision flow](#decision-flow) · [iPhone dashboard](#what-it-does) · [What we tested](#what-we-tested)
 
 The Mac owns the work history. The phone displays live readings and, when sharing is enabled, lets you respond to review cards. The standalone demo bypasses both apps.
 
@@ -108,12 +168,21 @@ sequenceDiagram
     A->>L: Return draft and evidence
     L->>L: Check citations and revision
     L->>U: Request review of the new draft
-    alt Reject
+    U->>L: Try the old date again
+    L-->>U: Refuse the unsupported date
+    U->>L: Edit the wording with the correct date
+    L-->>U: Issue a fresh request for this version
+    alt Reject the edited draft
         U->>L: Reject the request
         L->>L: Record rejection without execution
-    else Approve
+        U->>L: Try to approve after rejection
+        L-->>U: Deny the late approval
+    else Approve instead
         U->>L: Approve this version
         L->>L: Allow cancellation for 10 seconds
+        opt Approval came from iPhone
+            L->>L: Require confirmation from the same session
+        end
         L->>L: Recheck before local output
     end
 ```
@@ -215,7 +284,7 @@ The app and the agent have different test environments. The correction replay an
 | Agent decisions · December submission record | 440 silent, 169 act, 80 hold and 31 ask across 720 decisions | Repeated synthetic cases across development revisions after fixes. These counts describe behavior. They do not estimate real-world accuracy. |
 | Draft checks | 165 of 169 drafts had no structured claims. The checker detected all 845 injected examples. | Five fixed unsupported expressions applied to each draft. Free-form factual accuracy remains unmeasured. |
 
-The decision counts and draft checks come from the submission’s evaluation notes. The raw submission logs are outside this repository. The Docker demo above exercises a smaller, scripted set. It does not reproduce those model runs or device measurements. [Earlier results and limitations (Korean)](lounge/EVIDENCE.md)
+The [evaluation guide](docs/evaluation.md) breaks down the model routes, costs, slow responses and earlier failures. The decision counts and draft checks come from the submission’s evaluation notes. The raw submission logs are outside this repository. The Docker demo above exercises a smaller, scripted set. It does not reproduce those model runs or device measurements. [Earlier results and limitations (Korean)](lounge/EVIDENCE.md)
 
 ## Project status
 
