@@ -1,23 +1,110 @@
 # MacLounge
 
-[Lounge #32 · Synthetic demo runs and verification](lounge/README.md)
+**Turn a spare iPhone into a live Mac dashboard. Review what your personal agent wants to do next, right from your desk.**
 
-I was using an iPhone on my desk for automated tests and hands-on validation of autonomous workflows. Between runs, I hated seeing that screen sit blank. The phone was already plugged into my Mac, so I gave its screen a job between tests.
+[![macOS 14+ and iOS 17+](https://img.shields.io/badge/macOS_14%2B-iOS_17%2B-405567?style=flat-square)](Package.swift)
+[![SwiftUI](https://img.shields.io/badge/SwiftUI-native-C74B25?style=flat-square)](Apps)
+[![Python 3.12 demo](https://img.shields.io/badge/Python-3.12-306998?style=flat-square)](lounge/README.md)
+[![Deep Agents 0.7.53](https://img.shields.io/badge/Deep_Agents-0.7.53-14665B?style=flat-square)](lounge/pyproject.toml)
+[![Rust ledger](https://img.shields.io/badge/Rust-SQLite-714937?style=flat-square)](lounge/crates)
+[![MIT license](https://img.shields.io/badge/license-MIT-475568?style=flat-square)](LICENSE)
 
-MacLounge turns a spare iPhone into a live Mac system monitor and a quiet place for a cat to rest. At a glance, I can see what the CPU has been doing or whether the Mac is under memory pressure. The Mac Actions menu puts everyday actions, like opening my Downloads folder, within reach.
+[Build the apps](#build-and-connect) · [Try the agent](#try-the-agent) · [Architecture](#architecture) · [Decision flow](#decision-flow) · [Evidence](#what-we-tested) · [Contribute](#contribute)
 
-The [MIT-licensed source](LICENSE) is open so you can build MacLounge in Xcode, change it to suit your setup, and have some fun giving a spare phone a new job.
-
-<p>
-  <img src="docs/images/desk-setup.jpg" alt="MacLounge running on a USB-connected iPhone 13 in the creator's desk setup during an automation test" width="290">
-  <img src="docs/images/iphone-lounge.png" alt="MacLounge on an iPhone 13 showing live CPU, memory, and disk readings above a white cat sleeping on a Terracotta cushion" width="235">
+<p align="center">
+  <img src="docs/images/desk-setup.jpg" alt="An iPhone 13 connected to the Mac by USB during a test run" width="254">
+  <img src="docs/images/iphone-lounge.png" alt="CPU, memory and disk readings above a white cat sleeping on a terracotta cushion" width="197">
 </p>
 
-The photo shows my desk during an automation run. The screenshot shows an earlier lounge with live USB readings on an iPhone 13. [Current companion artwork](docs/cat-companion-art.md) · [Earlier dial layout](docs/images/iphone-dashboard.gif)
+I built MacLounge for the iPhone I used for automated tests. Between runs it was already plugged in, so I gave it a job. The cat's food and water bowls show how much CPU and memory are left. Tap either bowl to see the numbers.
 
-[Build from source](#build-and-connect) · [See what was tested](#project-status) · [Share feedback](https://github.com/Two-Weeks-Team/maclounge/issues)
+| What you want to do | Where to start |
+| --- | --- |
+| Watch a build, inspect disk space or open a folder from the phone | [Mac and iPhone apps](#build-and-connect) · Pair over USB, then optionally use local Wi-Fi. No model required. |
+| Check a revised deadline or review a meeting draft | [Lounge](lounge/README.md) · Run the separate agent service or try a scripted workflow without an account. |
+| Ask the cat to arrange a window | [Mac Agent](#ask-the-maclounge-cat) · Optional Codex CLI integration. Review the proposed Mac action before running it. |
+
+## Try the agent
+
+From the repository root, use Docker and Python 3 on macOS or Linux. The image build downloads dependencies. The demo runs with networking disabled, synthetic inputs and scripted model responses. It needs no API key, Apple device or personal data.
+
+```sh
+out="$(mktemp -d)"
+docker build -t maclounge:demo ./lounge
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$out:/out" maclounge:demo lounge run --replay --fixtures demo
+python3 lounge/tests/check_export.py "$out/runs.jsonl"
+```
+
+Expected output from the checker is **27 records, 18 events and 2 mock receipts**. Open `$out/runs.jsonl` to follow the tools, evidence, decisions and approvals. Look for three rejected internal follow-ups, a proposed switch to notes and a rollback. The demo writes only to its temporary output directory on the host.
+
+[Run the meeting example, compare ledger backends or start the local editor](lounge/README.md#run-without-a-key)
+
+## Architecture
+
+The Mac owns the work history. The phone displays live readings and, when sharing is enabled, lets you respond to review cards. The standalone demo bypasses both apps.
+
+```mermaid
+flowchart TB
+    Phone["iPhone · dashboard and review cards"] <-->|USB or local Wi-Fi| Mac["Mac · menu bar and LoungeBridge"]
+    Mac --- Metrics["System readings and Mac actions"]
+    Mac <-->|Local socket| Store[("Mac ledger · SQLite")]
+    Sources["Events and permitted sources"] --> Agent["Lounge · LangGraph and Deep Agents"]
+    Agent <-->|Evidence and drafts| Store
+    Canvas["Local flow editor"] <--> Agent
+    Store --> Gate["Check approval and current revision"]
+    Gate --> File["Local output file"]
+```
+
+| Component | Technology and responsibility |
+| --- | --- |
+| [Mac](Apps/Mac) and [iPhone](Apps/iPhone) | SwiftUI for the interfaces, [MacLoungeKit](Sources/MacLoungeKit) for shared messages and [MacLoungeHost](Sources/MacLoungeHost) for Mac operations. |
+| [Bridge](Apps/Mac/LoungeBridge) and [ledger](lounge/crates) | The Mac talks to `cottaged` over a Unix socket. Rust and a Python reference implementation use SQLite with write-ahead logging. |
+| [Workflows](lounge/flows) and [agent](lounge/python/lounge/agent.py) | Python, LangGraph and LangChain Deep Agents run the steps, limit tools and pause for review. MCP provides optional read-only access to mail and calendars. |
+| [Flow editor](lounge/canvas) | React, TypeScript and React Flow display editable workflows through a [local server](lounge/python/lounge/server.py). |
+| [Tests and evaluation](lounge/tests) | XCTest, pytest, Rust tests and Playwright cover device interactions, policies, persistence and the editor. A separate LangSmith local evaluation checks recorded behavior. |
+
+## Decision flow
+
+**A client moves a deadline from the 22nd to the 27th.** You already approved the old draft. The correction stops that pending action. The agent checks the sources, prepares a replacement and asks you to review it again.
+
+```mermaid
+sequenceDiagram
+    participant S as Source
+    participant L as Mac ledger
+    participant A as Agent
+    participant U as You
+    S->>L: Correction arrives before execution
+    L->>L: Block the old approval
+    L->>A: Check the updated event
+    A->>S: Read permitted calendar and mail
+    S-->>A: Corrected deadline
+    A->>L: Return draft and evidence
+    L->>L: Check citations and revision
+    L->>U: Request review of the new draft
+    alt Reject
+        U->>L: Reject the request
+        L->>L: Record rejection without execution
+    else Approve
+        U->>L: Approve this version
+        L->>L: Allow cancellation for 10 seconds
+        L->>L: Recheck before local output
+    end
+```
+
+This is one synthetic correction scenario. The Lounge executor produces a local file. It does not deliver mail, update a calendar or run a Mac command. Native Mac Actions and the optional Codex integration have separate controls.
+
+- **Stay quiet.** Record duplicates and simple thanks without asking a model. Hold conflicting evidence for review.
+- **Personalize.** A paper review can matter to a researcher and stay quiet for a founder focused on funding applications. A missing eligibility fact can trigger one question when the activity fits.
+- **Choose a model.** Routine changes take the lightweight route. More involved inputs can start on the precise route. An uncertain lightweight decision can escalate once.
+- **Respect focus.** Defer ordinary cards while focused, then group them. A configurable exception lets an explicitly imminent meeting or deadline through.
+
+[Follow the checks in code](docs/architecture.md) · [Configure model routes and budgets](lounge/README.md#notification-baseline)
 
 ## What it does
+
+<details>
+<summary>Explore the living room, disk review, Mac actions and connection options</summary>
 
 - **Inspect disk space on your Mac.** Open **Inspect Disk Space…** from the MacLounge window or menu bar. Compare downloads, review storage categories, or estimate compression savings. [Disk Space](docs/disk-space.md) works without pairing. Live scans require Python 3.14 from python.org or Homebrew.
 
@@ -31,6 +118,10 @@ The photo shows my desk during an automation run. The screenshot shows an earlie
 - **Run a Mac action.** Open **Mac Actions** from the menu to choose **Open Folder**, **Show All Windows**, or **Capture Screen**. Use the Mac app to choose the folder that **Open Folder** opens.
 - **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. The iPhone labels the active connection and marks paused updates.
 - **See readings on the Mac too.** The MacLounge window and menu bar menu show the connection status, current CPU usage, and memory pressure.
+
+[Current companion artwork](docs/cat-companion-art.md) · [Earlier dial layout](docs/images/iphone-dashboard.gif)
+
+</details>
 
 ## Build and connect
 
@@ -66,6 +157,8 @@ Keep MacLounge open on both devices and your iPhone unlocked. Tap the question m
 
 ## Permissions and data
 
+- **Lounge.** Replays use fixtures. Live mode can send source text to the selected model provider. Public posts cannot search private mail or calendars. Treat traces, exported arguments and local databases as private. [Inspect data boundaries](docs/architecture.md#data-and-permissions).
+
 - The Mac sends readings to the registered iPhone over USB or local Wi-Fi. Turn on **Show Disk Space on iPhone** to show **Disk Free / Total** for the Mac's home volume.
 - With sharing on, **Review Files** requests the favorite folder name, the names, sizes and modification dates of up to eight files, and available destination drive details. Even small files can be included. The iPhone also receives the results of Finder and move requests. **Inspect Disk Space…** runs separately on the Mac and keeps its scan results there.
 - If MacLounge can’t confirm the Finder selection, open **System Settings → Privacy & Security → Automation** on your Mac. Turn on **Finder** under **MacLounge**, then tap **Show in Finder** again on your iPhone.
@@ -80,16 +173,30 @@ Keep MacLounge open on both devices and your iPhone unlocked. Tap the question m
 
 </details>
 
+## What we tested
+
+The app and the agent have different test environments. [Build 153](https://github.com/Two-Weeks-Team/maclounge/tree/834382ba5ac73c5c70d2601c178acdcf0679eb54) is the product snapshot for the December 2026 evaluation.
+
+| Check | Observation | Scope |
+| --- | --- | --- |
+| [Device connection](https://github.com/Two-Weeks-Team/maclounge/pull/2) | 3,383 authenticated updates in one hour | MacBook Pro and iPhone 13 over USB. [Wi-Fi recovery](https://github.com/Two-Weeks-Team/maclounge/pull/3) was tested separately. |
+| Physical device review | A scripted rejection on iPhone 13 reached the Mac over USB. No receipts or deliveries followed. | Separate synthetic meeting on QA apps. The deadline example above was replayed separately. |
+| [Agent decisions](https://github.com/Two-Weeks-Team/maclounge/pull/36) | 440 silent, 169 act, 80 hold and 31 ask across 720 decisions | Repeated synthetic cases across development revisions after fixes. These counts describe behavior. They do not estimate real-world accuracy. |
+| Draft checks | 165 of 169 drafts had no structured claims. The checker detected all 845 injected examples. | Five fixed unsupported expressions applied to each draft. Free-form factual accuracy remains unmeasured. |
+
+The Docker demo above exercises a smaller, scripted set. It does not reproduce those model runs or device measurements. [Earlier results and limitations (Korean)](lounge/EVIDENCE.md)
+
 ## Project status
 
-On a MacBook Pro and iPhone 13, one 60-minute USB run recorded 3,383 authenticated updates. We also verified Mac actions and tested unplugging to switch to Wi-Fi on the same network, then reconnecting the cable to return to USB. [USB test results](https://github.com/Two-Weeks-Team/maclounge/pull/2) · [Wi-Fi and USB recovery results](https://github.com/Two-Weeks-Team/maclounge/pull/3)
+The iPhone and Mac apps are available to build from source. Distribution work is tracked in [M3](https://github.com/Two-Weeks-Team/maclounge/milestone/3). See the [roadmap (Korean)](docs/ROADMAP.md), [milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) and [release procedure](docs/RELEASE.md).
 
-MacLounge is available to [build from source](#build-and-connect). The first GitHub Release, a notarized Mac download, TestFlight, and clean-device installation verification are pending in [M3](https://github.com/Two-Weeks-Team/maclounge/milestone/3).
+[![Native build and test history](https://img.shields.io/badge/Actions-app_builds-44546A?style=flat-square)](https://github.com/Two-Weeks-Team/maclounge/actions/workflows/build.yml)
+[![Synthetic replay history](https://img.shields.io/badge/Actions-agent_replay-14665B?style=flat-square)](https://github.com/Two-Weeks-Team/maclounge/actions/workflows/lounge.yml)
 
-See the [roadmap](docs/ROADMAP.md) and [GitHub milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) for planned work and acceptance criteria.
+## Contribute
 
-Run `swift test` for package tests. The **MacLoungePhone** scheme also has simulator UI tests.
+1. [Open an issue](https://github.com/Two-Weeks-Team/maclounge/issues) with the platform, expected behavior and a minimal reproduction. Use synthetic data and remove secrets and personal paths.
+2. For native changes, run `swift test` and exercise the affected screens with the **MacLoungePhone** UI tests. For agent changes, follow the [Lounge checks](lounge/README.md#verification-and-regenerating-material).
+3. Open a pull request with the change, commands run, results and anything you could not verify. Include screenshots for visual changes.
 
-[Maintainer release procedure](docs/RELEASE.md)
-
-MacLounge is an independent open-source project. Mac, macOS, and iPhone are trademarks of Apple Inc.
+[MIT license](LICENSE) · MacLounge is an independent open-source project. Mac, macOS, and iPhone are trademarks of Apple Inc.
