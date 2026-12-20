@@ -62,11 +62,11 @@ flowchart TB
 | [Bridge](Apps/Mac/LoungeBridge) and [ledger](lounge/crates) | The Mac talks to `cottaged` over a Unix socket. Rust and a Python reference implementation use SQLite with write-ahead logging. |
 | [Workflows](lounge/flows) and [agent](lounge/python/lounge/agent.py) | Python, LangGraph and LangChain Deep Agents run the steps, limit tools and pause for review. MCP provides optional read-only access to mail and calendars. |
 | [Flow editor](lounge/canvas) | React, TypeScript and React Flow display editable workflows through a [local server](lounge/python/lounge/server.py). |
-| [Tests and evaluation](lounge/tests) | XCTest, pytest, Rust tests and Playwright cover device interactions, policies, persistence and the editor. A separate LangSmith local evaluation checks recorded behavior. |
+| [Native tests](Tests) and [agent tests](lounge/tests) | XCTest, pytest, Rust tests and Playwright cover device interactions, policies, persistence and the editor. A separate LangSmith local evaluation checks recorded behavior. |
 
 ## Decision flow
 
-**A client moves a deadline from the 22nd to the 27th.** You already approved the old draft. The correction stops that pending action. The agent checks the sources, prepares a replacement and asks you to review it again.
+**A follow-up email moves an agreed deadline from the 22nd to the 27th.** You already approved the old draft. The correction stops that pending action. The agent checks the sources, prepares a replacement and asks you to review it again.
 
 ```mermaid
 sequenceDiagram
@@ -181,10 +181,10 @@ The app and the agent have different test environments. [Build 153](https://gith
 | --- | --- | --- |
 | [Device connection](https://github.com/Two-Weeks-Team/maclounge/pull/2) | 3,383 authenticated updates in one hour | MacBook Pro and iPhone 13 over USB. [Wi-Fi recovery](https://github.com/Two-Weeks-Team/maclounge/pull/3) was tested separately. |
 | Physical device review | A scripted rejection on iPhone 13 reached the Mac over USB. No receipts or deliveries followed. | Separate synthetic meeting on QA apps. The deadline example above was replayed separately. |
-| [Agent decisions](https://github.com/Two-Weeks-Team/maclounge/pull/36) | 440 silent, 169 act, 80 hold and 31 ask across 720 decisions | Repeated synthetic cases across development revisions after fixes. These counts describe behavior. They do not estimate real-world accuracy. |
+| Agent decisions · December submission record | 440 silent, 169 act, 80 hold and 31 ask across 720 decisions | Repeated synthetic cases across development revisions after fixes. These counts describe behavior. They do not estimate real-world accuracy. |
 | Draft checks | 165 of 169 drafts had no structured claims. The checker detected all 845 injected examples. | Five fixed unsupported expressions applied to each draft. Free-form factual accuracy remains unmeasured. |
 
-The Docker demo above exercises a smaller, scripted set. It does not reproduce those model runs or device measurements. [Earlier results and limitations (Korean)](lounge/EVIDENCE.md)
+The decision counts and draft checks come from the submission’s evaluation notes. The raw submission logs are outside this repository. The Docker demo above exercises a smaller, scripted set. It does not reproduce those model runs or device measurements. [Earlier results and limitations (Korean)](lounge/EVIDENCE.md)
 
 ## Project status
 
