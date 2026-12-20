@@ -14,7 +14,7 @@ MacLounge blocks the old approval, checks the follow-up email and drafts a corre
 [Hackathon entry](#hackathon-contribution) · [Try the agent](#try-the-agent) · [iPhone dashboard](#what-it-does) · [Build the apps](#build-and-connect) · [Architecture](#architecture) · [Decision flow](#decision-flow) · [Evidence](#what-we-tested) · [Contribute](#contribute)
 
 <p align="center">
-  <a href="https://github.com/Two-Weeks-Team/maclounge/raw/refs/heads/main/docs/demo/review.mp4">
+  <a href="https://github.com/Two-Weeks-Team/maclounge/raw/e89d118988ed3b2b0f4ccd79e883b373934d929d/docs/demo/review.mp4">
     <picture>
       <source media="(prefers-reduced-motion: reduce)" srcset="docs/demo/deadline.webp">
       <img src="docs/demo/review.webp" width="760" alt="A follow-up email moves the deadline from December 22 to 27. MacLounge blocks the approved reply, checks the new draft and records a rejection.">
@@ -22,9 +22,11 @@ MacLounge blocks the old approval, checks the follow-up email and drafts a corre
   </a>
 </p>
 
-[Download the captioned demo (MP4, 2 min 17 s)](https://github.com/Two-Weeks-Team/maclounge/raw/refs/heads/main/docs/demo/review.mp4) · [Still frame](docs/demo/deadline.webp) · [See the decision flow](#decision-flow)
+[Download the captioned demo (MP4, 2 min 17 s)](https://github.com/Two-Weeks-Team/maclounge/raw/e89d118988ed3b2b0f4ccd79e883b373934d929d/docs/demo/review.mp4) · [Still frame](docs/demo/deadline.webp) · [See the decision flow](#decision-flow)
 
-The demo replays recorded model calls on synthetic mail and calendar data. At **02:01**, a separate test shows a real Mac and iPhone 13 connected over USB. An automated test taps Reject on a synthetic request. This English excerpt has captions and no audio.
+The demo replays recorded model calls on synthetic mail and calendar data. The captions are in English. The original messages and drafts stay in Korean. There is no audio.
+
+At **02:01**, a separate test shows a real Mac and iPhone 13 connected over USB. An automated test taps Reject on a synthetic request. The Mac records the rejection with no delivery.
 
 ## Hackathon contribution
 
@@ -35,9 +37,9 @@ The original app paired a spare iPhone with a Mac and displayed live readings in
 | Judging criterion | What happened | Where to check |
 | --- | --- | --- |
 | Usefulness · 30 | Across four comparisons of two deadline changes, the median was 5.5 manual steps vs. 4 with Lounge. Reusing the old reply could take just a one-digit edit. We did not time people. | [Correction handling](lounge/tests/test_revisions.py) · Submission PDF p. 4 |
-| Judgment · 25 | Of 720 decisions, 440 stayed quiet. The agent held conflicting evidence and could ask one question about missing eligibility details. | [Decision rules](docs/architecture.md#from-an-event-to-a-decision) · [Results and limits](#what-we-tested) |
+| Judgment · 25 | In 720 decisions after fixes, the agent stayed quiet on all 440 inputs labeled for silence. Earlier runs had errors. | [Decision rules](docs/architecture.md#from-an-event-to-a-decision) · [Results and limits](#what-we-tested) |
 | Task completion · 20 | The calendar identified the meeting. The email supplied the new date. The draft kept the same owner and recipient and went back for review. | Demo 00:21–00:59 · [Agent tools](lounge/python/lounge/agent.py) |
-| Personalization · 15 | With the same 20 posts and four profiles, clearer work limits cut extra checklists from four to zero. A researcher kept the paper review. A founder focused on funding did not. | [Relevance tests](lounge/tests/test_task_context.py) · Submission PDF p. 5 |
+| Personalization · 15 | After seeing errors, we refined four profiles and reran the same 20 posts. Extra checklists fell from four to zero. The researcher kept the paper review while the founder focused on funding applications. | [Relevance tests](lounge/tests/test_task_context.py) · Submission PDF p. 5 |
 | Control and traceability · 10 | The old approval could not authorize the edit. Rejecting the replacement left zero deliveries, even after a late approval. | Demo 01:13–02:01 · [Approval checks](docs/architecture.md#what-approval-means) |
 
 The numbers beside the criteria are their weights. The measurements come from the submitted evaluation on repeated synthetic cases. The PDF references are for reviewers with the submission. The linked tests and [offline demo](#try-the-agent) are public.
