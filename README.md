@@ -188,8 +188,10 @@ The decision counts and draft checks come from the submission’s evaluation not
 
 The iPhone and Mac apps are available to build from source. Distribution work is tracked in [M3](https://github.com/Two-Weeks-Team/maclounge/milestone/3). See the [roadmap (Korean)](docs/ROADMAP.md), [milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) and [release procedure](docs/RELEASE.md).
 
-[![Native build and test history](https://img.shields.io/badge/Actions-app_builds-44546A?style=flat-square)](https://github.com/Two-Weeks-Team/maclounge/actions/workflows/build.yml)
-[![Synthetic replay history](https://img.shields.io/badge/Actions-agent_replay-14665B?style=flat-square)](https://github.com/Two-Weeks-Team/maclounge/actions/workflows/lounge.yml)
+[![Local CI on macOS](https://img.shields.io/badge/local_CI-macOS-14665B?style=flat-square)](docs/local-ci.md)
+[![Main commit history](https://img.shields.io/badge/main-commit_checks-44546A?style=flat-square)](https://github.com/Two-Weeks-Team/maclounge/commits/main/)
+
+[Local CI](docs/local-ci.md) runs four jobs on a maintainer’s Mac. The badges link to instructions and commit history. Open a commit’s checks for its actual result. GitHub-hosted workflows run only on manual dispatch.
 
 ## Contribute
 
