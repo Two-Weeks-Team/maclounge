@@ -12,11 +12,17 @@
 [Build the apps](#build-and-connect) · [Try the agent](#try-the-agent) · [Architecture](#architecture) · [Decision flow](#decision-flow) · [Evidence](#what-we-tested) · [Contribute](#contribute)
 
 <p align="center">
-  <img src="docs/images/desk-setup.jpg" alt="An iPhone 13 connected to the Mac by USB during a test run" width="254">
-  <img src="docs/images/iphone-lounge.png" alt="CPU, memory and disk readings above a white cat sleeping on a terracotta cushion" width="197">
+  <a href="https://www.linkedin.com/feed/update/urn:li:activity:7538983720821837824/">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/one-room.webp">
+      <img src="docs/images/one-room-motion.webp" alt="On a real iPhone, the cat jumps onto the TV showing live Mac CPU history. The shelf shows free disk space, and the bowls track CPU and memory." width="288">
+    </picture>
+  </a>
+  <br>
+  <a href="https://www.linkedin.com/feed/update/urn:li:activity:7538983720821837824/">Watch the 16-second demo on LinkedIn</a> · <a href="docs/images/one-room.webp">Still frame</a>
 </p>
 
-I built MacLounge for the iPhone I used for automated tests. Between runs it was already plugged in, so I gave it a job. The cat's food and water bowls show how much CPU and memory are left. Tap either bowl to see the numbers.
+I wanted a cat on my desk without one walking across my work. The iPhone I used for automated tests was already plugged in, so I gave it a living room. The TV plots my Mac’s CPU and memory history. As the Mac gets busier, the food and water levels drop. Tap a bowl to see the numbers.
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -119,7 +125,7 @@ This is one synthetic correction scenario. The Lounge executor produces a local 
 - **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. The iPhone labels the active connection and marks paused updates.
 - **See readings on the Mac too.** The MacLounge window and menu bar menu show the connection status, current CPU usage, and memory pressure.
 
-[Current companion artwork](docs/cat-companion-art.md) · [Earlier dial layout](docs/images/iphone-dashboard.gif)
+[How the companion artwork works](docs/cat-companion-art.md)
 
 </details>
 
@@ -165,14 +171,6 @@ Keep MacLounge open on both devices and your iPhone unlocked. Tap the question m
 - To have the cat point to the selected file, open **Settings → Cat Visits** on your Mac. Under **Point to Files in Finder**, check Accessibility access. Keep Finder in front while the cat points. Switching to another app ends the pointing visit. **Show in Finder** works even if you leave this off.
 - To use **Capture Screen**, open **Screen Recording Settings…** in the Mac app and click **Open Screen Recording Settings**. Enable MacLounge in System Settings and reopen it if macOS asks. Captures stay on the Mac in **Pictures/MacLounge**.
 
-<details>
-<summary>Mac dashboard and screen recording guide</summary>
-
-<img src="docs/images/mac-settings.png" alt="The MacLounge Mac window showing the USB connection, current CPU usage, memory pressure and screen recording settings button" width="360">
-<img src="docs/images/mac-screen-recording.png" alt="MacLounge's Screen Recording guide with the button that opens macOS privacy settings" width="360">
-
-</details>
-
 ## What we tested
 
 The app and the agent have different test environments. [Build 153](https://github.com/Two-Weeks-Team/maclounge/tree/834382ba5ac73c5c70d2601c178acdcf0679eb54) is the product snapshot for the December 2026 evaluation.
@@ -190,8 +188,10 @@ The decision counts and draft checks come from the submission’s evaluation not
 
 The iPhone and Mac apps are available to build from source. Distribution work is tracked in [M3](https://github.com/Two-Weeks-Team/maclounge/milestone/3). See the [roadmap (Korean)](docs/ROADMAP.md), [milestones](https://github.com/Two-Weeks-Team/maclounge/milestones) and [release procedure](docs/RELEASE.md).
 
-[![Native build and test history](https://img.shields.io/badge/Actions-app_builds-44546A?style=flat-square)](https://github.com/Two-Weeks-Team/maclounge/actions/workflows/build.yml)
-[![Synthetic replay history](https://img.shields.io/badge/Actions-agent_replay-14665B?style=flat-square)](https://github.com/Two-Weeks-Team/maclounge/actions/workflows/lounge.yml)
+[![Local CI on macOS](https://img.shields.io/badge/local_CI-macOS-14665B?style=flat-square)](docs/local-ci.md)
+[![Main commit history](https://img.shields.io/badge/main-commit_checks-44546A?style=flat-square)](https://github.com/Two-Weeks-Team/maclounge/commits/main/)
+
+[Local CI](docs/local-ci.md) runs four jobs on a maintainer’s Mac. The badges link to instructions and commit history. Open a commit’s checks for its actual result. GitHub-hosted workflows run only on manual dispatch.
 
 ## Contribute
 
