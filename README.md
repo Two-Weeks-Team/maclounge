@@ -1,6 +1,8 @@
 # MacLounge
 
-**Turn a spare iPhone into a live Mac dashboard. Review what your personal agent wants to do next, right from your desk.**
+**You approved a reply promising delivery on December 22. Then the deadline moved to December 27.**
+
+MacLounge blocks the old approval, checks the follow-up email and drafts a correction. You review the new version on your Mac or iPhone. The demo keeps everything local and sends no email.
 
 [![macOS 14+ and iOS 17+](https://img.shields.io/badge/macOS_14%2B-iOS_17%2B-405567?style=flat-square)](Package.swift)
 [![SwiftUI](https://img.shields.io/badge/SwiftUI-native-C74B25?style=flat-square)](Apps)
@@ -9,20 +11,38 @@
 [![Rust ledger](https://img.shields.io/badge/Rust-SQLite-714937?style=flat-square)](lounge/crates)
 [![MIT license](https://img.shields.io/badge/license-MIT-475568?style=flat-square)](LICENSE)
 
-[Build the apps](#build-and-connect) · [Try the agent](#try-the-agent) · [Architecture](#architecture) · [Decision flow](#decision-flow) · [Evidence](#what-we-tested) · [Contribute](#contribute)
+[Hackathon entry](#hackathon-contribution) · [Try the agent](#try-the-agent) · [iPhone dashboard](#what-it-does) · [Build the apps](#build-and-connect) · [Architecture](#architecture) · [Decision flow](#decision-flow) · [Evidence](#what-we-tested) · [Contribute](#contribute)
 
 <p align="center">
-  <a href="https://www.linkedin.com/feed/update/urn:li:activity:7538983720821837824/">
+  <a href="https://github.com/Two-Weeks-Team/maclounge/raw/e89d118988ed3b2b0f4ccd79e883b373934d929d/docs/demo/review.mp4">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/one-room.webp">
-      <img src="docs/images/one-room-motion.webp" alt="On a real iPhone, the cat jumps onto the TV showing live Mac CPU history. The shelf shows free disk space, and the bowls track CPU and memory." width="288">
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/demo/deadline.webp">
+      <img src="docs/demo/review.webp" width="760" alt="A follow-up email moves the deadline from December 22 to 27. MacLounge blocks the approved reply, checks the new draft and records a rejection.">
     </picture>
   </a>
-  <br>
-  <a href="https://www.linkedin.com/feed/update/urn:li:activity:7538983720821837824/">Watch the 16-second demo on LinkedIn</a> · <a href="docs/images/one-room.webp">Still frame</a>
 </p>
 
-I wanted a cat on my desk without one walking across my work. The iPhone I used for automated tests was already plugged in, so I gave it a living room. The TV plots my Mac’s CPU and memory history. As the Mac gets busier, the food and water levels drop. Tap a bowl to see the numbers.
+[Download the captioned demo (MP4, 2 min 17 s)](https://github.com/Two-Weeks-Team/maclounge/raw/e89d118988ed3b2b0f4ccd79e883b373934d929d/docs/demo/review.mp4) · [Still frame](docs/demo/deadline.webp) · [See the decision flow](#decision-flow)
+
+The demo replays recorded model calls on synthetic mail and calendar data. The captions are in English. The original messages and drafts stay in Korean. There is no audio.
+
+At **02:01**, a separate test shows a real Mac and iPhone 13 connected over USB. An automated test taps Reject on a synthetic request. The Mac records the rejection with no delivery.
+
+## Hackathon contribution
+
+**ComBba · [2026 LangChain Personal Agent Hackathon](https://aifactory.space/ko/competitions/9326) · [Build 153](https://github.com/Two-Weeks-Team/maclounge/tree/834382ba5ac73c5c70d2601c178acdcf0679eb54)**
+
+The original app paired a spare iPhone with a Mac and displayed live readings in a cat’s living room. For [this entry](https://github.com/Two-Weeks-Team/maclounge/issues/32), I built **Lounge**, a personal agent using LangChain Deep Agents. It reads permitted sources, decides when to stay quiet and prepares drafts. I added a workflow editor, notification rules and a Mac ledger that checks which version you approved.
+
+| Judging criterion | What happened | Where to check |
+| --- | --- | --- |
+| Usefulness · 30 | Across four comparisons of two deadline changes, the median was 5.5 manual steps vs. 4 with Lounge. Reusing the old reply could take just a one-digit edit. We did not time people. | [Correction handling](lounge/tests/test_revisions.py) · Submission PDF p. 4 |
+| Judgment · 25 | In 720 decisions after fixes, the agent stayed quiet on all 440 inputs labeled for silence. Earlier runs had errors. | [Decision rules](docs/architecture.md#from-an-event-to-a-decision) · [Results and limits](#what-we-tested) |
+| Task completion · 20 | The calendar identified the meeting. The email supplied the new date. The draft kept the same owner and recipient and went back for review. | Demo 00:21–00:59 · [Agent tools](lounge/python/lounge/agent.py) |
+| Personalization · 15 | After seeing errors, we refined four profiles and reran the same 20 posts. Extra checklists fell from four to zero. The researcher kept the paper review while the founder focused on funding applications. | [Relevance tests](lounge/tests/test_task_context.py) · Submission PDF p. 5 |
+| Control and traceability · 10 | The old approval could not authorize the edit. Rejecting the replacement left zero deliveries, even after a late approval. | Demo 01:13–02:01 · [Approval checks](docs/architecture.md#what-approval-means) |
+
+The numbers beside the criteria are their weights. The measurements come from the submitted evaluation on repeated synthetic cases. The PDF references are for reviewers with the submission. The linked tests and [offline demo](#try-the-agent) are public.
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -109,6 +129,19 @@ This is one synthetic correction scenario. The Lounge executor produces a local 
 
 ## What it does
 
+<p align="center">
+  <a href="https://www.linkedin.com/feed/update/urn:li:activity:7538983720821837824/">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/one-room.webp">
+      <img src="docs/images/one-room-motion.webp" alt="On a real iPhone, the cat jumps onto the TV showing live Mac CPU history. The shelf shows free disk space, and the bowls track CPU and memory." width="288">
+    </picture>
+  </a>
+  <br>
+  <a href="https://www.linkedin.com/feed/update/urn:li:activity:7538983720821837824/">Watch the 16-second demo on LinkedIn</a> · <a href="docs/images/one-room.webp">Still frame</a>
+</p>
+
+I wanted a cat on my desk without one walking across my work. The iPhone I used for automated tests was already plugged in, so I gave it a living room. The TV plots my Mac’s CPU and memory history. As the Mac gets busier, the food and water levels drop. Tap a bowl to see the numbers.
+
 <details>
 <summary>Explore the living room, disk review, Mac actions and connection options</summary>
 
@@ -173,7 +206,7 @@ Keep MacLounge open on both devices and your iPhone unlocked. Tap the question m
 
 ## What we tested
 
-The app and the agent have different test environments. [Build 153](https://github.com/Two-Weeks-Team/maclounge/tree/834382ba5ac73c5c70d2601c178acdcf0679eb54) is the product snapshot for the December 2026 evaluation.
+The app and the agent have different test environments. The correction replay and the physical phone test used separate synthetic requests.
 
 | Check | Observation | Scope |
 | --- | --- | --- |
