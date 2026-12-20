@@ -1,4 +1,5 @@
 *
+!tests/requirements-review.lock
 !tests/*.py
 !tests/fixtures/*.json
 !tests/fixtures/*.jsonl

@@ -15,7 +15,7 @@
   <a href="docs/images/agent/request.webp"><img src="docs/images/agent/request.webp" width="23%" alt="The same draft on iPhone 13 with Approve and Reject controls"></a>
 </p>
 
-The TV in the cat’s room shows live Mac activity. The other two screens show the same pending reply on a Mac and an iPhone 13 in a USB test with synthetic data. Tap a screenshot to zoom in. The phone’s separate “Connect Mac Agent” prompt is for [optional Mac commands](#ask-the-maclounge-cat).
+The TV in the cat’s room shows live Mac activity. The Mac and iPhone 13 show the same pending reply about a December 17 proposal. This USB test used a separate synthetic example from the deadline change below. Select a screen to zoom in. “Connect Mac Agent” is for [optional Mac commands](#ask-the-maclounge-cat).
 
 [Watch the demo](#a-deadline-changes) · [Replay it locally](#try-the-agent) · [Hackathon entry](#hackathon-contribution) · [Technology map](docs/architecture.md#technology-map) · [Results](docs/evaluation.md) · [Build the apps](#build-and-connect)
 
@@ -64,7 +64,7 @@ The numbers beside the criteria are their weights. The measurements come from th
 
 ## One paper, four different jobs
 
-A paper review landed on the founder’s checklist as well as the researcher’s. We narrowed the founder’s work to funding applications and made each role’s responsibilities explicit.
+Only the researcher needed to review a paper. The founder, developer and team lead each got an unnecessary checklist. We narrowed the founder’s work to funding applications and made each role’s responsibilities explicit.
 
 <p align="center">
   <a href="docs/images/agent/profiles-before.webp"><img width="48%" src="docs/images/agent/profiles-before.webp" alt="Before, all four profiles got a checklist. Three were unnecessary."></a>
@@ -91,7 +91,7 @@ Look for `old=blocked date=Dec27 decision=reject new_receipts=0` twice and **2 p
 docker run --rm --network none maclounge:review lounge eval --engine langsmith-local --out /tmp/score
 ```
 
-Check for `"controls_caught":true` and `"count":33,"passed":33`. Wait for the remaining checks to finish. [How local scoring works](lounge/README.md#local-evaluation).
+Check for `"controls_caught":true` and `"count":33,"passed":33`. Wait for **exit code 0** after the additional ledger tests. Criteria that also need browser or device tests remain partially verified in Docker. [How local scoring works](lounge/README.md#local-evaluation).
 
 <details>
 <summary>Explore a different workflow with mock receipts and a rollback</summary>

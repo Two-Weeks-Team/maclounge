@@ -1,6 +1,7 @@
 # Extend the Python 3.12 demo wheel with the fixtures needed for local scoring.
 FROM maclounge:demo
-RUN python -m pip install --no-cache-dir pytest==8.4.2 agentevals==0.0.9 && python -m pip check
+COPY tests/requirements-review.lock /tmp/requirements-review.lock
+RUN python -m pip install --require-hashes --no-cache-dir --only-binary=:all: -r /tmp/requirements-review.lock && python -m pip check
 WORKDIR /usr/local/lib/python3.12/site-packages
 COPY --chmod=644 tests/*.py tests/
 COPY --chmod=644 tests/fixtures/*.json tests/fixtures/*.jsonl tests/fixtures/
