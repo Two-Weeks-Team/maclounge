@@ -1,0 +1,5 @@
+*
+!tests/*.py
+!tests/fixtures/*.json
+!tests/fixtures/*.jsonl
+!quality/storage_series.json

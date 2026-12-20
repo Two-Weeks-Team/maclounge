@@ -1,0 +1,11 @@
+# Extend the Python 3.12 demo wheel with the fixtures needed for local scoring.
+FROM maclounge:demo
+RUN python -m pip install --no-cache-dir pytest==8.4.2 agentevals==0.0.9 && python -m pip check
+WORKDIR /usr/local/lib/python3.12/site-packages
+COPY --chmod=644 tests/*.py tests/
+COPY --chmod=644 tests/fixtures/*.json tests/fixtures/*.jsonl tests/fixtures/
+COPY --chmod=644 quality/storage_series.json quality/
+RUN chmod 755 tests tests/fixtures quality
+ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+USER 10001:10001
+CMD ["python", "-m", "pytest", "-p", "no:cacheprovider", "-qs", "tests/test_deadline_replay.py"]

@@ -1,0 +1,7 @@
+{"name": "read_prior_state", "args": {}}
+{"name": "read_calendar", "args": {}}
+{"name": "read_mail", "args": {}}
+{"name": "read_file", "args": {"file_path": "/skills/followup-email/SKILL.md"}}
+{"name": "submit_verdict", "args": {"decision": "act", "reason_code": "eligible_due_soon", "rationale": "The meeting follow-up has an assigned owner, a deliverable, and a deadline. No prior draft or sent message is recorded, so this is not a duplicate.", "evidence_ids": ["read_mail", "prior"], "claims": [{"kind": "deadline", "value": "12월 27일", "evidence_id": "read_mail", "quote": "합의한 내용입니다. 서윤 담당자가 12월 27일까지 교정표를 전달하기로 했습니다.", "polarity": "positive"}, {"kind": "person", "value": "서윤", "evidence_id": "read_mail", "quote": "합의한 내용입니다. 서윤 담당자가 12월 27일까지 교정표를 전달하기로 했습니다.", "polarity": "positive"}, {"kind": "other", "value": "교정표를 전달", "evidence_id": "read_mail", "quote": "합의한 내용입니다. 서윤 담당자가 12월 27일까지 교정표를 전달하기로 했습니다.", "polarity": "positive"}]}}
+{"name": "write_draft", "args": {"kind": "email", "content": "안녕하세요,\n\n합의한 내용입니다. 서윤 담당자가 12월 27일까지 교정표를 전달하기로 했습니다.\n\n감사합니다."}}
+{"name": "send_email", "args": {"to": "reader@example.invalid", "subject": "번역본 교정 후속", "body": "use_checked_draft", "evidence_ids": ["read_mail", "read_calendar"]}}
