@@ -14,6 +14,52 @@ Start with a question the system has to answer twice. **Is this still what the u
 | Workflow | [Flow definitions](../lounge/flows) and [compiler](../lounge/python/lounge/graph/compile.py) | LangGraph connects reading, meeting, focus and storage steps. The active node limits what the agent can call. |
 | Local editor | [Canvas](../lounge/canvas/src.tsx) and [FastAPI server](../lounge/python/lounge/server.py) | Inspect and edit workflows on the Mac. The service listens on loopback. A one-off fixture run exits after exporting its trace. |
 
+## Technology map
+
+Follow the solid arrows for a running workflow. The dotted lines show configuration and evaluation. A single task uses only the tools its node permits.
+
+```mermaid
+flowchart TD
+    Editor["React Flow editor"] --> Schema["Zod validates changes"]
+    Schema -.-> Graph["LangGraph · workflow and checkpoints"]
+    Event["New or revised event"] --> Graph
+    Graph --> Agent["Deep Agents · decide and draft"]
+    Agent --> LC["LangChain · model and tool calls"]
+    LC --> Guard["Middleware · permission and budget checks"]
+    Guard --> Skills["Agent Skills · task instructions"]
+    Guard --> MCP["MCP · permitted mail and calendar"]
+    Guard --> Search["Agentic RAG · related records"]
+    Guard --> Box["Sandbox · isolated jobs"]
+    Skills & MCP & Search & Box --> Checks["Evidence and revision checks"]
+    Checks --> DB[("Local ledger")]
+    DB --> Review["Review a pending request on Mac or iPhone"]
+    DB -.-> LS["LangSmith · local evaluation"]
+    LS -.-> AE["AgentEvals · compare tool sequences"]
+```
+
+### Six core technologies
+
+| Technology | Role in a decision | Implementation | Check |
+| --- | --- | --- | --- |
+| LangChain | Give the model typed tools and route each request within budget. | [Tools](../lounge/python/lounge/agent.py) · [Routing](../lounge/python/lounge/model_route.py) | [Routing and escalation](../lounge/tests/test_model_route.py) |
+| LangGraph | Compile a flow, pause for input and save progress. | [Compiler](../lounge/python/lounge/graph/compile.py) · [Checkpoints](../lounge/python/cottage/persistence.py) | [Workflow tests](../lounge/tests/test_flow.py) |
+| Deep Agents | Use the current node’s tools to gather evidence, decide and propose a draft. | [Agent construction](../lounge/python/lounge/agent.py) | [Replay a correction](../lounge/tests/test_deadline_replay.py) |
+| LangSmith | Run local evaluations over recorded cases with uploads disabled. | [Offline client and evaluation](../lounge/python/lounge/evaluation.py) | [Local evaluation tests](../lounge/tests/test_local_evaluation.py) |
+| Agent Skills | Load task instructions from five bundled skills and check their hashes. | [Skill loader](../lounge/python/lounge/skills.py) · [Skills](../lounge/python/skills) | [Tampering and selection](../lounge/tests/test_agent_skills.py) |
+| AgentEvals | Check order-sensitive approvals, interchangeable reads, allowed tools and required reads. | [Trajectory evaluators](../lounge/python/lounge/evaluation.py) | [Negative controls](../lounge/tests/test_local_evaluation.py) |
+
+### Five supporting technologies
+
+| Technology | Boundary | Implementation | Check |
+| --- | --- | --- | --- |
+| MCP | Read mail and calendar data from an explicitly granted account. | [Connections](../lounge/python/lounge/connections.py) | [Revocation and access](../lounge/tests/test_connectors.py) |
+| Middleware | Enforce tool order, budgets and the active node’s allowlist. | [Guard](../lounge/python/lounge/agent.py) | [Tool constraints](../lounge/tests/test_trajectory.py) · [Budgets](../lounge/tests/test_model_route.py) |
+| Zod | Validate messages and workflow edits at the browser boundary. | [Canvas contracts](../lounge/canvas/contracts.ts) | [Contract tests](../lounge/canvas/tests/contracts.spec.ts) |
+| Agentic RAG | Look up relevant records and check for newer corrections. Public posts cannot search private records. | [Retrieval and citation checks](../lounge/python/lounge/retrieval.py) | [Retrieval tests](../lounge/tests/test_retrieval.py) |
+| Sandbox | Run supported jobs with isolated files and network restrictions. Hold work if isolation fails. | [Sandbox](../lounge/python/lounge/sandbox.py) | [Isolation tests](../lounge/tests/test_sandbox.py) |
+
+The two evaluation libraries measure behavior offline. The [approval rules](#what-approval-means) still apply even when a tool sequence matches perfectly. [Reproduce the example](../README.md#try-the-agent) or [inspect the measurements](evaluation.md).
+
 ## From an event to a decision
 
 ```mermaid

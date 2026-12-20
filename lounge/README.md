@@ -22,7 +22,7 @@ cd lounge
 python -m pip install --require-hashes -r requirements.lock
 python -m pip install maturin==1.16.0 pytest
 (cd canvas && npm ci && npm run build)
-maturin develop --locked
+maturin develop --locked --extras eval
 cargo build --locked -p cottaged
 export PATH="$PWD/target/debug:$PATH"
 lounge init --preset 1
@@ -45,6 +45,21 @@ Each fixture writes to a new temporary database under its output path and export
 - `meeting` reads the earlier state, the calendar and the mail, makes a grounded decision and draft, and simulates the user's approval. It moves the test clock 11 seconds past the approval and creates exactly one file.
 - `demo` covers a document read for 120 seconds and revisited, before and after a meeting, focus and the daily report, questions and silence. After the user declines internal-meeting emails three times, it simulates the night and the next morning. It reviews and approves the before-and-after path in which seven of nine meeting drafts change, then compares the next meeting's note with the email draft after the change is undone. The expected output is 27 lines, including 18 events and the flow history, and two mock receipts.
 - `eval` compares against [sealed synthetic expectations](quality/SEALED): 120 decisions, the same 20 documents for each profile, 20 improvement cases and separate stress cases. All 12 improvement tests expect the proposal to be held. These results do not stand for independent reviewers' judgments, real success rates, time saved or model speed.
+
+## Local evaluation
+
+Continue in `lounge/` with the environment and temporary `work` directory above. The `eval` extra installs AgentEvals. Allow several minutes for both ledgers. The [Docker alternative](../README.md#try-the-agent) includes the same fixtures.
+
+```sh
+python -m pytest -qs tests/test_deadline_replay.py
+lounge eval --engine langsmith-local --out "$work/local-evaluation"
+```
+
+1. **Correct a date.** The [Q14 replay](tests/test_deadline_replay.py) pairs the synthetic case in [live_cases.json](tests/fixtures/live_cases.json) with [recorded tool arguments](tests/fixtures/deadline.jsonl). Source names resolve to the IDs created in this run. Quotes remain unchanged. The graph uses a local test model and a synthetic MCP server. Both ledgers must produce the same draft hash, block the old approval, require a new decision after an edit and reject a late approval.
+2. **Score trajectories.** The [local evaluation](python/lounge/evaluation.py) freezes 33 cases, seals the ledgers and runs LangSmith locally with uploads off. AgentEvals checks required and allowed tools, ordered approvals and reads whose order can vary. The ledger checks decisions, citations and effects separately. The report in `evaluation.json` should show 33 passes and `controls_caught` set to true.
+3. **Check the exit status.** The command then runs additional pytest checks on the Rust and reference ledgers. Inspect `criteria.json` and `criteria-*.xml` in the output directory. Some criteria also depend on browser or device tests. Those remain partial here. The [full local CI](../docs/local-ci.md) runs those suites separately.
+
+These commands do not call a model provider. The [December measurements](../docs/evaluation.md) used live models on synthetic inputs.
 
 ## Notification baseline
 
