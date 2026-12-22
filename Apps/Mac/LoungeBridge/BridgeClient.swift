@@ -31,7 +31,7 @@ final class BridgeClient: ObservableObject {
   /// Handoffs the phone asked for in this run. The text goes to the phone, not to the Mac's clipboard.
   private var phoneHandoffs: Set<String> = []
   /// A run the phone approved, waiting for the phone to confirm it. Sent with every poll until answered.
-  @Published private(set) var phoneConfirm: LoungeConfirm?
+  @Published private(set) var hostPhoneConfirm: LoungeConfirm?
   private var phoneConfirmDeadline: Date?
   @Published var connected = false
   /// The lounge's account of cleanup proposals (storage_state): the folders it applied and what it can put back.
@@ -82,7 +82,51 @@ final class BridgeClient: ObservableObject {
     default: return nil
     }
   }
-  var phoneCard: LoungeCard? { cards.last?.forPhone() }
+  // Only an explicitly installed, live Mac adapter can display a shared
+  // request. Team decisions never enter the standalone socket or its spool.
+  enum TeamInput {
+    case choice(LoungeReply)
+    case confirmation(String)
+    case disconnected
+  }
+
+  struct TeamChannel {
+    let card: LoungeCard
+    let confirmation: LoungeConfirm?
+    /// The trusted adapter rechecks the registration and session for every poll.
+    let isCurrent: () -> Bool
+    let receive: (TeamInput) -> Void
+  }
+
+  @Published private(set) var team: TeamChannel?
+
+  func presentTeam(_ channel: TeamChannel?) {
+    guard let channel else { team = nil; return }
+    let card = channel.card
+    guard channel.isCurrent(), card.kind == "team.v1", card.id.hasPrefix("team:"),
+      card.generation?.isEmpty == false, !card.digest.isEmpty, card.forPhone() == card,
+      channel.confirmation.map({ $0.requestID == card.id }) ?? true
+    else {
+      team = nil
+      channel.receive(.disconnected)
+      return
+    }
+    team = channel
+  }
+
+  var phoneCard: LoungeCard? {
+    guard let team, team.isCurrent() else { return cards.last?.forPhone() }
+    return team.card
+  }
+
+  var phoneConfirm: LoungeConfirm? {
+    // A standalone confirmation already has a running deadline. Keep both
+    // its challenge and its reply on that channel until it settles.
+    if let hostPhoneConfirm { return hostPhoneConfirm }
+    guard let team, team.isCurrent() else { return nil }
+    return team.confirmation
+  }
+
   init(home: URL) {
     directory = home
     try? FileManager.default.createDirectory(
@@ -239,6 +283,7 @@ final class BridgeClient: ObservableObject {
   /// Sends one frame. A request that acts on the ledger carries `answering`, the generation of what it answers, or the
   /// current one.
   func send(_ type: String, _ body: [String: Any], queue: Bool = true, answering: String? = nil) -> String? {
+    guard !type.hasPrefix("team."), !(body["schema"] as? String ?? "").hasPrefix("team.") else { return nil }
     func redact(_ input: Any) -> Any {
       if let text = input as? String { return LoungePrivacy.scrub(text) }
       if let values = input as? [String: Any] { return values.mapValues(redact) }
@@ -273,11 +318,22 @@ final class BridgeClient: ObservableObject {
     return String(id)
   }
   func phone(_ reply: LoungeReply) {
-    if let card = phoneCard, reply.fromEarlierApp(card) {
+    if reply.id.hasPrefix("team:") {
+      guard let team, shareWithPhone, team.isCurrent(), reply.answers(team.card),
+        reply.edited == nil, reply.pick == nil,
+        ["approve", "reject", "revoke"].contains(reply.choice)
+      else { return }
+      team.receive(.choice(reply))
+      return
+    }
+    // A standalone choice may already be in flight when the display switches.
+    // Validate it against the latest standalone revision, never the team card.
+    guard let card = cards.last?.forPhone() else { return }
+    if reply.fromEarlierApp(card) {
       if error != HostRefusals.earlierPhoneNotice { error = HostRefusals.earlierPhoneNotice }
       return
     }
-    guard let card = phoneCard, reply.answers(card), pendingPhone != card.id
+    guard reply.answers(card), pendingPhone != card.id
     else { return }
     guard card.phoneChoices.contains(reply.choice) else { return }
     if reply.choice == "amend" {
@@ -491,7 +547,7 @@ final class BridgeClient: ObservableObject {
     let gone = cards.filter { $0.generation != generation }.map(\.id)
     cards.removeAll { $0.generation != generation }
     if let pending = pendingPhone, gone.contains(pending) { pendingPhone = nil }
-    phoneConfirm = nil
+    hostPhoneConfirm = nil
     phoneConfirmDeadline = nil
     if !gone.isEmpty, error != HostRefusals.staleNotice { error = HostRefusals.replacedNotice }
     // Rooms of the earlier ledger go too. A new run of the outbox makes the phone start over as well, and the host
@@ -603,8 +659,8 @@ final class BridgeClient: ObservableObject {
     let gone = { (id: String) in all || ids.contains(id) }
     cards.removeAll { gone($0.id) }
     if let pending = pendingPhone, gone(pending) { pendingPhone = nil }
-    if let confirm = phoneConfirm, gone(confirm.requestID) {
-      phoneConfirm = nil
+    if let confirm = hostPhoneConfirm, gone(confirm.requestID) {
+      hostPhoneConfirm = nil
       phoneConfirmDeadline = nil
     }
     if all {
@@ -626,16 +682,22 @@ final class BridgeClient: ObservableObject {
       answerPhone(confirm, ok: false, reason: "not_shared")
       return
     }
-    phoneConfirm = confirm
+    hostPhoneConfirm = confirm
     phoneConfirmDeadline = deadline
     confirmGeneration = generation
   }
 
   /// What the phone answered with its status.
   func phoneConfirmed(_ nonce: String?) {
-    guard let confirm = phoneConfirm else { return }
+    // Outbound priority does not change the owner of an in-flight nonce.
+    if let nonce, let team, shareWithPhone, team.isCurrent(), team.confirmation?.nonce == nonce {
+      guard hostPhoneConfirm?.nonce != nonce else { return }
+      team.receive(.confirmation(nonce))
+      return
+    }
+    guard let confirm = hostPhoneConfirm else { return }
     if let deadline = phoneConfirmDeadline, deadline <= Date() {
-      phoneConfirm = nil  // The host has held it already.
+      hostPhoneConfirm = nil  // The host has held it already.
       return
     }
     guard nonce == confirm.nonce else { return }
@@ -644,12 +706,16 @@ final class BridgeClient: ObservableObject {
 
   /// The phone link dropped while a confirmation waited: the host holds the run instead of waiting out the window.
   func phoneLost() {
-    guard let confirm = phoneConfirm else { return }
+    if let channel = team {
+      team = nil
+      channel.receive(.disconnected)
+    }
+    guard let confirm = hostPhoneConfirm else { return }
     answerPhone(confirm, ok: false, reason: "disconnected")
   }
 
   private func answerPhone(_ confirm: LoungeConfirm, ok: Bool, reason: String) {
-    phoneConfirm = nil
+    hostPhoneConfirm = nil
     phoneConfirmDeadline = nil
     send(
       "phone_confirm", ["receipt_id": confirm.receiptID, "nonce": confirm.nonce, "ok": ok, "reason": reason],

@@ -409,7 +409,7 @@ git commit -m "feat: surface source corrections on Mac and iPhone"
 |---|---|---|---|
 | [ML04.1](https://github.com/Two-Weeks-Team/maclounge/issues/51) | `lounge/python/lounge/team_bridge.py`, `lounge/tests/test_team_bridge.py` | `lounge/python/lounge/runner.py`, `Apps/Mac/LoungeBridge/BridgeClient.swift` | 기존 실행기와 충돌 방지 |
 | [ML04.2](https://github.com/Two-Weeks-Team/maclounge/issues/52) | `lounge/tests/test_team_phone.py` | `lounge/python/lounge/phone_confirm.py`, `Apps/iPhone/RoomView.swift`, `Apps/iPhone/PhoneLink.swift` | iPhone에서 최신안만 승인 |
-| [ML04.3](https://github.com/Two-Weeks-Team/maclounge/issues/53) | `docs/phone-pilot.md`, `Tests/MacLoungeKitTests/TeamReceiptTests.swift` | `Sources/MacLoungeKit/LoungeBridge.swift`, `Apps/Mac/LoungeBridge/RoomView.swift`, `Apps/iPhone/RoomView.swift`, `Tests/iPhoneUI/DashboardTests.swift` | 실기기에서 결과와 보류 확인 |
+| [ML04.3](https://github.com/Two-Weeks-Team/maclounge/issues/53) | `docs/phone-pilot.md`, `Tests/MacLoungeKitTests/TeamReceiptTests.swift` | `Sources/MacLoungeKit/LoungeBridge.swift`, `Apps/Mac/LoungeBridge/RoomView.swift`, `Apps/iPhone/RoomView.swift`, `Tests/iPhoneUI/DashboardTests.swift`, `lounge/canvas/src.tsx`, `lounge/canvas/tests/notifications.spec.ts` | 실기기에서 결과와 보류 확인, CI에서 발견한 알림 규칙 전환 오류 수정 |
 
 ### ML04.1 · 기존 실행기와 충돌 방지
 
@@ -468,11 +468,12 @@ swift test --filter TeamReceiptTests/testReceiptReconciliation
 ```
 
 - [ ] 연결 복구 때 실행 대신 상태만 조회한다. 화면에 변경된 날짜, 실행자, 판독자, 보류 사유를 표시하고 USB·Wi-Fi 실기기 절차를 기록한다.
+- [ ] 전체 CI에서 재현된 알림 규칙 전환 오류를 확인한다. 사용자가 바뀌면 이전 편집란을 숨기고 새 규칙이 표시된 뒤에만 입력을 받는다. 첫 창에 저장한 하루 최대 4회가 유지되고 구판을 연 두 번째 창의 9회 저장은 거부되어야 한다.
 - [ ] 같은 명령을 다시 실행한다. 지정한 시험이 실제로 선택되어 실패 0건이어야 한다. 수동 조건도 증거와 함께 확인한다.
 - [ ] 관련 파일만 검토하고 한 커밋으로 남긴다.
 
 ```sh
-git add -- Sources/MacLoungeKit/LoungeBridge.swift Apps/Mac/LoungeBridge/RoomView.swift Apps/iPhone/RoomView.swift docs/phone-pilot.md Tests/iPhoneUI/DashboardTests.swift Tests/MacLoungeKitTests/TeamReceiptTests.swift
+git add -- Sources/MacLoungeKit/LoungeBridge.swift Apps/Mac/LoungeBridge/RoomView.swift Apps/iPhone/RoomView.swift docs/phone-pilot.md Tests/iPhoneUI/DashboardTests.swift Tests/MacLoungeKitTests/TeamReceiptTests.swift lounge/canvas/src.tsx lounge/canvas/tests/notifications.spec.ts docs/superpowers/plans/2026-12-22-maclounge-team-release.md
 git diff --cached --check
 git commit -m "test: verify the phone to Mac deadline flow"
 ```

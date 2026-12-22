@@ -52,12 +52,62 @@ final class PhoneLink: ObservableObject {
     private var macSendsRooms = false
     @Published var loungeReply: LoungeReply? {
         didSet {
-            if let reply = loungeReply, reply.choice == "approve" { approvedInSession.insert(reply.id) }
+            if let reply = loungeReply, reply.choice == "approve", !reply.id.hasPrefix("team:") {
+                approvedInSession.insert(reply.id)
+            }
         }
     }
     /// Runs this phone approved since it launched. Only these are confirmed when the host asks after the cancel wait.
     private var approvedInSession: Set<String> = []
     private var loungeConfirmed: String?
+    /// A team approval is scoped to one exact card on this foreground connection.
+    private var teamApproval: LoungeCard?
+
+    func chooseTeam(_ choice: String, on card: LoungeCard) {
+        guard foreground, isPaired, status == .live, loungeCard == card, loungeReply == nil,
+              card.kind == "team.v1", card.id.hasPrefix("team:"), !card.digest.isEmpty,
+              card.generation?.isEmpty == false, card.fields["Target"] == "schedule.md",
+              let revision = Int(card.fields["Version"] ?? ""), revision > 0,
+              card.fields["Change"]?.isEmpty == false else { return }
+        switch (card.fields["State"], choice) {
+        case ("awaiting_decision", "approve"), ("awaiting_decision", "reject"),
+             ("pending_undo", "revoke"): break
+        default: return
+        }
+        let reply = LoungeReply(card: card, choice: choice)
+        teamApproval = choice == "approve" ? card : nil
+        loungeConfirmed = nil
+        loungeReply = reply
+    }
+
+    private func endTeamSession() {
+        teamApproval = nil
+        if loungeCard?.kind == "team.v1" {
+            loungeReply = nil
+            loungeConfirmed = nil
+            loungeCard = nil
+        }
+    }
+
+    private func confirmation(for challenge: LoungeConfirm?) -> String? {
+        if let approval = teamApproval {
+            guard let card = loungeCard, card.kind == "team.v1",
+                  LoungeReply(card: approval, choice: "approve").answers(card),
+                  ["Target", "Change", "Version"].allSatisfy({ approval.fields[$0] == card.fields[$0] }),
+                  ["awaiting_decision", "pending_undo"].contains(card.fields["State"]) else {
+                teamApproval = nil
+                return nil
+            }
+        }
+        guard let challenge else { return nil }
+        if challenge.requestID.hasPrefix("team:") {
+            guard let card = loungeCard, card.fields["State"] == "pending_undo",
+                  teamApproval?.id == challenge.requestID, challenge.receiptID == card.digest
+            else { return nil }
+            return challenge.nonce
+        }
+        return approvedInSession.contains(challenge.requestID) ? challenge.nonce : nil
+    }
     @Published private(set) var agent: AgentUpdate?
     @Published private(set) var pendingAgent: AgentRequest?
     private var agentDeadline: TimeInterval = 0
@@ -326,6 +376,7 @@ final class PhoneLink: ObservableObject {
             }
             startListeners()
         } else {
+            endTeamSession()
             stopListener(on: .usb)
             stopListener(on: .wifi)
             challenge = nil
@@ -355,6 +406,7 @@ final class PhoneLink: ObservableObject {
         if next != status {
             status = next
             if next == .stale {
+                endTeamSession()
                 activeRoute = nil
                 actionQueue.disconnected()
                 disconnectStorage()
@@ -428,6 +480,7 @@ final class PhoneLink: ObservableObject {
         askedHandoffs = []
         copiedHandoff = nil
         approvedInSession = []
+        teamApproval = nil
         loungeConfirmed = nil
         agent = nil
         pendingAgent = nil
@@ -705,16 +758,26 @@ final class PhoneLink: ObservableObject {
             actionQueue.expire(now: time)
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
+                endTeamSession()
                 actionQueue.disconnected()
                 disconnectStorage()
             }
             receiveStorage(poll.storage, now: time, key: key)
+            // Finish this poll with the standalone choice already made. The Mac
+            // rechecks its revision. Do not attach the choice to the new card.
+            let switchingReply: LoungeReply?
+            if poll.loungeCard?.kind == "team.v1", let card = loungeCard, card.kind != "team.v1",
+               let reply = loungeReply, reply.answers(card) {
+                switchingReply = reply
+            } else {
+                switchingReply = nil
+            }
             if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
             if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
             // The confirmation repeats the user's own approval from this session. Nothing else answers it.
-            loungeConfirmed = poll.loungeConfirm.flatMap { approvedInSession.contains($0.requestID) ? $0.nonce : nil }
+            loungeConfirmed = confirmation(for: poll.loungeConfirm)
             if let frame = poll.room {
                 let run = rooms.sessionID
                 // The Mac repeats a frame until the phone confirms it. Only a change is published, so a repeat does not
@@ -792,7 +855,7 @@ final class PhoneLink: ObservableObject {
                                                                earlierTheme: earlierTheme)
             let status = PhoneStatus(action: action, visit: visitSignal,
                                      storage: outboundStorage,
-                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: loungeReply, catStage: visit.stage,
+                                     loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: switchingReply ?? loungeReply, catStage: visit.stage,
                                      keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
                                      room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
                                      wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil)

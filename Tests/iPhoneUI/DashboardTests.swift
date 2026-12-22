@@ -6,6 +6,42 @@ import UIKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testTeamReviewAndReadback() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        func card(_ state: String, version: String = "2") -> LoungeCard {
+            var value = LoungeCard(id: "team:p", kind: "team.v1", title: "Deadline", digest: "review-" + version,
+                                   fields: ["State": state, "Version": version, "Target": "schedule.md",
+                                            "Change": "2026-12-22 → 2026-12-27"])
+            value.generation = "session"
+            return value
+        }
+        let review = card("awaiting_decision")
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: review)
+        try withDashboardUpdates(offered, key: key) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            let approve = app.buttons["team-approve"]
+            XCTAssertTrue(approve.waitForExistence(timeout: 5))
+            approve.tap()
+        }
+        XCTAssertEqual(try poll(offered, key: key).loungeReply, LoungeReply(card: review, choice: "approve"))
+        let proof = LoungeConfirm(requestID: review.id, receiptID: review.digest, nonce: "check")
+        let waiting = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card("pending_undo"), loungeConfirm: proof)
+        XCTAssertEqual(try poll(waiting, key: key).loungeConfirmed, "check")
+        let changed = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card("pending_undo", version: "3"), loungeConfirm: proof)
+        XCTAssertNil(try poll(changed, key: key).loungeConfirmed)
+        XCTAssertNil(try poll(waiting, key: key).loungeConfirmed)
+        let done = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card("verified"))
+        try withDashboardUpdates(done, key: key) {
+            XCTAssertTrue(app.staticTexts["team-readback"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-revoke"].exists)
+        }
+    }
+
     func testLoungeReviewOnPairedPhone() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
@@ -34,6 +70,13 @@ final class DashboardTests: XCTestCase {
             XCTAssertEqual(answer.loungeReply, LoungeReply(card: card, choice: choice))
             XCTAssertNil(answer.action)
             XCTAssertNil(answer.agent)
+            // The Mac may switch channels before receiving the last standalone reply.
+            var team = LoungeCard(id: "team:next", kind: "team.v1", title: "Review", digest: "team",
+                                  fields: ["State": "held"])
+            team.generation = "session"
+            let switchPoll = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: team)
+            XCTAssertEqual(try poll(switchPoll, key: key).loungeReply, answer.loungeReply)
+            XCTAssertNil(try poll(switchPoll, key: key).loungeReply)
         }
         // After the cancel wait the host asks the phone to confirm a run. The phone answers only for an approval it gave
         // in this session, and never for one it rejected or never saw.
@@ -2756,10 +2799,17 @@ extension DashboardTests {
                 .matching(NSPredicate(format: "label CONTAINS %@", "초안입니다")).firstMatch.exists)
             // Showing it takes the conversation to that line and clears the notice.
             app.buttons["roomArrivedShow"].tap()
-            let line = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label BEGINSWITH %@", "Claude, Manual handoff")).firstMatch
-            XCTAssertTrue(wait { line.exists && !line.frame.isEmpty && app.frame.contains(line.frame) && line.isHittable },
-                          "the answer's line is on screen")
+            let line = app.staticTexts
+                .matching(NSPredicate(format: "label == %@", "Claude, Manual handoff, 초안입니다")).firstMatch
+            let bar = app.navigationBars["제안서 방"]
+            // Let Show in Chat finish scrolling on its own before asking XCTest for a hit point.
+            var previous: CGRect?
+            XCTAssertTrue(wait {
+                let frame = line.exists ? line.frame : .null
+                defer { previous = frame }
+                return !frame.isEmpty && frame == previous && app.frame.contains(frame)
+                    && bar.exists && frame.minY >= bar.frame.maxY && line.isHittable
+            }, "the answer's line is on screen")
             XCTAssertTrue(wait { !arrived.exists }, "the notice goes once the line is shown")
             // The chosen promise is corrected while the user writes again: the choice is dropped and the reason shown.
             reveal(field, in: app)

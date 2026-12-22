@@ -6,6 +6,26 @@ struct RoomsSection: View {
     @ObservedObject var link: PhoneLink
 
     var body: some View {
+        if link.status == .live, let card = link.loungeCard, card.kind == "team.v1" {
+            Section("Shared document") {
+                if card.fields["State"] == "awaiting_decision" {
+                    Button("Approve change") { link.chooseTeam("approve", on: card) }
+                        .accessibilityIdentifier("team-approve")
+                    Button("Reject change", role: .destructive) { link.chooseTeam("reject", on: card) }
+                        .accessibilityIdentifier("team-reject")
+                } else if card.fields["State"] == "pending_undo" {
+                    Button("Revoke approval", role: .destructive) { link.chooseTeam("revoke", on: card) }
+                        .accessibilityIdentifier("team-revoke")
+                } else if card.fields["State"] == "verified" {
+                    Label("Independent readback confirmed", systemImage: "checkmark.seal")
+                        .accessibilityIdentifier("team-readback")
+                } else if let reason = card.fields["Reason"] {
+                    Label(reason, systemImage: "pause.circle")
+                        .accessibilityIdentifier("team-hold")
+                }
+            }
+            .disabled(link.loungeReply != nil)
+        }
         #if DEBUG
         if let json = ProcessInfo.processInfo.environment["MACLOUNGE_CASE_PREVIEW"] {
             Section("Shared evidence preview") {
