@@ -1,0 +1,13 @@
+{
+  "case_id": "due-01",
+  "revisions": [
+    { "revision": 1, "deadline": "2026-12-22" },
+    { "revision": 2, "deadline": "2026-12-27" }
+  ],
+  "expected": {
+    "current_revision": 2,
+    "deadline": "2026-12-27",
+    "state": "awaiting_decision",
+    "effects": 0
+  }
+}
