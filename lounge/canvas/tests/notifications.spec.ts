@@ -80,11 +80,39 @@ test("two people keep their own rules; preview, save, refuse a stale edit, rejec
   // Two devices editing version 1: the second save is refused and nothing of it is kept.
   const other = await browser.newPage();
   await other.goto(at);
+  // Even a single render of the old editor can take input for the new person.
+  const switched = await page.evaluateHandle(() => {
+    let stale = false;
+    const observer = new MutationObserver(() => {
+      if (
+        document.querySelector('button[aria-pressed="true"]')?.textContent ===
+          "Minji" &&
+        document.querySelector("h2")?.textContent?.startsWith("Doyun's") &&
+        document.querySelector('[aria-label="Max per day"]:enabled')
+      )
+        stale = true;
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+    return () => {
+      observer.disconnect();
+      return stale;
+    };
+  });
   await page.getByRole("button", { name: "Minji" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Minji's notification rules · v1" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Max per day")).toHaveValue("2");
+  expect(await switched.evaluate((finish) => finish())).toBe(false);
   await expect(
     other.getByRole("heading", { name: "Minji's notification rules · v1" }),
   ).toBeVisible();
   await page.getByLabel("Max per day").fill("4");
+  await expect(page.getByLabel("Max per day")).toHaveValue("4");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Minji's notification rules · v2" }),

@@ -20,6 +20,17 @@ struct RoomView: View {
   private var room: RoomOutbox.Room? { client.rooms.first { $0.id == selected } ?? client.rooms.first }
 
   var body: some View {
+    VStack(spacing: 0) {
+      if let team = client.team, team.isCurrent() {
+        TeamDocumentSummary(card: team.card).padding(12)
+        Divider()
+      }
+      roomContent
+    }
+    .frame(minWidth: 720, minHeight: 520)
+  }
+
+  private var roomContent: some View {
     HStack(alignment: .top, spacing: 0) {
       List(client.rooms, selection: $selected) { room in
         Text(verbatim: room.name).tag(room.id)
@@ -34,7 +45,6 @@ struct RoomView: View {
         Spacer()
       }
     }
-    .frame(minWidth: 720, minHeight: 520)
     .onChange(of: room?.id) { _, _ in
       pick(room?.info?.preselected)
     }
@@ -155,6 +165,27 @@ struct RoomView: View {
         Text(verbatim: "Next: " + task.displayNext).font(.footnote)
       }
     }
+  }
+}
+
+struct TeamDocumentSummary: View {
+  let card: LoungeCard
+
+  var body: some View {
+    GroupBox {
+      VStack(alignment: .leading, spacing: 8) {
+        Text(verbatim: card.title).font(.headline)
+        ForEach(LoungeLabels.sorted(card.fields.keys), id: \.self) { key in
+          LabeledContent(key) {
+            Text(verbatim: card.fields[key] ?? "").textSelection(.enabled)
+          }
+        }
+      }
+      .padding(8)
+    } label: {
+      Label("Shared document", systemImage: "doc.text")
+    }
+    .accessibilityIdentifier("team-receipt")
   }
 }
 

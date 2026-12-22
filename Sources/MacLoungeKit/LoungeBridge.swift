@@ -458,3 +458,189 @@ public struct LoungeDecisions {
     try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
   }
 }
+
+/// Read-only projection for the single AC04 document pilot. The trusted parent
+/// supplies the appointments and delivers each child reply to its own request.
+public struct TeamReceipt: Sendable {
+  private struct Start: Decodable, Equatable, Sendable {
+    let execution_id: String
+    let started_at: Int64
+  }
+
+  private struct Effect: Decodable {
+    let execution_id, observer: String
+    let observed_at: Int64
+  }
+
+  private struct Reply: Decodable {
+    let status: String
+    let replay: Bool?
+    let start: Start?
+    let effect: Effect?
+    let reason: String?
+  }
+
+  private let review: TeamCase
+  private let original: Data
+  private let generation, digest, executor, observer: String
+  private var start: Start?
+  private var state = "preparing"
+  private var reason: String?
+  private var lookup: Data?
+  private var canSettleDecision = false
+
+  /// Once a start proof could have left the host, a missing start receipt
+  /// cannot tell us whether the writer ran.
+  public enum Submission: Sendable { case update, revocation, confirmation }
+
+  public init(prepare: Data, generation: String, executor: String, observer: String) throws {
+    let review = try TeamCase.decode(prepare)
+    guard review.action == "prepare", review.roleID == "owner",
+      review.sourceDigest == RoomSync.sha256("2026-12-27"),
+      review.targetDigest == RoomSync.sha256("Deadline 2026-12-22"),
+      review.draftDigest == RoomSync.sha256("Deadline 2026-12-27"),
+      !generation.isEmpty, !executor.isEmpty, !observer.isEmpty,
+      Set([executor, observer, review.actorID]).count == 3
+    else { throw TeamCase.WireError.invalid }
+    let fields = try JSONSerialization.jsonObject(with: prepare)
+    let sorted = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
+    self.review = review
+    self.original = sorted
+    self.digest = RoomSync.sha256(String(decoding: sorted, as: UTF8.self))
+    self.generation = generation
+    self.executor = executor
+    self.observer = observer
+  }
+
+  /// Never retransmit a decision on reconnect. Keep the original operation
+  /// and scope, and use a fresh request ID for this lookup.
+  public mutating func statusRequest(expiresAt: String? = nil) throws -> Data {
+    lookup = nil
+    guard var fields = try JSONSerialization.jsonObject(with: original) as? [String: Any] else {
+      throw TeamCase.WireError.invalid
+    }
+    fields["action"] = "status"
+    fields["request_id"] = UUID().uuidString.lowercased()
+    fields["expires_at"] = expiresAt ?? review.expiresAt
+    let data = try JSONSerialization.data(withJSONObject: fields)
+    _ = try TeamCase.decode(data)
+    lookup = data
+    return data
+  }
+
+  /// The parent binds this child pipe to the exact outstanding status request.
+  /// Only the live decision session can attest an open revocation window.
+  public mutating func receiveStatus(
+    _ data: Data?, for request: Data, generation: String, canRevoke: Bool = false
+  ) {
+    guard lookup == request, self.generation == generation else { return }
+    lookup = nil
+    let stopped = state == "held" && canSettleDecision
+    guard let data, let reply = try? JSONDecoder().decode(Reply.self, from: data),
+      reply.replay != nil else { return receive(nil) }
+    if reply.start != nil { return receive(data) }
+    if state == "pending_undo", start == nil, canRevoke,
+      reply.status == "pending_undo", reply.effect == nil { return }
+    guard start == nil, canSettleDecision, stopped || state == "unknown"
+    else { return receive(nil) }
+    guard reply.effect == nil else { return }
+    switch reply.status {
+    // AC04 also answers denied/replay=false when the lookup itself failed.
+    // Only a replay of the identical admitted status request disambiguates it.
+    case "denied" where reply.replay == true, "cancelled":
+      state = reply.status
+    case "pending_undo" where canRevoke && !stopped:
+      state = reply.status
+    default: return
+    }
+    canSettleDecision = false
+    reason = nil
+  }
+
+  /// A missing reply could conceal a committed start. Keep the execution ID
+  /// across interruptions and never infer success from the save alone.
+  public mutating func receive(_ data: Data?, after submission: Submission = .update) {
+    guard !["verified", "denied", "cancelled"].contains(state) else { return }
+    let prior = state
+    let reply = data.flatMap { try? JSONDecoder().decode(Reply.self, from: $0) }
+    if prior == "held", canSettleDecision, submission != .confirmation, reply?.start == nil {
+      return  // Only a bound status lookup can settle a stopped review.
+    }
+    lookup = nil
+    if submission == .confirmation {
+      canSettleDecision = false
+    } else if prior != "unknown" {
+      canSettleDecision = prior == "awaiting_decision"
+        || (prior == "pending_undo" && submission == .revocation)
+    }
+    state = "unknown"
+    reason = "Waiting for independent readback."
+    guard let reply else { return }
+    if let receipt = reply.start {
+      guard receipt.execution_id == "team:" + review.operationID,
+        receipt.started_at >= 0, start == nil || receipt == start, reply.replay != nil
+      else { return }
+      start = receipt
+      if reply.status == "verified", let effect = reply.effect,
+        effect.execution_id == receipt.execution_id, effect.observer == observer,
+        effect.observed_at >= receipt.started_at
+      {
+        state = "verified"
+        reason = nil
+      } else if prior != "unknown", reply.status == "verifying", reply.effect == nil {
+        state = "verifying"
+      }
+      return
+    }
+    guard start == nil, reply.effect == nil, prior != "unknown", submission != .confirmation else { return }
+    switch reply.status {
+    case "awaiting_decision" where prior == "preparing" && reply.replay == false:
+      state = reply.status
+      reason = nil
+    case "pending_undo" where prior == "awaiting_decision" && reply.replay == false:
+      state = reply.status
+      reason = nil
+    case "denied", "cancelled":
+      state = reply.status
+      reason = nil
+    case "held":
+      state = "held"
+      // A local stop invalidates the pending challenge before it can be
+      // submitted. A generic transport failure does not prove this.
+      if prior == "pending_undo", ["disconnect", "late", "review_changed"].contains(reply.reason) {
+        canSettleDecision = true
+      }
+      switch reply.reason {
+      case "late": reason = "The confirmation window expired."
+      case "disconnect", "connection": reason = "The paired connection was lost."
+      case "version": reason = "The connected version does not match."
+      default: reason = "Review the latest request and access before continuing."
+      }
+    default: break
+    }
+  }
+
+  public var card: LoungeCard {
+    let titles = [
+      "preparing": "Checking access", "awaiting_decision": "Review the deadline",
+      "pending_undo": "Approved · waiting for confirmation", "held": "On hold",
+      "verifying": "Checking the saved document", "unknown": "Result unconfirmed",
+      "verified": "Saved and verified", "cancelled": "Cancelled", "denied": "Declined",
+    ]
+    var fields = [
+      "Target": review.targetID, "Version": String(review.revision),
+      "Change": "2026-12-22 → 2026-12-27", "State": state == "preparing" ? "held" : state,
+      "Executor": executor,
+    ]
+    fields["Reason"] = reason
+    fields["Execution"] = start?.execution_id
+    if state == "verified" {
+      fields["Saved by"] = fields.removeValue(forKey: "Executor")
+      fields["Read by"] = observer
+    }
+    var card = LoungeCard(id: "team:" + review.requestID, kind: "team.v1",
+                          title: titles[state] ?? "On hold", digest: digest, fields: fields)
+    card.generation = generation
+    return card
+  }
+}

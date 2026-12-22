@@ -759,7 +759,9 @@ function Notifications() {
       );
     }
   };
-  if (!state || !draft) return <h2>{error.code || "Loading rules…"}</h2>;
+  // The selection changes before the effect clears the previous draft.
+  if (!state || state.current.person !== person || !draft)
+    return <h2>{error.code || "Loading rules…"}</h2>;
   const v = state.current.version;
   const field = (k, label, type = "text") => (
     <label>

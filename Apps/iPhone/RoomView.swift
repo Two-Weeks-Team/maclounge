@@ -16,6 +16,12 @@ struct RoomsSection: View {
                 } else if card.fields["State"] == "pending_undo" {
                     Button("Revoke approval", role: .destructive) { link.chooseTeam("revoke", on: card) }
                         .accessibilityIdentifier("team-revoke")
+                } else if card.fields["State"] == "verified" {
+                    Label("Independent readback confirmed", systemImage: "checkmark.seal")
+                        .accessibilityIdentifier("team-readback")
+                } else if let reason = card.fields["Reason"] {
+                    Label(reason, systemImage: "pause.circle")
+                        .accessibilityIdentifier("team-hold")
                 }
             }
             .disabled(link.loungeReply != nil)
