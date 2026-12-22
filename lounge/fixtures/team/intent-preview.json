@@ -1,0 +1,60 @@
+[
+  {
+    "target": "schedule.md",
+    "change": "Move deadline to Dec 22",
+    "preview": {
+      "room": "schedule",
+      "sender": "member-a",
+      "role": "researcher",
+      "case_id": "due-01",
+      "revision": 1,
+      "pending_ids": [
+        "due-review"
+      ],
+      "intent": {
+        "kind": "agreement",
+        "request_id": "due-review",
+        "next_action": "review"
+      }
+    }
+  },
+  {
+    "target": "schedule.md",
+    "change": "Move deadline to Dec 27",
+    "preview": {
+      "room": "schedule",
+      "sender": "member-a",
+      "role": "researcher",
+      "case_id": "due-01",
+      "revision": 2,
+      "pending_ids": [
+        "due-review"
+      ],
+      "intent": {
+        "kind": "agreement",
+        "request_id": "due-review",
+        "next_action": "review"
+      }
+    }
+  },
+  {
+    "target": "schedule.md",
+    "change": "Move deadline to Dec 27",
+    "preview": {
+      "room": "schedule",
+      "sender": "member-a",
+      "role": "researcher",
+      "case_id": "due-01",
+      "revision": 2,
+      "pending_ids": [
+        "due-review",
+        "summary-review"
+      ],
+      "intent": {
+        "kind": "agreement",
+        "request_id": null,
+        "next_action": "clarify"
+      }
+    }
+  }
+]

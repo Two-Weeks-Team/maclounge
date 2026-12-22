@@ -674,6 +674,58 @@ def facts(c, object_key):
     )
 
 
+def preview_intent(
+    text,
+    *,
+    target,
+    change,
+    room,
+    sender,
+    case_id,
+    revision,
+    role=None,
+    origin,
+    pending_ids,
+    previous_turn,
+):
+    """Return the complete TeamPrompt for a host-supplied target and change.
+
+    Keep this separate from ask(): its team flag addresses all standalone
+    apps. No message, assignment, permission or decision is written here.
+    """
+    from dataclasses import asdict
+    from .team_intent import resolve
+
+    require(
+        all(
+            isinstance(v, str) and v.strip()
+            for v in (target, change, room, sender, case_id)
+        ),
+        "card scope",
+    )
+    require(type(revision) is int and revision > 0, "revision")
+    scope = dict(
+        room=room,
+        sender=sender,
+        case_id=case_id,
+        revision=revision,
+        pending_ids=pending_ids,
+    )
+    intent = resolve(
+        text, dict(scope, role=role, origin=origin, previous_turn=previous_turn)
+    )
+    preview = dict(
+        scope,
+        role=role if isinstance(role, str) else None,
+        pending_ids=pending_ids.copy()
+        if isinstance(pending_ids, list)
+        and all(isinstance(key, str) for key in pending_ids)
+        else [],
+        intent=asdict(intent),
+    )
+    return dict(target=target, change=change, preview=preview)
+
+
 def ask(
     c,
     room_id,
