@@ -657,3 +657,159 @@ public enum RoomArrival {
     lines.last { $0.seq > seen && !quiet.contains($0.author) }
   }
 }
+
+/// A private stream for a single subscription. Never persist this in room history.
+extension RoomSync {
+  public struct Evidence: Decodable, Equatable, Sendable {
+    let project_id, room_id, case_id, source_digest: String
+    public let revision: Int64
+    public let source, source_name, previous, quote, interpretation, question: String
+  }
+
+  public struct CaseFrame: Decodable, Sendable {
+    struct Event: Decodable, Sendable {
+      let kind, session: String
+      let seq: Int
+      let card: Evidence?
+    }
+    let event: Event
+    // Keep the original JSON tokens for the strict team.v1 decoder.
+    let wire: String?
+
+    /// Preserve a bad frame's position so it clears the visible card without
+    /// swallowing a later withdrawal. Only synthetic previews use a batch.
+    static func previewFrames(_ data: Data) -> [Self?] {
+      struct Sample: Decodable {
+        let frame: CaseFrame?
+        init(from decoder: Decoder) {
+          frame = try? CaseFrame(from: decoder)
+        }
+      }
+      guard let samples = try? JSONDecoder().decode([Sample].self, from: data) else {
+        return [nil]
+      }
+      return samples.map(\.frame)
+    }
+  }
+
+  public struct CaseDisplay: Sendable {
+    public enum Status: Equatable, Sendable { case unavailable, held, readOnly }
+    public private(set) var status = Status.unavailable
+    public private(set) var card: Evidence?
+    public var canApprove: Bool { false }
+
+    private let projectID, roomID, caseID: String
+    private var session: String?
+    private var sequence = -1
+    private var revision: Int64 = 0
+
+    public init(projectID: String, roomID: String, caseID: String) {
+      self.projectID = projectID
+      self.roomID = roomID
+      self.caseID = caseID
+    }
+
+    /// The caller supplies a fresh subscription ID on reconnect. Clear the
+    /// previous contents synchronously, before waiting for even the first frame.
+    public mutating func begin(session: String?) {
+      self.session = session
+      sequence = -1
+      card = nil
+      status = .unavailable
+    }
+
+    public mutating func apply(_ frame: CaseFrame?) {
+      guard let frame else {
+        card = nil
+        status = .held
+        return
+      }
+      let event = frame.event
+      guard !event.session.isEmpty, event.session == session, event.seq > sequence else { return }
+      if sequence == -1 {
+        guard event.kind == "reset", event.seq == 0 else { return }
+        sequence = 0
+        return
+      }
+      sequence = event.seq
+      if event.kind == "show", let item = event.card, item.revision < revision { return }
+      card = nil
+      status = event.kind == "remove" ? .unavailable : .held
+      guard event.kind == "show", let item = event.card, let wire = frame.wire,
+        case .readOnly(let request) = TeamCase.preview(Data(wire.utf8)),
+        request.projectID == projectID, request.roomID == roomID, request.caseID == caseID,
+        item.project_id == projectID, item.room_id == roomID, item.case_id == caseID,
+        item.revision == request.revision, item.source_digest == request.sourceDigest,
+        !item.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        !item.source_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        RoomSync.sha256(item.source) == request.sourceDigest
+      else { return }
+      revision = item.revision
+      card = item
+      status = .readOnly
+    }
+  }
+}
+
+#if DEBUG && canImport(SwiftUI)
+import SwiftUI
+
+/// Synthetic input from lounge/tests/test_team_projection.py. This view has
+/// no access to the live bridge, an approval handler or any stored room.
+public struct CasePreview: View {
+  @State private var display: RoomSync.CaseDisplay
+  @State private var remaining: [RoomSync.CaseFrame?]
+
+  public init(json: String) {
+    let frames = RoomSync.CaseFrame.previewFrames(Data(json.utf8))
+    var model = RoomSync.CaseDisplay(projectID: "team", roomID: "design", caseID: "due-01")
+    model.begin(session: frames.first.flatMap { $0?.event.session })
+    for frame in frames.prefix(2) { model.apply(frame) }
+    _display = State(initialValue: model)
+    _remaining = State(initialValue: Array(frames.dropFirst(2)))
+  }
+
+  public var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Label("Deadline review", systemImage: "calendar").font(.title2.bold())
+      if let card = display.card {
+        Text(verbatim: "schedule.md, Version \(card.revision)")
+          .font(.headline).accessibilityAddTraits(.isHeader)
+        entry("You asked", card.quote)
+        entry("Team interpretation", card.interpretation)
+        Divider()
+        entry("Source", card.source_name)
+        if !card.previous.isEmpty {
+          entry("Previous deadline", card.previous)
+        }
+        entry("Current deadline", card.source)
+        entry("Open question", card.question)
+        HStack {
+          Button("Approve") {}.buttonStyle(.bordered).disabled(!display.canApprove)
+          Text("Read only").foregroundStyle(.secondary)
+        }
+      } else if display.status == .held {
+        Label("On hold. Check the source and connection.", systemImage: "pause.circle")
+      } else {
+        Label("Access unavailable", systemImage: "lock")
+      }
+      if !remaining.isEmpty {
+        Button("Load next update") {
+          guard !remaining.isEmpty else { return }
+          display.apply(remaining.removeFirst())
+        }.buttonStyle(.borderedProminent)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .fixedSize(horizontal: false, vertical: true)
+    .padding()
+  }
+
+  private func entry(_ title: String, _ text: String) -> some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text(verbatim: title).font(.caption.bold()).foregroundStyle(.secondary)
+      Text(verbatim: text)
+    }.accessibilityElement(children: .combine)
+  }
+}
+#endif

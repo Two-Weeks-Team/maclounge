@@ -6,6 +6,20 @@ struct RoomsSection: View {
     @ObservedObject var link: PhoneLink
 
     var body: some View {
+        #if DEBUG
+        if let json = ProcessInfo.processInfo.environment["MACLOUNGE_CASE_PREVIEW"] {
+            Section("Shared evidence preview") {
+                CasePreview(json: json)
+            }
+        } else {
+            liveRooms
+        }
+        #else
+        liveRooms
+        #endif
+    }
+
+    @ViewBuilder private var liveRooms: some View {
         if link.status == .live, !link.rooms.rooms.isEmpty {
             Section("Group Chat") {
                 if let refused = link.loungeRefused {

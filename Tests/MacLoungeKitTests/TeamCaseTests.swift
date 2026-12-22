@@ -4,7 +4,118 @@ import XCTest
 @testable import MacLoungeKit
 
 final class TeamCaseTests: XCTestCase {
+
+  func testRevisionDisplay() throws {
+    let second = try XCTUnwrap(fixture()["valid"]?.first)
+    let session = "a"
+    func frame(
+      _ kind: String, _ seq: Int, _ revision: Int = 2,
+      session: String = "a", source: String? = nil, wire: Object = [:],
+      changes: Object = [:]
+    ) throws -> RoomSync.CaseFrame {
+      var event: Object = ["kind": kind, "session": session, "seq": seq]
+      var container: Object = [:]
+      if kind == "show" {
+        let body = revision == 1 ? "2026-12-22" : "2026-12-27"
+        let digest = RoomSync.sha256(body)
+        var request = second
+        request["revision"] = revision
+        request["source_digest"] = digest
+        let card: Object = [
+          "project_id": "team", "room_id": "design", "case_id": "due-01",
+          "revision": revision, "source_digest": digest, "source": source ?? body,
+          "quote": "When is it due?", "interpretation": "Revised deadline",
+          "source_name": "design / deadline", "previous": revision == 1 ? "" : "2026-12-22",
+          "question": "Update schedule.md?",
+        ]
+        event["card"] = card.merging(changes) { _, new in new }
+        container["wire"] = String(
+          decoding: try encode(request.merging(wire) { _, new in new }), as: UTF8.self)
+      }
+      container["event"] = event
+      return try JSONDecoder().decode(RoomSync.CaseFrame.self, from: encode(container))
+    }
+    var display = RoomSync.CaseDisplay(projectID: "team", roomID: "design", caseID: "due-01")
+    display.begin(session: session)
+    display.apply(try frame("show", 1))
+    XCTAssertNil(display.card)
+    display.apply(try frame("reset", 0))
+    display.apply(try frame("show", 1, 1))
+    XCTAssertEqual(display.card?.source, "2026-12-22")
+    display.apply(try frame("show", 2))
+    display.apply(try frame("show", 3, 1))
+    XCTAssertEqual(display.card?.source, "2026-12-27")
+    XCTAssertEqual(display.card?.previous, "2026-12-22")
+    XCTAssertFalse(display.canApprove)
+    display.apply(try frame("remove", 4))
+    display.apply(try frame("show", 2))
+    display.apply(try frame("show", 5, 1))
+    XCTAssertNil(display.card)
+    XCTAssertEqual(display.status, .unavailable)
+    display.apply(try frame("show", 6, source: ""))
+    XCTAssertEqual(display.status, .held)
+    XCTAssertNil(display.card)
+    display.apply(try frame("show", 7, source: "changed"))
+    XCTAssertNil(display.card)
+    display.apply(try frame("show", 8, wire: ["schema": "team.v2"]))
+    XCTAssertEqual(display.status, .held)
+    display.apply(try frame("show", 9, changes: ["room_id": "other"]))
+    XCTAssertNil(display.card)
+    display.apply(try frame("show", 10, wire: ["project_id": "other"]))
+    XCTAssertNil(display.card)
+    display.apply(try frame("show", 11))
+    XCTAssertNotNil(display.card)
+    display.begin(session: "b")
+    XCTAssertNil(display.card)
+    display.apply(try frame("reset", 0, session: "b"))
+    display.apply(try frame("show", 12))
+    XCTAssertNil(display.card)
+    display.apply(try frame("show", 1, session: "b"))
+    XCTAssertNotNil(display.card)
+    display.apply(try frame("held", 2, session: "b"))
+    XCTAssertEqual(display.status, .held)
+    XCTAssertNil(display.card)
+    XCTAssertFalse(display.canApprove)
+    display.apply(try frame("show", 3, session: "b", changes: ["source_name": "  "]))
+    XCTAssertEqual(display.status, .held)
+    display.apply(try frame("show", 4, session: "b"))
+    XCTAssertNotNil(display.card)
+    display.begin(session: nil)
+    display.apply(try frame("show", 5, session: "b"))
+    XCTAssertNil(display.card)
+    XCTAssertEqual(display.status, .unavailable)
+  }
+
   private typealias Object = [String: Any]
+
+  func testMalformedPreviewFrameDoesNotDiscardNeighbors() throws {
+    let wire = try XCTUnwrap(fixture()["valid"]?.first)
+    let card: Object = [
+      "project_id": "team", "room_id": "design", "case_id": "due-01", "revision": 2,
+      "source_digest": try XCTUnwrap(wire["source_digest"]), "source": "2026-12-27",
+      "quote": "When?", "interpretation": "Updated", "previous": "2026-12-22",
+      "source_name": "deadline", "question": "Update?",
+    ]
+    let good: Object = [
+      "event": ["session": "a", "seq": 1, "kind": "show", "card": card] as Object,
+      "wire": String(decoding: try encode(wire), as: UTF8.self),
+    ]
+    let items: [Object] = [
+      ["event": ["session": "a", "seq": 0, "kind": "reset"]], good,
+      ["event": ["session": "a", "seq": 2, "kind": "show", "card": 7]],
+      ["event": ["session": "a", "seq": 3, "kind": "remove"]],
+    ]
+    let frames = RoomSync.CaseFrame.previewFrames(try JSONSerialization.data(withJSONObject: items))
+    var display = RoomSync.CaseDisplay(projectID: "team", roomID: "design", caseID: "due-01")
+    display.begin(session: "a")
+    let expected: [RoomSync.CaseDisplay.Status] = [.unavailable, .readOnly, .held, .unavailable]
+    XCTAssertEqual(frames.count, expected.count)
+    for (frame, status) in zip(frames, expected) {
+      display.apply(frame)
+      XCTAssertEqual(display.status, status)
+      XCTAssertEqual(display.card != nil, status == .readOnly)
+    }
+  }
 
   private func fixture() throws -> [String: [Object]] {
     let url = URL(fileURLWithPath: #filePath)
