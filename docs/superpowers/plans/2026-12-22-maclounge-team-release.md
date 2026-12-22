@@ -26,7 +26,7 @@
 
 ## 전체 순서
 
-| 주차 | 목표 | 먼저 병합 | 다음 병합 | 공개·판정 기준 |
+| 주차 | 목표 | 먼저 병합(후속 B는 순서 무관) | 다음 병합(후속 B는 순서 무관) | 공개·판정 기준 |
 |---|---|---|---|---|
 | 1–2주 | 처음 온 기여자가 직접 실행한다 | AC01 공개 기여 절차와 Rust 재현 시험 | ML01 Mac과 iPhone 개발 환경 재현 | 기여 안내와 이슈 양식, 오프라인 실행 기록을 공개할 준비를 한다. |
 | 3–4주 | 누가 무엇을 맡는지 정한다 | AC02 역할과 권한의 경계 | ML02 질문·지시·승인 의도 구분 | 한국어 의도 시험과 역할 제약을 첫 외부 기여 후보로 정리한다. |
@@ -55,8 +55,8 @@
 | 식별 | schema = team.v1, project_id, room_id, case_id, request_id, operation_id는 문자열이다. revision과 assignment_epoch는 양의 정수다. |
 | 동작 | action은 inspect, prepare, decide, status, cancel로 제한한다. AC05가 추가하는 handoff_offer, handoff_accept, import_skill은 두 쪽이 해당 능력을 확인했을 때만 사용한다. |
 | 범위 | actor_id, device_id, role_id, target_id, source_digest, target_digest, draft_digest, expires_at을 검증한다. 해시는 소문자 SHA-256, 시각은 UTC로 표기한다. 실제 신원은 연결에서 확인한다. |
-| 동의 | decision은 approve, reject, revoke 중 하나로 decide에만 보낸다. 만료와 권한 재검사를 통과한 명시적 동의만 사용한다. 철회 10초 뒤 iPhone은 동일 세션에서 5초 안에 자동 확인한다. 미확인·철회는 시작 불가다. |
-| 효과 | operation_id는 업무 한 번의 논리적 효과를 식별한다. 재전송과 인계에도 유지하며 같은 ID의 다른 본문은 거부한다. 실행 중인 대상의 새 ID 우회도 막는다. 승인 후 근거·담당·기기·대상이 바뀌면 새 검토가 필요하다. |
+| 동의 | decision은 approve, reject, revoke 중 하나로 decide에만 보낸다. 만료와 권한 재검사를 통과한 명시적 동의만 사용한다. 승인 후 10초 동안 철회가 없으면 iPhone은 동일 세션에서 5초 안에 자동 확인한다. 미확인·철회는 시작 불가다. |
+| 효과 | operation_id는 업무 한 번의 논리적 효과를 식별한다. 재전송과 인계에도 이 ID를 유지한다. prepare 이후 decide, status, cancel은 같은 operation_id로 원래 효과를 참조하며 각 요청에 별도 request_id를 쓴다. 같은 요청의 재전송은 request_id를 유지하고, 이때만 원래 요청과 본문 전체를 대조해 불일치하면 거부한다. 새 request_id로도 기존 효과의 대상이나 변경 내용을 바꿀 수 없다. 실행 중인 대상의 새 ID 우회도 막는다. 승인 후 근거·담당·기기·대상이 바뀌면 새 검토가 필요하다. |
 | 결과 | prepared → awaiting_decision → pending_undo → ready → started → verifying → verified. 동의와 철회 창은 MacLounge에서 관리하고 실제 시작은 AgentCottage가 단독으로 확정한다. 거부 denied, 사전 보류 held, 이미 시작했으나 불명확한 unknown을 분리한다. |
 | 복구 | status로만 조회하고 이전과 같은 영수증을 반환한다. unknown은 독립 판독 전까지 같은 대상의 실행을 계속 잠근다. 취소가 이미 완료된 변경을 되돌렸다고 표시하지 않는다. |
 
@@ -107,7 +107,7 @@ xcodebuild test -project ios/Hapi.xcodeproj -scheme Hapi \
 
 ### 다음 버전 운영
 
-* 공동 계획서는 구현에 앞서 별도 문서 PR로 반영한다. ML01.1에서는 기여 안내에 계획서 링크만 추가한다. 이어지는 마일스톤 변경은 해당 PR에서 같은 파일을 갱신한다. 새 PR이나 태스크를 만들기 위해 이미 끝난 동작을 다시 구현하지 않는다.
+* 공동 계획서는 구현에 앞서 별도 문서 PR로 반영한다. ML01.1에서는 기여 안내에 계획서 링크만 추가한다. 이후 계획이 바뀌면 해당 마일스톤의 세 번째 태스크 커밋에 이 문서의 변경분을 함께 포함한다. 이슈에서 연결한 태스크 제목은 유지한다. 새 PR이나 태스크를 만들기 위해 이미 끝난 동작을 다시 구현하지 않는다.
 * 12주 소스 프리뷰는 두 SHA와 검증용 자료를 고정한 조합이다. 외부 기여를 열기 전에 권리 범위를 확인한다. 16주 내부 베타는 사람과 실제 제공자를 포함한 검증 결과가 있어야 한다. 20주 배포 후보에는 새 설치, 업데이트, 복구, 서명과 배포 채널 확인이 필요하다. 외부 권한이 없으면 미서명 후보에서 멈춘다.
 * 버전 후보는 기존 0.1.0 계열과 충돌 여부를 확인한 뒤 각각 0.2.0-alpha.1, 0.2.0-beta.1, 0.2.0-rc.1로 제안한다. 두 제품의 앱 버전·빌드·커밋은 별도 기록한다. 실제 TestFlight 표기는 docs/RELEASE.md에 맞게 숫자 버전과 빌드를 사용한다. 마일스톤마다 버전을 배포할 필요는 없다.
 * 기존 AgentCottage M3의 안내·이전 조건은 AC05와 ML05에서, M4의 세 조건 비교는 별도 연구에서 다룬다. M5 배포는 AC07과 ML07에서 지원 조합마다 판정한다. 기존 MacLounge M3 설치 검증, M4 외부망, M5 추천 검증의 상태는 자동 변경하지 않는다. 기존 연구 PR은 별도로 관리한다.
@@ -116,7 +116,7 @@ xcodebuild test -project ios/Hapi.xcodeproj -scheme Hapi \
 
 ## 공통 시험 환경
 
-저장소 루트에서 시작한다. lounge/README.md의 Run without a key 순서로 잠금 의존성과 Rust 바인딩을 준비하고 가상환경을 활성화한다. 테스트 데이터는 임시 LOUNGE_HOME에만 두고 추적 전송은 끈다. UI 테스트의 TEST_SIM_UDID는 사용 중인 개인 기기와 분리한 전용 시뮬레이터다. Tests/Release는 unittest, lounge/tests는 pytest, Swift 테스트 클래스는 파일명과 같다.
+저장소 루트에서 시작한다. lounge/README.md의 Run without a key 순서로 잠금 의존성과 Rust 바인딩을 준비하고 가상환경을 활성화한다. 준비 명령이 끝나면 `lounge` 디렉터리에서 `cd ..`로 저장소 루트에 돌아와 아래 검사를 실행한다. 테스트 데이터는 임시 LOUNGE_HOME에만 두고 추적 전송은 끈다. UI 테스트의 TEST_SIM_UDID는 사용 중인 개인 기기와 분리한 전용 시뮬레이터다. Tests/Release는 unittest, lounge/tests는 pytest, Swift 테스트 클래스는 파일명과 같다.
 
 ```sh
 export LOUNGE_HOME="$(mktemp -d)" LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
