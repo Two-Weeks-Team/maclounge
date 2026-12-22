@@ -1,0 +1,40 @@
+name: Device connection report
+description: Report registration, paused updates or recovery using synthetic data.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Keep logs and screenshots private. Omit device names and identifiers,
+        registration codes, accounts, addresses, personal content and file paths.
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Test environment
+      options:
+        - Physical Mac and iPhone
+        - Physical iPhone with a mock Mac
+        - Simulator
+        - Replay without a phone
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Commit or build, OS and tool versions
+      description: Include both app versions when available.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps with synthetic data
+      description: Give the initial registration state and route (USB, Wi-Fi or offline).
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+      description: Include the connection label, update count, elapsed time and recovery steps. Mark any untested route.
+    validations:
+      required: true
