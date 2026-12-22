@@ -13,6 +13,43 @@ from . import rooms
 from .adapters import handoff
 
 
+class CaseFeed:
+    """One private, ordered subscription. No excerpts in the shared bridge history."""
+
+    def __init__(self, room, principal, project_id, case_id):
+        self.room = room
+        self.principal = principal
+        self.project_id = project_id
+        self.case_id = case_id
+        self.session = None
+
+    def reconnect(self):
+        """Send this first, even when no current assignment is available."""
+        self.session = uid()
+        self.seq = 0
+        return {"event": {"session": self.session, "seq": 0, "kind": "reset"}}
+
+    def sync(self, c, assignment_id, *, wire=None):
+        """Frame the current projection for RoomSync.CaseFrame.
+
+        Only a visible card carries the host's original JSON string. Decoding
+        it here would lose duplicate keys or normalize integer tokens.
+        """
+        require(self.session is not None, "reset required")
+        event = rooms.project_case(c, self.room, self.principal, assignment_id)
+        if event["kind"] == "show":
+            card = event["card"]
+            if card["project_id"] != self.project_id or card["case_id"] != self.case_id:
+                event = {"kind": "remove"}
+            elif not isinstance(wire, str) or not wire.strip():
+                event = {"kind": "held"}
+        self.seq += 1
+        frame = {"event": {"session": self.session, "seq": self.seq, **event}}
+        if event["kind"] == "show":
+            frame["wire"] = wire
+        return frame
+
+
 def title(c, object_key):
     row = rooms.one(
         c,

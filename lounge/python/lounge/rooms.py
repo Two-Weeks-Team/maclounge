@@ -383,6 +383,68 @@ def project_for(c, identity_id, assignment_id, now=None):
     }
 
 
+def project_case(c, room, principal, case):
+    """Read a single review assignment by ID, never by title or cached text.
+
+    This projection is private to the connected principal. A missing grant
+    removes the card. A surviving reference without its source only shows a hold.
+    """
+    remove = {"kind": "remove"}
+    held = {"kind": "held"}
+    with c.tx():
+        task = usable(c, case, principal)
+        if not task or task["room_id"] != room or not member(c, room, principal):
+            return remove
+        grant = task["grant"]
+        key = task["goal_id"]
+        revision = task["revision"]
+        if (
+            grant["identity_id"] != principal
+            or grant["room_id"] != room
+            or grant["purpose"] != "review"
+            or "review_excerpt" not in grant["fields"]
+            or ledger_revision(c, room, key) != revision
+        ):
+            return remove
+        excerpt = task["fields"].get("review_excerpt")
+        if not isinstance(excerpt, dict):
+            return held
+        # A digest or an old excerpt alone cannot substitute for the current body.
+        row = one(
+            c,
+            "SELECT json_extract(e.data,'$.payload.text') FROM object_heads h"
+            " JOIN rooms r ON r.owner=h.owner JOIN events e ON e.id=h.event_id"
+            " WHERE r.id=? AND h.object_key=? AND h.revision=? AND h.status='open'",
+            room,
+            key,
+            revision,
+        )
+        source = excerpt.get("source")
+        if (
+            not isinstance(source, str)
+            or not source.strip()
+            or row != (source,)
+            or hashlib.sha256(source.encode()).hexdigest()
+            != excerpt.get("source_digest")
+        ):
+            return held
+        allowed = (
+            "project_id",
+            "source",
+            "source_digest",
+            "source_name",
+            "quote",
+            "interpretation",
+            "previous",
+            "question",
+        )
+        if any(not isinstance(excerpt.get(k), str) for k in allowed):
+            return held
+        card = {k: excerpt[k] for k in allowed}
+        card.update(room_id=room, case_id=key, revision=revision)
+        return {"kind": "show", "card": card}
+
+
 def withdraw(c, assignment_id):
     c.q("UPDATE assignments SET status='withdrawn' WHERE id=?", assignment_id)
 

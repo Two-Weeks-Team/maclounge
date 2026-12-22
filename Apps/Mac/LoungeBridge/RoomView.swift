@@ -250,7 +250,10 @@ struct TeamPreview: View {
     window.title = "Lounge Group Chat"
     #if DEBUG
     // A synthetic preview replaces the room UI so it cannot post to a live room.
-    if let json = ProcessInfo.processInfo.environment["MACLOUNGE_TEAM_PREVIEW"] {
+    if let json = ProcessInfo.processInfo.environment["MACLOUNGE_CASE_PREVIEW"] {
+      window.title = "Shared evidence preview"
+      window.contentViewController = NSHostingController(rootView: ScrollView { CasePreview(json: json) })
+    } else if let json = ProcessInfo.processInfo.environment["MACLOUNGE_TEAM_PREVIEW"] {
       window.title = "Team request preview"
       let snapshots = try? JSONDecoder().decode([TeamPrompt].self, from: Data(json.utf8))
       window.contentViewController = NSHostingController(rootView: TeamPreview(snapshots: snapshots ?? []))
