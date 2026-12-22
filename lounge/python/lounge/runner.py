@@ -423,7 +423,19 @@ def settle(c, event):
     c.enqueue_bridge("cat_state", dict(state="wait" if asked else "sleep"), event)
 
 
-def handle(c, event, mode):
+def handle(c, event, mode, *, team=None):
+    # A shared message is never a source event, even if it includes the
+    # standalone fields or the dedicated connection is absent or outdated.
+    if (
+        team is not None
+        or mode == "team"
+        or str(event.get("schema", "")).startswith("team.")
+        or ("operation_id" in event and "case_id" in event)
+    ):
+        if team is None:
+            return {"status": "held", "reason": "connection"}
+        return team.request(event)
+
     from .room_feed import refresh
 
     kind, e = c.ingest(event)
