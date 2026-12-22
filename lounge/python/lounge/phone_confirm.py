@@ -7,7 +7,7 @@ latest material, when the phone is back. A run approved on the Mac, or by the CL
 
 from datetime import datetime
 
-from cottage.core import canonical, require, stamp, uid
+from cottage.core import canonical, require, sha, stamp, uid
 
 WINDOW = 5
 
@@ -138,3 +138,200 @@ def reply(c, b, now=None):
         r["id"],
     )
     return dict(confirmed=r["id"])
+
+
+class TeamPhone:
+    """One prepared review on the paired Mac's serial event loop.
+
+    current() supplies the live authorized prepare, device and session, or None.
+    clock() is the parent's continuous ledger time in seconds, never phone time.
+    submit sends only through the dedicated bridge. An initial approve records
+    revocable intent in AC04. Only the second call can carry a start proof.
+    """
+
+    def __init__(self, current, submit, clock):
+        self.current, self.submit, self.clock = current, submit, clock
+        pair = current()
+        require(pair is not None, "paired review required")
+        prepared, self.device, self.session = pair
+        require(
+            prepared["schema"] == "team.v1"
+            and prepared["action"] == "prepare"
+            and prepared["role_id"] == "owner"
+            and self.device
+            and self.session,
+            "paired review required",
+        )
+        self._prepared = prepared.copy()
+        self._last = clock()
+        self.status = "awaiting_decision"
+        self.reason = None
+        self.nonce = None
+        self._decision = None
+        self._undo_until = None
+
+    @classmethod
+    def paired(cls, program, digest, workspace, live, clock, utc):
+        """Attach to an already prepared review. live() is supplied by the Mac,
+        not by the phone. It returns (latest prepare, authenticated FD 3 header)
+        or None once the grant, sharing or connection is lost.
+        """
+        from .team_bridge import TeamBridge
+
+        def current():
+            pair = live()
+            if pair and pair[1].get("paired") is True:
+                prepared, header = pair
+                return prepared, header["device_id"], header["session_id"]
+
+        def submit(message, proof):
+            def parent():
+                # Re-read after pinning the CLI, just before handing off authority.
+                prepared, header = live()
+                require(
+                    canonical(prepared) == canonical(phone._prepared)
+                    and header["session_id"] == phone.session
+                    and header["device_id"] == phone.device,
+                    "connection changed",
+                )
+                now = clock()
+                require(now >= phone._last, "clock changed")
+                phone._last = now
+                frame = dict(
+                    sequence=1,
+                    session_id=phone.session,
+                    expected=message,
+                    now=int(now),
+                    utc=utc(),
+                )
+                if proof:
+                    require(now < phone._ready + WINDOW, "late")
+                    frame["confirmation"] = proof
+                return header, frame
+
+            return TeamBridge(program, digest, workspace, parent).request(message)
+
+        phone = cls(current, submit, clock)
+        return phone
+
+    @property
+    def review(self):
+        return {
+            "request_id": self._prepared["request_id"],
+            "revision": self._prepared["revision"],
+            "digest": sha(canonical(self._prepared)),
+        }
+
+    def invalidate(self, reason):
+        self._undo_until = None
+        if self.status in ("awaiting_decision", "pending_undo"):
+            self.status, self.reason = "held", reason
+            self.nonce = self._decision = None
+
+    def _check(self):
+        now = self.clock()
+        live = self.current()
+        if (
+            not live
+            or live[1:] != (self.device, self.session)
+            or canonical(live[0]) != canonical(self._prepared)
+            or now < self._last
+        ):
+            self.invalidate("review_changed")
+            return False
+        self._last = now
+        return True
+
+    def _send(self, message, proof=None):
+        # Consume the pending state before I/O. A lost reply is never a retry.
+        self.status = "unknown" if proof else "held"
+        self.nonce = self._decision = None
+        self._undo_until = None
+        result = self.submit(message, proof)
+        if result is None:
+            result = {"status": self.status, "reason": "connection"}
+        self.status = result["status"]
+        self.reason = result.get("reason")
+        return result
+
+    def recover_revocation(self, request, result):
+        """Check a bound status reply on the original session. Never recreate start proof."""
+        if (
+            self._undo_until is None
+            or self.status not in ("held", "pending_undo")
+            or not self._check()
+            or self._last >= self._undo_until
+            or not isinstance(request, dict)
+            or not request.get("request_id")
+            or canonical(request)
+            != canonical(
+                dict(self._prepared, action="status", request_id=request["request_id"])
+            )
+            or not isinstance(result, dict)
+            or result.get("status") != "pending_undo"
+            or type(result.get("replay")) is not bool
+            or result.get("start") is not None
+            or result.get("effect") is not None
+        ):
+            return False
+        self.status, self.reason = "pending_undo", None
+        return True
+
+    def choose(self, review, choice):
+        if self.status not in ("awaiting_decision", "pending_undo"):
+            return
+        if not self._check() or canonical(review) != canonical(self.review):
+            return self.invalidate("review_changed")
+        if self.status == "pending_undo":
+            if choice != "revoke":
+                return
+            if self._decision is None and (
+                self._undo_until is None or self._last >= self._undo_until
+            ):
+                return self.invalidate("late")
+        elif choice not in ("approve", "reject"):
+            return self.invalidate("invalid_choice")
+        message = dict(
+            self._prepared,
+            action="decide",
+            device_id=self.device,
+            request_id=uid(),
+            decision=choice,
+        )
+        result = self._send(message)
+        if choice == "approve" and self.status == "pending_undo":
+            self._decision = message
+            self._ready = self._undo_until = self._last + 10
+        elif (
+            choice == "approve"
+            and self.status == "held"
+            and self.reason == "connection"
+        ):
+            self._undo_until = self._last + 10
+        return result
+
+    def gate(self):
+        if self.status != "pending_undo" or not self._decision or not self._check():
+            return None
+        if self._last < self._ready:
+            return None
+        if self._last >= self._ready + WINDOW:
+            return self.invalidate("late")
+        if self.nonce is None:
+            self.nonce = uid()
+        return self.nonce
+
+    def reply(self, nonce):
+        if not self.nonce or not self.gate():
+            return
+        if self.nonce != nonce:
+            return self.invalidate("different_challenge")
+        return self._send(
+            self._decision,
+            {
+                "decision_id": self._decision["request_id"],
+                "session_id": self.session,
+                "confirmed_at": int(self._last),
+                "valid": True,
+            },
+        )
