@@ -158,6 +158,84 @@ struct RoomView: View {
   }
 }
 
+/// A local draft stays on this card. There is no bridge or decision handler here.
+struct TeamPromptCard: View {
+  let current: TeamPrompt
+  @State private var displayed: TeamPrompt
+  @State private var draft = ""
+  @State private var editing = false
+
+  init(_ prompt: TeamPrompt) {
+    current = prompt
+    _displayed = State(initialValue: prompt)
+  }
+
+  var body: some View {
+    let state = displayed.viewState(current: current)
+    GroupBox {
+      VStack(alignment: .leading, spacing: 12) {
+        Text(verbatim: state.targetLabel).font(.title2.bold())
+          .accessibilityAddTraits(.isHeader)
+        Text(verbatim: state.status).foregroundStyle(.secondary)
+        if !state.change.isEmpty {
+          Text(verbatim: "Proposed change · " + state.change)
+        }
+        Text(verbatim: state.restriction).font(.callout)
+        if let question = state.question {
+          Text(verbatim: question).bold()
+        }
+        if editing && state.canEdit {
+          TextField("Local draft", text: $draft, axis: .vertical)
+          Button("Discard edits") {
+            draft = ""
+            editing = false
+          }
+        }
+        HStack {
+          Button("Edit draft") {
+            draft = state.change
+            editing = true
+          }.disabled(!state.canEdit || editing)
+          Button("Approve") {}.disabled(!state.canApprove)
+          if displayed != current {
+            Button("Show latest request") { displayed = current }
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(12)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+    .onChange(of: current) { _, _ in
+      draft = ""
+      editing = false
+    }
+  }
+}
+
+#if DEBUG
+/// Step through synthetic snapshots in one window without starting the room client.
+struct TeamPreview: View {
+  let snapshots: [TeamPrompt]
+  @State private var index = 0
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 16) {
+        if snapshots.indices.contains(index) {
+          TeamPromptCard(snapshots[index])
+          if index + 1 < snapshots.count {
+            Button("Load next update") { index += 1 }
+          }
+        } else {
+          Text("Invalid request preview.")
+        }
+      }.padding()
+    }
+  }
+}
+#endif
+
 @MainActor enum RoomWindow {
   private static var window: NSWindow?
   static func show() {
@@ -170,7 +248,18 @@ struct RoomView: View {
       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.title = "Lounge Group Chat"
+    #if DEBUG
+    // A synthetic preview replaces the room UI so it cannot post to a live room.
+    if let json = ProcessInfo.processInfo.environment["MACLOUNGE_TEAM_PREVIEW"] {
+      window.title = "Team request preview"
+      let snapshots = try? JSONDecoder().decode([TeamPrompt].self, from: Data(json.utf8))
+      window.contentViewController = NSHostingController(rootView: TeamPreview(snapshots: snapshots ?? []))
+    } else {
+      window.contentViewController = NSHostingController(rootView: RoomView())
+    }
+    #else
     window.contentViewController = NSHostingController(rootView: RoomView())
+    #endif
     window.center()
     window.makeKeyAndOrderFront(nil)
     Self.window = window

@@ -240,7 +240,7 @@ git commit -m "feat: export redacted replay diagnostics"
 | 태스크 | 만들 파일 | 수정할 파일 | 책임 |
 |---|---|---|---|
 | [ML02.1](https://github.com/Two-Weeks-Team/maclounge/issues/45) | `lounge/fixtures/team/intents-ko.json`, `docs/intent-examples.md`, `lounge/tests/test_team_intent.py` | 없음 | 한국어 발화와 맥락 고정 |
-| [ML02.2](https://github.com/Two-Weeks-Team/maclounge/issues/46) | `lounge/python/lounge/team_intent.py` | `lounge/python/lounge/rooms.py`, `lounge/tests/test_team_intent.py` | 대화 해석과 승인 분리 |
+| [ML02.2](https://github.com/Two-Weeks-Team/maclounge/issues/46) | `lounge/python/lounge/team_intent.py`, `lounge/fixtures/team/intent-preview.json` | `lounge/python/lounge/rooms.py`, `lounge/tests/test_team_intent.py` | 대화 해석과 승인 분리 |
 | [ML02.3](https://github.com/Two-Weeks-Team/maclounge/issues/47) | `Sources/MacLoungeKit/TeamPrompt.swift`, `Tests/MacLoungeKitTests/TeamPromptTests.swift` | `Apps/Mac/LoungeBridge/RoomView.swift` | Mac에서 이해한 범위 표시 |
 
 ### ML02.1 · 한국어 발화와 맥락 고정
@@ -282,7 +282,7 @@ git commit -m "test: pin Korean intent and follow-up cases"
 - [ ] 관련 파일만 검토하고 한 커밋으로 남긴다.
 
 ```sh
-git add -- lounge/python/lounge/team_intent.py lounge/python/lounge/rooms.py lounge/tests/test_team_intent.py
+git add -- lounge/python/lounge/team_intent.py lounge/fixtures/team/intent-preview.json lounge/python/lounge/rooms.py lounge/tests/test_team_intent.py
 git diff --cached --check
 git commit -m "feat: resolve conversational intent without execution"
 ```
