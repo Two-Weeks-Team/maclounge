@@ -224,3 +224,18 @@ def handoff_preview(raw, *, terms, viewer, generation, now, current, state):
         }
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
+
+
+def practice_checklist(raw, *, profile, role, capabilities):
+    """Preview the bundled AC05 exercise. This cannot install a skill or grant access."""
+    if (
+        profile != "A"
+        or role != "reviewer"
+        or not isinstance(capabilities, (set, frozenset))
+        or "import_skill" not in capabilities
+        or not isinstance(raw, bytes)
+        or hashlib.sha256(raw).hexdigest()
+        != "2d80a6f88042a01bafe1346f210160fc9f701d78cda93e859ffe29b713711a72"
+    ):
+        return None
+    return json.loads(raw)

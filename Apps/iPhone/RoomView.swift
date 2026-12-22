@@ -52,6 +52,9 @@ struct RoomsSection: View {
     }
 
     @ViewBuilder private var liveRooms: some View {
+        Section {
+            PracticeRoomButton(link.status == .live ? .connected : .reconnect)
+        }
         if link.status == .live, !link.rooms.rooms.isEmpty {
             Section("Group Chat") {
                 if let refused = link.loungeRefused {

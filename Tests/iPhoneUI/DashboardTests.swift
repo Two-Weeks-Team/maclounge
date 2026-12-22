@@ -6,6 +6,185 @@ import UIKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testFirstAssignment() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        if !app.buttons["pairingButton"].waitForExistence(timeout: 3) {
+            removeRegisteredMac(in: app)
+        }
+        let practice = app.buttons["practice-room"]
+        guard practice.waitForExistence(timeout: 5) else { return XCTFail("Missing offline practice before registration") }
+        func tap(_ id: String) {
+            let button = app.buttons[id]
+            XCTAssertTrue(button.waitForExistence(timeout: 4), id)
+            for _ in 0..<6 where !button.isHittable { app.swipeUp() }
+            XCTAssertTrue(button.isHittable, id)
+            button.tap()
+        }
+        saveScreenshot(app, named: "Practice before registration")
+        tap("practice-room")
+        XCTAssertTrue(app.staticTexts["First connection"].waitForExistence(timeout: 4))
+        tap("practice-offline")
+        tap("practice-help")
+        tap("practice-A")
+        tap("practice-cancel")
+        XCTAssertFalse(app.buttons["practice-confirm"].exists)
+        XCTAssertTrue(app.staticTexts["Help requests 1 · Cancellations 1"].exists)
+        saveScreenshot(app, named: "Practice after cancellation")
+        tap("practice-B")
+        XCTAssertTrue(app.staticTexts["No permission to review"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["practice-confirm"].exists)
+        tap("practice-back")
+        tap("practice-A")
+        XCTAssertTrue(app.staticTexts["Review only · No approval or file changes"].exists)
+        saveScreenshot(app, named: "Practice review")
+        tap("practice-confirm")
+        XCTAssertTrue(app.staticTexts["Assigned to Alex · Profile A"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Blair · Profile B · No assignments"].exists)
+        XCTAssertFalse(app.buttons["practice-confirm"].exists)
+        tap("practice-checklist")
+        // Wait for the tap recognizer to resolve a possible second tap.
+        let remove = app.buttons["practice-remove"]
+        guard remove.waitForExistence(timeout: 4) else { return XCTFail("Missing removal action") }
+        XCTAssertEqual(remove.value as? String, "Loaded for Alex")
+        XCTAssertTrue(remove.isHittable)
+        XCTAssertTrue(app.staticTexts["Checklist loaded for Alex"].exists)
+        XCTAssertTrue(app.staticTexts["Blair · Profile B · No assignments"].exists)
+        saveScreenshot(app, named: "Practice result")
+        tap("practice-close")
+        XCTAssertFalse(app.staticTexts["pairingCode"].exists)
+        _ = try registerTestMac(in: app)
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        openManagementMenu(in: app)
+        tapMenuItem("Mac Agent", in: app)
+        tap("practice-room")
+        XCTAssertTrue(app.staticTexts["Reconnect"].waitForExistence(timeout: 5))
+        let close = app.buttons["practice-close"]
+        XCTAssertTrue(close.isHittable)
+        XCTAssertLessThan(close.frame.maxY, app.frame.height / 3)
+        XCTAssertLessThan(app.staticTexts["Reconnect"].frame.minY, app.frame.height / 3)
+        XCTAssertFalse(app.staticTexts["First connection"].exists)
+        saveScreenshot(app, named: "Practice reconnect at accessibility size")
+        tap("practice-offline")
+        tap("practice-A")
+        XCTAssertTrue(app.staticTexts["Review only · No approval or file changes"].exists)
+        tap("practice-confirm")
+        XCTAssertTrue(app.staticTexts["Assigned to Alex · Profile A"].waitForExistence(timeout: 4))
+        saveScreenshot(app, named: "Practice result at accessibility size")
+    }
+
+    func testMaximumTextChecklistScroll() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let entry = app.buttons.matching(NSPredicate(
+            format: "identifier IN %@", ["practice-room", "managementMenu"]
+        )).firstMatch
+        guard entry.waitForExistence(timeout: 6) else { return XCTFail("Missing practice entry point") }
+        let registered = entry.identifier == "managementMenu"
+        if registered {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+        }
+        func drag(at x: CGFloat) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.77))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.51))
+            start.press(forDuration: 0.1, thenDragTo: end,
+                        withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        for id in ["practice-room", "practice-offline", "practice-A", "practice-confirm"] {
+            let button = app.buttons[id]
+            guard button.waitForExistence(timeout: 6) else { return XCTFail(id) }
+            for _ in 0..<15 where !button.isHittable { drag(at: 0.025) }
+            guard button.isHittable else { return XCTFail(id) }
+            button.tap()
+            if id == "practice-room" {
+                let title = registered ? "Reconnect" : "First connection"
+                XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 5), title)
+            }
+        }
+        let load = app.buttons["practice-checklist"]
+        let remove = app.buttons["practice-remove"]
+        guard load.waitForExistence(timeout: 6) else { return XCTFail("Missing checklist") }
+        let screen = app.frame
+        for _ in 0..<15 {
+            if load.frame.minY <= screen.minY + screen.height * 0.7 { break }
+            drag(at: 0.025)
+        }
+        XCTAssertEqual(load.label, "Load checklist for Alex")
+        XCTAssertEqual(load.value as? String, "Not loaded")
+        // The button is the last control, so at the largest text it can already rest at the end of the scroll view (no
+        // room to move up on a 402-point-wide iPhone). The steps above it always leave room to scroll down, so the slow
+        // drag starts inside the button and moves the content down, the whole way, and lifts inside the button.
+        let before = load.frame
+        let scroll = app.scrollViews.containing(.button, identifier: load.identifier).firstMatch
+        guard scroll.exists else { return XCTFail("Missing practice scroll view") }
+        let start = CGPoint(x: screen.minX + screen.width * 0.72, y: before.minY + 24)
+        let end = CGPoint(x: start.x, y: min(start.y + screen.height * 0.26, scroll.frame.maxY - 24, screen.maxY - 60))
+        guard before.contains(start), scroll.frame.contains(start), load.isHittable, !remove.exists else {
+            return XCTFail("Drag must start inside the unloaded button: \(start) in \(before)")
+        }
+        guard end.y - start.y >= 60 else { return XCTFail("No room for the drag: \(start) to \(end)") }
+        saveScreenshot(app, named: "Checklist before drag")
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: start.x, dy: start.y)).press(
+            forDuration: 0.1, thenDragTo: origin.withOffset(CGVector(dx: end.x, dy: end.y)),
+            withVelocity: .slow, thenHoldForDuration: 0.15)
+        saveScreenshot(app, named: "Checklist after drag")
+        XCTAssertFalse(remove.exists)
+        guard load.exists else { return XCTFail("Dragging loaded the checklist") }
+        let after = load.frame
+        print("Checklist scroll", screen, start, end, before, after)
+        // The content must follow most of the finger, not just settle back at the same place.
+        XCTAssertGreaterThan(after.minY - before.minY, (end.y - start.y) / 2)
+        XCTAssertTrue(after.contains(end), "The drag must lift inside the button: \(end) in \(after)")
+        XCTAssertTrue(load.isHittable)
+        func checkFeedback(_ message: String, _ action: XCUIElement, named name: String) {
+            let result = app.staticTexts[message]
+            let scroll = app.scrollViews.containing(.button, identifier: action.identifier).firstMatch
+            guard scroll.exists else { return XCTFail("Missing practice scroll view") }
+            let viewport = scroll.frame.intersection(app.frame)
+            let frame = action.frame
+            saveScreenshot(app, named: name)
+            let notice = result.exists ? result.frame : .zero
+            print(name, viewport, message, notice, action.label, frame, action.isHittable)
+            XCTAssertEqual(action.frame, frame)
+            XCTAssertFalse(notice.isEmpty)
+            XCTAssertTrue(viewport.contains(notice), "Clipped result: \(message)")
+            XCTAssertFalse(frame.isEmpty)
+            XCTAssertTrue(viewport.contains(frame), "Clipped action: \(action.label)")
+            XCTAssertTrue(action.isHittable)
+        }
+        load.tap()
+        guard remove.waitForExistence(timeout: 4) else { return XCTFail("Tap did not load the checklist") }
+        XCTAssertFalse(load.exists)
+        XCTAssertEqual(remove.label, "Remove practice checklist")
+        XCTAssertEqual(remove.value as? String, "Loaded for Alex")
+        checkFeedback("Checklist loaded for Alex", remove, named: "Checklist after tap")
+        XCTAssertTrue(app.staticTexts["Blair · Profile B · No assignments"].exists)
+        remove.tap()
+        XCTAssertTrue(load.waitForExistence(timeout: 4))
+        XCTAssertFalse(remove.exists)
+        XCTAssertEqual(load.label, "Load checklist for Alex")
+        XCTAssertEqual(load.value as? String, "Not loaded")
+        XCTAssertFalse(app.staticTexts["Checklist loaded for Alex"].exists)
+        XCTAssertTrue(app.staticTexts["Blair · Profile B · No assignments"].exists)
+        checkFeedback("Checklist removed for Alex", load, named: "Checklist removed")
+
+        // Two quick taps at one location must not undo each other.
+        load.doubleTap()
+        guard remove.waitForExistence(timeout: 4) else { return XCTFail("Repeated tap undid load") }
+        XCTAssertEqual(remove.value as? String, "Loaded for Alex")
+        remove.doubleTap()
+        XCTAssertTrue(load.waitForExistence(timeout: 4))
+        XCTAssertEqual(load.value as? String, "Not loaded")
+        XCTAssertTrue(app.staticTexts["Blair · Profile B · No assignments"].exists)
+    }
+
     func testHandoffPreviewIsolatesTeamDecisions() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]

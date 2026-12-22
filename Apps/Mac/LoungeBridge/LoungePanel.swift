@@ -17,6 +17,7 @@ struct LoungePanel: View {
         Button("Group Chat") { RoomWindow.show() }
         Button("Workflow") { FlowWindow.show() }
       }
+      PracticeRoomButton(.mac)
       Toggle("Send cards and approval requests to the paired iPhone", isOn: $client.shareWithPhone)
       if trusted {
         // The switch shows what the collector does, so a permission revoked while it ran shows as off.
