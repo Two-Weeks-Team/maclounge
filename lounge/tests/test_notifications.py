@@ -3,6 +3,7 @@ version it was made from, concurrent edits refused, restore giving the same outc
 and measures with an unmeasured zero denominator."""
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from cottage.core import Core, canonical, stamp
@@ -18,12 +19,12 @@ def c(request, tmp_path):
     return c
 
 
-def event(c, id, hours_ago, subject, **payload):
-    """One past event at a fixed UTC time today minus hours_ago."""
+def event(c, id, hours_ago, subject, *, now=None, **payload):
+    """One past event relative to the fixture clock."""
     e = dict(
         id=id,
         kind="mail.received",
-        ts=stamp(hours=-hours_ago),
+        ts=stamp(now, hours=-hours_ago),
         subject=subject,
         payload=dict(text=subject, **payload),
     )
@@ -37,17 +38,24 @@ def event(c, id, hours_ago, subject, **payload):
 
 
 @pytest.fixture
-def week(c):
+def week(c, request):
     """Twelve events over two days: ordinary mail, some at night, and one customer promise due soon."""
-    out = [event(c, f"n{i}", 2 + i * 3, f"공지 {i}") for i in range(10)]
-    out.append(event(c, "late", 20, "야간 공지"))
+    # Keep the week inside the rolling history, with a fixed Seoul time for the
+    # promise. At 23:03 the 23:59 notification would beat a one-hour deadline.
+    hour, minute = getattr(request, "param", (22, 3))
+    day = datetime.now(ZoneInfo("Asia/Seoul")) - timedelta(days=2)
+    promise = day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    now = promise + timedelta(hours=5)
+    out = [event(c, f"n{i}", 2 + i * 3, f"공지 {i}", now=now) for i in range(10)]
+    out.append(event(c, "late", 20, "야간 공지", now=now))
     out.append(
         event(
             c,
             "promise",
             5,
             "고객사에 제안서를 18일까지 전달하기로 약속했습니다",
-            due_at=stamp(hours=-4),
+            now=now,
+            due_at=stamp(promise, hours=1),
         )
     )
     for id, value in [
@@ -143,6 +151,7 @@ def test_a_rejected_proposal_is_never_applied_and_is_shown_next_time(c, week):
     assert view["rejected_before"] == [dict(id=p["id"], reason="너무 적어요")]
 
 
+@pytest.mark.parametrize("week", [(22, 3), (0, 3)], indirect=True)
 def test_a_change_that_would_tell_a_promise_after_its_deadline_is_blocked(c, week):
     p = policy.propose(
         c, "민지", dict(important_override=False, quiet=["00:00", "23:59"])
@@ -150,6 +159,19 @@ def test_a_change_that_would_tell_a_promise_after_its_deadline_is_blocked(c, wee
     assert p["preview"]["important_lost"] == ["promise"]
     assert policy.decide(c, p["id"], "approve")["status"] == "blocked"
     assert policy.current(c, "민지")["version"] == 0
+
+
+@pytest.mark.parametrize("week", [(22, 59), (23, 3)], indirect=True)
+def test_a_change_that_waits_until_or_before_the_deadline_is_allowed(c, week):
+    p = policy.propose(
+        c, "민지", dict(important_override=False, quiet=["00:00", "23:59"])
+    )
+    assert (
+        dict(event_id="promise", before="tell", after="wait") in p["preview"]["changed"]
+    )
+    assert p["preview"]["important_lost"] == []
+    assert policy.decide(c, p["id"], "approve")["status"] == "approved"
+    assert policy.current(c, "민지")["version"] == 1
 
 
 def test_measures_put_a_zero_denominator_down_as_unmeasured(c, week):

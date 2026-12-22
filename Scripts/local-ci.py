@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+import check_team_preview
+
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "Two-Weeks-Team/maclounge"
 CONTEXT = "MacLounge / local CI"
@@ -39,15 +41,31 @@ def status(sha, state, description, pr=None):
     )
 
 
+def preview_digest(sha, logs):
+    try:
+        return check_team_preview.verify_run(sha, logs / "preview")
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Missing or invalid team preview: {error}") from error
+
+
+def success_description(digest):
+    return f"Four jobs and two replays passed. Preview {digest}"
+
+
 def job(name, sha, logs):
     log = logs / f"{name}.log"
     with log.open("w") as stream, tempfile.TemporaryDirectory(prefix="ml-ci-") as tmp:
         src = Path(tmp) / "src"
         try:
 
-            def run(*cmd, cwd=ROOT):
+            def run(*cmd, cwd=ROOT, env=None):
                 subprocess.run(
-                    cmd, cwd=cwd, check=True, stdout=stream, stderr=subprocess.STDOUT
+                    cmd,
+                    cwd=cwd,
+                    env=env,
+                    check=True,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
                 )
 
             run("git", "clone", "--local", "--no-hardlinks", "--no-checkout", ROOT, src)
@@ -56,7 +74,13 @@ def job(name, sha, logs):
                 "git", "status", "--porcelain", cwd=src
             ):
                 raise RuntimeError("Incorrect or dirty checkout")
-            run("bash", "Scripts/ci-job.sh", name, tmp, cwd=src)
+            env = os.environ.copy()
+            if name == "apps":
+                env["MACLOUNGE_PREVIEW_AGENTCOTTAGE"] = str(
+                    Path(env["MACLOUNGE_PREVIEW_AGENTCOTTAGE"]).resolve()
+                )
+                env["MACLOUNGE_PREVIEW_OUT"] = str(logs / "preview")
+            run("bash", "Scripts/ci-job.sh", name, tmp, cwd=src, env=env)
             run("git", "diff", "--exit-code", "HEAD", cwd=src)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
             print(error, file=stream)
@@ -75,6 +99,7 @@ def run_all(publish):
         "--",
         "Scripts/local-ci.py",
         "Scripts/ci-job.sh",
+        "Scripts/check_team_preview.py",
     )
     logs = Path(tempfile.mkdtemp(prefix=f"{sha}-", dir=LOGS))
     print(logs, flush=True)
@@ -85,13 +110,20 @@ def run_all(publish):
             "Testing the native apps, socket, agent replay and Docker on macOS",
         )
     try:
+        if not os.environ.get("MACLOUNGE_PREVIEW_AGENTCOTTAGE"):
+            raise SystemExit(
+                "Set MACLOUNGE_PREVIEW_AGENTCOTTAGE for the required replays"
+            )
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(JOBS)) as pool:
             jobs = dict(pool.map(lambda name: job(name, sha, logs), JOBS))
         result = dict(sha=sha, tree=tree, jobs=jobs)
-        (logs / "result.json").write_text(json.dumps(result, indent=2))
-        print(result)
-        if any(jobs.values()):
-            raise SystemExit(1)
+        try:
+            if any(jobs.values()):
+                raise SystemExit(1)
+            result["preview"] = preview_digest(sha, logs)
+        finally:
+            (logs / "result.json").write_text(json.dumps(result, indent=2))
+            print(result)
     except BaseException:
         if publish:
             status(
@@ -104,7 +136,7 @@ def run_all(publish):
         status(
             sha,
             "success",
-            "Four local jobs passed on macOS. Conditional tests may be skipped.",
+            success_description(result["preview"]),
         )
 
 
@@ -119,9 +151,11 @@ def check_merge(pr, commit, main, result, latest):
         and result["sha"] == head
         and result["tree"] == commit["commit"]["tree"]["sha"]
         and result["jobs"] == dict.fromkeys(JOBS, 0)
+        and result.get("preview")
         and latest
         and latest["state"] == "success"
         and latest["context"] == CONTEXT
+        and latest.get("description") == success_description(result["preview"])
     ):
         raise SystemExit(
             "Merge verification refused. Run the full checks on the new revision."
@@ -144,6 +178,8 @@ def verify_merge(number, directory):
         None,
     )
     check_merge(pr, commit, main, result, latest)
+    if result["preview"] != preview_digest(head, directory):
+        raise SystemExit("Preview does not match the published run.")
     if output("git", "rev-parse", f"{head}^{{tree}}") != result["tree"]:
         raise SystemExit("Local tree does not match the reported tree.")
     print(f"{main} matches tested head {head} from PR #{number}")
