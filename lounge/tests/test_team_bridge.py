@@ -124,3 +124,45 @@ def test_missing_readback_never_confirms_a_write(tmp_path, broken):
         lambda: (header, frame),
     )
     assert bridge.request(decision)["status"] == "unknown"
+
+
+def test_handoff_rejects_duplicate_keys_before_projection():
+    import hashlib
+
+    from lounge.team_bridge import handoff_preview
+
+    packet = (
+        b'{"case_id":"due-01","epoch":1,"goal":"review_scoped_change",'
+        b'"refs":[{"case_id":"due-01","source_id":"notice","revision":2,'
+        b'"digest":"' + b"a" * 64 + b'","expires_at":80}],'
+        b'"restrictions":["no_inherited_approval","no_repeat_execution"],'
+        b'"open_items":["review_required"],"execution_id":null}'
+    )
+
+    def preview(raw):
+        return handoff_preview(
+            raw,
+            terms={
+                "case_id": "due-01",
+                "epoch": 1,
+                "recipient": "next",
+                "offer": "offer1",
+                "from": 10,
+                "until": 90,
+                "packet_digest": hashlib.sha256(raw).hexdigest(),
+            },
+            viewer="next",
+            generation="phone",
+            now=12,
+            current=[],
+            state="offered",
+        )
+
+    assert preview(packet)["packet"] == json.loads(packet)
+    for original, duplicate in (
+        (b'"epoch"', b'"epoch":2,"epoch"'),
+        (b'"revision"', rb'"\u0072evision":1,"revision"'),
+    ):
+        ambiguous = packet.replace(original, duplicate)
+        assert json.loads(ambiguous) == json.loads(packet)
+        assert preview(ambiguous) is None

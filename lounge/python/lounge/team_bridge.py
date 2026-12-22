@@ -152,3 +152,75 @@ class TeamBridge:
                 return checked_reply(result, envelope)
         except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
             return failure("connection")
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate handoff field")
+    return fields
+
+
+def handoff_preview(raw, *, terms, viewer, generation, now, current, state):
+    """Project an authenticated Rust export for local Swift display only.
+
+    Supply bound terms, viewer, session generation and fresh ledger readings.
+    Swift TeamHandoff performs the final contract and state checks. Reject
+    duplicate fields here because a dictionary would erase the ambiguity.
+    No stdin action, shared database, bearer token or execution fallback.
+    """
+    try:
+        if (
+            viewer != terms["recipient"]
+            or not all(
+                isinstance(v, str) and v.strip()
+                for v in (viewer, generation, terms["offer"])
+            )
+            or state not in ("offered", "accepted")
+            or not all(type(v) is int for v in (terms["from"], now, terms["until"]))
+            or not terms["from"] <= now < terms["until"]
+            or hashlib.sha256(raw).hexdigest() != terms["packet_digest"]
+        ):
+            return None
+        packet = json.loads(raw, object_pairs_hook=_unique_fields)
+        if (
+            packet["case_id"] != terms["case_id"]
+            or packet["epoch"] != terms["epoch"]
+            or not packet["refs"]
+            or any(now >= ref["expires_at"] for ref in packet["refs"])
+        ):
+            return None
+        execution = packet["execution_id"]
+        if packet.keys() != {
+            "case_id",
+            "epoch",
+            "goal",
+            "refs",
+            "restrictions",
+            "open_items",
+            "execution_id",
+        } or any(
+            ref.keys() != {"case_id", "source_id", "revision", "digest", "expires_at"}
+            for ref in packet["refs"]
+        ):
+            return None
+        if not isinstance(current, list) or len(current) != int(execution is not None):
+            return None
+        if current and current[0]["id"] != execution:
+            return None
+        return {
+            "packet": packet,
+            "offer": terms["offer"],
+            "recipient": viewer,
+            "viewer": viewer,
+            "session": generation,
+            "validFrom": terms["from"],
+            "validUntil": terms["until"],
+            "state": state,
+            "current": [
+                {k: row[k] for k in ("id", "target", "cost")} for row in current
+            ],
+            "now": now,
+        }
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None

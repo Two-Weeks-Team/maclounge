@@ -6,6 +6,57 @@ import UIKit
 import XCTest
 
 final class DashboardTests: XCTestCase {
+    func testHandoffPreviewIsolatesTeamDecisions() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launchEnvironment["MACLOUNGE_HANDOFF_PREVIEW"] = #"""
+            {"packet":{"case_id":"a","epoch":1,"goal":"review_scoped_change",
+            "refs":[{"case_id":"a","source_id":"notice","revision":2,"expires_at":80,
+            "digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+            "restrictions":["no_inherited_approval","no_repeat_execution"],
+            "open_items":["review_required"],"execution_id":null},
+            "offer":"o","viewer":"next","recipient":"next","session":"phone","validFrom":10,
+            "validUntil":90,"state":"offered","current":[],"now":12}
+            """#
+        app.launch()
+        let key = try registerTestMac(in: app)
+        var card = LoungeCard(id: "team:p", kind: "team.v1", title: "Deadline", digest: "review-2",
+                              fields: ["State": "awaiting_decision", "Version": "2", "Target": "schedule.md"])
+        card.generation = "session"
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card)
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "schedule.md"))
+                .firstMatch.waitForExistence(timeout: 5))
+            let accept = app.buttons["handoff-accept"]
+            XCTAssertTrue(accept.waitForExistence(timeout: 4))
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-reject"].exists)
+            XCTAssertFalse(app.buttons["lounge-approve"].exists)
+            if !accept.isHittable { app.swipeUp() }
+            XCTAssertTrue(accept.isHittable)
+            accept.tap()
+            XCTAssertTrue(app.staticTexts["Acceptance selected locally. No transfer until the ledger confirms."]
+                .waitForExistence(timeout: 4))
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+        }
+        XCTAssertNil(try poll(offered, key: key).loungeReply)
+
+        app.terminate()
+        let sample = try XCTUnwrap(app.launchEnvironment["MACLOUNGE_HANDOFF_PREVIEW"])
+        app.launchEnvironment["MACLOUNGE_HANDOFF_PREVIEW"] = sample.replacingOccurrences(
+            of: #""state":"offered""#, with: #""state":"accepted""#)
+        app.launch()
+        XCTAssertTrue(app.buttons["managementMenu"].waitForExistence(timeout: 5))
+        openManagementMenu(in: app)
+        tapMenuItem("Mac Agent", in: app)
+        XCTAssertTrue(app.staticTexts["Simulated acceptance by next. No authentication or transfer verified."]
+            .waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Accepted by next"].exists)
+        XCTAssertFalse(app.buttons["handoff-accept"].exists)
+    }
+
     func testTeamReviewAndReadback() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
@@ -2476,9 +2527,12 @@ final class DashboardTests: XCTestCase {
     /// expected request on the next poll, as the real Mac does, instead of waiting for XCUITest to return.
     @discardableResult
     private func withDashboardUpdates(_ update: MacPoll, key: Data, expecting expectedAction: MacAction? = nil,
+                                      rejectLoungeReplies: Bool = false,
                                       reply: ((ActionRequest) -> MacPoll)? = nil,
                                       during gesture: () -> Void) throws -> ActionRequest? {
-        XCTAssertNil(try poll(update, key: key).action)
+        let initial = try poll(update, key: key)
+        XCTAssertNil(initial.action)
+        if rejectLoungeReplies { XCTAssertNil(initial.loungeReply) }
         let updates = DashboardUpdates()
         let previousUpdates = dashboardUpdates
         dashboardUpdates = updates
@@ -2498,6 +2552,7 @@ final class DashboardTests: XCTestCase {
             guard received == nil || answer != nil else { return }
             do {
                 let status = try poll(answer ?? update, key: key)
+                if rejectLoungeReplies, status.loungeReply != nil { throw TransportError.unexpectedAction }
                 updates.updated()
                 missedConnections.withLock { $0 = 0 }
                 if let request = status.action {

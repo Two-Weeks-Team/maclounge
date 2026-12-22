@@ -6,6 +6,18 @@ struct RoomsSection: View {
     @ObservedObject var link: PhoneLink
 
     var body: some View {
+        #if DEBUG
+        if let json = ProcessInfo.processInfo.environment["MACLOUNGE_HANDOFF_PREVIEW"] {
+            Section { HandoffPreview(json: json) }
+        } else {
+            roomsAndDecisions
+        }
+        #else
+        roomsAndDecisions
+        #endif
+    }
+
+    @ViewBuilder private var roomsAndDecisions: some View {
         if link.status == .live, let card = link.loungeCard, card.kind == "team.v1" {
             Section("Shared document") {
                 if card.fields["State"] == "awaiting_decision" {
