@@ -83,6 +83,26 @@ def receipt(c, request):
     return rows[0] if rows else None
 
 
+def unresolved(c, key, owner=OWNER):
+    """The latest revision of a commitment while the ledger still holds it open, or None.
+
+    Only the ledger answers. A HandoffV1 offer lists the open items that stood when it was offered, so it is never read
+    here. Approved is not handled: a settled receipt for a request of the latest revision is, and so is a commitment
+    the owner resolved or left ambiguous."""
+    rows = c.q(
+        "SELECT revision,event_id,status FROM object_heads WHERE owner=? AND object_key=?",
+        owner,
+        key,
+    )
+    if not rows or rows[0][2] != "open":
+        return None
+    revision, event, _ = rows[0]
+    for r in c.data("SELECT data FROM approval_requests WHERE event=?", event):
+        if (got := receipt(c, r["id"])) and got["state"] in SETTLED:
+            return None
+    return dict(object_key=key, revision=revision, event_id=event)
+
+
 def reply_result_title(result):
     """A completed executor step can be a simulation or a local file, even on recovery."""
     result = result if isinstance(result, dict) else {}

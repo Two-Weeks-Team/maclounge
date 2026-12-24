@@ -50,6 +50,14 @@ def parser(sub):
     p.add_argument(
         "--account", help="the one account these reads are for, like gmail:work"
     )
+    p = sub.add_parser(
+        "suggest",
+        help="suggest one still-open promise from this ledger to the Mac, under a room rule you confirmed",
+    )
+    p.add_argument("event", help="the id of an event in this ledger")
+    p.add_argument("--rules", type=Path, required=True, help="the confirmed room rule, as JSON")
+    p.add_argument("--person", required=True)
+    p.add_argument("--focus", choices=["on", "off"], required=True)
     p = sub.add_parser("urgent", help="let a deadline within 30 minutes through focus")
     p.add_argument("state", choices=["on", "off", "status"])
     p = sub.add_parser("skills", help="the packaged Agent Skills a run may use")
@@ -112,6 +120,16 @@ def execute(c, a):
                     ]
             path.write_text(text)
         return str(path)
+    if cmd == "suggest":
+        from .notify_policy import suggest
+
+        return suggest(
+            c,
+            a.event,
+            person=a.person,
+            rules=json.loads(a.rules.read_text()),
+            focused=a.focus == "on",
+        )
     if cmd == "mcp":
         from .connections import grant_mcp, mcp_grant, revoke_mcp
 
