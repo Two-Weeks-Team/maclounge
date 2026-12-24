@@ -7,6 +7,14 @@ from lounge import trajectory
 from .spec import expr
 
 
+def write_private(c, parts, content):
+    """Write content under the ledger's own home, in folders only its owner can open. Returns the path."""
+    path = c.home.joinpath(*parts)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(content)
+    return path
+
+
 def local_step(c, n, s):
     e = s["event"]
     eid = e["id"]
@@ -74,12 +82,10 @@ def local_step(c, n, s):
             c.enqueue_bridge("cat_state", dict(state="sleep"), eid)
             return dict(s, stop=True)
         vid = s["verdict"]["id"]
-        path = c.home / "drafts" / vid / "note.md"
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         content = scrub(
             e["subject"] + "\n" + text + "\n" + e["payload"].get("read_mail", "")
         )[0]
-        path.write_text(content)
+        write_private(c, ("drafts", vid, "note.md"), content)
         c.add(
             "drafts",
             eid,

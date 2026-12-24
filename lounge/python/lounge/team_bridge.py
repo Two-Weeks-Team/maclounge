@@ -101,6 +101,18 @@ def checked_reply(reply, envelope):
     return reply
 
 
+def readback(reply, envelope):
+    """The independent readback of a verified team.v1 reply, or None.
+
+    Only checked_reply decides: a reply that is not verified, names another
+    start or has no observer other than the actor counts as no readback."""
+    try:
+        reply = checked_reply(reply, envelope)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return dict(reply["effect"]) if reply["status"] == "verified" else None
+
+
 class TeamBridge:
     """One private child per request in a pre-enrolled AC04 fixture directory.
 
