@@ -72,7 +72,7 @@ final class TeamDecisionScreenTests: XCTestCase {
     let unknown = screen(card("unknown", ["Reason": "Waiting for independent readback."], title: "Result unconfirmed"))
     XCTAssertEqual(unknown.phase, .unconfirmed)
     XCTAssertEqual(unknown.drawer?.value, "Not confirmed")
-    XCTAssertEqual(unknown.message, ["The result is not confirmed. Schedule.md may or may not have changed.",
+    XCTAssertEqual(unknown.message, ["The result is not confirmed. It is not known whether schedule.md changed.",
                                      "Waiting for independent readback."])
     XCTAssertFalse(unknown.message.joined().contains("Saved"))
     let checking = screen(card("verifying"))
@@ -95,7 +95,7 @@ final class TeamDecisionScreenTests: XCTestCase {
     XCTAssertEqual(held.message, ["The paired connection was lost."])
     XCTAssertEqual(screen(card("held")).message, [])
     XCTAssertEqual(screen(card("denied")).phase, .declined)
-    XCTAssertEqual(screen(card("denied")).message, ["Schedule.md was not changed."])
+    XCTAssertEqual(screen(card("denied")).message, ["Nothing in schedule.md was changed."])
     XCTAssertEqual(screen(card("cancelled")).phase, .cancelled)
   }
 

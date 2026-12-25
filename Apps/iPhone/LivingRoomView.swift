@@ -12,6 +12,8 @@ struct LivingRoomView<Header: View>: View {
     var announcement: String? = nil
     /// A team.v1 decision the Mac is waiting on.
     var teamNotice: TeamNotice? = nil
+    /// The decision screen, drawn into the room while the user reviews a team.v1 card.
+    var decision: TeamDecision? = nil
     /// At large text sizes the header and captions sit above the room at their own size instead of inside the
     /// drawn room, where they would cover it.
     var headerAbove = false
@@ -50,6 +52,10 @@ struct LivingRoomView<Header: View>: View {
                 ScrollView {
                     VStack(spacing: 8) {
                         if headerAbove { captions }
+                        if headerAbove, let decision {
+                            // At large text the decision is not squeezed into the TV: it all goes on one board.
+                            TeamBoard(decision: decision, expanded: true).padding(.horizontal, 16)
+                        }
                         room
                             .environment(\.roomScale, scale)
                             .frame(width: 390, height: 844)
@@ -101,19 +107,43 @@ struct LivingRoomView<Header: View>: View {
             ZStack {
                 RoomWindow(dark: dark, reduceMotion: reduceMotion)
                 ThemeWash(theme: layout.theme, dark: dark)
-                television.position(x: 172, y: 343)
+                if let decision {
+                    if headerAbove {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(TeamPalette.tv)
+                            .frame(width: 286, height: 152)
+                            .accessibilityHidden(true)
+                            .position(x: 172, y: 343)
+                    } else {
+                        TeamTV(screen: decision.screen).position(x: 172, y: 343)
+                    }
+                } else {
+                    television.position(x: 172, y: 343)
+                }
                 Image(systemName: "apple.logo")
                     .font(.system(size: 14)).foregroundStyle(DeviceFinish.caseInk).position(x: 172, y: 438)
                     .accessibilityHidden(true)
                 // A Mac that keeps its disk space to itself shows no reading; before the first reading the drive waits.
-                if link.metrics == nil || link.metrics?.diskFree != nil {
+                if let decision {
+                    TeamDrawer(drawer: headerAbove ? nil : decision.screen.drawer, dark: dark)
+                        .position(x: 222, y: 491)
+                } else if link.metrics == nil || link.metrics?.diskFree != nil {
                     drive.position(x: 222, y: 491)
                 }
-                bowl(cpu, isWater: false).position(x: 103, y: 729.5)
-                bowl(water, isWater: true).position(x: 287, y: 729.5)
+                // While a decision is open the board stands where the bowls are.
+                if decision == nil {
+                    bowl(cpu, isWater: false).position(x: 103, y: 729.5)
+                    bowl(water, isWater: true).position(x: 287, y: 729.5)
+                }
                 RoomCat(visit: link.visit, reduceMotion: reduceMotion, cpu: cpu, water: water,
                         graph: (memory ? water : cpu).map { 1 - $0.remaining }, floor: RoomMotion.Floor(layout),
                         theme: layout.theme, callHome: { link.callCatHome() })
+                if let decision, !headerAbove {
+                    VStack {
+                        Spacer()
+                        TeamBoard(decision: decision).padding(.horizontal, 14).padding(.bottom, 30)
+                    }
+                    .frame(width: 390, height: 844)
+                }
             }
     }
 

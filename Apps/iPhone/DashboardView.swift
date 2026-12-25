@@ -11,6 +11,8 @@ struct DashboardView: View {
     @State private var selectedFile: String?
     @State private var approval: StorageFile?
     @State private var announcement: CatAnnouncement?
+    /// Whether the decision screen is open over the room.
+    @State private var reviewingTeam = false
 
     // Use the same preference for the visit clock, the cat's poses and the readings.
     private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
@@ -47,7 +49,8 @@ struct DashboardView: View {
                                diskText: capacity(link.metrics?.diskFree),
                                review: keepsStoragePage ? { page = .storage } : nil,
                                announcement: announcement?.text,
-                               teamNotice: teamNotice,
+                               teamNotice: reviewingTeam ? nil : teamNotice,
+                               decision: reviewingTeam ? teamDecision : nil,
                                headerAbove: dynamicTypeSize > .large, layout: link.loungeLayout,
                                covered: page != nil) {
                     roomHeader
@@ -119,7 +122,20 @@ struct DashboardView: View {
 
     /// The waiting decision in the notice spot. Review opens the choices the card allows.
     private var teamNotice: TeamNotice? {
-        teamScreen?.notice.map { TeamNotice(text: $0, review: { page = .agent }) }
+        teamScreen?.notice.map { TeamNotice(text: $0, review: { reviewingTeam = true }) }
+    }
+
+    /// The decision screen for the card the Mac shows now. A card that went away, or a lost connection, is said there
+    /// instead of closing the screen under the user.
+    private var teamDecision: TeamDecision {
+        TeamDecision(
+            screen: TeamDecisionScreen(card: link.loungeCard, live: link.status == .live,
+                                       sending: link.loungeReply != nil),
+            decide: { [link] action in
+                // The choice goes for the exact card on screen; PhoneLink checks it again before anything is sent.
+                if let card = link.loungeCard { link.chooseTeam(action.rawValue, on: card) }
+            },
+            close: { reviewingTeam = false })
     }
 
     /// Disk space and the storage suggestion, opened from the drive in the room or the storage signal.
@@ -202,7 +218,19 @@ struct DashboardView: View {
                     .accessibilityLabel("Connection Help")
                     .accessibilityIdentifier("connectionHelp")
                 }
-                managementMenu(ink: .primary).background(.thinMaterial, in: Circle().inset(by: 4))
+                if reviewingTeam {
+                    Button { reviewingTeam = false } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 17, weight: .bold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .background(.thinMaterial, in: Circle().inset(by: 2))
+                    .accessibilityLabel("Back to the room")
+                    .accessibilityIdentifier("team-close")
+                } else {
+                    managementMenu(ink: .primary).background(.thinMaterial, in: Circle().inset(by: 4))
+                }
             }
             .lineLimit(1).minimumScaleFactor(0.75)
             .padding(.horizontal, 20)

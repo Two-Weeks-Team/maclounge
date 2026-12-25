@@ -17,6 +17,21 @@ final class TeamReceiptTests: XCTestCase {
     return receipt
   }
 
+  func testOnlyTheWaitingCardCarriesItsDecisionDeadline() throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+      .appending(path: "lounge/fixtures/team/team-v1.json")
+    let fixture = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: [[String: Any]]])
+    let expires = try XCTUnwrap(fixture["valid"]?.first?["expires_at"] as? String)
+    var review = try review()
+    // The prepared request's own expiry: AgentCottage refuses a decision sent at or after it.
+    XCTAssertEqual(review.card.fields["expires_at"], expires)
+    review.receive(Data(#"{"status":"pending_undo","replay":false}"#.utf8))
+    XCTAssertEqual(review.card.fields["State"], "pending_undo")
+    XCTAssertNil(review.card.fields["expires_at"])
+  }
+
   func testReceiptReconciliation() throws {
     var review = try review()
     let card = review.card

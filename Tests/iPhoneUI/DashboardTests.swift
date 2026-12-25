@@ -299,6 +299,128 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(offered, key: key).loungeReply)
     }
 
+    /// A team.v1 card as the trusted adapter sends it, with a decision deadline twenty minutes from now.
+    private func teamCard(_ state: String, version: String = "2", fields extra: [String: String] = [:]) -> LoungeCard {
+        let titles = ["awaiting_decision": "Review the deadline", "pending_undo": "Approved · waiting for confirmation",
+                      "held": "On hold", "unknown": "Result unconfirmed", "verified": "Saved and verified",
+                      "denied": "Declined", "verifying": "Checking the saved document"]
+        var fields = ["State": state, "Version": version, "Target": "schedule.md",
+                      "Change": "2026-12-22 → 2026-12-27", "Executor": "worker"]
+        if state == "awaiting_decision" {
+            let time = ISO8601DateFormatter()
+            fields["expires_at"] = time.string(from: Date().addingTimeInterval(20 * 60))
+        }
+        fields.merge(extra) { $1 }
+        var card = LoungeCard(id: "team:p", kind: "team.v1", title: titles[state] ?? "On hold",
+                              digest: "review-" + version, fields: fields)
+        card.generation = "session"
+        return card
+    }
+
+    /// Every state the decision screen shows, in one look of the room, with a picture of each.
+    private func walkTeamDecision(_ app: XCUIApplication, key: Data, dark: Bool, name: String,
+                                  states: Set<String>? = nil) throws {
+        func shows(_ state: String) -> Bool { states?.contains(state) ?? true }
+        func update(_ card: LoungeCard) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card, darkAppearance: dark)
+        }
+        func reach(_ element: XCUIElement) {
+            for _ in 0..<6 where !element.isHittable { app.swipeUp() }
+        }
+        let review = teamCard("awaiting_decision")
+        let offered = update(review)
+        try withDashboardUpdates(offered, key: key) {
+            let open = app.buttons["team-review"]
+            XCTAssertTrue(open.waitForExistence(timeout: 5))
+            open.tap()
+            let approve = app.buttons["team-approve"]
+            XCTAssertTrue(approve.waitForExistence(timeout: 5))
+            reach(approve)
+            for id in ["team-approve", "team-reject"] {
+                let button = app.buttons[id]
+                XCTAssertTrue(button.isHittable, id)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99, id)
+                XCTAssertGreaterThanOrEqual(button.frame.width, 43.99, id)
+            }
+            XCTAssertTrue(app.buttons["team-close"].isHittable)
+            let board = app.descendants(matching: .any)["teamBoard"]
+            XCTAssertTrue(board.exists)
+            func labelled(_ text: String) -> Bool {
+                app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.exists
+            }
+            XCTAssertTrue(labelled("Dec 27"))
+            XCTAssertTrue(labelled("Decide by"))
+            XCTAssertFalse(labelled("2026-12-27"))
+            XCTAssertFalse(app.buttons["cpuBowl"].exists)
+            saveScreenshot(app, named: name + " 1 deciding")
+            if shows("approve") { approve.tap() }
+        }
+        if shows("approve") {
+            XCTAssertEqual(try poll(offered, key: key).loungeReply, LoungeReply(card: review, choice: "approve"))
+        }
+        let steps: [(String, [String: String], String)] = [
+            ("pending_undo", [:], "team-revoke"),
+            ("held", ["Reason": "The paired connection was lost."], "team-hold"),
+            ("denied", [:], "team-back"),
+            ("unknown", ["Reason": "Waiting for independent readback."], "team-unconfirmed"),
+            ("verified", ["Saved by": "worker", "Read by": "audit"], "team-readback"),
+        ]
+        for (index, (state, fields, mark)) in steps.enumerated() where shows(state) {
+            try withDashboardUpdates(update(teamCard(state, fields: fields)), key: key) {
+                let element = app.descendants(matching: .any)[mark]
+                XCTAssertTrue(element.waitForExistence(timeout: 5), state)
+                reach(element)
+                XCTAssertFalse(app.buttons["team-approve"].exists, state)
+                if state == "unknown" { XCTAssertFalse(app.descendants(matching: .any)["team-readback"].exists) }
+                if state != "pending_undo" { XCTAssertFalse(app.buttons["team-revoke"].exists, state) }
+                saveScreenshot(app, named: name + " \(index + 2) " + state)
+            }
+        }
+        if shows("disconnected") {
+            // No update for five seconds: the screen says so and offers nothing to send.
+            let lost = app.descendants(matching: .any)["team-disconnected"]
+            XCTAssertTrue(lost.waitForExistence(timeout: 15))
+            reach(lost)
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            saveScreenshot(app, named: name + " 7 disconnected")
+        }
+        let close = app.buttons["team-close"]
+        if close.exists {
+            close.tap()
+            XCTAssertFalse(app.descendants(matching: .any)["teamBoard"].waitForExistence(timeout: 2))
+        }
+    }
+
+    func testTeamDecisionInTheRoomLight() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try walkTeamDecision(app, key: key, dark: false, name: "Light default")
+    }
+
+    func testTeamDecisionInTheRoomDark() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try walkTeamDecision(app, key: key, dark: true, name: "Dark default")
+    }
+
+    func testTeamDecisionInTheRoomAtLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try walkTeamDecision(app, key: key, dark: false, name: "Light largest",
+                             states: ["approve", "pending_undo", "unknown", "verified", "disconnected"])
+        try walkTeamDecision(app, key: key, dark: true, name: "Dark largest",
+                             states: ["held", "denied"])
+    }
+
     func testLoungeReviewOnPairedPhone() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]

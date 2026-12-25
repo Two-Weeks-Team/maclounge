@@ -633,6 +633,8 @@ public struct TeamReceipt: Sendable {
       "Executor": executor,
     ]
     fields["Reason"] = reason
+    // Read-only, for the phone's "Decide by": AgentCottage refuses a decision sent at or after this time.
+    if state == "awaiting_decision" { fields["expires_at"] = review.expiresAt }
     fields["Execution"] = start?.execution_id
     if state == "verified" {
       fields["Saved by"] = fields.removeValue(forKey: "Executor")

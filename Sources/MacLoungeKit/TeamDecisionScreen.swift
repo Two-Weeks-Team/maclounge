@@ -59,7 +59,6 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     change = value("Change").flatMap { Self.change($0, locale: locale, now: now) }
     version = value("Version").map { "Version " + $0 }
     let file = target ?? "the file"
-    let File = file.prefix(1).uppercased() + file.dropFirst()
     guard live else {
       phase = .disconnected
       headline = "Not connected to your Mac"
@@ -108,7 +107,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     case "unknown":
       phase = .unconfirmed
       drawer = Drawer(label: "Status", value: "Not confirmed")
-      lines = ["The result is not confirmed. \(File) may or may not have changed."]
+      lines = ["The result is not confirmed. It is not known whether \(file) changed."]
       if let reason { lines.append(reason) }
     case "verified":
       phase = .saved
@@ -119,11 +118,11 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     case "denied":
       phase = .declined
       drawer = Drawer(label: "Status", value: "Declined")
-      lines = ["\(File) was not changed."]
+      lines = ["Nothing in \(file) was changed."]
     case "cancelled":
       phase = .cancelled
       drawer = Drawer(label: "Status", value: "Cancelled")
-      lines = ["\(File) was not changed."]
+      lines = ["Nothing in \(file) was changed."]
     default:
       phase = .onHold
       drawer = Drawer(label: "Status", value: "On hold")
