@@ -168,4 +168,33 @@ final class TeamDecisionScreenTests: XCTestCase {
     XCTAssertEqual(screen(nil, opened: card("awaiting_decision"), live: false).message,
                    ["Choices can’t be sent until your iPhone reconnects."])
   }
+
+  /// The cat speaks about a card only while the user can still act on it: a decision before its deadline, or an
+  /// approval still in its undo time. Every other state leaves the room quiet.
+  func testTheCatSpeaksOnlyWhileTheUserCanStillAct() {
+    let soon = ["expires_at": "2026-12-25T08:07:00Z"]
+    let past = ["expires_at": "2026-12-25T07:49:00Z"]
+    XCTAssertEqual(screen(card("awaiting_decision", soon)).catLine, "A request needs your decision.")
+    XCTAssertEqual(screen(card("awaiting_decision")).catLine, "A request needs your decision.")
+    XCTAssertEqual(screen(card("pending_undo")).catLine, "You approved it. You can still undo it.")
+    for state in ["verifying", "unknown", "verified", "denied", "cancelled", "held", "something_new"] {
+      XCTAssertNil(screen(card(state)).catLine, state)
+    }
+    XCTAssertNil(screen(card("awaiting_decision", past)).catLine, "deadline passed")
+    XCTAssertNil(screen(card("awaiting_decision", soon), live: false).catLine, "disconnected")
+    XCTAssertNil(screen(nil).catLine, "gone")
+    let other = card("awaiting_decision", soon.merging(["Version": "3"]) { $1 })
+    XCTAssertNil(screen(other, opened: card("awaiting_decision", soon)).catLine, "changed")
+    // While a choice is on its way the cat still says why it is there.
+    XCTAssertEqual(screen(card("awaiting_decision", soon), sending: true).catLine, "A request needs your decision.")
+  }
+
+  /// The deadline the room waits for, so the wand and the buttons change when it passes with no new card.
+  func testTheDeadlineIsKeptOnlyWhileDeciding() {
+    let soon = ["expires_at": "2026-12-25T08:07:00Z"]
+    XCTAssertEqual(screen(card("awaiting_decision", soon)).deadline, Date(timeIntervalSince1970: 1_798_185_000 + 17 * 60))
+    XCTAssertNil(screen(card("awaiting_decision", ["expires_at": "2026-12-25T07:49:00Z"])).deadline)
+    XCTAssertNil(screen(card("pending_undo", soon)).deadline)
+    XCTAssertNil(screen(card("awaiting_decision")).deadline)
+  }
 }

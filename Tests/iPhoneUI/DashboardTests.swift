@@ -437,7 +437,7 @@ final class DashboardTests: XCTestCase {
         saveScreenshot(app, named: "Lost connection during undo")
     }
 
-    /// A deadline that passed while the card stayed: no choice is offered.
+    /// A deadline that passed before the card arrived: nothing to decide, so no wand, no words and nothing sent.
     func testPassedDecisionDeadlineOffersNoChoice() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
@@ -447,10 +447,11 @@ final class DashboardTests: XCTestCase {
                             fields: ["expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))])
         let update = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: late)
         try withDashboardUpdates(update, key: key) {
-            openTeamReview(app)
-            XCTAssertTrue(app.descendants(matching: .any)["team-expired"].waitForExistence(timeout: 5))
-            XCTAssertFalse(app.buttons["team-approve"].exists)
-            XCTAssertFalse(app.buttons["team-reject"].exists)
+            XCTAssertTrue(app.buttons["loungeCat"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["signalWand"].waitForExistence(timeout: 3))
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].exists)
+            XCTAssertFalse(app.buttons["team-review"].exists)
+            XCTAssertFalse(catValue(app, contains: "on the TV", timeout: 3), "The cat does not climb for it.")
             saveScreenshot(app, named: "Decision deadline passed")
         }
         XCTAssertNil(try poll(update, key: key).loungeReply)
@@ -483,6 +484,113 @@ final class DashboardTests: XCTestCase {
             XCTAssertNil(try poll(changedUpdate, key: key).loungeReply, name)
             let close = app.buttons["team-close"]
             if close.exists { close.tap() }
+        }
+    }
+
+    /// Approved, then back in the room during the undo time: the wand stays and the cat says the approval can still be
+    /// undone, and Review reaches Undo. Once the change is saved the wand goes up and the cat comes down.
+    func testApprovalKeepsUndoInTheRoomUntilTheChangeIsSaved() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            app.buttons["team-approve"].tap()
+        }
+        _ = try poll(offered, key: key)
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        let wand = app.buttons["signalWand"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.buttons["team-revoke"].waitForExistence(timeout: 5))
+            app.buttons["team-close"].tap()
+            XCTAssertTrue(wand.waitForExistence(timeout: 5), "The wand stays while Undo is possible.")
+            if !bubble.waitForExistence(timeout: 3) { wand.tap() }
+            XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["You approved it. You can still undo it."].exists)
+            XCTAssertFalse(app.staticTexts["A request needs your decision."].exists, "The decision is already made.")
+            saveScreenshot(app, named: "Undo time in the room")
+            app.buttons["team-review"].tap()
+            XCTAssertTrue(app.buttons["team-revoke"].waitForExistence(timeout: 5), "Review reaches Undo.")
+            app.buttons["team-close"].tap()
+        }
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("verified")),
+                                 key: key, rejectLoungeReplies: true) {
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: wand)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "No wand once the change is saved.")
+            XCTAssertFalse(bubble.exists)
+            XCTAssertFalse(app.staticTexts["A request needs your decision."].exists)
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 20), "The cat comes down.")
+            saveScreenshot(app, named: "Room after the change was saved")
+        }
+    }
+
+    /// Rejected: the board says nothing changed, and the room behind it has no wand and no words from the cat.
+    func testRejectionLeavesTheRoomQuiet() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-reject"].waitForExistence(timeout: 5))
+            app.buttons["team-reject"].tap()
+        }
+        _ = try poll(offered, key: key)
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("denied")),
+                                 key: key, rejectLoungeReplies: true) {
+            let back = app.buttons["team-back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 5), "The board shows the result.")
+            let wandGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                     object: app.buttons["signalWand"])
+            XCTAssertEqual(XCTWaiter.wait(for: [wandGone], timeout: 5), .completed, "The wand goes up behind the board.")
+            back.tap()
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].waitForExistence(timeout: 2))
+            XCTAssertFalse(app.staticTexts["A request needs your decision."].exists)
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 20), "The cat comes down.")
+            saveScreenshot(app, named: "Room after rejecting")
+        }
+    }
+
+    /// The deadline passes with no new card from the Mac: the open board drops its choices, and in the room the wand
+    /// goes up, at that time.
+    func testDeadlinePassingWithNoNewCardEndsTheChoice() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        func soon(_ id: String, in seconds: TimeInterval) -> MacPoll {
+            let at = ISO8601DateFormatter().string(from: Date().addingTimeInterval(seconds))
+            return MacPoll(metrics: loungeMetrics, receipt: nil,
+                           loungeCard: teamCard("awaiting_decision", id: id, fields: ["expires_at": at]))
+        }
+        // Open: the choices go away and the board says the time has passed.
+        try withDashboardUpdates(soon("team:open", in: 14), key: key, rejectLoungeReplies: true) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["team-expired"].waitForExistence(timeout: 20))
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-reject"].exists)
+            saveScreenshot(app, named: "Deadline passed while open")
+            app.buttons["team-back"].tap()
+            XCTAssertFalse(app.buttons["signalWand"].waitForExistence(timeout: 2))
+        }
+        // In the room: the wand goes up.
+        try withDashboardUpdates(soon("team:room", in: 12), key: key, rejectLoungeReplies: true) {
+            let wand = app.buttons["signalWand"]
+            XCTAssertTrue(wand.waitForExistence(timeout: 5))
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: wand)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 20), .completed, "The wand goes up at the deadline.")
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].exists)
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 20))
+            saveScreenshot(app, named: "Room after the deadline")
         }
     }
 

@@ -84,6 +84,13 @@ struct DashboardView: View {
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
+        .task(id: teamScreen?.deadline) {
+            guard let deadline = teamScreen?.deadline else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.05))
+                deadlineTick &+= 1
+            } catch { return }
+        }
         .onChange(of: keepsStoragePage) { _, keeps in
             if !keeps, page == .storage, signalReason == nil { page = nil }
         }
@@ -119,16 +126,25 @@ struct DashboardView: View {
     /// The team.v1 card the Mac shows now, as the room says it.
     private var teamScreen: TeamDecisionScreen? {
         guard let card = link.loungeCard, card.kind == "team.v1" else { return nil }
-        return TeamDecisionScreen(card: card, live: link.status == .live, sending: link.loungeReply != nil)
+        return TeamDecisionScreen(card: card, live: link.status == .live, sending: link.loungeReply != nil, now: now)
+    }
+
+    /// Bumped when a decision's deadline passes, so the wand and the buttons change then without a new card.
+    @State private var deadlineTick = 0
+    private var now: Date {
+        _ = deadlineTick
+        return Date()
     }
 
     /// What the cat tells about, in the order of `CatSignal`: a waiting decision first, then something to clean up. Each
     /// lasts exactly as long as its record does, so nothing it says stays after its cause has gone.
     private var catCalls: [CatCall] {
         var calls: [CatCall] = []
-        if let card = link.loungeCard, let title = teamScreen?.notice {
+        // Only while the user can still act: a decision before its deadline, or an approval still in its undo time.
+        if let card = link.loungeCard, let screen = teamScreen, let line = screen.catLine {
             calls.append(CatCall(signal: .wand, id: "team:\(card.id):\(card.generation)",
-                                 text: "A request needs your decision.", title: title,
+                                 // In the undo time the card's title only repeats the state the line says.
+                                 text: line, title: screen.phase == .deciding ? screen.notice : nil,
                                  act: openTeamDecision))
         }
         let storage = link.storage
@@ -157,7 +173,7 @@ struct DashboardView: View {
     private var teamDecision: TeamDecision {
         TeamDecision(
             screen: TeamDecisionScreen(card: link.loungeCard, opened: openedTeam, approved: approvedTeam,
-                                       live: link.status == .live, sending: link.loungeReply != nil),
+                                       live: link.status == .live, sending: link.loungeReply != nil, now: now),
             decide: { [link, openedTeam] action in
                 // Only the request the user opened: a different request or version that arrived meanwhile has not
                 // been read here. PhoneLink checks the exact card again before anything is sent.

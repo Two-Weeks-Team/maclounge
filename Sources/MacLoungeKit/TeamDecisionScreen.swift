@@ -41,6 +41,17 @@ public struct TeamDecisionScreen: Equatable, Sendable {
   public let footnote: String?
   /// For the room's notice spot. Nil when nothing should be announced there.
   public let notice: String?
+  /// What the cat says in the room about this card, beside the fishing wand: only while the user can still act on
+  /// it. A finished, held, passed or changed request leaves the room quiet; its result shows on the open board.
+  public var catLine: String? {
+    switch phase {
+    case .deciding: "A request needs your decision."
+    case .undoWindow: "You approved it. You can still undo it."
+    default: nil
+    }
+  }
+  /// When a waiting decision can no longer be made, so the room changes then even if no new card arrives.
+  public let deadline: Date?
 
   /// Whether two cards are the same request: the same card in the same connection, for the same file, change and
   /// version. Its state may differ; anything else is a request the user has not reviewed.
@@ -88,6 +99,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       actions = []
       footnote = nil
       notice = nil
+      deadline = nil
       return
     }
     guard let card else {
@@ -98,6 +110,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       actions = []
       footnote = nil
       notice = nil
+      deadline = nil
       return
     }
     if let opened, !Self.sameRequest(card, opened) {
@@ -108,6 +121,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       actions = []
       footnote = nil
       notice = nil
+      deadline = nil
       return
     }
     notice = card.title
@@ -118,6 +132,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     var note: String?
     var shelf: Drawer?
     var stage: Phase
+    var decideBy: Date?
     switch value("State") {
     case "awaiting_decision":
       let deadline = value("expires_at").flatMap(Self.instant)
@@ -129,6 +144,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
         lines = ["This request can no longer be approved.", unchanged]
       } else {
         stage = .deciding
+        decideBy = deadline
         shelf = shownTime.map { Drawer(label: "Decide by", value: $0) }
         lines = ["Only \(file) changes. Nothing changes until you approve."]
         choices = [.reject, .approve]
@@ -170,6 +186,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       lines.append("Sending your choice to your Mac…")
     }
     phase = stage
+    deadline = decideBy
     drawer = shelf
     message = lines
     actions = choices
