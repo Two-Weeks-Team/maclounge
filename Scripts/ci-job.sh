@@ -24,7 +24,7 @@ apps)
     xcodebuild -version
     swift --version
     python3 -B Scripts/check_product_english.py
-    python3 -B -m unittest discover -s Tests/Release
+    MACLOUNGE_REQUIRE_PREVIEW=1 python3 -B -m unittest discover -s Tests/Release
     mkdir "$out/pictures"
     MACLOUNGE_PICTURES="$out/pictures" MACLOUNGE_SIMCTL_SET_TEST=1 swift test -j 4
     xcodegen generate

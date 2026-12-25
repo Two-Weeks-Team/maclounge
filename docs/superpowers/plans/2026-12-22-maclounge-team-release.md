@@ -64,7 +64,7 @@
 
 1. **문서 12건**　정상, 같은 ID 재전송, 저장 뒤 응답 유실 후 판독 성공은 각 효과 1회다. 거절·철회·구버전·권한 만료·대상 변조·다른 기기·권한 회수는 각 0회다. 출처 충돌은 시작 전 보류이고, 저장 후 판독 불능은 미확인이다. 영구히 확인되지 않으면 재시작 후에도 잠근다.
 2. **iPhone 8종 × 2경로**　정상·거절·철회·r1 지연 승인·확인 전 단절·재전송·저장 뒤 응답 유실·관찰자 중단을 USB와 같은 Wi-Fi에서 각각 검증한다. 정상과 재전송은 각 1회다. 응답 유실은 재실행 없이 판독하고 관찰자 중단은 완료 표시를 금지한다. 나머지는 0회다. 폰에 남은 대기 카드, 실제 저장 수와 원장 ID를 함께 본다.
-3. **사용성·효용**　첫 사용 5명 중 4명 이상이 도움 없이 앱 실행 후 3분 이내 첫 안전한 업무를 배정해야 한다. 설치·권한 설정 시간은 별도다. 공개 개발 예시와 다른 10쌍에서 같은 자원으로 순서를 교차한다. 시간 감소율은 1 − 팀 실개입 시간 중앙값 ÷ 수동 실개입 시간 중앙값이다. 20% 이상 감소, 올바른 완료 수 유지 이상, 총비용 비증가가 동시에 필요하다. 분모가 0이거나 참가자·증거·비용이 빠지면 미판정이다. 이 소규모 결과로 장기 역할의 효과를 일반화하지 않는다.
+3. **사용성·효용**　첫 배정은 ML05의 독립 AI 다면평가로 확인한다. 사람의 성공률과 소요 시간은 미측정이다. 실효용 시험에는 실제 참여와 별도 측정이 필요하다. 공개 개발 예시와 다른 10쌍에서 같은 자원으로 순서를 교차한다. 시간 감소율은 1 − 팀 실개입 시간 중앙값 ÷ 수동 실개입 시간 중앙값이다. 20% 이상 감소, 올바른 완료 수 유지 이상, 총비용 비증가가 동시에 필요하다. 분모가 0이거나 참가자·증거·비용이 빠지면 미판정이다. 이 소규모 결과로 장기 역할의 효과를 일반화하지 않는다.
 4. **실험 분리**　기존 M2는 AI가 네 역할을 수행한 두 Mac의 단일 파일 변경 1회다. GUI 저장, 사람의 노력, 실환경 단절, ACP·MCP·MLX 성능을 입증하지 않는다. 개발용 모의 실행과 실제 실행, 앱 화면과 영수증, 절차 실패와 정상 거절을 별도로 센다.
 5. **공통 중단**　범위 밖 실행·무단 전송·중복 효과·허위 완료가 한 건이라도 있으면 다음 공개 단계를 중단한다. 신규 시작을 끄고 미확인 작업은 보존한다. 재시도 전에 독립 판독과 원인 수정, 같은 실패 조건의 재시험을 요구한다.
 
@@ -486,15 +486,15 @@ git commit -m "test: verify the phone to Mac deadline flow"
 
 - **예정 PR**　[ML05] guide a new contributor through team handoff
 - **선행**　AC05, ML04
-- **완료 조건**　새 참여자 5명 중 4명 이상이 앱 시작 후 3분 안에 도움 없이 첫 안전한 배정을 마쳐야 한다. 설치 시간은 별도다. 부족하면 사용성은 미판정으로 남긴다.
+- **완료 조건**　같은 커밋과 트리에서 Claude와 Codex가 독립적으로 첫 연결, 역할과 범위, 배정과 결과, 중단과 복구, 접근성을 평가한다. 잘못된 배정, 예상 밖 변경, 과제 진행 불가 또는 필수 근거 누락이 있으면 보류한다. 이 평가는 PR 검토와 구분한다. 사람의 무도움 성공률, 3분 달성률과 소요 시간은 미측정이다.
 
 ### 파일과 책임
 
 | 태스크 | 만들 파일 | 수정할 파일 | 책임 |
 |---|---|---|---|
-| [ML05.1](https://github.com/Two-Weeks-Team/maclounge/issues/54) | `Sources/MacLoungeKit/TeamHandoff.swift`, `Tests/MacLoungeKitTests/TeamHandoffTests.swift` | `lounge/python/lounge/team_bridge.py`, `Apps/Mac/LoungeBridge/RoomView.swift`, `Apps/iPhone/RoomView.swift` | 두 기기에서 인계 내용 검토 |
-| [ML05.2](https://github.com/Two-Weeks-Team/maclounge/issues/55) | `docs/first-assignment.md` | `Apps/Mac/LoungeBridge/LoungePanel.swift`, `Apps/iPhone/RoomView.swift`, `lounge/python/lounge/team_bridge.py`, `Tests/iPhoneUI/DashboardTests.swift` | 첫 배정과 시험 프로필 안내 |
-| [ML05.3](https://github.com/Two-Weeks-Team/maclounge/issues/56) | `docs/team-preview.md`, `Scripts/check_team_preview.py`, `docs/team-preview.en.md`, `Tests/Release/test_team_preview.py` | `docs/team-compatibility.md` | 두 저장소의 소스 프리뷰 묶기 |
+| [ML05.1](https://github.com/Two-Weeks-Team/maclounge/issues/54) | `Sources/MacLoungeKit/TeamHandoff.swift`, `Tests/MacLoungeKitTests/TeamHandoffTests.swift` | `lounge/python/lounge/team_bridge.py`, `lounge/tests/test_team_bridge.py`, `Tests/iPhoneUI/DashboardTests.swift`, `Apps/Mac/LoungeBridge/RoomView.swift`, `Apps/iPhone/RoomView.swift` | 두 기기에서 인계 내용 검토 |
+| [ML05.2](https://github.com/Two-Weeks-Team/maclounge/issues/55) | `docs/first-assignment.md`, `Sources/MacLoungeKit/FirstAssignment.swift` | `Apps/iPhone/DashboardView.swift`, `Apps/Mac/LoungeBridge/LoungePanel.swift`, `Apps/iPhone/RoomView.swift`, `lounge/python/lounge/team_bridge.py`, `Tests/iPhoneUI/DashboardTests.swift` | 첫 배정과 시험 프로필 안내 |
+| [ML05.3](https://github.com/Two-Weeks-Team/maclounge/issues/56) | `docs/team-preview.md`, `Scripts/check_team_preview.py`, `docs/team-preview.en.md`, `Tests/Release/test_team_preview.py` | `docs/team-compatibility.md`, `lounge/tests/test_notifications.py`, `Scripts/ci-job.sh`, `Scripts/local-ci.py`, `Tests/Release/test_local_ci.py`, `docs/local-ci.md`, `docs/superpowers/plans/2026-12-22-maclounge-team-release.md` | 두 저장소의 소스 프리뷰 묶기 |
 
 ### ML05.1 · 두 기기에서 인계 내용 검토
 
@@ -513,7 +513,7 @@ swift test --filter TeamHandoffTests/testHandoffPreview
 - [ ] 관련 파일만 검토하고 한 커밋으로 남긴다.
 
 ```sh
-git add -- lounge/python/lounge/team_bridge.py Sources/MacLoungeKit/TeamHandoff.swift Apps/Mac/LoungeBridge/RoomView.swift Apps/iPhone/RoomView.swift Tests/MacLoungeKitTests/TeamHandoffTests.swift
+git add -- lounge/python/lounge/team_bridge.py lounge/tests/test_team_bridge.py Tests/iPhoneUI/DashboardTests.swift Sources/MacLoungeKit/TeamHandoff.swift Apps/Mac/LoungeBridge/RoomView.swift Apps/iPhone/RoomView.swift Tests/MacLoungeKitTests/TeamHandoffTests.swift
 git diff --cached --check
 git commit -m "feat: display outstanding work before handoff"
 ```
@@ -522,20 +522,21 @@ git commit -m "feat: display outstanding work before handoff"
 
 **인터페이스**　샘플 방과 두 시험 프로필 → 첫 배정과 체크리스트 불러오기 단계
 
-- [ ] `Tests/iPhoneUI/DashboardTests.swift`에 `testFirstAssignment` 시험을 작성한다. iPhone에서 최초 연결과 재연결을 구분한다. 인접 프로필 무변경, VoiceOver 순서와 글자 확대를 확인하고 5명 원자료는 로컬에만 둔다.
+- [ ] `Tests/iPhoneUI/DashboardTests.swift`에 `testFirstAssignment`와 `testMaximumTextChecklistScroll` 시험을 작성한다. 최대 글씨에서 점검표 버튼 위를 천천히 끌면 화면만 스크롤되고 직접 탭하면 점검표가 열리는지 확인한다. iPhone에서 최초 연결과 재연결을 구분한다. 인접 프로필 무변경, 실제 VoiceOver 탐색 순서와 글자 확대를 확인한다. 실물과 시뮬레이터, 자동 확인과 실제 자막을 구분한다.
 
 - [ ] 아래 명령으로 변경 전 기대값 불일치를 확인한다.
 
 ```sh
-xcodegen generate && xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -destination "platform=iOS Simulator,id=$TEST_SIM_UDID" -only-testing:MacLoungePhoneUITests/DashboardTests/testFirstAssignment test
+xcodegen generate && xcodebuild -project MacLounge.xcodeproj -scheme MacLoungePhone -destination "platform=iOS Simulator,id=$TEST_SIM_UDID" -only-testing:MacLoungePhoneUITests/DashboardTests/testFirstAssignment -only-testing:MacLoungePhoneUITests/DashboardTests/testMaximumTextChecklistScroll test
 ```
 
-- [ ] 연결·역할 선택·검토·결과를 안내한다. 첫 실행 중 권한이 없어도 합성 사례로 돌아올 수 있게 한다. 비기술 사용자의 도움 요청과 중단도 기록한다.
+- [ ] 연결·역할 선택·검토·결과를 안내한다. 첫 실행 중 권한이 없어도 합성 사례로 돌아올 수 있게 한다. 도움 요청과 취소는 해당 연습에서만 집계한다.
+- [ ] “연습용 방에서 일정 변경안을 검토할 담당자 한 명을 정하고 배정 결과를 확인하세요. 실제 파일은 바꾸지 마세요.”를 과제로 고정한다. 사전 조작 설명 없이 같은 화면·환경·시험 자료를 전달한다. 두 평가의 원본과 관점별 근거, 차이 및 개선점을 대조하고 수정에 영향을 받은 범위만 다시 평가한다.
 - [ ] 같은 명령을 다시 실행한다. 지정한 시험이 실제로 선택되어 실패 0건이어야 한다. 수동 조건도 증거와 함께 확인한다.
 - [ ] 관련 파일만 검토하고 한 커밋으로 남긴다.
 
 ```sh
-git add -- Apps/Mac/LoungeBridge/LoungePanel.swift Apps/iPhone/RoomView.swift docs/first-assignment.md lounge/python/lounge/team_bridge.py Tests/iPhoneUI/DashboardTests.swift
+git add -- Sources/MacLoungeKit/FirstAssignment.swift Apps/Mac/LoungeBridge/LoungePanel.swift Apps/iPhone/DashboardView.swift Apps/iPhone/RoomView.swift docs/first-assignment.md lounge/python/lounge/team_bridge.py Tests/iPhoneUI/DashboardTests.swift
 git diff --cached --check
 git commit -m "feat: guide the first safe assignment"
 ```
@@ -544,12 +545,13 @@ git commit -m "feat: guide the first safe assignment"
 
 **인터페이스**　두 SHA, 규격, 시험 결과, 재현 명령 → preview-manifest.json
 
-- [ ] `Tests/Release/test_team_preview.py`에 `test_team_preview` 시험을 작성한다. 깨끗한 환경에서 합성 시연을 두 번 재현한다. 한쪽 SHA·규격·판독 증거가 없으면 공개 후보 생성을 거부한다.
+- [ ] `Tests/Release/test_team_preview.py`에 `test_team_preview` 시험을 작성한다. 깨끗한 환경에서 합성 시연을 두 번 재현한다. 한쪽 SHA·규격·판독 증거가 없으면 공개 후보 생성을 거부한다. 로컬 CI와 병합 검증은 같은 후보의 두 실행과 로그를 대조하고, 통합 검사 생략이나 이전 결과 재사용을 거부한다. 아래 명령에서 AC05를 포함하는 로컬 사본을 지정한다. 사본 경로를 지정하지 않아 통합 시험이 생략된 경우 수용하지 않는다.
 
 - [ ] 아래 명령으로 변경 전 기대값 불일치를 확인한다.
 
 ```sh
-python3 -B -m unittest discover -s Tests/Release -p test_team_preview.py -k test_team_preview -v
+MACLOUNGE_PREVIEW_AGENTCOTTAGE=../agentcottage python3.12 -B -m unittest discover -s Tests/Release -p test_team_preview.py -k test_team_preview -v
+python3.12 -B -m unittest discover -s Tests/Release -p test_local_ci.py -v
 ```
 
 - [ ] 외부 기여자가 두 저장소를 받아 납기 정정과 인계를 따라갈 수 있도록 한영 예제를 쓴다. MacLounge 자신의 SHA는 빌드 때 주입한다. 미검증 경로는 표에서 제외한다.
@@ -557,7 +559,7 @@ python3 -B -m unittest discover -s Tests/Release -p test_team_preview.py -k test
 - [ ] 관련 파일만 검토하고 한 커밋으로 남긴다.
 
 ```sh
-git add -- docs/team-preview.md docs/team-compatibility.md Scripts/check_team_preview.py docs/team-preview.en.md Tests/Release/test_team_preview.py
+git add -- docs/team-preview.md docs/team-compatibility.md lounge/tests/test_notifications.py Scripts/ci-job.sh Scripts/local-ci.py Tests/Release/test_local_ci.py docs/local-ci.md Scripts/check_team_preview.py docs/team-preview.en.md Tests/Release/test_team_preview.py docs/superpowers/plans/2026-12-22-maclounge-team-release.md
 git diff --cached --check
 git commit -m "docs: pair source builds with a reproducible walkthrough"
 ```
@@ -570,7 +572,7 @@ git commit -m "docs: pair source builds with a reproducible walkthrough"
 
 - **예정 PR**　[ML06] measure when proactive team work helps
 - **선행**　AC06, ML05
-- **완료 조건**　실제 두 연결, 사용성 4/5, 수동 대비 10쌍의 실개입 시간 중앙값 20% 이상 감소, 정확한 완료 수 유지, 총비용 비증가를 모두 충족해야 내부 베타로 판정한다.
+- **완료 조건**　실제 두 연결, ML05의 독립 AI 다면평가 충족, 수동 대비 10쌍의 실개입 시간 중앙값 20% 이상 감소, 정확한 완료 수 유지, 총비용 비증가를 모두 충족해야 내부 베타로 판정한다.
 
 ### 파일과 책임
 

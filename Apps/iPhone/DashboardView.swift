@@ -138,6 +138,7 @@ struct DashboardView: View {
                         .padding(.bottom, 12)
                 }
                 pairing
+                PracticeRoomButton(.first).padding(.top, 12)
             }
             .frame(maxWidth: 460)
             .padding(.horizontal, 16)

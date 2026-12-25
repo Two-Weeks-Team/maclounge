@@ -281,7 +281,13 @@ struct TeamPreview: View {
     window.title = "Lounge Group Chat"
     #if DEBUG
     // A synthetic preview replaces the room UI so it cannot post to a live room.
-    if let json = ProcessInfo.processInfo.environment["MACLOUNGE_CASE_PREVIEW"] {
+    if let json = ProcessInfo.processInfo.environment["MACLOUNGE_HANDOFF_PREVIEW"] {
+      window.title = "Handoff preview"
+      // Hosting a scroll view can shrink the window to its empty fitting size.
+      let contentSize = window.contentLayoutRect.size
+      window.contentViewController = NSHostingController(rootView: ScrollView { HandoffPreview(json: json) })
+      window.setContentSize(contentSize)
+    } else if let json = ProcessInfo.processInfo.environment["MACLOUNGE_CASE_PREVIEW"] {
       window.title = "Shared evidence preview"
       window.contentViewController = NSHostingController(rootView: ScrollView { CasePreview(json: json) })
     } else if let json = ProcessInfo.processInfo.environment["MACLOUNGE_TEAM_PREVIEW"] {
