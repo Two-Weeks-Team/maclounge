@@ -8,11 +8,9 @@ struct LivingRoomView<Header: View>: View {
     @Binding var range: HistoryRange
     let memoryText, diskText: String
     let review: (() -> Void)?
-    /// A message the cat shows once, such as a new storage suggestion.
     /// What the cat tells first, and the other signals that only stay marked meanwhile.
     var lead: CatCall? = nil
     var marked: [CatCall] = []
-    /// A team.v1 decision the Mac is waiting on.
     /// The decision screen, drawn into the room while the user reviews a team.v1 card.
     var decision: TeamDecision? = nil
     /// At large text sizes the header and captions sit above the room at their own size instead of inside the
@@ -31,6 +29,8 @@ struct LivingRoomView<Header: View>: View {
     #if DEBUG
     /// When the cat started to leave, for UI tests that time the Mac's offer against it.
     @State private var departureStart: TimeInterval?
+    /// What VoiceOver was told, in order, for UI tests.
+    @State private var announced: [String] = []
     #endif
 
     private var cpu: BowlReading? { BowlReading(percent: link.metrics?.cpuPercent) }
@@ -89,11 +89,16 @@ struct LivingRoomView<Header: View>: View {
                     closedCalls.insert(id)
                 } catch { return }
             }
-            .onChange(of: lead?.id) { _, id in
-                // Said once per signal, with where the cat is.
+            .onChange(of: catHere ? lead?.id : nil) { _, id in
+                // Said once per signal, when the cat is there to say it: on its spot, or from the Mac, where it has
+                // no spot in the room to name.
                 guard id != nil, let lead else { return }
-                AccessibilityNotification.Announcement(
-                    "\(lead.place). \(lead.text)\(lead.title.map { " " + $0 } ?? "")").post()
+                let place = link.visit.stage == .home ? lead.place + ". " : ""
+                let words = "\(place)\(lead.text)\(lead.title.map { " " + $0 } ?? "")"
+                AccessibilityNotification.Announcement(words).post()
+                #if DEBUG
+                announced.append(words)
+                #endif
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: call(.wand) != nil)
             .accessibilityValue("\(dark ? "Dark" : "Light"), \(layout.theme.title)")
@@ -117,12 +122,24 @@ struct LivingRoomView<Header: View>: View {
         }
         #endif
         .background(dark ? Color.black : Color(red: 0.94, green: 0.88, blue: 0.79))
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            // UI tests read what VoiceOver was told, and when, without VoiceOver. Outside the room, so the room's own
+            // accessibility value does not apply to it.
+            if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestRecordAnnouncements") {
+                Color.clear.frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityIdentifier("catAnnounced")
+                    .accessibilityValue(announced.joined(separator: " | "))
+            }
+        }
+        #endif
     }
 
     @ViewBuilder private var captions: some View {
         visitCaption
         // At large text sizes the cat's words sit above the room at the reader's size.
-        if headerAbove, decision == nil, let lead, bubbleOpen {
+        if headerAbove, decision == nil, let lead, bubbleShown {
             CatBubble(call: lead, expanded: true, tail: .bottom).padding(.horizontal, 16)
         }
     }
@@ -138,12 +155,19 @@ struct LivingRoomView<Header: View>: View {
 
     /// A tap anywhere in the room closes the bubble, and the tapped control still does what it does.
     private func closeBubble() {
-        guard let lead, bubbleOpen, Date().timeIntervalSince(signalTapAt) > 0.5 else { return }
+        guard let lead, bubbleShown, Date().timeIntervalSince(signalTapAt) > 0.5 else { return }
         closedCalls.insert(lead.id)
     }
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     private var bubbleOpen: Bool { lead.map { !closedCalls.contains($0.id) } ?? false }
+    /// The cat speaks once it has reached its spot and looked at the user; until then nothing on screen speaks for it.
+    /// Reduce Motion, a signal it already told and a reopened app start it there. From the Mac it speaks at once.
+    private var catHere: Bool {
+        guard let lead else { return false }
+        return arrived == lead.id || link.visit.stage != .home
+    }
+    private var bubbleShown: Bool { bubbleOpen && catHere }
 
     /// The call the cat stays in its spot for: the one it tells, and while the user decides, the request on the TV.
     private var errandCall: CatCall? { lead ?? (decision != nil ? call(.wand) : nil) }
@@ -151,11 +175,12 @@ struct LivingRoomView<Header: View>: View {
     private var calls: [CatCall] { (lead.map { [$0] } ?? []) + marked }
     private func call(_ signal: CatSignal) -> CatCall? { calls.first { $0.signal == signal } }
 
-    /// A tap on a signal or the cat: the first opens the bubble again; with the bubble open it does what the bubble's
-    /// button does. Only the lead speaks; a marked signal goes straight to its page.
+    /// A tap on a signal or the cat: once the cat has spoken, the first opens the bubble again and with the bubble open
+    /// it does what the bubble's button does. Before the cat arrives it goes straight to the page, without waiting. Only
+    /// the lead speaks; a marked signal goes straight to its page.
     private func tapSignal(_ call: CatCall) {
         signalTapAt = Date()
-        if call == lead, !bubbleOpen {
+        if call == lead, catHere, !bubbleOpen {
             closedCalls.remove(call.id)
             reopened += 1
         } else {
@@ -184,7 +209,7 @@ struct LivingRoomView<Header: View>: View {
             .accessibilityHint("Opens Mac Storage")
             .accessibilityIdentifier("signalBox")
         }
-        if !headerAbove, decision == nil, let lead, bubbleOpen {
+        if !headerAbove, decision == nil, let lead, bubbleShown {
             let home = link.visit.stage == .home
             if lead.signal == .wand {
                 // Right of the cat on the TV's top, below the header; its tail points at the cat.
