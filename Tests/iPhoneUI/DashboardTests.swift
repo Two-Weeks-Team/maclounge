@@ -569,6 +569,97 @@ final class DashboardTests: XCTestCase {
         saveScreenshot(app, named: "Lost connection after the confirmation")
     }
 
+    /// Back on the same pending_undo card after the connection dropped: this iPhone already confirmed it, so Undo is
+    /// still not offered, and the remembered card is no reason to send a new confirmation (review 5, 1).
+    func testReconnectingToTheConfirmedCardStillOffersNoUndo() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        XCTAssertEqual(try approveAndConfirm(app, key: key), "confirm")
+        XCTAssertTrue(app.descendants(matching: .any)["team-disconnected"].waitForExistence(timeout: 15))
+        let waiting = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo"))
+        try withDashboardUpdates(waiting, key: key, rejectLoungeReplies: true) {
+            let confirmed = app.descendants(matching: .any)["team-confirmed"]
+            XCTAssertTrue(confirmed.waitForExistence(timeout: 10), "Back on the card it confirmed.")
+            XCTAssertTrue(confirmed.label.contains("may have started"), confirmed.label)
+            XCTAssertFalse(app.buttons["team-revoke"].exists)
+            XCTAssertFalse(app.staticTexts["Nothing has changed on your Mac yet. Undo stops it."].exists)
+            saveScreenshot(app, named: "Reconnected to the confirmed card")
+        }
+        let card = teamCard("pending_undo")
+        let again = LoungeConfirm(requestID: card.id, receiptID: card.digest, nonce: "again")
+        XCTAssertNil(try poll(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo"),
+                                      loungeConfirm: again), key: key).loungeConfirmed,
+                     "No new confirmation from the remembered card.")
+    }
+
+    /// The Mac Agent page offers no choice on a decision whose time passed, and says so, as the board does (review 5, 3).
+    func testTheMacAgentPageOffersNoChoiceAfterTheDeadline() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let late = teamCard("awaiting_decision",
+                            fields: ["expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))])
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: late)
+        try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            let passed = app.descendants(matching: .any)["team-expired"]
+            XCTAssertTrue(passed.waitForExistence(timeout: 5))
+            XCTAssertTrue(passed.label.contains("The time to decide has passed"), passed.label)
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-reject"].exists)
+        }
+        XCTAssertNil(try poll(update, key: key).loungeReply)
+    }
+
+    /// The bubble for a request this iPhone can't decide keeps the cat's sentence, which is all it has to say; when
+    /// space is short the request's title goes instead (review 5, 4).
+    func testTheBubbleForARequestThisIPhoneCannotDecideKeepsItsSentence() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil,
+                             loungeCard: teamCard("awaiting_decision", fields: ["Target": "notes.md"]))
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20))
+            XCTAssertTrue(bubble.waitForExistence(timeout: 2))
+            let line = bubble.staticTexts["A request came that can’t be decided on this iPhone."]
+            XCTAssertTrue(line.exists, "The sentence is in the bubble.")
+            XCTAssertTrue(bubble.frame.contains(line.frame), "Inside the bubble: \(line.frame) \(bubble.frame)")
+            XCTAssertTrue(line.isHittable, "On screen, not cut off.")
+            XCTAssertTrue(app.buttons["team-review"].exists)
+            saveScreenshot(app, named: "Bubble for a request this iPhone cannot decide")
+        }
+    }
+
+    /// Words said while VoiceOver is off are not heard, so they are not counted as said: VoiceOver coming on with the
+    /// bubble open says them once (review 5, 2).
+    func testVoiceOverComingOnSaysTheOpenBubbleOnce() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestVoiceOverAfter", "4", "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20))
+            XCTAssertTrue(bubble.waitForExistence(timeout: 2))
+            XCTAssertEqual(announcedLines(app), [], "Nothing said while VoiceOver is off.")
+            let said = NSPredicate { _, _ in self.announcedLines(app).count == 1 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: said, object: nil)], timeout: 8),
+                           .completed, "Said once VoiceOver is on: " + announcedLines(app).joined(separator: " | "))
+            XCTAssertTrue(announcedLines(app).first?.contains("A request needs your decision.") == true)
+            Thread.sleep(forTimeInterval: 3)
+            XCTAssertEqual(announcedLines(app).count, 1, "Not again: " + announcedLines(app).joined(separator: " | "))
+        }
+    }
+
     /// A request this iPhone can't send a choice for shows no Approve or Reject, says why, and sends nothing.
     func testARequestThisIPhoneCannotAnswerSaysWhy() throws {
         let app = XCUIApplication()
@@ -693,7 +784,7 @@ final class DashboardTests: XCTestCase {
     func testReopeningReviewDoesNotRepeatTheCatsWords() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
-                               "-MacLoungeUITestRecordAnnouncements"]
+                               "-MacLoungeUITestVoiceOverOn", "-MacLoungeUITestRecordAnnouncements"]
         app.launch()
         let key = try registerTestMac(in: app)
         try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision")),
@@ -744,12 +835,40 @@ final class DashboardTests: XCTestCase {
             let shownAt = Date()
             Thread.sleep(forTimeInterval: 4)
             XCTAssertTrue(bubble.exists, "The bubble's time starts when the room shows again.")
-            let lines = announcedLines(app)
-            XCTAssertEqual(lines.count, 1, lines.joined(separator: " | "))
-            XCTAssertFalse(lines.contains { $0.hasPrefix("[covered]") }, "Nothing said under the page: " + lines.joined(separator: " | "))
+            XCTAssertEqual(announcedLines(app), [], "VoiceOver is off: nothing is said, so nothing counts as said.")
             let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: bubble)
             XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 12), .completed, "It still closes on its own.")
             XCTAssertGreaterThan(Date().timeIntervalSince(shownAt), 7, "Counted from the room showing again.")
+        }
+    }
+
+    /// With VoiceOver on, a page over the room holds the cat's words until the room shows again, and says them once.
+    func testAPageOverTheRoomHoldsTheCatsWordsForVoiceOver() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestVoiceOverOn", "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let page = app.navigationBars["Mac Storage"]
+        let disk = MacStorage(notice: nil, reply: nil, noticeAge: nil, reviewID: UUID())
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, storage: disk), key: key) {
+            XCTAssertTrue(app.buttons["diskFree"].waitForExistence(timeout: 8))
+            app.buttons["diskFree"].tap()
+            XCTAssertTrue(page.waitForExistence(timeout: 5))
+        }
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, storage: disk,
+                                         loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            Thread.sleep(forTimeInterval: 14)
+            XCTAssertEqual(announcedLines(app), [], "Nothing said under the page.")
+            closeManagementPage("Mac Storage", in: app)
+            XCTAssertTrue(bubble.waitForExistence(timeout: 8), "The cat speaks once the room shows again.")
+            let said = NSPredicate { _, _ in self.announcedLines(app).count == 1 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: said, object: nil)], timeout: 5),
+                           .completed, announcedLines(app).joined(separator: " | "))
+            let lines = announcedLines(app)
+            XCTAssertFalse(lines.contains { $0.hasPrefix("[covered]") }, "Nothing said under the page: " + lines.joined(separator: " | "))
         }
     }
 
@@ -936,7 +1055,7 @@ final class DashboardTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-                               "-MacLoungeUITestRecordAnnouncements"]
+                               "-MacLoungeUITestVoiceOverOn", "-MacLoungeUITestRecordAnnouncements"]
         app.launch()
         let key = try registerTestMac(in: app)
         let card = teamCard("awaiting_decision")

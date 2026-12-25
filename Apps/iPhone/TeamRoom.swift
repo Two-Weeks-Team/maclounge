@@ -11,6 +11,9 @@ struct CatCall: Equatable {
     var title: String? = nil
     var actionTitle = "Review"
     var actionID = "team-review"
+    /// When space is short the sentence stays and the title goes: for a request this iPhone can't decide, the sentence
+    /// is all the cat has to say.
+    var keepsText = false
     let act: (() -> Void)?
 
     static func == (a: CatCall, b: CatCall) -> Bool {
@@ -30,29 +33,33 @@ struct CatBubble: View {
     var tail: Edge? = nil
 
     /// In the room the bubble keeps to the space it has; a long request title leaves out the opening sentence first,
-    /// as the signal's own name still says what it means.
+    /// as the signal's own name still says what it means, unless the call keeps its sentence.
     var maxHeight: CGFloat? = nil
 
     var body: some View {
         if let maxHeight, !expanded {
             ViewThatFits(in: .vertical) {
-                content(opening: true)
-                content(opening: false)
+                content(opening: true, titled: true)
+                if call.keepsText {
+                    content(opening: true, titled: false)
+                } else {
+                    content(opening: false, titled: true)
+                }
             }
             .frame(maxHeight: maxHeight, alignment: .top)
         } else {
-            content(opening: true)
+            content(opening: true, titled: true)
         }
     }
 
-    private func content(opening: Bool) -> some View {
+    private func content(opening: Bool, titled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if opening || call.title == nil {
                 Text(verbatim: call.text)
                     .font(expanded ? .body : .system(size: 15, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let title = call.title {
+            if titled, let title = call.title {
                 Text(verbatim: title)
                     .font(expanded ? .headline : .system(size: 17, weight: .bold))
                     .fixedSize(horizontal: false, vertical: true)

@@ -165,6 +165,7 @@ struct DashboardView: View {
                                  // In the undo time the card's title only repeats the state the line says.
                                  text: line,
                                  title: [.deciding, .cannotDecide].contains(screen.phase) ? screen.notice : nil,
+                                 keepsText: screen.phase == .cannotDecide,
                                  act: openTeamDecision))
         }
         let storage = link.storage

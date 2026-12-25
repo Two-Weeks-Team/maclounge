@@ -78,13 +78,21 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     return nil
   }
 
+  /// Whether the card's time to decide is over: the same test the board shows "The time to decide has passed" by.
+  /// AgentCottage refuses a choice after it, so none is offered or sent.
+  public static func passed(_ card: LoungeCard, now: Date = Date()) -> Bool {
+    guard let text = card.fields["expires_at"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+          let deadline = instant(text) else { return false }
+    return deadline <= now
+  }
+
   /// Whether this iPhone may send the choice on the card. `confirmed`: this iPhone already sent the confirmation of
   /// its approval. AgentCottage asks for it only after the undo time, and refuses an undo received after that time
   /// (`Ledger::cancel`, "too late"), so Undo is no longer offered or sent.
-  public static func allows(_ action: Action, on card: LoungeCard, confirmed: Bool = false) -> Bool {
+  public static func allows(_ action: Action, on card: LoungeCard, confirmed: Bool = false, now: Date = Date()) -> Bool {
     guard refusal(for: card) == nil else { return false }
     switch (card.fields["State"], action) {
-    case ("awaiting_decision", .approve), ("awaiting_decision", .reject): return true
+    case ("awaiting_decision", .approve), ("awaiting_decision", .reject): return !passed(card, now: now)
     case ("pending_undo", .revoke): return !confirmed
     default: return false
     }
@@ -253,7 +261,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       lines = [reason ?? "Your Mac stopped this request for now.", unchanged]
     }
     headline = stage == .expired ? "The time to decide has passed" : card.title
-    choices = choices.filter { Self.allows($0, on: card, confirmed: confirmed) }
+    choices = choices.filter { Self.allows($0, on: card, confirmed: confirmed, now: now) }
     if sending, !choices.isEmpty {
       choices = []
       note = nil

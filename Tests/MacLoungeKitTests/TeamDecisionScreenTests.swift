@@ -253,7 +253,19 @@ final class TeamDecisionScreenTests: XCTestCase {
     XCTAssertEqual(TeamDecisionScreen.refusal(for: unsealed),
                    "This request is incomplete, so it can’t be decided on this iPhone.")
     XCTAssertNil(TeamDecisionScreen.refusal(for: card("awaiting_decision", soon)))
-    XCTAssertTrue(TeamDecisionScreen.allows(.approve, on: card("awaiting_decision", soon)))
-    XCTAssertFalse(TeamDecisionScreen.allows(.approve, on: card("pending_undo")))
+    XCTAssertTrue(TeamDecisionScreen.allows(.approve, on: card("awaiting_decision", soon), now: now))
+    XCTAssertFalse(TeamDecisionScreen.allows(.approve, on: card("pending_undo"), now: now))
+  }
+
+  /// A decision whose time passed offers no choice anywhere, as the board says (review 5, 3).
+  func testAPassedDeadlineAllowsNoChoice() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let passed = card("awaiting_decision", ["expires_at": "2027-01-15T07:59:00Z"])
+    let open = card("awaiting_decision", ["expires_at": "2027-01-15T08:01:00Z"])
+    XCTAssertFalse(TeamDecisionScreen.allows(.approve, on: passed, now: now))
+    XCTAssertFalse(TeamDecisionScreen.allows(.reject, on: passed, now: now))
+    XCTAssertTrue(TeamDecisionScreen.allows(.approve, on: open, now: now))
+    XCTAssertTrue(TeamDecisionScreen.allows(.reject, on: open, now: now))
+    XCTAssertTrue(TeamDecisionScreen.allows(.approve, on: card("awaiting_decision"), now: now), "No deadline given.")
   }
 }

@@ -93,9 +93,11 @@ final class PhoneLink: ObservableObject {
         return true
     }
 
+    /// A lost connection ends what this iPhone may still send on the card. It keeps which card it confirmed, so coming
+    /// back to the same card does not offer Undo again; that is no reason to send a confirmation (`teamApproval` is
+    /// cleared). A different card, or removing the registration, clears it.
     private func endTeamSession() {
         teamApproval = nil
-        confirmedTeam = nil
         if loungeCard?.kind == "team.v1" {
             loungeReply = nil
             loungeConfirmed = nil
