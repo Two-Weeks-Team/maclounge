@@ -330,11 +330,19 @@ final class DashboardTests: XCTestCase {
             for _ in 0..<6 where !element.isHittable { app.swipeUp() }
         }
         /// In the room the board keeps one place: over the bowls, below the cushion, whatever the state says.
+        /// The room is drawn for a 390-point width and scales with the screen's width.
+        var firstBoardTop: CGFloat?
         func boardStaysInPlace(_ state: String) {
             guard !largest else { return }
             let board = app.descendants(matching: .any)["teamBoard"].frame
-            XCTAssertGreaterThanOrEqual(board.minY, 640, state)
-            XCTAssertLessThanOrEqual(board.minY, 662, state)
+            let scale = app.frame.width / 390
+            XCTAssertGreaterThanOrEqual(board.minY, 640 * scale, state)
+            XCTAssertLessThanOrEqual(board.minY, 662 * scale, state)
+            if let firstBoardTop {
+                XCTAssertEqual(board.minY, firstBoardTop, accuracy: 0.5, "The board moved for \(state)")
+            } else {
+                firstBoardTop = board.minY
+            }
             XCTAssertFalse(app.buttons["cpuBowl"].exists, state)
         }
         let review = teamCard("awaiting_decision")
