@@ -1,49 +1,171 @@
 import MacLoungeKit
 import SwiftUI
 
-/// A team.v1 card the Mac is waiting on, said in the room's notice spot with a way to review it.
-struct TeamNotice {
+/// Something the cat tells the user about one of its signals: a sentence, the request's own title when there is one,
+/// and what the button in the bubble opens.
+struct CatCall: Equatable {
+    let signal: CatSignal
+    /// One per request or warning: the cat draws attention once for it.
+    let id: String
     let text: String
-    let review: () -> Void
+    var title: String? = nil
+    var actionTitle = "Review"
+    var actionID = "team-review"
+    let act: (() -> Void)?
+
+    static func == (a: CatCall, b: CatCall) -> Bool {
+        a.signal == b.signal && a.id == b.id && a.text == b.text && a.title == b.title && (a.act == nil) == (b.act == nil)
+    }
+
+    /// Where the cat is when it says this, for VoiceOver's one announcement.
+    var place: String { signal == .wand ? "The cat is on the TV" : "The cat is in the box" }
 }
 
-/// The notice line: the card's own title and a Review button, each at least 44 points tall.
-struct TeamNoticeLine: View {
-    let notice: TeamNotice
+/// The cat's speech bubble. In the room it points at the cat; at large text sizes it sits above the room at the
+/// reader's text size and is not closed by itself.
+struct CatBubble: View {
+    let call: CatCall
+    var expanded = false
+    /// Which side the tail is on, toward the cat. Nil leaves it out, as while the cat visits the Mac.
+    var tail: Edge? = nil
+
+    /// In the room the bubble keeps to the space it has; a long request title leaves out the opening sentence first,
+    /// as the signal's own name still says what it means.
+    var maxHeight: CGFloat? = nil
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) { title; button }
-            VStack(alignment: .leading, spacing: 6) { title; button }
+        if let maxHeight, !expanded {
+            ViewThatFits(in: .vertical) {
+                content(opening: true)
+                content(opening: false)
+            }
+            .frame(maxHeight: maxHeight, alignment: .top)
+        } else {
+            content(opening: true)
         }
-        .font(.footnote.weight(.semibold))
-        .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 4)
-        .frame(minHeight: 52)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .padding(.horizontal, 16)
+    }
+
+    private func content(opening: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if opening || call.title == nil {
+                Text(verbatim: call.text)
+                    .font(expanded ? .body : .system(size: 15, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let title = call.title {
+                Text(verbatim: title)
+                    .font(expanded ? .headline : .system(size: 17, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("teamNotice")
+            }
+            if let act = call.act {
+                Button(action: act) {
+                    Text(call.actionTitle)
+                        .font(expanded ? .headline : .system(size: 16, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 18)
+                        .frame(minHeight: 44)
+                        .background(TeamPalette.approve, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(call.actionID)
+            }
+        }
+        .foregroundStyle(TeamPalette.bubbleInk)
+        .padding(expanded ? 14 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TeamPalette.bubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(alignment: tail == .bottom ? .bottom : .bottomLeading) {
+            if let tail {
+                BubbleTail()
+                    .fill(TeamPalette.bubble)
+                    .frame(width: 18, height: 14)
+                    .rotationEffect(.degrees(tail == .leading ? 90 : 0))
+                    .offset(x: tail == .leading ? -14 : 0, y: tail == .leading ? -26 : 13)
+                    .accessibilityHidden(true)
+            }
+        }
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+        .contentShape(RoundedRectangle(cornerRadius: 18))
+        .onTapGesture { call.act?() }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("teamNoticeLine")
+        .accessibilityIdentifier("catBubble")
     }
+}
 
-    private var title: some View {
-        Text(verbatim: notice.text)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("teamNotice")
+/// A downward point under the bubble; turned for a tail on the side.
+private struct BubbleTail: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
+}
 
-    private var button: some View {
-        Button(action: notice.review) {
-            Text("Review")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.black)
-                .padding(.horizontal, 18)
-                .frame(minHeight: 44)
-                .background(TeamPalette.approve, in: Capsule())
-                .contentShape(Capsule())
+/// The fishing wand for a waiting decision: a rod under the header, a line, and a feather that comes down to the TV's
+/// top beside the cat. Drawn here in the room's wood and soft colors; it comes down once and then stays still.
+struct FishingWand: View {
+    let call: CatCall
+    let reduceMotion: Bool
+    let tap: () -> Void
+    @State private var down = false
+
+    /// Where the feather hangs, to the right of the cat on the TV's top.
+    static let featherX: CGFloat = 178
+    static let featherY: CGFloat = 214
+
+    var body: some View {
+        let drop: CGFloat = down ? 0 : -150
+        ZStack(alignment: .topLeading) {
+            Capsule().fill(TeamPalette.rod)
+                .frame(width: 120, height: 5)
+                .rotationEffect(.degrees(-6))
+                .position(x: Self.featherX - 52, y: 101)
+            Rectangle().fill(TeamPalette.rod.opacity(0.8))
+                .frame(width: 1.5, height: max(1, Self.featherY - 20 - 104 + drop))
+                .position(x: Self.featherX + 6, y: 104 + (Self.featherY - 20 - 104 + drop) / 2)
+            Button(action: tap) { feather.frame(width: 44, height: 56).contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .position(x: Self.featherX + 6, y: Self.featherY + drop)
+                .accessibilityLabel(CatSignal.wand.name)
+                .accessibilityValue("\(CatSignal.wand.meaning). \(call.title ?? call.text)")
+                .accessibilityHint("Shows what the cat says")
+                .accessibilityIdentifier("signalWand")
         }
-        .buttonStyle(.plain)
-        .accessibilityHint("Opens the decision")
-        .accessibilityIdentifier("team-review")
+        .frame(width: 390, height: 844, alignment: .topLeading)
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 1.4)) { down = true }
+        }
+    }
+
+    private var feather: some View {
+        ZStack {
+            Ellipse().fill(TeamPalette.featherBack).frame(width: 14, height: 34).rotationEffect(.degrees(-18))
+                .offset(x: -5, y: 4)
+            Ellipse().fill(TeamPalette.featherFront).frame(width: 13, height: 36).rotationEffect(.degrees(14))
+                .offset(x: 5, y: 2)
+            Capsule().fill(TeamPalette.rod).frame(width: 2, height: 30).offset(y: 6)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// On the box while something on the Mac needs cleaning up: a paper tag with an exclamation mark, so the box says it
+/// without color alone.
+struct BoxTag: View {
+    var body: some View {
+        Image(systemName: "exclamationmark")
+            .font(.system(size: 13, weight: .heavy))
+            .foregroundStyle(TeamPalette.bubbleInk)
+            .frame(width: 24, height: 24)
+            .background(TeamPalette.bubble, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(TeamPalette.rod.opacity(0.6), lineWidth: 1))
+            .rotationEffect(.degrees(-8))
+            .accessibilityHidden(true)
     }
 }
 
@@ -59,6 +181,13 @@ enum TeamPalette {
     static let board = Color(red: 0.29, green: 0.18, blue: 0.13)
     static let boardSoft = Color(white: 0.86)
     static let quiet = Color(red: 0.13, green: 0.08, blue: 0.06)
+    /// The bubble and its ink (about 16:1).
+    static let bubble = Color(red: 0.99, green: 0.97, blue: 0.94)
+    static let bubbleInk = Color(red: 0.13, green: 0.10, blue: 0.09)
+    /// The wand's wood and the feather's two soft colors, from the room's palette.
+    static let rod = Color(red: 0.45, green: 0.30, blue: 0.20)
+    static let featherFront = Color(red: 0.93, green: 0.55, blue: 0.47)
+    static let featherBack = Color(red: 0.98, green: 0.80, blue: 0.55)
 }
 
 

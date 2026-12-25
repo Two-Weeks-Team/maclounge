@@ -9,9 +9,10 @@ struct LivingRoomView<Header: View>: View {
     let memoryText, diskText: String
     let review: (() -> Void)?
     /// A message the cat shows once, such as a new storage suggestion.
-    var announcement: String? = nil
+    /// What the cat tells first, and the other signals that only stay marked meanwhile.
+    var lead: CatCall? = nil
+    var marked: [CatCall] = []
     /// A team.v1 decision the Mac is waiting on.
-    var teamNotice: TeamNotice? = nil
     /// The decision screen, drawn into the room while the user reviews a team.v1 card.
     var decision: TeamDecision? = nil
     /// At large text sizes the header and captions sit above the room at their own size instead of inside the
@@ -59,6 +60,9 @@ struct LivingRoomView<Header: View>: View {
                                 .id(Self.boardTop)
                         }
                         room
+                            // A tap anywhere in the room that is not on a control closes the cat's bubble.
+                            .contentShape(Rectangle())
+                            .onTapGesture { closeBubble() }
                             .environment(\.roomScale, scale)
                             .frame(width: 390, height: 844)
                             .scaleEffect(scale, anchor: .top)
@@ -76,6 +80,22 @@ struct LivingRoomView<Header: View>: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("livingRoom")
+            .task(id: "\(lead?.id ?? "")#\(arrived ?? "")#\(reopened)") {
+                // The bubble closes after time to read it once the cat speaks; not with VoiceOver on or at large text
+                // sizes. While the cat visits the Mac it stays until the cat is back in its spot.
+                guard let id = lead?.id, arrived == id, !voiceOver, !headerAbove else { return }
+                do {
+                    try await Task.sleep(for: .seconds(9))
+                    closedCalls.insert(id)
+                } catch { return }
+            }
+            .onChange(of: lead?.id) { _, id in
+                // Said once per signal, with where the cat is.
+                guard id != nil, let lead else { return }
+                AccessibilityNotification.Announcement(
+                    "\(lead.place). \(lead.text)\(lead.title.map { " " + $0 } ?? "")").post()
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: call(.wand) != nil)
             .accessibilityValue("\(dark ? "Dark" : "Light"), \(layout.theme.title)")
             .overlay(alignment: .top) {
                 // Under a page the header is left out, so VoiceOver and UI queries meet only the page.
@@ -101,13 +121,87 @@ struct LivingRoomView<Header: View>: View {
 
     @ViewBuilder private var captions: some View {
         visitCaption
-        if let teamNotice { TeamNoticeLine(notice: teamNotice) }
-        if let announcement {
-            Text(announcement)
-                .font(.footnote.weight(.semibold))
-                .padding(.horizontal, 12).frame(minHeight: 44)
-                .background(.regularMaterial, in: Capsule())
-                .accessibilityIdentifier("loungeAnnouncement")
+        // At large text sizes the cat's words sit above the room at the reader's size.
+        if headerAbove, decision == nil, let lead, bubbleOpen {
+            CatBubble(call: lead, expanded: true, tail: .bottom).padding(.horizontal, 16)
+        }
+    }
+
+    /// Calls the cat told about and the user closed. A new signal opens its bubble again.
+    @State private var closedCalls: Set<String> = []
+    /// Bumped when a closed bubble is opened again, so its reading time starts over.
+    @State private var reopened = 0
+    /// The call the cat has reached its spot for. Its reading time starts then.
+    @State private var arrived: String?
+    /// A tap on a signal is also a tap in the room; this keeps it from closing the bubble it opened.
+    @State private var signalTapAt = Date.distantPast
+
+    /// A tap anywhere in the room closes the bubble, and the tapped control still does what it does.
+    private func closeBubble() {
+        guard let lead, bubbleOpen, Date().timeIntervalSince(signalTapAt) > 0.5 else { return }
+        closedCalls.insert(lead.id)
+    }
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    private var bubbleOpen: Bool { lead.map { !closedCalls.contains($0.id) } ?? false }
+
+    /// The call the cat stays in its spot for: the one it tells, and while the user decides, the request on the TV.
+    private var errandCall: CatCall? { lead ?? (decision != nil ? call(.wand) : nil) }
+
+    private var calls: [CatCall] { (lead.map { [$0] } ?? []) + marked }
+    private func call(_ signal: CatSignal) -> CatCall? { calls.first { $0.signal == signal } }
+
+    /// A tap on a signal or the cat: the first opens the bubble again; with the bubble open it does what the bubble's
+    /// button does. Only the lead speaks; a marked signal goes straight to its page.
+    private func tapSignal(_ call: CatCall) {
+        signalTapAt = Date()
+        if call == lead, !bubbleOpen {
+            closedCalls.remove(call.id)
+            reopened += 1
+        } else {
+            call.act?()
+        }
+    }
+
+    private var floorSpots: RoomMotion.Floor { RoomMotion.Floor(layout) }
+
+    /// The cat's signals in the room: the wand over the TV, the box's tag and its button, and the bubble.
+    @ViewBuilder private var signals: some View {
+        if let wand = call(.wand) {
+            FishingWand(call: wand, reduceMotion: reduceMotion) { tapSignal(wand) }
+                .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
+        }
+        if let box = call(.box) {
+            let x = floorSpots.box
+            BoxTag().position(x: x + 40, y: RoomMotion.Floor.floorY - 86)
+            Button { tapSignal(box) } label: {
+                Color.clear.frame(width: 118, height: 108).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .position(x: x, y: RoomMotion.Floor.floorY - 96 + 54)
+            .accessibilityLabel(CatSignal.box.name)
+            .accessibilityValue("\(CatSignal.box.meaning). \(box.text)")
+            .accessibilityHint("Opens Mac Storage")
+            .accessibilityIdentifier("signalBox")
+        }
+        if !headerAbove, decision == nil, let lead, bubbleOpen {
+            let home = link.visit.stage == .home
+            if lead.signal == .wand {
+                // Right of the cat on the TV's top, below the header; its tail points at the cat.
+                // Right of the storage signal, which sits under the header at x 174–216, and above the TV's range
+                // buttons, which start at y 270.
+                CatBubble(call: lead, tail: home ? .leading : nil, maxHeight: 162)
+                    .frame(width: 168)
+                    .frame(width: 390, height: 844, alignment: .topLeading)
+                    .offset(x: 219, y: 104)
+            } else {
+                // In the space the notice line used to take, over the window and the wall: between the TV and the box
+                // are the TV, its Disk Free drawer and the floor's toys, which stay in reach.
+                CatBubble(call: lead, tail: nil, maxHeight: 118)
+                    .frame(width: 330)
+                    .frame(width: 390, height: 844, alignment: .top)
+                    .offset(y: 148)
+            }
         }
     }
 
@@ -146,7 +240,11 @@ struct LivingRoomView<Header: View>: View {
                 }
                 RoomCat(visit: link.visit, reduceMotion: reduceMotion, cpu: cpu, water: water,
                         graph: (memory ? water : cpu).map { 1 - $0.remaining }, floor: RoomMotion.Floor(layout),
-                        theme: layout.theme, callHome: { link.callCatHome() })
+                        theme: layout.theme, callHome: { link.callCatHome() },
+                        errand: errandCall.flatMap { call in call.signal.spot.map { RoomErrand(id: call.id, spot: $0) } },
+                        errandTap: { if let lead { tapSignal(lead) } },
+                        errandArrived: { arrived = $0 })
+                signals
                 if let decision, !headerAbove {
                     VStack {
                         Spacer()

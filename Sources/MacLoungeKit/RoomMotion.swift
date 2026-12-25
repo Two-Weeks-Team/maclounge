@@ -199,11 +199,96 @@ public enum RoomMotion {
         return t.steps
     }
 
+    /// Where the cat goes to tell the user about a signal.
+    public enum Spot: String, Sendable { case tvTop, box }
+
+    /// An errand for a signal: from wherever the cat is to its spot, the moves that draw the user's eye, and a still
+    /// seated pose it keeps while the signal lasts. Only clips the routine already draws are used.
+    public struct Errand: Sendable {
+        /// The TV's top, where the routine walks between x 102 and 184. The cat sits left of the TV's middle so the
+        /// fishing wand's feather can hang to its right.
+        public static let tvSeat = 122.0
+        public static let tvTopY = 253.0
+
+        fileprivate let steps: [Step]
+        public let spot: Spot
+        /// The seated pose held until the signal ends. It does not move, so the room can stop redrawing.
+        public let hold: Pose
+        public var duration: Double { steps.last?.end ?? 0 }
+
+        public init(from pose: Pose, to spot: Spot, floor: Floor) {
+            self.spot = spot
+            var t = Track(x: pose.x, y: pose.y, direction: pose.direction)
+            if t.y > Floor.floorY { t.play("lower", 0.4, 7, 0, toY: Floor.floorY) }
+            switch spot {
+            case .tvTop:
+                if abs(t.y - Self.tvTopY) > 1 {
+                    Self.toFloor(&t)
+                    // The routine's own way up: the TV stand, then the TV's top.
+                    t.walk(to: 93)
+                    t.face(68)
+                    t.jump(68, 554, 15)
+                    t.jump(102, Self.tvTopY, 17)
+                }
+                if t.direction < 0 { t.pivot() }
+                t.walk(to: Self.tvSeat)
+                t.face(Self.tvSeat + 60)
+                t.sit()
+                t.play("swat", 1.1, 0, 5, times: 2)
+                t.play("wave", 1.25, 0, 7)
+            case .box:
+                let inside = abs(t.x - floor.box) < 1 && abs(t.y - Floor.boxY) < 1
+                if !inside {
+                    Self.toFloor(&t)
+                    t.walk(to: floor.box + t.side(of: floor.box) * 30)
+                    t.face(floor.box)
+                    t.jump(floor.box, Floor.boxY, 12)
+                    t.sit()
+                }
+                t.play("wave", 1.25, 0, 7)
+            }
+            steps = t.steps
+            hold = Pose(clip: "listen", frame: 0, x: t.x, y: t.y, direction: t.direction, tilt: 0)
+        }
+
+        public func pose(at time: Double, graph: Double? = nil) -> Pose {
+            guard time < duration, !steps.isEmpty else { return hold }
+            return RoomMotion.pose(in: steps, at: max(0, time), graph: graph)
+        }
+
+        /// Back down to the cushion once the signal ends, where the day starts again.
+        public func homeward(floor: Floor) -> Trip {
+            var t = Track(x: hold.x, y: hold.y, direction: hold.direction)
+            t.stand()
+            Self.toFloor(&t)
+            t.toCushion(floor)
+            return Trip(steps: t.steps)
+        }
+
+        /// Down to the floor the way the routine comes down: from the TV's top by the stand, from the stand, or a hop
+        /// out of the box or off the cushion.
+        fileprivate static func toFloor(_ t: inout Track) {
+            if abs(t.y - tvTopY) < 1 {
+                if t.direction > 0 { t.pivot() }
+                t.walk(to: 102)
+                t.jump(66, 554, 19)
+                t.pivot()
+                t.jump(93, Floor.floorY, 15)
+            } else if abs(t.y - 554) < 1 {
+                t.jump(93, Floor.floorY, 15)
+            } else {
+                t.down()
+            }
+        }
+    }
+
     /// A trip the user starts by tapping the yarn ball twice: from where the cat is to the ball, a few swats, and back
     /// to the cushion, where the day starts again.
     public struct Trip: Sendable {
         fileprivate let steps: [Step]
         public var duration: Double { steps.last?.end ?? 0 }
+
+        fileprivate init(steps: [Step]) { self.steps = steps }
 
         public init(from pose: Pose, floor: Floor) {
             var t = Track(x: pose.x, y: pose.y, direction: pose.direction)

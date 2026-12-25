@@ -10,7 +10,6 @@ struct DashboardView: View {
     @State private var page: ManagementPage?
     @State private var selectedFile: String?
     @State private var approval: StorageFile?
-    @State private var announcement: CatAnnouncement?
     /// Whether the decision screen is open over the room.
     @State private var reviewingTeam = false
     /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
@@ -53,8 +52,8 @@ struct DashboardView: View {
                                range: $historyRange, memoryText: memory,
                                diskText: capacity(link.metrics?.diskFree),
                                review: keepsStoragePage ? { page = .storage } : nil,
-                               announcement: announcement?.text,
-                               teamNotice: reviewingTeam ? nil : teamNotice,
+                               lead: reviewingTeam ? nil : catCalls.first,
+                               marked: reviewingTeam ? catCalls : Array(catCalls.dropFirst()),
                                decision: reviewingTeam ? teamDecision : nil,
                                headerAbove: dynamicTypeSize > .large, layout: link.loungeLayout,
                                covered: page != nil) {
@@ -73,16 +72,8 @@ struct DashboardView: View {
             }
         }
         .onChange(of: link.catCue) { _, cue in
-            guard let cue else { return }
-            if cue.reason == .lowSpace {
-                let text = link.storage.pressure.flatMap { $0.cueID == cue.id ? "\($0.name) on your Mac. Tap the drive to see why." : nil }
-                announcement = CatAnnouncement(id: cue.id, text: text ?? "Your Mac is low on disk space. Tap the drive to review files.")
-            }
+            guard cue != nil else { return }
             link.visitForCue(reduceMotion: reduceMotion)
-        }
-        .onChange(of: teamScreen?.notice) { _, text in
-            // A new waiting decision is said once, without moving VoiceOver away from where the user is.
-            if let text { AccessibilityNotification.Announcement("\(text). Review is in the room.").post() }
         }
         .onChange(of: link.loungeCard) { _, card in
             // The opened request follows its own later states; another request leaves it as it was.
@@ -131,9 +122,28 @@ struct DashboardView: View {
         return TeamDecisionScreen(card: card, live: link.status == .live, sending: link.loungeReply != nil)
     }
 
-    /// The waiting decision in the notice spot. Review opens the choices the card allows.
-    private var teamNotice: TeamNotice? {
-        teamScreen?.notice.map { TeamNotice(text: $0, review: openTeamDecision) }
+    /// What the cat tells about, in the order of `CatSignal`: a waiting decision first, then something to clean up. Each
+    /// lasts exactly as long as its record does, so nothing it says stays after its cause has gone.
+    private var catCalls: [CatCall] {
+        var calls: [CatCall] = []
+        if let card = link.loungeCard, let title = teamScreen?.notice {
+            calls.append(CatCall(signal: .wand, id: "team:\(card.id):\(card.generation)",
+                                 text: "A request needs your decision.", title: title,
+                                 act: openTeamDecision))
+        }
+        let storage = link.storage
+        if let alert = storage.pressure {
+            calls.append(CatCall(signal: .box, id: "box:\(alert.cueID.uuidString)",
+                                 text: "\(alert.name) on your Mac. Review what takes the space.",
+                                 actionTitle: "Review Files", actionID: "boxReview",
+                                 act: keepsStoragePage ? { page = .storage } : nil))
+        } else if let notice = storage.openSuggestion {
+            calls.append(CatCall(signal: .box, id: "box:\(notice.id.uuidString)",
+                                 text: "Your Mac is low on disk space. Review what takes the space.",
+                                 actionTitle: "Review Files", actionID: "boxReview",
+                                 act: keepsStoragePage ? { page = .storage } : nil))
+        }
+        return calls
     }
 
     private func openTeamDecision() {

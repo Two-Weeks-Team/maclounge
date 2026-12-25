@@ -56,12 +56,6 @@ final class MotionPreference: ObservableObject {
     }()
 }
 
-/// A message the cat shows once at home, such as a new storage suggestion.
-struct CatAnnouncement: Equatable {
-    let id: UUID
-    let text: String
-}
-
 /// What the room says after a visit that did not go as planned.
 enum VisitNotice {
     static func text(for outcome: PhoneVisit.Outcome?) -> String? {
