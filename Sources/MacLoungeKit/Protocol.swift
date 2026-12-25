@@ -116,11 +116,15 @@ public struct MacPoll: Codable, Equatable, Sendable {
     /// Sources the lounge host could not read for a held item and what each waits on, while the user shares the
     /// lounge. Earlier apps omit it.
     public let loungeAccess: [String]?
+    /// What this Mac saved about sending cards and approval requests to this phone. While it is `notAsked` the phone
+    /// asks the user once. Earlier apps omit it.
+    public let phoneSharing: PhoneSharing?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
                 keepAwake: KeepAwakeStatus? = nil, roomCapabilities: [String]? = nil, room: RoomFrame? = nil,
-                loungeConfirm: LoungeConfirm? = nil, loungeRefused: String? = nil, loungeAccess: [String]? = nil) {
+                loungeConfirm: LoungeConfirm? = nil, loungeRefused: String? = nil, loungeAccess: [String]? = nil,
+                phoneSharing: PhoneSharing? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -135,10 +139,13 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.loungeConfirm = loungeConfirm
         self.loungeRefused = loungeRefused
         self.loungeAccess = loungeAccess
+        self.phoneSharing = phoneSharing
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        // A value from a newer app is not taken for any choice.
+        phoneSharing = try? container.decodeIfPresent(PhoneSharing.self, forKey: .phoneSharing)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
         loungeConfirm = try? container.decodeIfPresent(LoungeConfirm.self, forKey: .loungeConfirm)
@@ -178,11 +185,15 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let loungeConfirmed: String?
     /// Optional handoff hint, carried only inside the encrypted USB response.
     public let wifiAddress: String?
+    /// The user's answer to sending cards and approval requests to this phone: only `receive` or `decline`. Sent until
+    /// the Mac's `phoneSharing` says the same. Earlier apps omit it.
+    public let sharingChoice: PhoneSharing?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
                 catStage: PhoneVisit.Stage? = nil, keepAwakeStop: UUID? = nil, roomCapabilities: [String]? = nil,
-                room: RoomFrame? = nil, loungeConfirmed: String? = nil, wifiAddress: String? = nil) {
+                room: RoomFrame? = nil, loungeConfirmed: String? = nil, wifiAddress: String? = nil,
+                sharingChoice: PhoneSharing? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
@@ -195,10 +206,14 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         self.room = room
         self.loungeConfirmed = loungeConfirmed
         self.wifiAddress = wifiAddress
+        self.sharingChoice = sharingChoice
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Only a real answer counts; anything else, including a newer app's value, is no answer.
+        sharingChoice = (try? container.decodeIfPresent(PhoneSharing.self, forKey: .sharingChoice))?
+            .flatMap { $0.isAnswer ? $0 : nil }
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
         wifiAddress = try? container.decodeIfPresent(String.self, forKey: .wifiAddress)
@@ -276,6 +291,6 @@ extension MacPoll {
         return MacPoll(metrics: metrics, receipt: receipt, visit: visit, storage: storage, lounge: lounge, agent: agent,
                        loungeCard: loungeCard, darkAppearance: darkAppearance, keepAwake: keepAwake,
                        roomCapabilities: roomCapabilities, room: nil, loungeConfirm: loungeConfirm,
-                       loungeRefused: loungeRefused, loungeAccess: loungeAccess)
+                       loungeRefused: loungeRefused, loungeAccess: loungeAccess, phoneSharing: phoneSharing)
     }
 }

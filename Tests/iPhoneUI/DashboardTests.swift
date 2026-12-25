@@ -589,6 +589,84 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(update, key: key).loungeReply)
     }
 
+    /// A registration not asked yet: the cat asks once, on the same board, and the answer goes to the Mac until it says
+    /// it saved the same. No card arrives before that.
+    func testTheCatAsksOnceWhetherToReceiveRequests() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
+        XCTAssertNil(try poll(asking, key: key).sharingChoice)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            let review = app.buttons["sharing-review"]
+            if !review.waitForExistence(timeout: 20) { app.buttons["signalWand"].tap() }
+            if review.waitForExistence(timeout: 3) { review.tap() }
+            let board = app.descendants(matching: .any)["teamBoard"]
+            XCTAssertTrue(board.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Nothing runs until you approve a request."].exists)
+            XCTAssertTrue(app.staticTexts["Comes here: Agents’ requests and cards"].exists)
+            XCTAssertEqual(app.buttons["team-approve"].label, "Receive")
+            XCTAssertEqual(app.buttons["team-reject"].label, "Don’t Receive")
+            saveScreenshot(app, named: "Receive requests question")
+            app.buttons["team-approve"].tap()
+            XCTAssertTrue(board.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["sharing-review"].waitForExistence(timeout: 3), "Asked only once.")
+        }
+        // Sent until the Mac says it saved the same, then no more.
+        XCTAssertEqual(try poll(asking, key: key).sharingChoice, .receive)
+        XCTAssertEqual(try poll(asking, key: key).sharingChoice, .receive)
+        let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive)
+        XCTAssertEqual(try poll(saved, key: key).sharingChoice, .receive, "The status answering the saved poll")
+        XCTAssertNil(try poll(saved, key: key).sharingChoice)
+        XCTAssertFalse(app.buttons["sharing-review"].exists)
+    }
+
+    /// Don't Receive is not asked again, and Settings changes it later.
+    func testDontReceiveIsNotAskedAgainAndSettingsChangesIt() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            let review = app.buttons["sharing-review"]
+            if !review.waitForExistence(timeout: 20) { app.buttons["signalWand"].tap() }
+            if review.waitForExistence(timeout: 3) { review.tap() }
+            XCTAssertTrue(app.buttons["team-reject"].waitForExistence(timeout: 5))
+            app.buttons["team-reject"].tap()
+        }
+        XCTAssertEqual(try poll(asking, key: key).sharingChoice, .decline)
+        let declined = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline)
+        _ = try poll(declined, key: key)
+        XCTAssertNil(try poll(declined, key: key).sharingChoice)
+        try withDashboardUpdates(declined, key: key, rejectLoungeReplies: true) {
+            XCTAssertFalse(app.buttons["sharing-review"].waitForExistence(timeout: 12), "Not asked again.")
+            openManagementPage("Settings", in: app)
+            let toggle = app.switches["sharing-toggle"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            XCTAssertEqual(toggle.value as? String, "0")
+            toggle.switches.firstMatch.tap()
+        }
+        XCTAssertEqual(try poll(declined, key: key).sharingChoice, .receive)
+    }
+
+    /// An earlier Mac sends no choice: the phone neither asks nor shows the setting, and sends no answer.
+    func testAnEarlierMacIsNotAsked() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let earlier = MacPoll(metrics: loungeMetrics, receipt: nil)
+        try withDashboardUpdates(earlier, key: key, rejectLoungeReplies: true) {
+            XCTAssertFalse(app.buttons["sharing-review"].waitForExistence(timeout: 12))
+            openManagementPage("Settings", in: app)
+            XCTAssertTrue(app.buttons["Remove Registered Mac"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.switches["sharing-toggle"].exists)
+        }
+        XCTAssertNil(try poll(earlier, key: key).sharingChoice)
+    }
+
     private func announcedLines(_ app: XCUIApplication) -> [String] {
         let said = app.descendants(matching: .any)["catAnnounced"].value as? String ?? ""
         return said.isEmpty ? [] : said.components(separatedBy: " | ")

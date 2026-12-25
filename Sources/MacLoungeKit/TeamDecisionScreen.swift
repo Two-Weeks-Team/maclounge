@@ -6,6 +6,8 @@ public struct TeamDecisionScreen: Equatable, Sendable {
   public enum Phase: String, Equatable, Sendable {
     case deciding, cannotDecide, expired, undoWindow, confirmed, onHold, checking, unconfirmed, saved, declined,
       cancelled, changed, disconnected, gone
+    /// Not a card: the one question whether the Mac sends cards and requests to this iPhone at all.
+    case sharing
   }
 
   /// The choices the card allows. The raw values are the ones `PhoneLink.chooseTeam` sends.
@@ -48,6 +50,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     case .deciding: "A request needs your decision."
     case .cannotDecide: "A request came that can’t be decided on this iPhone."
     case .undoWindow: "You approved it. You can still undo it."
+    case .sharing: "Your Mac asks whether to send its requests here."
     default: nil
     }
   }
@@ -94,6 +97,32 @@ public struct TeamDecisionScreen: Equatable, Sendable {
   ///   - confirmed: whether this iPhone sent the confirmation of that approval to the Mac, for the card shown.
   ///   - live: whether the iPhone is connected to the Mac now.
   ///   - sending: whether a choice on this card is on its way to the Mac.
+  /// The one question whether this iPhone receives the Mac's cards and approval requests. Receive is `approve`,
+  /// Don't Receive is `reject`; the answer only changes what the Mac sends, never what runs.
+  public static func sharingQuestion() -> TeamDecisionScreen {
+    TeamDecisionScreen(
+      phase: .sharing, headline: "Receive requests from your Mac?",
+      drawer: Drawer(label: "Comes here", value: "Agents’ requests and cards"),
+      message: ["Your Mac can send its agents’ requests and cards to this iPhone.",
+                "Nothing runs until you approve a request.",
+                "You can change this later in Settings on this iPhone or in Lounge on your Mac."],
+      actions: [.reject, .approve], notice: "Receive requests from your Mac?")
+  }
+
+  private init(phase: Phase, headline: String, drawer: Drawer?, message: [String], actions: [Action], notice: String?) {
+    self.phase = phase
+    self.headline = headline
+    target = nil
+    change = nil
+    version = nil
+    self.drawer = drawer
+    self.message = message
+    self.actions = actions
+    footnote = nil
+    self.notice = notice
+    deadline = nil
+  }
+
   public init(
     card: LoungeCard?, opened: LoungeCard? = nil, approved: Bool = false, confirmed: Bool = false, live: Bool,
     sending: Bool,

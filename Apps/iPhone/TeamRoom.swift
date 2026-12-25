@@ -432,8 +432,13 @@ struct TeamBoard: View {
         }
     }
 
-    private var reject: some View { choice("Reject", role: .reject, fill: TeamPalette.quiet, ink: .white) }
-    private var approve: some View { choice("Approve", role: .approve, fill: TeamPalette.approve, ink: .black) }
+    // The sharing question uses the same two buttons for its answers.
+    private var reject: some View {
+        choice(screen.phase == .sharing ? "Don’t Receive" : "Reject", role: .reject, fill: TeamPalette.quiet, ink: .white)
+    }
+    private var approve: some View {
+        choice(screen.phase == .sharing ? "Receive" : "Approve", role: .approve, fill: TeamPalette.approve, ink: .black)
+    }
 
     private func choice(_ title: String, role: TeamDecisionScreen.Action, fill: Color, ink: Color) -> some View {
         Button { decision.decide(role) } label: { label(title, fill: fill, ink: ink) }

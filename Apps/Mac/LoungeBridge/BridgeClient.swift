@@ -2,6 +2,50 @@ import AppKit
 import MacLoungeKit
 import Network
 
+/// Whether cards and approval requests go to the registered iPhone, as chosen there once or on this Mac, saved per
+/// registration. It lives apart from `BridgeClient`, which starts only with the Lounge window, so the Mac can ask the
+/// iPhone without opening Lounge files or the socket.
+@MainActor
+final class PhoneSharingChoice: ObservableObject {
+  static let shared = PhoneSharingChoice(store: .applicationSupport())
+  @Published private(set) var value: PhoneSharing = .notAsked
+  /// Said on the Mac when the choice could not be saved; the earlier choice stays.
+  @Published private(set) var problem: String?
+  private let store: PhoneSharingStore
+  private var registration: String?
+
+  init(store: PhoneSharingStore) {
+    self.store = store
+  }
+
+  /// The registration in use, or nil when none. A new registration has its own choice, so a choice made for one
+  /// iPhone never goes to another (the reason pairing used to turn sharing off).
+  func use(registration: String?) {
+    self.registration = registration
+    value = registration.map(store.choice(for:)) ?? .notAsked
+    problem = nil
+  }
+
+  /// The registration was removed: its choice goes with it.
+  func forget() {
+    try? store.forget()
+    use(registration: nil)
+  }
+
+  /// The user's answer, from this Mac's switch or the registered iPhone's authenticated status.
+  func choose(_ choice: PhoneSharing) {
+    guard let registration, choice.isAnswer, choice != value else { return }
+    do {
+      try store.save(choice, for: registration)
+      value = choice
+      problem = nil
+    } catch {
+      value = store.choice(for: registration)
+      problem = "MacLounge could not save this choice."
+    }
+  }
+}
+
 @MainActor
 final class BridgeClient: ObservableObject {
   /// Created when the Lounge window first opens, so the Mac app never touches Lounge files or the socket before.
@@ -20,7 +64,8 @@ final class BridgeClient: ObservableObject {
   @Published var state = "sleep"
   /// Lounge tasks for Keep Awake, by event.
   private(set) var tasks = LoungeTasks()
-  @Published var shareWithPhone = false
+  /// Cards and approval requests go to the iPhone only after it chose to receive them.
+  var shareWithPhone: Bool { PhoneSharingChoice.shared.value.sends }
   /// The rooms the host sent, for the Mac window. The phone gets them through `outbox`, one frame per poll.
   @Published private(set) var rooms: [RoomOutbox.Room] = []
   /// The newest handoff text the user asked for in this run, already on the clipboard.
