@@ -57,6 +57,7 @@ struct LivingRoomView<Header: View>: View {
                         if headerAbove, let decision {
                             // At large text the decision is not squeezed into the TV: it all goes on one board.
                             TeamBoard(decision: decision, expanded: true).padding(.horizontal, 16)
+                                .transaction { $0.animation = nil }
                                 .id(Self.boardTop)
                         }
                         room
@@ -100,7 +101,6 @@ struct LivingRoomView<Header: View>: View {
                 announced.append(words)
                 #endif
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: call(.wand) != nil)
             .accessibilityValue("\(dark ? "Dark" : "Light"), \(layout.theme.title)")
             .overlay(alignment: .top) {
                 // Under a page the header is left out, so VoiceOver and UI queries meet only the page.
@@ -242,6 +242,7 @@ struct LivingRoomView<Header: View>: View {
                             .position(x: 172, y: 343)
                     } else {
                         TeamTV(screen: decision.screen).position(x: 172, y: 343)
+                            .transaction { $0.animation = nil }
                     }
                 } else {
                     television.position(x: 172, y: 343)
@@ -252,6 +253,7 @@ struct LivingRoomView<Header: View>: View {
                 // A Mac that keeps its disk space to itself shows no reading; before the first reading the drive waits.
                 if let drawer = decision?.screen.drawer, !headerAbove {
                     TeamDrawer(drawer: drawer, dark: dark).position(x: 222, y: 491)
+                        .transaction { $0.animation = nil }
                 } else if link.metrics == nil || link.metrics?.diskFree != nil {
                     // With nothing new to say there, the drawer stays the room's own, still while a decision is open.
                     drive.position(x: 222, y: 491)
@@ -269,11 +271,15 @@ struct LivingRoomView<Header: View>: View {
                         errand: errandCall.flatMap { call in call.signal.spot.map { RoomErrand(id: call.id, spot: $0) } },
                         errandTap: { if let lead { tapSignal(lead) } },
                         errandArrived: { arrived = $0 })
+                // Only the wand eases in and out; the TV, the drawer and the board change their words at once, so a
+                // state never fades over the one before it.
                 signals
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: call(.wand) != nil)
                 if let decision, !headerAbove {
                     VStack {
                         Spacer()
                         TeamBoard(decision: decision).padding(.horizontal, 14).padding(.bottom, 14)
+                            .transaction { $0.animation = nil }
                     }
                     .frame(width: 390, height: 844)
                 }

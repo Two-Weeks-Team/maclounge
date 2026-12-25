@@ -75,18 +75,22 @@ struct CatBubble: View {
         .foregroundStyle(TeamPalette.bubbleInk)
         .padding(expanded ? 14 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(TeamPalette.bubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(alignment: tail == .bottom ? .bottom : .bottomLeading) {
-            if let tail {
-                BubbleTail()
-                    .fill(TeamPalette.bubble)
-                    .frame(width: 18, height: 14)
-                    .rotationEffect(.degrees(tail == .leading ? 90 : 0))
-                    .offset(x: tail == .leading ? -14 : 0, y: tail == .leading ? -26 : 13)
-                    .accessibilityHidden(true)
-            }
+        // The shadow belongs to the bubble's shape only, so the words keep clean edges.
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(TeamPalette.bubble)
+                .overlay(alignment: tail == .bottom ? .bottom : .bottomLeading) {
+                    if let tail {
+                        BubbleTail()
+                            .fill(TeamPalette.bubble)
+                            .frame(width: 18, height: 14)
+                            .rotationEffect(.degrees(tail == .leading ? 90 : 0))
+                            .offset(x: tail == .leading ? -14 : 0, y: tail == .leading ? -26 : 13)
+                    }
+                }
+                .compositingGroup()
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                .accessibilityHidden(true)
         }
-        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         .contentShape(RoundedRectangle(cornerRadius: 18))
         .onTapGesture { call.act?() }
         .accessibilityElement(children: .contain)
@@ -106,31 +110,35 @@ private struct BubbleTail: Shape {
     }
 }
 
-/// The fishing wand for a waiting decision: a rod under the header, a line, and a feather that comes down to the TV's
-/// top beside the cat. Drawn here in the room's wood and soft colors; it comes down once and then stays still.
+/// The fishing wand for a waiting decision: a pale bamboo stick reaching in from the left, steeper than the curtain
+/// rod and drawn apart from it, a line, and a bunch of pointed, barbed feathers that come down to the TV's top beside
+/// the cat. It stays below the header and left of the bubble, comes down once and then stays still.
 struct FishingWand: View {
     let call: CatCall
     let reduceMotion: Bool
     let tap: () -> Void
     @State private var down = false
 
-    /// Where the feather hangs, to the right of the cat on the TV's top.
+    /// Where the feathers hang, to the right of the cat on the TV's top.
     static let featherX: CGFloat = 178
     static let featherY: CGFloat = 214
+    /// The stick, from where it comes in over the left curtain to its tip, where the line hangs. Below the header
+    /// (which ends near 90) and above the cat's ears on the TV (near 170).
+    static let stickStart = CGPoint(x: 30, y: 152)
+    static let stickTip = CGPoint(x: featherX + 6, y: 110)
 
     var body: some View {
         let drop: CGFloat = down ? 0 : -150
+        let lineTop = Self.stickTip.y
+        let lineLength = max(1, Self.featherY - 26 - lineTop + drop)
         ZStack(alignment: .topLeading) {
-            Capsule().fill(TeamPalette.rod)
-                .frame(width: 120, height: 5)
-                .rotationEffect(.degrees(-6))
-                .position(x: Self.featherX - 52, y: 101)
-            Rectangle().fill(TeamPalette.rod.opacity(0.8))
-                .frame(width: 1.5, height: max(1, Self.featherY - 20 - 104 + drop))
-                .position(x: Self.featherX + 6, y: 104 + (Self.featherY - 20 - 104 + drop) / 2)
-            Button(action: tap) { feather.frame(width: 44, height: 56).contentShape(Rectangle()) }
+            WandStick(from: Self.stickStart, to: Self.stickTip)
+            Rectangle().fill(TeamPalette.line)
+                .frame(width: 1.5, height: lineLength)
+                .position(x: Self.stickTip.x, y: lineTop + lineLength / 2)
+            Button(action: tap) { feathers.frame(width: 52, height: 66).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .position(x: Self.featherX + 6, y: Self.featherY + drop)
+                .position(x: Self.stickTip.x, y: Self.featherY + drop)
                 .accessibilityLabel(CatSignal.wand.name)
                 .accessibilityValue("\(CatSignal.wand.meaning). \(call.title ?? call.text)")
                 .accessibilityHint("Shows what the cat says")
@@ -142,15 +150,80 @@ struct FishingWand: View {
         }
     }
 
-    private var feather: some View {
-        ZStack {
-            Ellipse().fill(TeamPalette.featherBack).frame(width: 14, height: 34).rotationEffect(.degrees(-18))
-                .offset(x: -5, y: 4)
-            Ellipse().fill(TeamPalette.featherFront).frame(width: 13, height: 36).rotationEffect(.degrees(14))
-                .offset(x: 5, y: 2)
-            Capsule().fill(TeamPalette.rod).frame(width: 2, height: 30).offset(y: 6)
+    /// Three feathers tied at the line's end and fanned out, tips down, with a bead at the knot.
+    private var feathers: some View {
+        ZStack(alignment: .top) {
+            WandFeather().fill(TeamPalette.featherBack)
+                .overlay(WandFeather.Quill().stroke(TeamPalette.quill, lineWidth: 1))
+                .frame(width: 15, height: 42).rotationEffect(.degrees(24), anchor: .top).offset(y: 6)
+            WandFeather().fill(TeamPalette.featherSide)
+                .overlay(WandFeather.Quill().stroke(TeamPalette.quill, lineWidth: 1))
+                .frame(width: 15, height: 42).rotationEffect(.degrees(-24), anchor: .top).offset(y: 6)
+            WandFeather().fill(TeamPalette.featherFront)
+                .overlay(WandFeather.Quill().stroke(TeamPalette.quill, lineWidth: 1.2))
+                .frame(width: 17, height: 48).offset(y: 6)
+            Circle().fill(TeamPalette.bead).frame(width: 7, height: 7).offset(y: 3)
         }
+        .frame(width: 52, height: 66, alignment: .top)
         .accessibilityHidden(true)
+    }
+}
+
+/// A bamboo stick with a dark edge, so it reads on the night window and on the wall, and two rings.
+private struct WandStick: View {
+    let from, to: CGPoint
+
+    var body: some View {
+        let path = Path { $0.move(to: from); $0.addLine(to: to) }
+        ZStack {
+            path.stroke(TeamPalette.stickEdge, style: StrokeStyle(lineWidth: 7, lineCap: .round))
+            path.stroke(TeamPalette.stick, style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+            ForEach([0.35, 0.68], id: \.self) { t in
+                let x = from.x + (to.x - from.x) * t, y = from.y + (to.y - from.y) * t
+                Capsule().fill(TeamPalette.stickEdge).frame(width: 2, height: 7)
+                    .rotationEffect(.radians(atan2(to.y - from.y, to.x - from.x)))
+                    .position(x: x, y: y)
+            }
+        }
+        .frame(width: 390, height: 844, alignment: .topLeading)
+        .accessibilityHidden(true)
+    }
+}
+
+/// One feather hanging tip down: a quill at the top, a vane that widens and ends in a point, with notches cut into
+/// both edges so it reads as a feather rather than a petal or a heart.
+private struct WandFeather: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height, mid = rect.midX
+        let top = rect.minY + h * 0.16
+        var path = Path()
+        path.move(to: CGPoint(x: mid, y: top))
+        // Right edge, top to tip, with two notches.
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: top + h * 0.22), control: CGPoint(x: rect.maxX, y: top))
+        path.addLine(to: CGPoint(x: mid + w * 0.18, y: top + h * 0.30))
+        path.addLine(to: CGPoint(x: rect.maxX - w * 0.04, y: top + h * 0.40))
+        path.addLine(to: CGPoint(x: mid + w * 0.20, y: top + h * 0.52))
+        path.addLine(to: CGPoint(x: rect.maxX - w * 0.14, y: top + h * 0.60))
+        path.addQuadCurve(to: CGPoint(x: mid, y: rect.maxY), control: CGPoint(x: mid + w * 0.30, y: rect.maxY - h * 0.08))
+        // Left edge, tip back to the top, with two notches.
+        path.addQuadCurve(to: CGPoint(x: rect.minX + w * 0.14, y: top + h * 0.56), control: CGPoint(x: mid - w * 0.30, y: rect.maxY - h * 0.10))
+        path.addLine(to: CGPoint(x: mid - w * 0.20, y: top + h * 0.46))
+        path.addLine(to: CGPoint(x: rect.minX + w * 0.04, y: top + h * 0.36))
+        path.addLine(to: CGPoint(x: mid - w * 0.18, y: top + h * 0.26))
+        path.addLine(to: CGPoint(x: rect.minX, y: top + h * 0.18))
+        path.addQuadCurve(to: CGPoint(x: mid, y: top), control: CGPoint(x: rect.minX, y: top))
+        path.closeSubpath()
+        return path
+    }
+
+    /// The quill down the middle, from the knot to near the tip.
+    struct Quill: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path {
+                $0.move(to: CGPoint(x: rect.midX, y: rect.minY))
+                $0.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.height * 0.12))
+            }
+        }
     }
 }
 
@@ -186,8 +259,15 @@ enum TeamPalette {
     static let bubbleInk = Color(red: 0.13, green: 0.10, blue: 0.09)
     /// The wand's wood and the feather's two soft colors, from the room's palette.
     static let rod = Color(red: 0.45, green: 0.30, blue: 0.20)
+    /// The wand's bamboo stick and its edge: paler and greener than the copper curtain rod.
+    static let stick = Color(red: 0.90, green: 0.84, blue: 0.60)
+    static let stickEdge = Color(red: 0.42, green: 0.36, blue: 0.20)
+    static let line = Color(red: 0.36, green: 0.30, blue: 0.24)
     static let featherFront = Color(red: 0.93, green: 0.55, blue: 0.47)
     static let featherBack = Color(red: 0.98, green: 0.80, blue: 0.55)
+    static let featherSide = Color(red: 0.62, green: 0.80, blue: 0.78)
+    static let quill = Color(red: 0.98, green: 0.95, blue: 0.88)
+    static let bead = Color(red: 0.45, green: 0.30, blue: 0.20)
 }
 
 

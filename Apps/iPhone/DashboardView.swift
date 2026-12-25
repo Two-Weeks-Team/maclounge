@@ -380,7 +380,15 @@ struct DashboardView: View {
 
     private var listedFiles: [String] { (link.storage.listing?.files ?? []).map { $0.id } }
 
-    private var showsStorageSignal: Bool { signalReason != nil }
+    /// While a suggestion is open the box in the room carries it and opens the same page, at every text size and
+    /// wherever the cat is, so the header shows no second button for it. A move that needs a look or a finished move
+    /// has no box, so only those keep the header button.
+    private var showsStorageSignal: Bool {
+        switch signalReason {
+        case nil, .suggestion: false
+        case .unconfirmedMove, .moveResult: true
+        }
+    }
 
     /// A warning or move result remains reachable even when the disk reading is absent.
     private enum SignalReason { case suggestion, unconfirmedMove, moveResult(StorageReply.Outcome) }

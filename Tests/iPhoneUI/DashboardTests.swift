@@ -381,9 +381,75 @@ final class DashboardTests: XCTestCase {
             ("unknown", ["Reason": "No other agent has read the file back to check it yet."], "team-unconfirmed"),
             ("verified", ["Saved by": "worker", "Read by": "audit"], "team-readback"),
         ]
+        /// Right after a change the TV and the board already show the new state alone: a second look a moment later
+        /// sees the same picture, so the words before it are not fading out under the new ones.
+        /// The inside of a rounded panel, without its corners, where the room behind it shows and the cat may move.
+        /// The first row of the picture that is on the screen. Where an element reaches above the screen, its
+        /// screenshot is padded with pure black.
+        func firstLitRow(_ picture: CGImage) -> Int {
+            let height = picture.height
+            guard let context = CGContext(data: nil, width: 1, height: height, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
+            context.draw(picture, in: CGRect(x: -CGFloat(picture.width / 2), y: 0,
+                                             width: CGFloat(picture.width), height: CGFloat(height)))
+            guard let data = context.data else { return 0 }
+            let pixels = data.bindMemory(to: UInt8.self, capacity: height * 4)
+            for row in 0..<height where pixels[row * 4] > 3 || pixels[row * 4 + 1] > 3 || pixels[row * 4 + 2] > 3 {
+                return row
+            }
+            return height
+        }
+        func inside(_ shot: XCUIScreenshot, by inset: CGFloat, statusBar: CGFloat = 0) -> Data? {
+            let image = shot.image
+            guard let picture = image.cgImage else { return nil }
+            let cut = inset * image.scale
+            // An element that reaches above the screen also holds the status bar, whose clock may turn a minute
+            // while we watch; only what lies below it is compared.
+            let lit = firstLitRow(picture)
+            let topCut = lit > 0 ? max(cut, CGFloat(lit) + statusBar * image.scale) : cut
+            guard CGFloat(picture.height) - topCut - cut > 0 else { return nil }
+            let rect = CGRect(x: cut, y: topCut, width: CGFloat(picture.width) - 2 * cut, height: CGFloat(picture.height) - topCut - cut)
+            return picture.cropping(to: rect).flatMap { UIImage(cgImage: $0).pngData() }
+        }
+        /// Watches the TV and the board while a new state arrives, until a moment after it is there. Without a fade they
+        /// show the old picture and then the new one; a fade adds the pictures in between, with both states' words.
+        func nothingLeftOver(_ state: String, arrived: XCUIElement, within wait: TimeInterval = 8) {
+            let panels = [("TV", app.descendants(matching: .any)["teamTV"], 12.0),
+                          ("board", app.descendants(matching: .any)["teamBoard"], 30.0)]
+            var seen: [String: [Data]] = [:]
+            var shots: [String: [XCUIScreenshot]] = [:]
+            // At the largest text the board reaches under the status bar, which ends where the header row begins.
+            let statusBar = app.descendants(matching: .any)["linkStatus"].frame.minY
+            let end = Date().addingTimeInterval(wait)
+            var there: Date?
+            while Date() < end {
+                for (name, element, inset) in panels where element.exists {
+                    let shot = element.screenshot()
+                    if let picture = inside(shot, by: inset, statusBar: statusBar), seen[name, default: []].last != picture {
+                        seen[name, default: []].append(picture)
+                        shots[name, default: []].append(shot)
+                    }
+                }
+                if there == nil, arrived.exists { there = Date() }
+                if let there, Date().timeIntervalSince(there) > 1.2 { break }
+            }
+            XCTAssertNotNil(there, state)
+            for (name, pictures) in shots where pictures.count > 2 {
+                for (index, picture) in pictures.enumerated() {
+                    let attachment = XCTAttachment(screenshot: picture)
+                    attachment.name = "\(state) \(name) \(index)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+                XCTFail("The \(name) faded through \(pictures.count - 2) pictures between two states for \(state).")
+            }
+        }
         for (index, (state, fields, mark)) in steps.enumerated() where shows(state) {
             try withDashboardUpdates(update(teamCard(state, fields: fields)), key: key) {
                 let element = app.descendants(matching: .any)[mark]
+                // The undo time keeps the decision's mark; its Undo button is what arrives with it.
+                nothingLeftOver(state, arrived: state == "pending_undo" ? app.buttons["team-revoke"] : element)
                 XCTAssertTrue(element.waitForExistence(timeout: 5), state)
                 // A new state starts at its sentence, even after the user scrolled down to the buttons.
                 XCTAssertTrue(element.isHittable, state)
@@ -393,12 +459,17 @@ final class DashboardTests: XCTestCase {
                 if state == "unknown" { XCTAssertFalse(app.descendants(matching: .any)["team-readback"].exists) }
                 boardStaysInPlace(state)
                 saveScreenshot(app, named: name + " \(index + 2) " + state)
-                if state != "pending_undo" { reach(app.buttons["team-back"]) }
+                if state != "pending_undo" {
+                    reach(app.buttons["team-back"])
+                    // A swipe's bounce settles before the next state arrives, so the next look sees only that state.
+                    Thread.sleep(forTimeInterval: 1)
+                }
             }
         }
         if shows("disconnected") {
             // No update for five seconds: the screen says so and offers nothing to send.
             let lost = app.descendants(matching: .any)["team-disconnected"]
+            nothingLeftOver("disconnected", arrived: lost, within: 15)
             XCTAssertTrue(lost.waitForExistence(timeout: 15))
             XCTAssertTrue(lost.isHittable)
             XCTAssertFalse(app.buttons["team-approve"].exists)
@@ -659,6 +730,13 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(said.contains("|"), "Said once: " + said)
             XCTAssertFalse(bubble.frame.intersects(cat.frame), "The bubble leaves the cat in view.")
             XCTAssertGreaterThanOrEqual(bubble.frame.minY, 100, "The bubble stays below the header.")
+            // The feathers hang clear of the bubble, the cat and the header's menu.
+            XCTAssertFalse(wand.frame.intersects(bubble.frame), "The feathers stay outside the bubble.")
+            // The cat's frame keeps room on its right to turn; its body is in the left part, and the feathers hang
+            // right of it.
+            XCTAssertGreaterThan(wand.frame.minX, cat.frame.midX + 30, "The feathers leave the cat in view: \(wand.frame) \(cat.frame)")
+            let menu = app.buttons["Settings"]
+            if menu.exists { XCTAssertGreaterThan(wand.frame.minY, menu.frame.maxY, "The feathers stay below the menu.") }
             for range in ["10 min", "30 min", "1 hr"] {
                 XCTAssertFalse(bubble.frame.intersects(app.buttons[range].frame), "The TV's \(range) stays in reach.")
             }
@@ -831,9 +909,7 @@ final class DashboardTests: XCTestCase {
             let cat = app.buttons["loungeCat"]
             XCTAssertTrue(bubble.exists)
             XCTAssertTrue(app.buttons["diskFree"].isHittable, "Disk Free stays in reach.")
-            let signal = app.buttons["storageSignal"]
-            XCTAssertTrue(signal.isHittable)
-            XCTAssertFalse(bubble.frame.intersects(signal.frame), "The bubble leaves the storage signal in reach.")
+            XCTAssertFalse(app.buttons["storageSignal"].exists, "The box carries the suggestion; the header has no second button for it.")
             XCTAssertFalse(bubble.frame.intersects(cat.frame), "The bubble leaves the cat in view.")
             XCTAssertFalse(bubble.frame.intersects(app.buttons["1 hr"].frame))
             XCTAssertFalse(bubble.frame.intersects(app.buttons["historyDisplay"].frame))
@@ -855,7 +931,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(app.buttons["signalBox"].exists, "The box keeps its mark.")
             XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 25))
             let bubble = app.descendants(matching: .any)["catBubble"]
-            XCTAssertFalse(bubble.frame.intersects(app.buttons["storageSignal"].frame))
+            XCTAssertFalse(app.buttons["storageSignal"].exists, "The marked box still carries the suggestion.")
             XCTAssertFalse(bubble.frame.intersects(app.buttons["loungeCat"].frame))
             XCTAssertFalse(bubble.frame.intersects(app.buttons["1 hr"].frame))
             saveScreenshot(app, named: name + " decision before the box")
@@ -2444,12 +2520,14 @@ final class DashboardTests: XCTestCase {
         }
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         let cat = app.buttons["loungeCat"]
-        let signal = app.buttons["storageSignal"]
+        // While the suggestion is open the box carries it; the header has no button for it.
+        let signal = app.buttons["signalBox"]
         let history = app.descendants(matching: .any)["metricsHistory"]
         let result = app.staticTexts["storageResult"]
         try withVisitHost(host, update: update, key: key) {
             // A new suggestion sends the cat to the Mac once, then the cat tells the user at home.
-            XCTAssertTrue(signal.waitForExistence(timeout: 10), "An open suggestion shows the LCD signal.")
+            XCTAssertTrue(signal.waitForExistence(timeout: 10), "An open suggestion marks the box.")
+            XCTAssertFalse(app.buttons["storageSignal"].exists, "No second button in the header for the same page.")
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15), "The cat visits the Mac for the new suggestion.")
             XCTAssertTrue(waitFor(cat, label: "Cat", timeout: 20))
             XCTAssertTrue(app.staticTexts["Your Mac is low on disk space. Review what takes the space."].waitForExistence(timeout: 5))
@@ -2463,13 +2541,13 @@ final class DashboardTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [inBox], timeout: 20), .completed)
             let lcd = signal.frame
             let room = cat.frame
-            // The signal sits in the room header, in reach, without covering the TV.
+            // The box is in reach, with a target larger than 44 points, and leaves the TV uncovered.
             XCTAssertTrue(history.exists)
             XCTAssertTrue(signal.isHittable)
             XCTAssertGreaterThanOrEqual(signal.frame.width, 43.99)
             XCTAssertGreaterThanOrEqual(signal.frame.height, 43.99)
-            XCTAssertEqual(signal.label, "Show Storage Suggestion")
-            signal.tap()
+            XCTAssertTrue((signal.value as? String ?? "").contains("Review what takes the space"))
+            openStorageFromBox(app)
             let review = app.buttons["reviewFiles"]
             XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5))
             XCTAssertTrue(review.waitForExistence(timeout: 5))
@@ -2544,7 +2622,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(signal.exists)
             host.setSharesDiskSpace(true)
             XCTAssertTrue(signal.waitForExistence(timeout: 5))
-            signal.tap()
+            openStorageFromBox(app)
             XCTAssertTrue(app.buttons["reviewFiles"].waitForExistence(timeout: 5), "Files are listed again only on request.")
             XCTAssertEqual(files.count, 0)
         }
@@ -2611,9 +2689,10 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         var lcd = CGRect.zero
         try withVisitHost(host, update: update, key: key) {
-            XCTAssertTrue(signal.waitForExistence(timeout: 10))
-            lcd = signal.frame
-            signal.tap()
+            // The open suggestion is on the box; the header button comes only with the move's result.
+            XCTAssertTrue(app.buttons["signalBox"].waitForExistence(timeout: 10))
+            XCTAssertFalse(signal.exists)
+            openStorageFromBox(app)
             app.buttons["reviewFiles"].tap()
             let file = app.buttons["storageFile"]
             XCTAssertTrue(file.waitForExistence(timeout: 10))
@@ -2638,7 +2717,8 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(history.waitForExistence(timeout: 5))
             XCTAssertEqual(signal.label, "Show Move Result", "The result stays reachable from the room by a button.")
             XCTAssertEqual(signal.value as? String, "File moved")
-            XCTAssertEqual(signal.frame, lcd, "The signal keeps its place in the room header.")
+            XCTAssertTrue(signal.isHittable)
+            lcd = signal.frame
             signal.tap()
             XCTAssertTrue(waitFor(result, label: general, timeout: 5))
             closeManagementPage("Mac Storage", in: app)
@@ -2697,7 +2777,7 @@ final class DashboardTests: XCTestCase {
             StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [], destinations: [])
         }
         let cat = app.buttons["loungeCat"]
-        let signal = app.buttons["storageSignal"]
+        let signal = app.buttons["signalBox"]
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
@@ -2711,12 +2791,13 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             reveal(signal, in: app)
-            XCTAssertTrue(signal.isHittable)
+            XCTAssertTrue(signal.isHittable, "At the largest text the marked box stays in reach in the room.")
+            XCTAssertFalse(app.buttons["storageSignal"].exists)
             // The same suggestion after a relaunch is not announced again and the cat stays home.
             Thread.sleep(forTimeInterval: 4)
             XCTAssertEqual(host.offeredVisits.count, 1)
             XCTAssertEqual(cat.label, "Cat")
-            signal.tap()
+            openStorageFromBox(app)
             let review = app.buttons["reviewFiles"]
             reveal(review, in: app)
             review.tap()
@@ -2728,7 +2809,8 @@ final class DashboardTests: XCTestCase {
             closeManagementPage("Mac Storage", in: app)
             XCTAssertTrue(app.descendants(matching: .any)["metricsHistory"].waitForExistence(timeout: 5))
             let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: signal)
-            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "A resolved suggestion hides the signal.")
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "A resolved suggestion clears the box.")
+            XCTAssertFalse(app.buttons["storageSignal"].exists)
         }
         XCTAssertNil(host.state.withLock { $0.failure })
     }
@@ -2758,7 +2840,7 @@ final class DashboardTests: XCTestCase {
         }
         host.setStoragePressure(stage(.warning))
         let cat = app.buttons["loungeCat"]
-        let signal = app.buttons["storageSignal"]
+        let signal = app.buttons["signalBox"]
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
@@ -2780,9 +2862,10 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             reveal(signal, in: app)
+            XCTAssertFalse(app.buttons["storageSignal"].exists, "The box carries the disk stage; no header button.")
             Thread.sleep(forTimeInterval: 4)
             XCTAssertEqual(host.offeredVisits.count, 2, "the same stage is not announced after a relaunch")
-            signal.tap()
+            openStorageFromBox(app)
             XCTAssertTrue(app.staticTexts["Disk Space Critical"].waitForExistence(timeout: 10))
             let summary = app.descendants(matching: .any)["storageSummary"]
             XCTAssertTrue(summary.label.contains("At or under 2% of the disk"), summary.label)
@@ -3719,6 +3802,19 @@ extension DashboardTests {
     @discardableResult
     /// Scrolls the element into view, up or down, and says whether it can be touched there. Named apart from
     /// reveal(_:in:checkHitPoint:) so that calls to that one, which scroll both ways, never resolve to this.
+    /// Opens Mac Storage from the marked box: a tap opens it, unless the tap first brings back the cat's words, whose
+    /// Review Files button opens it.
+    private func openStorageFromBox(_ app: XCUIApplication) {
+        let box = app.buttons["signalBox"]
+        let page = app.navigationBars["Mac Storage"]
+        reveal(box, in: app)
+        box.tap()
+        if page.waitForExistence(timeout: 3) { return }
+        let review = app.buttons["boxReview"]
+        if review.exists { reveal(review, in: app); review.tap() } else { box.tap() }
+        XCTAssertTrue(page.waitForExistence(timeout: 5), "The box opens Mac Storage.")
+    }
+
     private func revealed(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         reveal(element, in: app)
         // A row the list has not laid out has no frame, and asking whether it can be tapped would fail the test.
