@@ -31,6 +31,8 @@ struct CatBubble: View {
     var expanded = false
     /// Which side the tail is on, toward the cat. Nil leaves it out, as while the cat visits the Mac.
     var tail: Edge? = nil
+    /// How far a bottom tail sits from the bubble's middle, so it points at the cat below.
+    var tailShift: CGFloat = 0
 
     /// In the room the bubble keeps to the space it has; a long request title leaves out the opening sentence first,
     /// as the signal's own name still says what it means, unless the call keeps its sentence.
@@ -91,7 +93,7 @@ struct CatBubble: View {
                             .fill(TeamPalette.bubble)
                             .frame(width: 18, height: 14)
                             .rotationEffect(.degrees(tail == .leading ? 90 : 0))
-                            .offset(x: tail == .leading ? -14 : 0, y: tail == .leading ? -26 : 13)
+                            .offset(x: tail == .leading ? -14 : tailShift, y: tail == .leading ? -26 : 13)
                     }
                 }
                 .compositingGroup()

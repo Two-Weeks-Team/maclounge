@@ -256,12 +256,19 @@ struct LivingRoomView<Header: View>: View {
                     .frame(width: 390, height: 844, alignment: .topLeading)
                     .offset(x: 219, y: 104)
             } else {
-                // In the space the notice line used to take, over the window and the wall: between the TV and the box
-                // are the TV, its Disk Free drawer and the floor's toys, which stay in reach.
-                CatBubble(call: lead, tail: nil, maxHeight: 118)
-                    .frame(width: 330)
+                // Just above the box, its tail at the cat in it and clear of the box's tag at its right. It may cover
+                // the Disk Free drawer while it is open; the drawer is back in reach once it closes. The bowls below
+                // keep their numbers in view.
+                let boxX = floorSpots.box
+                let width: CGFloat = 300
+                let left = min(max(boxX - width / 2, 16), 390 - 16 - width)
+                CatBubble(call: lead, tail: home ? .bottom : nil, tailShift: boxX - 12 - (left + width / 2),
+                          maxHeight: 118)
+                    .frame(width: width)
+                    .offset(x: left)
+                    // Its tail ends just above the cat's ears in the box.
+                    .frame(width: 390, height: RoomMotion.Floor.floorY - 136, alignment: .bottomLeading)
                     .frame(width: 390, height: 844, alignment: .top)
-                    .offset(y: 148)
             }
         }
     }

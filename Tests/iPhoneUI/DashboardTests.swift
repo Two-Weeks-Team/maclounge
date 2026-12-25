@@ -1317,15 +1317,26 @@ final class DashboardTests: XCTestCase {
             let bubble = app.descendants(matching: .any)["catBubble"]
             let cat = app.buttons["loungeCat"]
             XCTAssertTrue(bubble.exists)
-            XCTAssertTrue(app.buttons["diskFree"].isHittable, "Disk Free stays in reach.")
             XCTAssertFalse(app.buttons["storageSignal"].exists, "The box carries the suggestion; the header has no second button for it.")
-            XCTAssertFalse(bubble.frame.intersects(cat.frame), "The bubble leaves the cat in view.")
+            XCTAssertFalse(bubble.frame.intersects(cat.frame), "The bubble leaves the cat in view: \(bubble.frame) \(cat.frame)")
+            // Above the box, its tail toward the cat in it: clear of the box and its tag, and of the bowls' numbers.
+            XCTAssertLessThanOrEqual(bubble.frame.maxY, box.frame.minY, "The bubble sits above the box.")
+            XCTAssertGreaterThan(box.frame.minY - bubble.frame.maxY, -1)
+            XCTAssertLessThan(box.frame.minY - bubble.frame.maxY, 48, "Near the box, not across the room: \(bubble.frame) \(box.frame)")
+            XCTAssertTrue(bubble.frame.minX < box.frame.midX && box.frame.midX < bubble.frame.maxX,
+                          "Over the box, where its tail points at the cat.")
+            for bowl in ["cpuBowl", "memoryBowl"] where app.buttons[bowl].exists {
+                XCTAssertFalse(bubble.frame.intersects(app.buttons[bowl].frame), "\(bowl) stays in view.")
+            }
             XCTAssertFalse(bubble.frame.intersects(app.buttons["1 hr"].frame))
             XCTAssertFalse(bubble.frame.intersects(app.buttons["historyDisplay"].frame))
             saveScreenshot(app, named: name + " announcing at the box")
             app.buttons["boxReview"].tap()
             XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5))
             closeManagementPage("Mac Storage", in: app)
+            // The bubble may cover Disk Free while it is open; once it closes Disk Free is in reach again.
+            XCTAssertTrue(bubble.waitForNonExistence(timeout: 12))
+            XCTAssertTrue(app.buttons["diskFree"].isHittable, "Disk Free is in reach once the bubble closes.")
             box.tap()
             if !app.navigationBars["Mac Storage"].waitForExistence(timeout: 3) { box.tap() }
             XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5), "The box opens Mac Storage.")
