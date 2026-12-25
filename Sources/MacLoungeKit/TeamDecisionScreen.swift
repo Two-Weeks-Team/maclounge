@@ -4,8 +4,8 @@ import Foundation
 /// behind its Review button. Only values the card carries are shown; a missing value leaves its line out.
 public struct TeamDecisionScreen: Equatable, Sendable {
   public enum Phase: String, Equatable, Sendable {
-    case deciding, expired, undoWindow, onHold, checking, unconfirmed, saved, declined, cancelled, changed,
-      disconnected, gone
+    case deciding, cannotDecide, expired, undoWindow, confirmed, onHold, checking, unconfirmed, saved, declined,
+      cancelled, changed, disconnected, gone
   }
 
   /// The choices the card allows. The raw values are the ones `PhoneLink.chooseTeam` sends.
@@ -46,6 +46,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
   public var catLine: String? {
     switch phase {
     case .deciding: "A request needs your decision."
+    case .cannotDecide: "A request came that can’t be decided on this iPhone."
     case .undoWindow: "You approved it. You can still undo it."
     default: nil
     }
@@ -60,14 +61,42 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       && ["Target", "Change", "Version"].allSatisfy { a.fields[$0] == b.fields[$0] }
   }
 
+  /// Why this iPhone can't send a choice on the card, or nil when it can. With `allows`, the only place the
+  /// conditions are written: `PhoneLink.chooseTeam` sends nothing they refuse, and the board offers nothing they refuse.
+  public static func refusal(for card: LoungeCard) -> String? {
+    guard card.kind == "team.v1", card.id.hasPrefix("team:"), !card.digest.isEmpty, card.generation?.isEmpty == false
+    else { return "This request is incomplete, so it can’t be decided on this iPhone." }
+    guard card.fields["Target"] == "schedule.md" else {
+      return "This iPhone can decide only on changes to schedule.md."
+    }
+    guard let revision = Int(card.fields["Version"] ?? ""), revision > 0, card.fields["Change"]?.isEmpty == false else {
+      return "This request doesn’t say what would change, so it can’t be decided on this iPhone."
+    }
+    return nil
+  }
+
+  /// Whether this iPhone may send the choice on the card. `confirmed`: this iPhone already sent the confirmation of
+  /// its approval. AgentCottage asks for it only after the undo time, and refuses an undo received after that time
+  /// (`Ledger::cancel`, "too late"), so Undo is no longer offered or sent.
+  public static func allows(_ action: Action, on card: LoungeCard, confirmed: Bool = false) -> Bool {
+    guard refusal(for: card) == nil else { return false }
+    switch (card.fields["State"], action) {
+    case ("awaiting_decision", .approve), ("awaiting_decision", .reject): return true
+    case ("pending_undo", .revoke): return !confirmed
+    default: return false
+    }
+  }
+
   /// - Parameters:
   ///   - card: the card the Mac sends now, or nil.
   ///   - opened: the latest card of the request the user opened with Review, kept while the connection is lost.
-  ///   - approved: whether the user approved that request from this screen.
+  ///   - approved: whether this screen sent the user's approval of that request.
+  ///   - confirmed: whether this iPhone sent the confirmation of that approval to the Mac, for the card shown.
   ///   - live: whether the iPhone is connected to the Mac now.
   ///   - sending: whether a choice on this card is on its way to the Mac.
   public init(
-    card: LoungeCard?, opened: LoungeCard? = nil, approved: Bool = false, live: Bool, sending: Bool,
+    card: LoungeCard?, opened: LoungeCard? = nil, approved: Bool = false, confirmed: Bool = false, live: Bool,
+    sending: Bool,
     timeZone: TimeZone = .current, locale: Locale = .current, now: Date = Date()
   ) {
     let card = card?.kind == "team.v1" ? card : nil
@@ -87,7 +116,10 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       headline = "Not connected to your Mac"
       drawer = nil
       let state = value("State")
-      if state == "pending_undo" || (approved && state == "awaiting_decision") {
+      if confirmed, state == "pending_undo" {
+        message = ["Your iPhone confirmed your approval, so your Mac may have started the change.",
+                   "This iPhone can’t tell whether it did."]
+      } else if state == "pending_undo" || (approved && state == "awaiting_decision") {
         // AgentCottage starts the change only when this iPhone confirms the approval after the undo time
         // (PhoneLink.confirmation answers only on a live connection); the phone cannot know if it did.
         message = ["Undo can’t be sent until your iPhone reconnects.",
@@ -142,6 +174,12 @@ public struct TeamDecisionScreen: Equatable, Sendable {
         stage = .expired
         shelf = shownTime.map { Drawer(label: "Ended", value: $0) }
         lines = ["This request can no longer be approved.", unchanged]
+      } else if let refusal = Self.refusal(for: card) {
+        // A request this iPhone can't answer is said as it is, without choices that would send nothing.
+        stage = .cannotDecide
+        decideBy = deadline
+        shelf = shownTime.map { Drawer(label: "Decide by", value: $0) }
+        lines = [refusal, unchanged]
       } else {
         stage = .deciding
         decideBy = deadline
@@ -150,6 +188,12 @@ public struct TeamDecisionScreen: Equatable, Sendable {
         choices = [.reject, .approve]
         note = "After you approve, you can undo for 10 seconds."
       }
+    case "pending_undo" where confirmed:
+      // The undo time is over and the approval went out: the Mac may already be making the change.
+      stage = .confirmed
+      shelf = Drawer(label: "Status", value: "Confirmed")
+      lines = ["Your iPhone confirmed your approval, so your Mac may have started the change.",
+               "It is not known yet whether \(file) changed."]
     case "pending_undo":
       stage = .undoWindow
       shelf = Drawer(label: "Status", value: "Not started")
@@ -180,6 +224,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       lines = [reason ?? "Your Mac stopped this request for now.", unchanged]
     }
     headline = stage == .expired ? "The time to decide has passed" : card.title
+    choices = choices.filter { Self.allows($0, on: card, confirmed: confirmed) }
     if sending, !choices.isEmpty {
       choices = []
       note = nil

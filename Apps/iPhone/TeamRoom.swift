@@ -371,6 +371,8 @@ struct TeamBoard: View {
         case .disconnected: "team-disconnected"
         case .changed: "team-changed"
         case .expired: "team-expired"
+        case .confirmed: "team-confirmed"
+        case .cannotDecide: "team-cannot-decide"
         default: "teamMessage"
         }
     }

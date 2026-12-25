@@ -15,8 +15,11 @@ struct DashboardView: View {
     /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
     /// still described after the connection drops and the phone lets go of the card.
     @State private var openedTeam: LoungeCard?
-    /// Whether the user approved the opened request from this screen.
+    /// Whether this screen sent the user's approval of the opened request.
     @State private var approvedTeam = false
+    /// Whether the last card of the opened request is one this iPhone confirmed. Kept when the connection drops, so the
+    /// board still says the Mac may have started; a later card of the request says where it is instead.
+    @State private var confirmedOpened = false
 
     // Use the same preference for the visit clock, the cat's poses and the readings.
     private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
@@ -79,6 +82,13 @@ struct DashboardView: View {
             // The opened request follows its own later states; another request leaves it as it was.
             if reviewingTeam, let card, let opened = openedTeam, TeamDecisionScreen.sameRequest(card, opened) {
                 openedTeam = card
+                confirmedOpened = link.confirmedTeam == card
+            }
+        }
+        .onChange(of: link.confirmedTeam) { _, confirmed in
+            if let confirmed, let opened = openedTeam, confirmed == link.loungeCard,
+               TeamDecisionScreen.sameRequest(confirmed, opened) {
+                confirmedOpened = true
             }
         }
         .onChange(of: link.canInviteCat) { _, canInvite in
@@ -126,7 +136,8 @@ struct DashboardView: View {
     /// The team.v1 card the Mac shows now, as the room says it.
     private var teamScreen: TeamDecisionScreen? {
         guard let card = link.loungeCard, card.kind == "team.v1" else { return nil }
-        return TeamDecisionScreen(card: card, live: link.status == .live, sending: link.loungeReply != nil, now: now)
+        return TeamDecisionScreen(card: card, confirmed: link.confirmedTeam == card, live: link.status == .live,
+                                  sending: link.loungeReply != nil, now: now)
     }
 
     /// Bumped when a decision's deadline passes, so the wand and the buttons change then without a new card.
@@ -144,7 +155,8 @@ struct DashboardView: View {
         if let card = link.loungeCard, let screen = teamScreen, let line = screen.catLine {
             calls.append(CatCall(signal: .wand, id: "team:\(card.id):\(card.generation)",
                                  // In the undo time the card's title only repeats the state the line says.
-                                 text: line, title: screen.phase == .deciding ? screen.notice : nil,
+                                 text: line,
+                                 title: [.deciding, .cannotDecide].contains(screen.phase) ? screen.notice : nil,
                                  act: openTeamDecision))
         }
         let storage = link.storage
@@ -165,6 +177,7 @@ struct DashboardView: View {
     private func openTeamDecision() {
         openedTeam = link.loungeCard?.kind == "team.v1" ? link.loungeCard : nil
         approvedTeam = false
+        confirmedOpened = openedTeam != nil && link.confirmedTeam == openedTeam
         reviewingTeam = openedTeam != nil
     }
 
@@ -173,19 +186,21 @@ struct DashboardView: View {
     private var teamDecision: TeamDecision {
         TeamDecision(
             screen: TeamDecisionScreen(card: link.loungeCard, opened: openedTeam, approved: approvedTeam,
+                                       confirmed: link.loungeCard.map { link.confirmedTeam == $0 } ?? confirmedOpened,
                                        live: link.status == .live, sending: link.loungeReply != nil, now: now),
             decide: { [link, openedTeam] action in
                 // Only the request the user opened: a different request or version that arrived meanwhile has not
                 // been read here. PhoneLink checks the exact card again before anything is sent.
                 guard let card = link.loungeCard, let opened = openedTeam,
                       TeamDecisionScreen.sameRequest(card, opened) else { return }
-                if action == .approve { approvedTeam = true }
-                link.chooseTeam(action.rawValue, on: card)
+                // Recorded only when the approval really went out: PhoneLink sends nothing the card does not allow.
+                if link.chooseTeam(action.rawValue, on: card), action == .approve { approvedTeam = true }
             },
             close: {
                 reviewingTeam = false
                 openedTeam = nil
                 approvedTeam = false
+                confirmedOpened = false
             })
     }
 

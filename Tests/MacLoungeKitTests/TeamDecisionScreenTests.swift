@@ -18,10 +18,10 @@ final class TeamDecisionScreenTests: XCTestCase {
     return value
   }
 
-  private func screen(_ card: LoungeCard?, opened: LoungeCard? = nil, approved: Bool = false, live: Bool = true,
-                      sending: Bool = false) -> TeamDecisionScreen {
-    TeamDecisionScreen(card: card, opened: opened, approved: approved, live: live, sending: sending,
-                       timeZone: seoul, locale: english, now: now)
+  private func screen(_ card: LoungeCard?, opened: LoungeCard? = nil, approved: Bool = false, confirmed: Bool = false,
+                      live: Bool = true, sending: Bool = false) -> TeamDecisionScreen {
+    TeamDecisionScreen(card: card, opened: opened, approved: approved, confirmed: confirmed, live: live,
+                       sending: sending, timeZone: seoul, locale: english, now: now)
   }
 
   func testAWaitingDecisionShowsTheChangeItsDeadlineAndBothChoices() {
@@ -46,7 +46,10 @@ final class TeamDecisionScreenTests: XCTestCase {
     XCTAssertNil(bare.change)
     XCTAssertNil(bare.version)
     XCTAssertNil(bare.target)
-    XCTAssertEqual(bare.message, ["Only the file changes. Nothing changes until you approve."])
+    // Nothing to decide on: the board says why, and offers no choice that would send nothing.
+    XCTAssertEqual(bare.message, ["This iPhone can decide only on changes to schedule.md.",
+                                  "Nothing in the file was changed."])
+    XCTAssertEqual(bare.actions, [])
     // A machine time is not shown as written.
     XCTAssertNil(screen(card("awaiting_decision", ["Change": "2026-12-22T00:00:00Z → 2026-12-27T00:00:00Z"])).change)
   }
@@ -196,5 +199,61 @@ final class TeamDecisionScreenTests: XCTestCase {
     XCTAssertNil(screen(card("awaiting_decision", ["expires_at": "2026-12-25T07:49:00Z"])).deadline)
     XCTAssertNil(screen(card("pending_undo", soon)).deadline)
     XCTAssertNil(screen(card("awaiting_decision")).deadline)
+  }
+
+  /// Once this iPhone has sent the confirmation of its approval, the undo time is over and the Mac may be making the
+  /// change: nothing says it has not started, nothing offers Undo, and the room's cat goes quiet. A later card of
+  /// the request says where it is.
+  func testAConfirmedApprovalNoLongerPromisesThatUndoStopsIt() {
+    let confirmed = screen(card("pending_undo"), confirmed: true)
+    XCTAssertEqual(confirmed.phase, .confirmed)
+    XCTAssertEqual(confirmed.actions, [])
+    XCTAssertNil(confirmed.catLine)
+    XCTAssertEqual(confirmed.message, ["Your iPhone confirmed your approval, so your Mac may have started the change.",
+                                       "It is not known yet whether schedule.md changed."])
+    XCTAssertFalse(confirmed.message.joined().contains("Undo"))
+    XCTAssertEqual(confirmed.drawer, .init(label: "Status", value: "Confirmed"))
+    XCTAssertFalse(TeamDecisionScreen.allows(.revoke, on: card("pending_undo"), confirmed: true))
+    XCTAssertTrue(TeamDecisionScreen.allows(.revoke, on: card("pending_undo")))
+    // Before the confirmation the undo time reads as before.
+    XCTAssertEqual(screen(card("pending_undo")).actions, [.revoke])
+    // The next card follows its own state.
+    XCTAssertEqual(screen(card("verifying"), confirmed: true).phase, .checking)
+    // Lost connection after the confirmation: no promise that Undo can still be sent.
+    let lost = screen(nil, opened: card("pending_undo"), approved: true, confirmed: true, live: false)
+    XCTAssertEqual(lost.message, ["Your iPhone confirmed your approval, so your Mac may have started the change.",
+                                  "This iPhone can’t tell whether it did."])
+  }
+
+  /// A card this iPhone cannot answer offers no choice that would send nothing, and says why. The same conditions
+  /// decide what PhoneLink sends.
+  func testACardThisIPhoneCannotAnswerOffersNoChoiceAndSaysWhy() {
+    let soon = ["expires_at": "2026-12-25T08:07:00Z"]
+    let cases: [([String: String], String)] = [
+      (["Target": "notes.md"], "This iPhone can decide only on changes to schedule.md."),
+      (["Version": "0"], "This request doesn’t say what would change, so it can’t be decided on this iPhone."),
+      (["Version": "two"], "This request doesn’t say what would change, so it can’t be decided on this iPhone."),
+      (["Change": ""], "This request doesn’t say what would change, so it can’t be decided on this iPhone."),
+    ]
+    for (extra, why) in cases {
+      let refused = card("awaiting_decision", soon.merging(extra) { $1 })
+      let shown = screen(refused)
+      XCTAssertEqual(shown.phase, .cannotDecide, "\(extra)")
+      XCTAssertEqual(shown.actions, [], "\(extra)")
+      XCTAssertEqual(shown.message.first, why)
+      XCTAssertEqual(TeamDecisionScreen.refusal(for: refused), why)
+      XCTAssertFalse(TeamDecisionScreen.allows(.approve, on: refused))
+      XCTAssertFalse(TeamDecisionScreen.allows(.reject, on: refused))
+      XCTAssertEqual(shown.catLine, "A request came that can’t be decided on this iPhone.")
+      XCTAssertNil(shown.footnote)
+    }
+    var unsealed = card("awaiting_decision", soon)
+    unsealed.generation = nil
+    XCTAssertEqual(screen(unsealed).actions, [])
+    XCTAssertEqual(TeamDecisionScreen.refusal(for: unsealed),
+                   "This request is incomplete, so it can’t be decided on this iPhone.")
+    XCTAssertNil(TeamDecisionScreen.refusal(for: card("awaiting_decision", soon)))
+    XCTAssertTrue(TeamDecisionScreen.allows(.approve, on: card("awaiting_decision", soon)))
+    XCTAssertFalse(TeamDecisionScreen.allows(.approve, on: card("pending_undo")))
   }
 }

@@ -508,6 +508,87 @@ final class DashboardTests: XCTestCase {
         saveScreenshot(app, named: "Lost connection during undo")
     }
 
+    /// Approves and sends the Mac's confirmation challenge for the approval, the way AgentCottage asks once the undo
+    /// time is over. Returns the nonce the iPhone sent back.
+    private func approveAndConfirm(_ app: XCUIApplication, key: Data) throws -> String? {
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            app.buttons["team-approve"].tap()
+        }
+        _ = try poll(offered, key: key)
+        let waiting = teamCard("pending_undo")
+        let proof = LoungeConfirm(requestID: waiting.id, receiptID: waiting.digest, nonce: "confirm")
+        return try poll(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: waiting, loungeConfirm: proof),
+                        key: key).loungeConfirmed
+    }
+
+    /// Once the iPhone has sent the confirmation, the Mac may be making the change. The board no longer says nothing
+    /// changed or offers Undo, and the room's wand and "You can still undo it." go away. The next card is followed.
+    func testAConfirmedApprovalNoLongerPromisesUndo() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        XCTAssertEqual(try approveAndConfirm(app, key: key), "confirm")
+        let confirmed = app.descendants(matching: .any)["team-confirmed"]
+        let waiting = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo"))
+        try withDashboardUpdates(waiting, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(confirmed.waitForExistence(timeout: 5), "Right after the confirmation is sent.")
+            XCTAssertTrue(confirmed.label.contains("may have started"), confirmed.label)
+            XCTAssertFalse(app.buttons["team-revoke"].exists)
+            XCTAssertFalse(app.staticTexts["Nothing has changed on your Mac yet. Undo stops it."].exists)
+            saveScreenshot(app, named: "Approval confirmed")
+            app.buttons["team-back"].tap()
+            let wandGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                     object: app.buttons["signalWand"])
+            XCTAssertEqual(XCTWaiter.wait(for: [wandGone], timeout: 5), .completed, "No wand once Undo is over.")
+            XCTAssertFalse(app.staticTexts["You approved it. You can still undo it."].exists)
+        }
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("verified")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertFalse(confirmed.waitForExistence(timeout: 3), "The next card says where the request is.")
+            XCTAssertFalse(app.buttons["team-revoke"].exists)
+        }
+    }
+
+    /// The connection drops after the confirmation went out: the board says the Mac may have started, not that Undo
+    /// waits for the connection.
+    func testLostConnectionAfterTheConfirmationSaysTheChangeMayHaveStarted() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        XCTAssertEqual(try approveAndConfirm(app, key: key), "confirm")
+        let lost = app.descendants(matching: .any)["team-disconnected"]
+        XCTAssertTrue(lost.waitForExistence(timeout: 15))
+        XCTAssertTrue(lost.label.contains("may have started"), lost.label)
+        XCTAssertFalse(lost.label.contains("Undo can’t be sent"), lost.label)
+        XCTAssertFalse(app.buttons["team-revoke"].exists)
+        saveScreenshot(app, named: "Lost connection after the confirmation")
+    }
+
+    /// A request this iPhone can't send a choice for shows no Approve or Reject, says why, and sends nothing.
+    func testARequestThisIPhoneCannotAnswerSaysWhy() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil,
+                             loungeCard: teamCard("awaiting_decision", fields: ["Target": "notes.md"]))
+        try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+            openTeamReview(app)
+            let why = app.descendants(matching: .any)["team-cannot-decide"]
+            XCTAssertTrue(why.waitForExistence(timeout: 5))
+            XCTAssertTrue(why.label.contains("only on changes to schedule.md"), why.label)
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-reject"].exists)
+            saveScreenshot(app, named: "Request this iPhone cannot answer")
+        }
+        XCTAssertNil(try poll(update, key: key).loungeReply)
+    }
+
     /// A deadline that passed before the card arrived: nothing to decide, so no wand, no words and nothing sent.
     func testPassedDecisionDeadlineOffersNoChoice() throws {
         let app = XCUIApplication()
