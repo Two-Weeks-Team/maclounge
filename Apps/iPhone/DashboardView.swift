@@ -47,6 +47,7 @@ struct DashboardView: View {
                                diskText: capacity(link.metrics?.diskFree),
                                review: keepsStoragePage ? { page = .storage } : nil,
                                announcement: announcement?.text,
+                               teamNotice: teamNotice,
                                headerAbove: dynamicTypeSize > .large, layout: link.loungeLayout,
                                covered: page != nil) {
                     roomHeader
@@ -70,6 +71,10 @@ struct DashboardView: View {
                 announcement = CatAnnouncement(id: cue.id, text: text ?? "Your Mac is low on disk space. Tap the drive to review files.")
             }
             link.visitForCue(reduceMotion: reduceMotion)
+        }
+        .onChange(of: teamScreen?.notice) { _, text in
+            // A new waiting decision is said once, without moving VoiceOver away from where the user is.
+            if let text { AccessibilityNotification.Announcement("\(text). Review is in the room.").post() }
         }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
@@ -104,6 +109,17 @@ struct DashboardView: View {
             }
             .preferredColorScheme(.light)
         }
+    }
+
+    /// The team.v1 card the Mac shows now, as the room says it.
+    private var teamScreen: TeamDecisionScreen? {
+        guard let card = link.loungeCard, card.kind == "team.v1" else { return nil }
+        return TeamDecisionScreen(card: card, live: link.status == .live, sending: link.loungeReply != nil)
+    }
+
+    /// The waiting decision in the notice spot. Review opens the choices the card allows.
+    private var teamNotice: TeamNotice? {
+        teamScreen?.notice.map { TeamNotice(text: $0, review: { page = .agent }) }
     }
 
     /// Disk space and the storage suggestion, opened from the drive in the room or the storage signal.

@@ -1,0 +1,184 @@
+import Foundation
+
+/// What the iPhone's living room shows for one team.v1 card: the line in the notice spot, and the decision screen
+/// behind its Review button. Only values the card carries are shown; a missing value leaves its line out.
+public struct TeamDecisionScreen: Equatable, Sendable {
+  public enum Phase: String, Equatable, Sendable {
+    case deciding, undoWindow, onHold, checking, unconfirmed, saved, declined, cancelled, disconnected, gone
+  }
+
+  /// The choices the card allows. The raw values are the ones `PhoneLink.chooseTeam` sends.
+  public enum Action: String, Equatable, Sendable { case reject, approve, revoke }
+
+  public struct Change: Equatable, Sendable {
+    public let from, to: String
+    public init(from: String, to: String) {
+      self.from = from
+      self.to = to
+    }
+  }
+
+  public struct Drawer: Equatable, Sendable {
+    public let label, value: String
+    public init(label: String, value: String) {
+      self.label = label
+      self.value = value
+    }
+  }
+
+  public let phase: Phase
+  /// The card's own title, such as "Review the deadline".
+  public let headline: String
+  public let target: String?
+  public let change: Change?
+  public let version: String?
+  public let drawer: Drawer?
+  /// Sentences for the board, each from a card value or the state's fixed meaning.
+  public let message: [String]
+  public let actions: [Action]
+  public let footnote: String?
+  /// For the room's notice spot. Nil when nothing should be announced there.
+  public let notice: String?
+
+  /// - Parameters:
+  ///   - card: the card the Mac sent, or nil.
+  ///   - live: whether the iPhone is connected to the Mac now.
+  ///   - sending: whether a choice on this card is on its way to the Mac.
+  public init(
+    card: LoungeCard?, live: Bool, sending: Bool, timeZone: TimeZone = .current, locale: Locale = .current,
+    now: Date = Date()
+  ) {
+    let card = card?.kind == "team.v1" ? card : nil
+    let fields = card?.fields ?? [:]
+    func value(_ key: String) -> String? {
+      guard let text = fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+      return text
+    }
+    let target = value("Target")
+    self.target = target
+    change = value("Change").flatMap { Self.change($0, locale: locale, now: now) }
+    version = value("Version").map { "Version " + $0 }
+    let file = target ?? "the file"
+    let File = file.prefix(1).uppercased() + file.dropFirst()
+    guard live else {
+      phase = .disconnected
+      headline = "Not connected to your Mac"
+      drawer = nil
+      message = ["Choices can’t be sent until your iPhone reconnects."]
+      actions = []
+      footnote = nil
+      notice = nil
+      return
+    }
+    guard let card else {
+      phase = .gone
+      headline = "No request is waiting"
+      drawer = nil
+      message = ["Your Mac no longer shows this request."]
+      actions = []
+      footnote = nil
+      notice = nil
+      return
+    }
+    headline = card.title
+    notice = card.title
+    let reason = value("Reason")
+    var lines: [String] = []
+    var choices: [Action] = []
+    var note: String?
+    switch value("State") {
+    case "awaiting_decision":
+      phase = .deciding
+      drawer = value("expires_at").flatMap { Self.time($0, timeZone: timeZone, locale: locale, now: now) }
+        .map { Drawer(label: "Decide by", value: $0) }
+      lines = ["Only \(file) changes. Nothing changes until you approve."]
+      choices = [.reject, .approve]
+      note = "After you approve, you can undo for 10 seconds."
+    case "pending_undo":
+      phase = .undoWindow
+      drawer = Drawer(label: "Status", value: "Not started")
+      lines = ["Nothing has changed on your Mac yet. Undo stops it."]
+      choices = [.revoke]
+    case "verifying":
+      phase = .checking
+      drawer = Drawer(label: "Status", value: "Checking")
+      lines = ["Your Mac started the change."]
+      if let executor = value("Executor") { lines.append("Started by \(executor)") }
+      lines.append("A separate reader has not confirmed it yet.")
+    case "unknown":
+      phase = .unconfirmed
+      drawer = Drawer(label: "Status", value: "Not confirmed")
+      lines = ["The result is not confirmed. \(File) may or may not have changed."]
+      if let reason { lines.append(reason) }
+    case "verified":
+      phase = .saved
+      drawer = Drawer(label: "Status", value: "Confirmed")
+      lines = []
+      if let saver = value("Saved by") { lines.append("Saved by \(saver)") }
+      if let reader = value("Read by") { lines.append("Read back by \(reader)") }
+    case "denied":
+      phase = .declined
+      drawer = Drawer(label: "Status", value: "Declined")
+      lines = ["\(File) was not changed."]
+    case "cancelled":
+      phase = .cancelled
+      drawer = Drawer(label: "Status", value: "Cancelled")
+      lines = ["\(File) was not changed."]
+    default:
+      phase = .onHold
+      drawer = Drawer(label: "Status", value: "On hold")
+      lines = reason.map { [$0] } ?? []
+    }
+    if sending, !choices.isEmpty {
+      choices = []
+      note = nil
+      lines.append("Sending your choice to your Mac…")
+    }
+    message = lines
+    actions = choices
+    footnote = note
+  }
+
+  /// "2026-12-22 → 2026-12-27" as two calendar dates. They are dates, not instants, so no time zone moves them.
+  static func change(_ text: String, locale: Locale, now: Date) -> Change? {
+    let parts = text.components(separatedBy: "→").map { $0.trimmingCharacters(in: .whitespaces) }
+    guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = TimeZone(identifier: "UTC")!
+    let parse = DateFormatter()
+    parse.calendar = utc
+    parse.timeZone = utc.timeZone
+    parse.locale = Locale(identifier: "en_US_POSIX")
+    parse.dateFormat = "yyyy-MM-dd"
+    guard let from = parse.date(from: parts[0]), let to = parse.date(from: parts[1]),
+      parse.string(from: from) == parts[0], parse.string(from: to) == parts[1]
+    else {
+      // Not two dates: shown as written, unless it looks like a machine value.
+      return parts.contains(where: { $0.contains("T") && $0.contains(":") }) ? nil : Change(from: parts[0], to: parts[1])
+    }
+    let show = DateFormatter()
+    show.calendar = utc
+    show.timeZone = utc.timeZone
+    show.locale = locale
+    let year = utc.component(.year, from: now)
+    let sameYear = utc.component(.year, from: from) == year && utc.component(.year, from: to) == year
+    show.setLocalizedDateFormatFromTemplate(sameYear ? "MMMd" : "yMMMd")
+    return Change(from: show.string(from: from), to: show.string(from: to))
+  }
+
+  /// A wire time such as 2026-12-25T08:07:00Z, in this device's time zone. Today's time shows alone.
+  static func time(_ text: String, timeZone: TimeZone, locale: Locale, now: Date) -> String? {
+    let parse = ISO8601DateFormatter()
+    parse.formatOptions = [.withInternetDateTime]
+    guard text.hasSuffix("Z"), let date = parse.date(from: text) else { return nil }
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    let show = DateFormatter()
+    show.calendar = calendar
+    show.timeZone = timeZone
+    show.locale = locale
+    show.setLocalizedDateFormatFromTemplate(calendar.isDate(date, inSameDayAs: now) ? "jmm" : "MMMdjmm")
+    // The narrow space some locales put before AM and PM reads the same; keep it searchable as a plain space.
+    return show.string(from: date).replacingOccurrences(of: "\u{202F}", with: " ")
+  }
+}

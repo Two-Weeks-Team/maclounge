@@ -272,6 +272,33 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    func testWaitingTeamDecisionShowsInTheLivingRoom() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        var card = LoungeCard(id: "team:p", kind: "team.v1", title: "Review the deadline", digest: "review-2",
+                              fields: ["State": "awaiting_decision", "Version": "2", "Target": "schedule.md",
+                                       "Change": "2026-12-22 → 2026-12-27"])
+        card.generation = "session"
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card)
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            // The waiting decision is in the room's notice spot, not only behind the menu.
+            let review = app.buttons["team-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.staticTexts["teamNotice"].label, "Review the deadline")
+            XCTAssertTrue(review.isHittable)
+            XCTAssertGreaterThanOrEqual(review.frame.height, 43.99)
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            saveScreenshot(app, named: "Team notice")
+            review.tap()
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["team-reject"].exists)
+        }
+        // Opening the decision sends nothing.
+        XCTAssertNil(try poll(offered, key: key).loungeReply)
+    }
+
     func testLoungeReviewOnPairedPhone() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]

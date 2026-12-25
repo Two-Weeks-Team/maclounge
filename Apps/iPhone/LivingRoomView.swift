@@ -10,6 +10,8 @@ struct LivingRoomView<Header: View>: View {
     let review: (() -> Void)?
     /// A message the cat shows once, such as a new storage suggestion.
     var announcement: String? = nil
+    /// A team.v1 decision the Mac is waiting on.
+    var teamNotice: TeamNotice? = nil
     /// At large text sizes the header and captions sit above the room at their own size instead of inside the
     /// drawn room, where they would cover it.
     var headerAbove = false
@@ -85,6 +87,7 @@ struct LivingRoomView<Header: View>: View {
 
     @ViewBuilder private var captions: some View {
         visitCaption
+        if let teamNotice { TeamNoticeLine(notice: teamNotice) }
         if let announcement {
             Text(announcement)
                 .font(.footnote.weight(.semibold))
