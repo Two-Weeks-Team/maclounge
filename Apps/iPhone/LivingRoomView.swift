@@ -49,12 +49,14 @@ struct LivingRoomView<Header: View>: View {
                 if headerAbove, !covered {
                     header().padding(.top, 49)
                 }
+                ScrollViewReader { scroller in
                 ScrollView {
                     VStack(spacing: 8) {
                         if headerAbove { captions }
                         if headerAbove, let decision {
                             // At large text the decision is not squeezed into the TV: it all goes on one board.
                             TeamBoard(decision: decision, expanded: true).padding(.horizontal, 16)
+                                .id(Self.boardTop)
                         }
                         room
                             .environment(\.roomScale, scale)
@@ -65,6 +67,12 @@ struct LivingRoomView<Header: View>: View {
                     .frame(maxWidth: .infinity)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .onChange(of: decision?.screen.phase) { _, phase in
+                    // Opening the decision, and each new state of it, starts at the board's first sentence.
+                    guard headerAbove, phase != nil else { return }
+                    scroller.scrollTo(Self.boardTop, anchor: .top)
+                }
+                }
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("livingRoom")
@@ -123,11 +131,13 @@ struct LivingRoomView<Header: View>: View {
                     .font(.system(size: 14)).foregroundStyle(DeviceFinish.caseInk).position(x: 172, y: 438)
                     .accessibilityHidden(true)
                 // A Mac that keeps its disk space to itself shows no reading; before the first reading the drive waits.
-                if let decision {
-                    TeamDrawer(drawer: headerAbove ? nil : decision.screen.drawer, dark: dark)
-                        .position(x: 222, y: 491)
+                if let drawer = decision?.screen.drawer, !headerAbove {
+                    TeamDrawer(drawer: drawer, dark: dark).position(x: 222, y: 491)
                 } else if link.metrics == nil || link.metrics?.diskFree != nil {
+                    // With nothing new to say there, the drawer stays the room's own, still while a decision is open.
                     drive.position(x: 222, y: 491)
+                        .allowsHitTesting(decision == nil)
+                        .accessibilityHidden(decision != nil)
                 }
                 // While a decision is open the board stands where the bowls are.
                 if decision == nil {
@@ -140,12 +150,14 @@ struct LivingRoomView<Header: View>: View {
                 if let decision, !headerAbove {
                     VStack {
                         Spacer()
-                        TeamBoard(decision: decision).padding(.horizontal, 14).padding(.bottom, 30)
+                        TeamBoard(decision: decision).padding(.horizontal, 14).padding(.bottom, 14)
                     }
                     .frame(width: 390, height: 844)
                 }
             }
     }
+
+    private static var boardTop: String { "teamBoardTop" }
 
     private static var displays: [(String, String)] {
         [("automatic", "Automatic"), ("cpu", "Keep CPU"), ("memory", "Keep Memory")]

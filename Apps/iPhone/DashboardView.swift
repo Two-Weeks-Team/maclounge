@@ -13,6 +13,11 @@ struct DashboardView: View {
     @State private var announcement: CatAnnouncement?
     /// Whether the decision screen is open over the room.
     @State private var reviewingTeam = false
+    /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
+    /// still described after the connection drops and the phone lets go of the card.
+    @State private var openedTeam: LoungeCard?
+    /// Whether the user approved the opened request from this screen.
+    @State private var approvedTeam = false
 
     // Use the same preference for the visit clock, the cat's poses and the readings.
     private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
@@ -79,6 +84,12 @@ struct DashboardView: View {
             // A new waiting decision is said once, without moving VoiceOver away from where the user is.
             if let text { AccessibilityNotification.Announcement("\(text). Review is in the room.").post() }
         }
+        .onChange(of: link.loungeCard) { _, card in
+            // The opened request follows its own later states; another request leaves it as it was.
+            if reviewingTeam, let card, let opened = openedTeam, TeamDecisionScreen.sameRequest(card, opened) {
+                openedTeam = card
+            }
+        }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
@@ -122,20 +133,34 @@ struct DashboardView: View {
 
     /// The waiting decision in the notice spot. Review opens the choices the card allows.
     private var teamNotice: TeamNotice? {
-        teamScreen?.notice.map { TeamNotice(text: $0, review: { reviewingTeam = true }) }
+        teamScreen?.notice.map { TeamNotice(text: $0, review: openTeamDecision) }
+    }
+
+    private func openTeamDecision() {
+        openedTeam = link.loungeCard?.kind == "team.v1" ? link.loungeCard : nil
+        approvedTeam = false
+        reviewingTeam = openedTeam != nil
     }
 
     /// The decision screen for the card the Mac shows now. A card that went away, or a lost connection, is said there
     /// instead of closing the screen under the user.
     private var teamDecision: TeamDecision {
         TeamDecision(
-            screen: TeamDecisionScreen(card: link.loungeCard, live: link.status == .live,
-                                       sending: link.loungeReply != nil),
-            decide: { [link] action in
-                // The choice goes for the exact card on screen; PhoneLink checks it again before anything is sent.
-                if let card = link.loungeCard { link.chooseTeam(action.rawValue, on: card) }
+            screen: TeamDecisionScreen(card: link.loungeCard, opened: openedTeam, approved: approvedTeam,
+                                       live: link.status == .live, sending: link.loungeReply != nil),
+            decide: { [link, openedTeam] action in
+                // Only the request the user opened: a different request or version that arrived meanwhile has not
+                // been read here. PhoneLink checks the exact card again before anything is sent.
+                guard let card = link.loungeCard, let opened = openedTeam,
+                      TeamDecisionScreen.sameRequest(card, opened) else { return }
+                if action == .approve { approvedTeam = true }
+                link.chooseTeam(action.rawValue, on: card)
             },
-            close: { reviewingTeam = false })
+            close: {
+                reviewingTeam = false
+                openedTeam = nil
+                approvedTeam = false
+            })
     }
 
     /// Disk space and the storage suggestion, opened from the drive in the room or the storage signal.

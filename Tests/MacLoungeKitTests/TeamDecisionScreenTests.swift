@@ -18,8 +18,10 @@ final class TeamDecisionScreenTests: XCTestCase {
     return value
   }
 
-  private func screen(_ card: LoungeCard?, live: Bool = true, sending: Bool = false) -> TeamDecisionScreen {
-    TeamDecisionScreen(card: card, live: live, sending: sending, timeZone: seoul, locale: english, now: now)
+  private func screen(_ card: LoungeCard?, opened: LoungeCard? = nil, approved: Bool = false, live: Bool = true,
+                      sending: Bool = false) -> TeamDecisionScreen {
+    TeamDecisionScreen(card: card, opened: opened, approved: approved, live: live, sending: sending,
+                       timeZone: seoul, locale: english, now: now)
   }
 
   func testAWaitingDecisionShowsTheChangeItsDeadlineAndBothChoices() {
@@ -69,31 +71,36 @@ final class TeamDecisionScreenTests: XCTestCase {
   }
 
   func testAnUnconfirmedResultNeverReadsAsDone() {
-    let unknown = screen(card("unknown", ["Reason": "Waiting for independent readback."], title: "Result unconfirmed"))
+    let reason = "No other agent has read the file back to check it yet."
+    let unknown = screen(card("unknown", ["Reason": reason], title: "Result unconfirmed"))
     XCTAssertEqual(unknown.phase, .unconfirmed)
-    XCTAssertEqual(unknown.drawer?.value, "Not confirmed")
-    XCTAssertEqual(unknown.message, ["The result is not confirmed. It is not known whether schedule.md changed.",
-                                     "Waiting for independent readback."])
+    // The TV says the state; the drawer and the board do not repeat it.
+    XCTAssertNil(unknown.drawer)
+    XCTAssertEqual(unknown.message, ["It is not known yet whether schedule.md changed.", reason])
     XCTAssertFalse(unknown.message.joined().contains("Saved"))
     let checking = screen(card("verifying"))
     XCTAssertEqual(checking.phase, .checking)
-    XCTAssertEqual(checking.message.last, "A separate reader has not confirmed it yet.")
+    XCTAssertEqual(checking.message, ["Your Mac started the change.", "worker is making it.",
+                                      "No other agent has read schedule.md back to check it yet."])
   }
 
   func testASavedResultNamesWhoSavedAndWhoReadItBack() {
     let saved = screen(card("verified", ["Saved by": "worker", "Read by": "audit"], title: "Saved and verified"))
     XCTAssertEqual(saved.phase, .saved)
-    XCTAssertEqual(saved.message, ["Saved by worker", "Read back by audit"])
-    XCTAssertEqual(saved.drawer?.value, "Confirmed")
+    XCTAssertEqual(saved.message, ["worker saved the change.",
+                                   "audit, a different agent, read schedule.md again and found it."])
+    XCTAssertNil(saved.drawer)
     // Without a reader the line is left out.
-    XCTAssertEqual(screen(card("verified", ["Saved by": "worker"])).message, ["Saved by worker"])
+    XCTAssertEqual(screen(card("verified", ["Saved by": "worker"])).message, ["worker saved the change."])
   }
 
   func testHoldDeclineAndCancelSayWhatTheCardSays() {
     let held = screen(card("held", ["Reason": "The paired connection was lost."], title: "On hold"))
     XCTAssertEqual(held.phase, .onHold)
-    XCTAssertEqual(held.message, ["The paired connection was lost."])
-    XCTAssertEqual(screen(card("held")).message, [])
+    XCTAssertEqual(held.message, ["The paired connection was lost.", "Nothing in schedule.md was changed."])
+    XCTAssertNil(held.drawer)
+    XCTAssertEqual(screen(card("held")).message, ["Your Mac stopped this request for now.",
+                                                   "Nothing in schedule.md was changed."])
     XCTAssertEqual(screen(card("denied")).phase, .declined)
     XCTAssertEqual(screen(card("denied")).message, ["Nothing in schedule.md was changed."])
     XCTAssertEqual(screen(card("cancelled")).phase, .cancelled)
@@ -117,5 +124,48 @@ final class TeamDecisionScreenTests: XCTestCase {
     var other = card("awaiting_decision")
     other = LoungeCard(id: other.id, kind: "approval_request", title: "x", digest: "d", fields: other.fields)
     XCTAssertEqual(screen(other).phase, .gone)
+  }
+
+  func testAnotherRequestOrVersionOnAnOpenScreenOffersNoChoice() {
+    let opened = card("awaiting_decision")
+    let other = LoungeCard(id: "team:other", kind: "team.v1", title: opened.title, digest: "d", fields: opened.fields)
+    var otherInSession = other
+    otherInSession.generation = "g"
+    var newer = card("awaiting_decision", ["Version": "3", "Change": "2026-12-22 → 2026-12-30"])
+    newer = LoungeCard(id: newer.id, kind: newer.kind, title: newer.title, digest: "new", fields: newer.fields)
+    newer.generation = "g"
+    var nextSession = opened
+    nextSession.generation = "g2"
+    for changed in [otherInSession, newer, nextSession, card("awaiting_decision", ["Change": "2026-12-22 → 2026-12-28"])] {
+      let shown = screen(changed, opened: opened)
+      XCTAssertEqual(shown.phase, .changed)
+      XCTAssertEqual(shown.actions, [])
+      XCTAssertNil(shown.notice)
+    }
+    // The same request moving on keeps its choices: Undo after an approval.
+    XCTAssertEqual(screen(card("pending_undo"), opened: opened).actions, [.revoke])
+    XCTAssertTrue(TeamDecisionScreen.sameRequest(card("verified"), opened))
+  }
+
+  func testAPassedDeadlineOffersNoChoice() {
+    let late = screen(card("awaiting_decision", ["expires_at": "2026-12-25T07:50:00Z"]))
+    XCTAssertEqual(late.phase, .expired)
+    XCTAssertEqual(late.actions, [])
+    XCTAssertEqual(late.headline, "The time to decide has passed")
+    XCTAssertEqual(late.drawer, .init(label: "Ended", value: "4:50 PM"))
+    XCTAssertEqual(late.message, ["This request can no longer be approved.", "Nothing in schedule.md was changed."])
+    XCTAssertEqual(screen(card("awaiting_decision", ["expires_at": "2026-12-25T07:50:01Z"])).phase, .deciding)
+  }
+
+  func testALostConnectionAfterApprovingSaysUndoCannotBeSent() {
+    // The phone lets go of the card when the connection drops; the opened request is what is left.
+    let undo = screen(nil, opened: card("pending_undo"), live: false)
+    XCTAssertEqual(undo.phase, .disconnected)
+    XCTAssertEqual(undo.target, "schedule.md")
+    XCTAssertEqual(undo.message.first, "Undo can’t be sent until your iPhone reconnects.")
+    XCTAssertTrue(undo.message.last?.contains("can’t tell whether that happened") == true)
+    XCTAssertEqual(screen(nil, opened: card("awaiting_decision"), approved: true, live: false).message, undo.message)
+    XCTAssertEqual(screen(nil, opened: card("awaiting_decision"), live: false).message,
+                   ["Choices can’t be sent until your iPhone reconnects."])
   }
 }

@@ -145,21 +145,37 @@ struct TeamDrawer: View {
 }
 
 /// The board with the sentences and the choices the card allows. `expanded` also carries what the TV and the drawer
-/// show, for the large-text layout where those stay out of the drawing.
+/// show, for the large-text layout where those stay out of the drawing. In the room it keeps one height for every
+/// state, so the board always covers the bowls' place and stops below the cushion.
 struct TeamBoard: View {
     let decision: TeamDecision
     var expanded = false
 
     private var screen: TeamDecisionScreen { decision.screen }
 
+    /// The sentences are one element named for the state, so tests and VoiceOver meet them together.
+    private var mark: String {
+        switch screen.phase {
+        case .saved: "team-readback"
+        case .onHold: "team-hold"
+        case .unconfirmed: "team-unconfirmed"
+        case .disconnected: "team-disconnected"
+        case .changed: "team-changed"
+        case .expired: "team-expired"
+        default: "teamMessage"
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: expanded ? 12 : 10) {
             if expanded { details }
-            ForEach(Array(screen.message.enumerated()), id: \.offset) { _, line in
-                Text(verbatim: line).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(screen.message.enumerated()), id: \.offset) { _, line in
+                    Text(verbatim: line).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .accessibilityIdentifier("teamMessage")
-            status
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier(mark)
             choices
             if let footnote = screen.footnote {
                 Text(verbatim: footnote).font(expanded ? .footnote : .system(size: 13))
@@ -170,12 +186,15 @@ struct TeamBoard: View {
         }
         .font(expanded ? .body : .system(size: 15))
         .foregroundStyle(.white)
-        .padding(20)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(expanded ? 20 : 16)
+        .frame(maxWidth: .infinity, minHeight: expanded ? nil : TeamBoard.roomHeight, alignment: .topLeading)
         .background(TeamPalette.board, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("teamBoard")
     }
+
+    /// From just below the cushion (the floor line is at 664) to the bottom edge of the 390 × 844 room.
+    static let roomHeight: CGFloat = 176
 
     @ViewBuilder private var details: some View {
         Text(verbatim: screen.headline).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
@@ -185,23 +204,6 @@ struct TeamBoard: View {
         }
         if let version = screen.version { Text(verbatim: version).foregroundStyle(TeamPalette.boardSoft) }
         if let drawer = screen.drawer { Text(verbatim: "\(drawer.label): \(drawer.value)") }
-    }
-
-    /// A state the user reads, not a choice. Kept under the identifiers the earlier controls used.
-    @ViewBuilder private var status: some View {
-        switch screen.phase {
-        case .saved:
-            Label("Independent readback confirmed", systemImage: "checkmark.seal")
-                .accessibilityIdentifier("team-readback")
-        case .onHold:
-            Label("On hold", systemImage: "pause.circle").accessibilityIdentifier("team-hold")
-        case .unconfirmed:
-            Label("Not confirmed yet", systemImage: "exclamationmark.triangle").accessibilityIdentifier("team-unconfirmed")
-        case .disconnected:
-            Label("Not connected", systemImage: "bolt.horizontal.circle").accessibilityIdentifier("team-disconnected")
-        default:
-            EmptyView()
-        }
     }
 
     @ViewBuilder private var choices: some View {

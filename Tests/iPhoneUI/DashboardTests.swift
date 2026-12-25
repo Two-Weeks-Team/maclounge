@@ -300,7 +300,8 @@ final class DashboardTests: XCTestCase {
     }
 
     /// A team.v1 card as the trusted adapter sends it, with a decision deadline twenty minutes from now.
-    private func teamCard(_ state: String, version: String = "2", fields extra: [String: String] = [:]) -> LoungeCard {
+    private func teamCard(_ state: String, version: String = "2", id: String = "team:p", digest: String? = nil,
+                          fields extra: [String: String] = [:]) -> LoungeCard {
         let titles = ["awaiting_decision": "Review the deadline", "pending_undo": "Approved · waiting for confirmation",
                       "held": "On hold", "unknown": "Result unconfirmed", "verified": "Saved and verified",
                       "denied": "Declined", "verifying": "Checking the saved document"]
@@ -311,14 +312,14 @@ final class DashboardTests: XCTestCase {
             fields["expires_at"] = time.string(from: Date().addingTimeInterval(20 * 60))
         }
         fields.merge(extra) { $1 }
-        var card = LoungeCard(id: "team:p", kind: "team.v1", title: titles[state] ?? "On hold",
-                              digest: "review-" + version, fields: fields)
+        var card = LoungeCard(id: id, kind: "team.v1", title: titles[state] ?? "On hold",
+                              digest: digest ?? "review-" + version, fields: fields)
         card.generation = "session"
         return card
     }
 
     /// Every state the decision screen shows, in one look of the room, with a picture of each.
-    private func walkTeamDecision(_ app: XCUIApplication, key: Data, dark: Bool, name: String,
+    private func walkTeamDecision(_ app: XCUIApplication, key: Data, dark: Bool, name: String, largest: Bool = false,
                                   states: Set<String>? = nil) throws {
         func shows(_ state: String) -> Bool { states?.contains(state) ?? true }
         func update(_ card: LoungeCard) -> MacPoll {
@@ -326,6 +327,14 @@ final class DashboardTests: XCTestCase {
         }
         func reach(_ element: XCUIElement) {
             for _ in 0..<6 where !element.isHittable { app.swipeUp() }
+        }
+        /// In the room the board keeps one place: over the bowls, below the cushion, whatever the state says.
+        func boardStaysInPlace(_ state: String) {
+            guard !largest else { return }
+            let board = app.descendants(matching: .any)["teamBoard"].frame
+            XCTAssertGreaterThanOrEqual(board.minY, 640, state)
+            XCTAssertLessThanOrEqual(board.minY, 662, state)
+            XCTAssertFalse(app.buttons["cpuBowl"].exists, state)
         }
         let review = teamCard("awaiting_decision")
         let offered = update(review)
@@ -335,6 +344,10 @@ final class DashboardTests: XCTestCase {
             open.tap()
             let approve = app.buttons["team-approve"]
             XCTAssertTrue(approve.waitForExistence(timeout: 5))
+            // The board's first sentence is in view as soon as the decision opens.
+            XCTAssertTrue(app.descendants(matching: .any)["teamMessage"].isHittable)
+            boardStaysInPlace("deciding")
+            saveScreenshot(app, named: name + " 1 deciding")
             reach(approve)
             for id in ["team-approve", "team-reject"] {
                 let button = app.buttons[id]
@@ -343,51 +356,130 @@ final class DashboardTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(button.frame.width, 43.99, id)
             }
             XCTAssertTrue(app.buttons["team-close"].isHittable)
-            let board = app.descendants(matching: .any)["teamBoard"]
-            XCTAssertTrue(board.exists)
             func labelled(_ text: String) -> Bool {
                 app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.exists
             }
             XCTAssertTrue(labelled("Dec 27"))
             XCTAssertTrue(labelled("Decide by"))
             XCTAssertFalse(labelled("2026-12-27"))
-            XCTAssertFalse(app.buttons["cpuBowl"].exists)
-            saveScreenshot(app, named: name + " 1 deciding")
             if shows("approve") { approve.tap() }
         }
         if shows("approve") {
             XCTAssertEqual(try poll(offered, key: key).loungeReply, LoungeReply(card: review, choice: "approve"))
         }
         let steps: [(String, [String: String], String)] = [
-            ("pending_undo", [:], "team-revoke"),
+            ("pending_undo", [:], "teamMessage"),
             ("held", ["Reason": "The paired connection was lost."], "team-hold"),
-            ("denied", [:], "team-back"),
-            ("unknown", ["Reason": "Waiting for independent readback."], "team-unconfirmed"),
+            ("denied", [:], "teamMessage"),
+            ("unknown", ["Reason": "No other agent has read the file back to check it yet."], "team-unconfirmed"),
             ("verified", ["Saved by": "worker", "Read by": "audit"], "team-readback"),
         ]
         for (index, (state, fields, mark)) in steps.enumerated() where shows(state) {
             try withDashboardUpdates(update(teamCard(state, fields: fields)), key: key) {
                 let element = app.descendants(matching: .any)[mark]
                 XCTAssertTrue(element.waitForExistence(timeout: 5), state)
-                reach(element)
+                // A new state starts at its sentence, even after the user scrolled down to the buttons.
+                XCTAssertTrue(element.isHittable, state)
                 XCTAssertFalse(app.buttons["team-approve"].exists, state)
+                if state == "pending_undo" { XCTAssertTrue(app.buttons["team-revoke"].exists) }
+                else { XCTAssertFalse(app.buttons["team-revoke"].exists, state) }
                 if state == "unknown" { XCTAssertFalse(app.descendants(matching: .any)["team-readback"].exists) }
-                if state != "pending_undo" { XCTAssertFalse(app.buttons["team-revoke"].exists, state) }
+                boardStaysInPlace(state)
                 saveScreenshot(app, named: name + " \(index + 2) " + state)
+                if state != "pending_undo" { reach(app.buttons["team-back"]) }
             }
         }
         if shows("disconnected") {
             // No update for five seconds: the screen says so and offers nothing to send.
             let lost = app.descendants(matching: .any)["team-disconnected"]
             XCTAssertTrue(lost.waitForExistence(timeout: 15))
-            reach(lost)
+            XCTAssertTrue(lost.isHittable)
             XCTAssertFalse(app.buttons["team-approve"].exists)
+            boardStaysInPlace("disconnected")
             saveScreenshot(app, named: name + " 7 disconnected")
         }
         let close = app.buttons["team-close"]
         if close.exists {
             close.tap()
             XCTAssertFalse(app.descendants(matching: .any)["teamBoard"].waitForExistence(timeout: 2))
+        }
+    }
+
+    /// Approved, then the connection drops in the undo time: the phone cannot send Undo and says what it cannot know.
+    func testLostConnectionDuringUndoTime() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key) {
+            XCTAssertTrue(app.buttons["team-review"].waitForExistence(timeout: 5))
+            app.buttons["team-review"].tap()
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            app.buttons["team-approve"].tap()
+        }
+        _ = try poll(offered, key: key)
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo")),
+                                 key: key) {
+            XCTAssertTrue(app.buttons["team-revoke"].waitForExistence(timeout: 5))
+        }
+        let lost = app.descendants(matching: .any)["team-disconnected"]
+        XCTAssertTrue(lost.waitForExistence(timeout: 15))
+        XCTAssertTrue(lost.label.contains("Undo can’t be sent"), lost.label)
+        XCTAssertTrue(lost.label.contains("can’t tell whether"), lost.label)
+        XCTAssertFalse(app.buttons["team-revoke"].exists)
+        saveScreenshot(app, named: "Lost connection during undo")
+    }
+
+    /// A deadline that passed while the card stayed: no choice is offered.
+    func testPassedDecisionDeadlineOffersNoChoice() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let late = teamCard("awaiting_decision",
+                            fields: ["expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))])
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: late)
+        try withDashboardUpdates(update, key: key) {
+            XCTAssertTrue(app.buttons["team-review"].waitForExistence(timeout: 5))
+            app.buttons["team-review"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["team-expired"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-reject"].exists)
+            saveScreenshot(app, named: "Decision deadline passed")
+        }
+        XCTAssertNil(try poll(update, key: key).loungeReply)
+    }
+
+    /// The choices belong to the request the user opened. Another request, or a new version of it, needs its own Review.
+    func testOpenDecisionDoesNotChooseForAChangedRequest() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        func update(_ card: LoungeCard) -> MacPoll { MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card) }
+        let opened = teamCard("awaiting_decision")
+        let other = teamCard("awaiting_decision", id: "team:other")
+        let newer = teamCard("awaiting_decision", version: "3", digest: "review-3-new",
+                             fields: ["Change": "2026-12-22 → 2026-12-30"])
+        for (name, changed) in [("another request", other), ("a new version", newer)] {
+            try withDashboardUpdates(update(opened), key: key) {
+                let review = app.buttons["team-review"]
+                XCTAssertTrue(review.waitForExistence(timeout: 5), name)
+                review.tap()
+                XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5), name)
+            }
+            let changedUpdate = update(changed)
+            try withDashboardUpdates(changedUpdate, key: key) {
+                let notice = app.descendants(matching: .any)["team-changed"]
+                XCTAssertTrue(notice.waitForExistence(timeout: 5), name)
+                XCTAssertFalse(app.buttons["team-approve"].exists, name)
+                XCTAssertFalse(app.buttons["team-reject"].exists, name)
+                saveScreenshot(app, named: "Request changed: " + name)
+            }
+            XCTAssertNil(try poll(changedUpdate, key: key).loungeReply, name)
+            let close = app.buttons["team-close"]
+            if close.exists { close.tap() }
         }
     }
 
@@ -415,9 +507,9 @@ final class DashboardTests: XCTestCase {
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
         let key = try registerTestMac(in: app)
-        try walkTeamDecision(app, key: key, dark: false, name: "Light largest",
+        try walkTeamDecision(app, key: key, dark: false, name: "Light largest", largest: true,
                              states: ["approve", "pending_undo", "unknown", "verified", "disconnected"])
-        try walkTeamDecision(app, key: key, dark: true, name: "Dark largest",
+        try walkTeamDecision(app, key: key, dark: true, name: "Dark largest", largest: true,
                              states: ["held", "denied"])
     }
 

@@ -574,7 +574,7 @@ public struct TeamReceipt: Sendable {
         || (prior == "pending_undo" && submission == .revocation)
     }
     state = "unknown"
-    reason = "Waiting for independent readback."
+    reason = "No other agent has read the file back to check it yet."
     guard let reply else { return }
     if let receipt = reply.start {
       guard receipt.execution_id == "team:" + review.operationID,

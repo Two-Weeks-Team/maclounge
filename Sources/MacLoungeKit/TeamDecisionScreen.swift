@@ -4,7 +4,8 @@ import Foundation
 /// behind its Review button. Only values the card carries are shown; a missing value leaves its line out.
 public struct TeamDecisionScreen: Equatable, Sendable {
   public enum Phase: String, Equatable, Sendable {
-    case deciding, undoWindow, onHold, checking, unconfirmed, saved, declined, cancelled, disconnected, gone
+    case deciding, expired, undoWindow, onHold, checking, unconfirmed, saved, declined, cancelled, changed,
+      disconnected, gone
   }
 
   /// The choices the card allows. The raw values are the ones `PhoneLink.chooseTeam` sends.
@@ -32,24 +33,35 @@ public struct TeamDecisionScreen: Equatable, Sendable {
   public let target: String?
   public let change: Change?
   public let version: String?
+  /// Only when it adds something the TV does not say: the deadline, or that the change has not started.
   public let drawer: Drawer?
-  /// Sentences for the board, each from a card value or the state's fixed meaning.
+  /// Sentences for the board: what happened and what the user can do, each from a card value or the state's meaning.
   public let message: [String]
   public let actions: [Action]
   public let footnote: String?
   /// For the room's notice spot. Nil when nothing should be announced there.
   public let notice: String?
 
+  /// Whether two cards are the same request: the same card in the same connection, for the same file, change and
+  /// version. Its state may differ; anything else is a request the user has not reviewed.
+  public static func sameRequest(_ a: LoungeCard, _ b: LoungeCard) -> Bool {
+    a.kind == "team.v1" && b.kind == "team.v1" && a.id == b.id && a.generation == b.generation
+      && ["Target", "Change", "Version"].allSatisfy { a.fields[$0] == b.fields[$0] }
+  }
+
   /// - Parameters:
-  ///   - card: the card the Mac sent, or nil.
+  ///   - card: the card the Mac sends now, or nil.
+  ///   - opened: the latest card of the request the user opened with Review, kept while the connection is lost.
+  ///   - approved: whether the user approved that request from this screen.
   ///   - live: whether the iPhone is connected to the Mac now.
   ///   - sending: whether a choice on this card is on its way to the Mac.
   public init(
-    card: LoungeCard?, live: Bool, sending: Bool, timeZone: TimeZone = .current, locale: Locale = .current,
-    now: Date = Date()
+    card: LoungeCard?, opened: LoungeCard? = nil, approved: Bool = false, live: Bool, sending: Bool,
+    timeZone: TimeZone = .current, locale: Locale = .current, now: Date = Date()
   ) {
     let card = card?.kind == "team.v1" ? card : nil
-    let fields = card?.fields ?? [:]
+    let shown = card ?? (live ? nil : opened)
+    let fields = shown?.fields ?? [:]
     func value(_ key: String) -> String? {
       guard let text = fields[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
       return text
@@ -63,7 +75,16 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       phase = .disconnected
       headline = "Not connected to your Mac"
       drawer = nil
-      message = ["Choices can’t be sent until your iPhone reconnects."]
+      let state = value("State")
+      if state == "pending_undo" || (approved && state == "awaiting_decision") {
+        // AgentCottage starts the change only when this iPhone confirms the approval after the undo time
+        // (PhoneLink.confirmation answers only on a live connection); the phone cannot know if it did.
+        message = ["Undo can’t be sent until your iPhone reconnects.",
+                   "Your Mac starts the change only after this iPhone confirms it at the end of the undo time. "
+                     + "This iPhone can’t tell whether that happened."]
+      } else {
+        message = ["Choices can’t be sent until your iPhone reconnects."]
+      }
       actions = []
       footnote = nil
       notice = nil
@@ -79,63 +100,86 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       notice = nil
       return
     }
-    headline = card.title
+    if let opened, !Self.sameRequest(card, opened) {
+      phase = .changed
+      headline = "This request changed"
+      drawer = nil
+      message = ["Your Mac now shows a different request. Go back to the room and review it there."]
+      actions = []
+      footnote = nil
+      notice = nil
+      return
+    }
     notice = card.title
     let reason = value("Reason")
+    let unchanged = "Nothing in \(file) was changed."
     var lines: [String] = []
     var choices: [Action] = []
     var note: String?
+    var shelf: Drawer?
+    var stage: Phase
     switch value("State") {
     case "awaiting_decision":
-      phase = .deciding
-      drawer = value("expires_at").flatMap { Self.time($0, timeZone: timeZone, locale: locale, now: now) }
-        .map { Drawer(label: "Decide by", value: $0) }
-      lines = ["Only \(file) changes. Nothing changes until you approve."]
-      choices = [.reject, .approve]
-      note = "After you approve, you can undo for 10 seconds."
+      let deadline = value("expires_at").flatMap(Self.instant)
+      let shownTime = value("expires_at").flatMap { Self.time($0, timeZone: timeZone, locale: locale, now: now) }
+      if let deadline, deadline <= now {
+        // AgentCottage refuses a decision sent at or after this time.
+        stage = .expired
+        shelf = shownTime.map { Drawer(label: "Ended", value: $0) }
+        lines = ["This request can no longer be approved.", unchanged]
+      } else {
+        stage = .deciding
+        shelf = shownTime.map { Drawer(label: "Decide by", value: $0) }
+        lines = ["Only \(file) changes. Nothing changes until you approve."]
+        choices = [.reject, .approve]
+        note = "After you approve, you can undo for 10 seconds."
+      }
     case "pending_undo":
-      phase = .undoWindow
-      drawer = Drawer(label: "Status", value: "Not started")
+      stage = .undoWindow
+      shelf = Drawer(label: "Status", value: "Not started")
       lines = ["Nothing has changed on your Mac yet. Undo stops it."]
       choices = [.revoke]
     case "verifying":
-      phase = .checking
-      drawer = Drawer(label: "Status", value: "Checking")
+      stage = .checking
       lines = ["Your Mac started the change."]
-      if let executor = value("Executor") { lines.append("Started by \(executor)") }
-      lines.append("A separate reader has not confirmed it yet.")
+      if let executor = value("Executor") { lines.append("\(executor) is making it.") }
+      lines.append("No other agent has read \(file) back to check it yet.")
     case "unknown":
-      phase = .unconfirmed
-      drawer = Drawer(label: "Status", value: "Not confirmed")
-      lines = ["The result is not confirmed. It is not known whether \(file) changed."]
+      stage = .unconfirmed
+      lines = ["It is not known yet whether \(file) changed."]
       if let reason { lines.append(reason) }
     case "verified":
-      phase = .saved
-      drawer = Drawer(label: "Status", value: "Confirmed")
-      lines = []
-      if let saver = value("Saved by") { lines.append("Saved by \(saver)") }
-      if let reader = value("Read by") { lines.append("Read back by \(reader)") }
+      stage = .saved
+      if let saver = value("Saved by") { lines.append("\(saver) saved the change.") }
+      if let reader = value("Read by") { lines.append("\(reader), a different agent, read \(file) again and found it.") }
     case "denied":
-      phase = .declined
-      drawer = Drawer(label: "Status", value: "Declined")
-      lines = ["Nothing in \(file) was changed."]
+      stage = .declined
+      lines = [unchanged]
     case "cancelled":
-      phase = .cancelled
-      drawer = Drawer(label: "Status", value: "Cancelled")
-      lines = ["Nothing in \(file) was changed."]
+      stage = .cancelled
+      lines = [unchanged]
     default:
-      phase = .onHold
-      drawer = Drawer(label: "Status", value: "On hold")
-      lines = reason.map { [$0] } ?? []
+      // On hold comes only before anything started (LoungeBridge keeps a started change out of "held").
+      stage = .onHold
+      lines = [reason ?? "Your Mac stopped this request for now.", unchanged]
     }
+    headline = stage == .expired ? "The time to decide has passed" : card.title
     if sending, !choices.isEmpty {
       choices = []
       note = nil
       lines.append("Sending your choice to your Mac…")
     }
+    phase = stage
+    drawer = shelf
     message = lines
     actions = choices
     footnote = note
+  }
+
+  static func instant(_ text: String) -> Date? {
+    let parse = ISO8601DateFormatter()
+    parse.formatOptions = [.withInternetDateTime]
+    return text.hasSuffix("Z") ? parse.date(from: text) : nil
   }
 
   /// "2026-12-22 → 2026-12-27" as two calendar dates. They are dates, not instants, so no time zone moves them.
