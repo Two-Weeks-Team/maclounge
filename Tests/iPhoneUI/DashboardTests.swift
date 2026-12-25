@@ -589,6 +589,92 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(update, key: key).loungeReply)
     }
 
+    private func announcedLines(_ app: XCUIApplication) -> [String] {
+        let said = app.descendants(matching: .any)["catAnnounced"].value as? String ?? ""
+        return said.isEmpty ? [] : said.components(separatedBy: " | ")
+    }
+
+    /// VoiceOver comes on while the bubble counts down to closing: the bubble stays open.
+    func testTurningVoiceOverOnKeepsTheBubbleOpen() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestVoiceOverAfter", "3"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20))
+            XCTAssertTrue(bubble.waitForExistence(timeout: 2))
+            Thread.sleep(forTimeInterval: 12)
+            XCTAssertTrue(bubble.exists, "Still open well past the 9 seconds it closes after without VoiceOver.")
+        }
+    }
+
+    /// Review opened and closed again: the same words are not said twice. Words that change for the same request are.
+    func testReopeningReviewDoesNotRepeatTheCatsWords() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20))
+            XCTAssertTrue(app.buttons["team-review"].waitForExistence(timeout: 3))
+            XCTAssertEqual(announcedLines(app).count, 1, announcedLines(app).joined(separator: " | "))
+            app.buttons["team-review"].tap()
+            XCTAssertTrue(app.buttons["team-close"].waitForExistence(timeout: 5))
+            app.buttons["team-close"].tap()
+            XCTAssertTrue(app.buttons["signalWand"].waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 3)
+            XCTAssertEqual(announcedLines(app).count, 1, "Said once: " + announcedLines(app).joined(separator: " | "))
+        }
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo")),
+                                 key: key, rejectLoungeReplies: true) {
+            let changed = NSPredicate { _, _ in self.announcedLines(app).count == 2 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: nil)], timeout: 8),
+                           .completed, announcedLines(app).joined(separator: " | "))
+            XCTAssertTrue(announcedLines(app).last?.contains("You approved it. You can still undo it.") == true,
+                          announcedLines(app).joined(separator: " | "))
+        }
+    }
+
+    /// A page over the room: the cat's words wait for the room to show again, and so does the time the bubble stays.
+    func testAPageOverTheRoomHoldsTheCatsWordsAndTheirTime() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let page = app.navigationBars["Mac Storage"]
+        // The Mac shares disk space with no notice, so Disk Free opens Mac Storage.
+        let disk = MacStorage(notice: nil, reply: nil, noticeAge: nil, reviewID: UUID())
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, storage: disk), key: key) {
+            XCTAssertTrue(app.buttons["diskFree"].waitForExistence(timeout: 8))
+            app.buttons["diskFree"].tap()
+            XCTAssertTrue(page.waitForExistence(timeout: 5))
+        }
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, storage: disk,
+                                         loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            // Longer than the cat takes to climb and the bubble stays.
+            Thread.sleep(forTimeInterval: 14)
+            closeManagementPage("Mac Storage", in: app)
+            XCTAssertTrue(bubble.waitForExistence(timeout: 8), "The cat speaks once the room shows again.")
+            let shownAt = Date()
+            Thread.sleep(forTimeInterval: 4)
+            XCTAssertTrue(bubble.exists, "The bubble's time starts when the room shows again.")
+            let lines = announcedLines(app)
+            XCTAssertEqual(lines.count, 1, lines.joined(separator: " | "))
+            XCTAssertFalse(lines.contains { $0.hasPrefix("[covered]") }, "Nothing said under the page: " + lines.joined(separator: " | "))
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: bubble)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 12), .completed, "It still closes on its own.")
+            XCTAssertGreaterThan(Date().timeIntervalSince(shownAt), 7, "Counted from the room showing again.")
+        }
+    }
+
     /// A deadline that passed before the card arrived: nothing to decide, so no wand, no words and nothing sent.
     func testPassedDecisionDeadlineOffersNoChoice() throws {
         let app = XCUIApplication()

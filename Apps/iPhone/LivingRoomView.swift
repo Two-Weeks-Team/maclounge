@@ -29,8 +29,11 @@ struct LivingRoomView<Header: View>: View {
     #if DEBUG
     /// When the cat started to leave, for UI tests that time the Mac's offer against it.
     @State private var departureStart: TimeInterval?
-    /// What VoiceOver was told, in order, for UI tests.
+    /// What VoiceOver was told, in order, for UI tests. A line said under a page is marked, so a test sees it.
     @State private var announced: [String] = []
+    /// Set by -MacLoungeUITestVoiceOverAfter <seconds>: VoiceOver turns on that long after the cat reaches its spot,
+    /// for UI tests that change the setting while the bubble is open.
+    @State private var voiceOverLater = false
     #endif
 
     private var cpu: BowlReading? { BowlReading(percent: link.metrics?.cpuPercent) }
@@ -81,26 +84,31 @@ struct LivingRoomView<Header: View>: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("livingRoom")
-            .task(id: "\(lead?.id ?? "")#\(arrived ?? "")#\(reopened)") {
-                // The bubble closes after time to read it once the cat speaks; not with VoiceOver on or at large text
-                // sizes. While the cat visits the Mac it stays until the cat is back in its spot.
-                guard let id = lead?.id, arrived == id, !voiceOver, !headerAbove else { return }
+            .task(id: bubbleClock) {
+                // Any change of what the clock depends on ends this wait; a clock that comes back starts again.
+                guard let id = lead?.id, bubbleClock != nil else { return }
                 do {
                     try await Task.sleep(for: .seconds(9))
                     closedCalls.insert(id)
                 } catch { return }
             }
-            .onChange(of: catHere ? lead?.id : nil) { _, id in
-                // Said once per signal, when the cat is there to say it: on its spot, or from the Mac, where it has
-                // no spot in the room to name.
-                guard id != nil, let lead else { return }
-                let place = link.visit.stage == .home ? lead.place + ". " : ""
-                let words = "\(place)\(lead.text)\(lead.title.map { " " + $0 } ?? "")"
-                AccessibilityNotification.Announcement(words).post()
+            .onChange(of: speech) { _, speech in
+                // The same words of the same signal are said once, whenever they first can be.
+                guard let speech, saidSpeech.insert(speech).inserted, let words = speech.split(separator: "\u{1F}").last
+                else { return }
+                AccessibilityNotification.Announcement(String(words)).post()
                 #if DEBUG
-                announced.append(words)
+                announced.append((covered ? "[covered] " : "") + words)
                 #endif
             }
+            #if DEBUG
+            .task(id: arrived) {
+                let after = UserDefaults.standard.double(forKey: "MacLoungeUITestVoiceOverAfter")
+                guard arrived != nil, after > 0, !voiceOverLater else { return }
+                try? await Task.sleep(for: .seconds(after))
+                voiceOverLater = true
+            }
+            #endif
             .accessibilityValue("\(dark ? "Dark" : "Light"), \(layout.theme.title)")
             .overlay(alignment: .top) {
                 // Under a page the header is left out, so VoiceOver and UI queries meet only the page.
@@ -159,6 +167,13 @@ struct LivingRoomView<Header: View>: View {
         closedCalls.insert(lead.id)
     }
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    private var voiceOverOn: Bool {
+        #if DEBUG
+        voiceOver || voiceOverLater
+        #else
+        voiceOver
+        #endif
+    }
 
     private var bubbleOpen: Bool { lead.map { !closedCalls.contains($0.id) } ?? false }
     /// The cat speaks once it has reached its spot and looked at the user; until then nothing on screen speaks for it.
@@ -168,6 +183,22 @@ struct LivingRoomView<Header: View>: View {
         return arrived == lead.id || link.visit.stage != .home
     }
     private var bubbleShown: Bool { bubbleOpen && catHere }
+    /// While this is set, the shown bubble counts down to closing; any change starts it again. It is nil with
+    /// VoiceOver on, at large text sizes, under a page and before the cat is on its spot. While the cat visits the
+    /// Mac it stays until the cat is back in its spot.
+    private var bubbleClock: String? {
+        guard let lead, arrived == lead.id, !voiceOverOn, !headerAbove, !covered else { return nil }
+        return "\(lead.id)#\(reopened)"
+    }
+    /// What VoiceOver is told for the lead signal, keyed by the signal: only while the cat is there to say it, on its
+    /// spot or from the Mac, where it has no spot in the room to name, and never under a page.
+    private var speech: String? {
+        guard let lead, catHere, !covered else { return nil }
+        let place = link.visit.stage == .home ? lead.place + ". " : ""
+        return "\(lead.id)\u{1F}\(place)\(lead.text)\(lead.title.map { " " + $0 } ?? "")"
+    }
+    /// Every signal's words already said, so reopening Review or coming back from a page does not say them again.
+    @State private var saidSpeech: Set<String> = []
 
     /// The call the cat stays in its spot for: the one it tells, and while the user decides, the request on the TV.
     private var errandCall: CatCall? { lead ?? (decision != nil ? call(.wand) : nil) }
