@@ -12,6 +12,13 @@ struct RoomCat: View {
     var theme: LoungeTheme = .terracotta
     /// Calls the cat home while it visits the Mac.
     var callHome: (() -> Void)? = nil
+    /// A signal the cat goes to tell the user about, or nil. It goes once per signal; one it already told about, even
+    /// before the app was last closed, finds the cat already in its spot.
+    var errand: RoomErrand? = nil
+    /// A tap on the cat while it tells about a signal.
+    var errandTap: (() -> Void)? = nil
+    /// Called once the cat is in its spot for a signal, so the reading time starts when it starts speaking.
+    var errandArrived: ((String) -> Void)? = nil
     @Environment(\.scenePhase) private var phase
     @State private var start = ProcessInfo.processInfo.systemUptime
     @State private var reaction: Reaction?
@@ -21,6 +28,11 @@ struct RoomCat: View {
     @State private var departure: RoomMotion.Pose?
     /// A trip to the yarn ball and back, started by a second tap on it.
     @State private var trip: (path: RoomMotion.Trip, start: Double)?
+    /// The errand under way or held, and the way back to the cushion after it.
+    @State private var running: (errand: RoomErrand, path: RoomMotion.Errand, start: Double)?
+    @State private var homeward: (path: RoomMotion.Trip, start: Double)?
+    /// Arrived and holding still: nothing moves until the signal ends.
+    @State private var settled = false
 
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
@@ -48,7 +60,7 @@ struct RoomCat: View {
             .position(x: floor.toy + 10, y: RoomMotion.Floor.floorY - 10)
 
             TimelineView(.animation(minimumInterval: reduceMotion ? 0.25 : 1 / 26, paused: phase != .active ||
-                                    visit.stage == .away || visit.stage == .recalling)) { _ in
+                                    visit.stage == .away || visit.stage == .recalling || settled)) { _ in
                 if currentPose == nil {
                     emptyCushion
                 }
@@ -82,12 +94,35 @@ struct RoomCat: View {
         .accessibilityValue(LoungeItem.allCases.sorted { spot($0) < spot($1) }.map(\.title).joined(separator: ", "))
         .onChange(of: visit.stage) { _, stage in
             if stage == .leaving { departure = homePose }
+            reaction = nil
+            trip = nil
+            running = nil
+            homeward = nil
+            settled = false
             if stage == .home {
                 departure = nil
                 start = now
+                // Back from the Mac: the signal that waited meanwhile is told now, from the cushion.
+                run(errand, fresh: true)
             }
-            reaction = nil
-            trip = nil
+        }
+        .onAppear { run(errand, fresh: false) }
+        .onChange(of: errand) { _, next in run(next, fresh: false) }
+        .task(id: running?.start) {
+            guard let running else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, running.start + running.path.duration - now)))
+                settled = true
+                errandArrived?(running.errand.id)
+            } catch { return }
+        }
+        .task(id: homeward?.start) {
+            guard let homeward else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, homeward.start + homeward.path.duration - now)))
+                start = now
+                self.homeward = nil
+            } catch { return }
         }
         .task(id: trip?.start) {
             guard let trip else { return }
@@ -137,7 +172,45 @@ struct RoomCat: View {
             .allowsHitTesting(false)
     }
 
+    /// Starts the errand for a new signal, or the way home when the signal has ended. `fresh` runs it again for a
+    /// signal already told, after a visit to the Mac took the cat away.
+    private func run(_ next: RoomErrand?, fresh: Bool) {
+        guard visit.stage == .home else { return }
+        if let next {
+            guard running?.errand != next else { return }
+            let from = homePose
+            reaction = nil
+            trip = nil
+            homeward = nil
+            let path = RoomMotion.Errand(from: from, to: next.spot, floor: floor)
+            let first = RoomErrand.firstTime(next.id) || fresh
+            let begin = first && !reduceMotion ? now : now - path.duration
+            running = (next, path, begin)
+            settled = begin + path.duration <= now
+            if settled { errandArrived?(next.id) }
+        } else if let ended = running {
+            running = nil
+            settled = false
+            if reduceMotion {
+                start = now
+            } else {
+                homeward = (ended.path.homeward(floor: floor), now)
+            }
+        }
+    }
+
     private var homePose: RoomMotion.Pose {
+        if let running {
+            let t = now - running.start
+            return reduceMotion ? running.path.hold : running.path.pose(at: t, graph: graph)
+        }
+        if let homeward {
+            let t = now - homeward.start
+            if t < homeward.path.duration {
+                return reduceMotion ? homeward.path.still(at: t) : homeward.path.pose(at: t, graph: graph)
+            }
+            return RoomMotion.resting(on: floor)
+        }
         if let reaction, now >= reaction.start {
             return reaction.pose(at: now, still: reduceMotion)
         }
@@ -172,7 +245,7 @@ struct RoomCat: View {
     }
 
     private func comePlay() {
-        guard visit.stage == .home, trip == nil else { return }
+        guard visit.stage == .home, trip == nil, running == nil, homeward == nil else { return }
         let from = homePose
         reaction = nil
         let path = RoomMotion.Trip(from: from, floor: floor)
@@ -224,17 +297,17 @@ struct RoomCat: View {
                 .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                     guard !stroked, hypot(drag.translation.width, drag.translation.height) >= 12 else { return }
                     stroked = true
-                    respond(toward: nil)
+                    if running == nil { respond(toward: nil) }
                 }.onEnded { drag in
-                    // A tap pets the cat, as a stroke does.
-                    if !stroked { respond(toward: nil) }
+                    // A tap pets the cat, as a stroke does; while it tells about a signal, a tap asks what it is.
+                    if running != nil, !stroked { errandTap?() } else if !stroked { respond(toward: nil) }
                     stroked = false
                 })
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Cat")
                 .accessibilityValue("\(theme.title), \(activity(pose))")
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction { respond(toward: nil) }
+                .accessibilityAction { if running != nil { errandTap?() } else { respond(toward: nil) } }
                 .accessibilityIdentifier("loungeCat")
                 .position(x: pose.x, y: y - 45.44)
         }
@@ -262,6 +335,7 @@ struct RoomCat: View {
 
     /// Where the cat is, for UI tests: on the cushion, in the box, looking at or playing with the ball.
     private func place(_ pose: RoomMotion.Pose) -> String {
+        if running != nil, settled { return running?.path.spot == .tvTop ? "tv" : "box-signal" }
         if RoomMotion.inBox(pose, floor: floor) { return "box-" + (pose.clip == "listen" || pose.clip == "stand" ? "rest" : pose.clip) }
         let side = floor.toy < pose.x ? "l" : "r"
         if ["left", "right"].contains(pose.clip), reaction?.target == floor.toy {
@@ -274,6 +348,10 @@ struct RoomCat: View {
 
     /// What the cat is doing, as VoiceOver reads it after the room's theme.
     private func activity(_ pose: RoomMotion.Pose) -> String {
+        if let running, settled {
+            return running.path.spot == .tvTop ? "on the TV, telling you a request is waiting"
+                : "in the paper box, telling you something on your Mac needs cleaning up"
+        }
         if RoomMotion.inBox(pose, floor: floor) { return "in the paper box" }
         if ["left", "right"].contains(pose.clip), reaction?.target == floor.toy { return "watching the yarn ball" }
         if pose.clip == "swat" || (trip != nil && !onCushion(pose)) { return "playing with the yarn ball" }
@@ -310,7 +388,7 @@ struct RoomCat: View {
 
     // Finish a jump or turn before interrupting the route. Freeze the tour during the reaction.
     private func respond(toward x: Double?) {
-        guard visit.stage == .home, reaction == nil, trip == nil else { return }
+        guard visit.stage == .home, reaction == nil, trip == nil, running == nil, homeward == nil else { return }
         let time = now
         var delay = 0.0
         var pose = homePose
@@ -395,4 +473,33 @@ private struct RimCutout: Shape {
         path.closeSubpath()
         return path
     }
+}
+
+/// A signal the cat runs to tell about.
+struct RoomErrand: Equatable {
+    let id: String
+    let spot: RoomMotion.Spot
+
+    /// Whether this is the first time the cat goes for this signal on this iPhone. A signal already told, including
+    /// before the app was closed, finds the cat in its spot instead of drawing the user's eye again.
+    static func firstTime(_ id: String) -> Bool {
+        let key = storeKey
+        var told = UserDefaults.standard.stringArray(forKey: key) ?? []
+        guard !told.contains(id) else { return false }
+        told.append(id)
+        UserDefaults.standard.set(Array(told.suffix(40)), forKey: key)
+        return true
+    }
+
+    /// UI tests keep what the cat told apart for each run, or under a name a test reopens the app with.
+    private static let storeKey: String = {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-MacLoungeUITestSignalStore"), index + 1 < arguments.count {
+            return "catToldSignals." + arguments[index + 1]
+        }
+        if arguments.contains(where: { $0.hasPrefix("-MacLoungeUITest") }) { return "catToldSignals." + UUID().uuidString }
+        #endif
+        return "catToldSignals"
+    }()
 }

@@ -62,26 +62,27 @@ final class PhoneLink: ObservableObject {
     private var loungeConfirmed: String?
     /// A team approval is scoped to one exact card on this foreground connection.
     private var teamApproval: LoungeCard?
+    /// The exact card whose approval this iPhone confirmed in a reply to the Mac. From then on the Mac may be making
+    /// the change and an undo would be refused, so nothing offers Undo for it. The next card, a lost connection or
+    /// a reset clears it, so it never applies to another card.
+    @Published private(set) var confirmedTeam: LoungeCard?
 
-    func chooseTeam(_ choice: String, on card: LoungeCard) {
+    /// Sends the choice when `TeamDecisionScreen.allows` does on this exact card, live. Returns whether it did.
+    @discardableResult
+    func chooseTeam(_ choice: String, on card: LoungeCard) -> Bool {
         guard foreground, isPaired, status == .live, loungeCard == card, loungeReply == nil,
-              card.kind == "team.v1", card.id.hasPrefix("team:"), !card.digest.isEmpty,
-              card.generation?.isEmpty == false, card.fields["Target"] == "schedule.md",
-              let revision = Int(card.fields["Version"] ?? ""), revision > 0,
-              card.fields["Change"]?.isEmpty == false else { return }
-        switch (card.fields["State"], choice) {
-        case ("awaiting_decision", "approve"), ("awaiting_decision", "reject"),
-             ("pending_undo", "revoke"): break
-        default: return
-        }
+              let action = TeamDecisionScreen.Action(rawValue: choice),
+              TeamDecisionScreen.allows(action, on: card, confirmed: confirmedTeam == card) else { return false }
         let reply = LoungeReply(card: card, choice: choice)
         teamApproval = choice == "approve" ? card : nil
         loungeConfirmed = nil
         loungeReply = reply
+        return true
     }
 
     private func endTeamSession() {
         teamApproval = nil
+        confirmedTeam = nil
         if loungeCard?.kind == "team.v1" {
             loungeReply = nil
             loungeConfirmed = nil
@@ -481,6 +482,7 @@ final class PhoneLink: ObservableObject {
         copiedHandoff = nil
         approvedInSession = []
         teamApproval = nil
+        confirmedTeam = nil
         loungeConfirmed = nil
         agent = nil
         pendingAgent = nil
@@ -773,6 +775,8 @@ final class PhoneLink: ObservableObject {
                 switchingReply = nil
             }
             if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
+            // A new card says where the request is now; what this iPhone confirmed was about the card before it.
+            if let confirmed = confirmedTeam, confirmed != loungeCard { confirmedTeam = nil }
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
             if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
@@ -861,6 +865,10 @@ final class PhoneLink: ObservableObject {
                                      wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
+            if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,
+               confirmedTeam != loungeCard {
+                confirmedTeam = loungeCard
+            }
             if let action {
                 logger.notice("Action in reply: \(action.id.uuidString, privacy: .public) via \(route.displayName, privacy: .public)")
             }

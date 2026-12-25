@@ -272,6 +272,887 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    func testWaitingTeamDecisionShowsInTheLivingRoom() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        var card = LoungeCard(id: "team:p", kind: "team.v1", title: "Review the deadline", digest: "review-2",
+                              fields: ["State": "awaiting_decision", "Version": "2", "Target": "schedule.md",
+                                       "Change": "2026-12-22 → 2026-12-27"])
+        card.generation = "session"
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card)
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            // The waiting decision is in the cat's bubble in the room, not only behind the menu, once the cat is there.
+            let review = app.buttons["team-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 25))
+            XCTAssertEqual(app.staticTexts["teamNotice"].label, "Review the deadline")
+            XCTAssertFalse(app.staticTexts["loungeAnnouncement"].exists, "No fixed line over the room.")
+            XCTAssertTrue(review.isHittable)
+            XCTAssertGreaterThanOrEqual(review.frame.height, 43.99)
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            saveScreenshot(app, named: "Team notice")
+            review.tap()
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["team-reject"].exists)
+        }
+        // Opening the decision sends nothing.
+        XCTAssertNil(try poll(offered, key: key).loungeReply)
+    }
+
+    /// A team.v1 card as the trusted adapter sends it, with a decision deadline twenty minutes from now.
+    private func teamCard(_ state: String, version: String = "2", id: String = "team:p", digest: String? = nil,
+                          fields extra: [String: String] = [:]) -> LoungeCard {
+        let titles = ["awaiting_decision": "Review the deadline", "pending_undo": "Approved · waiting for confirmation",
+                      "held": "On hold", "unknown": "Result unconfirmed", "verified": "Saved and verified",
+                      "denied": "Declined", "verifying": "Checking the saved document"]
+        var fields = ["State": state, "Version": version, "Target": "schedule.md",
+                      "Change": "2026-12-22 → 2026-12-27", "Executor": "worker"]
+        if state == "awaiting_decision" {
+            let time = ISO8601DateFormatter()
+            fields["expires_at"] = time.string(from: Date().addingTimeInterval(20 * 60))
+        }
+        fields.merge(extra) { $1 }
+        var card = LoungeCard(id: id, kind: "team.v1", title: titles[state] ?? "On hold",
+                              digest: digest ?? "review-" + version, fields: fields)
+        card.generation = "session"
+        return card
+    }
+
+    /// Every state the decision screen shows, in one look of the room, with a picture of each.
+    private func walkTeamDecision(_ app: XCUIApplication, key: Data, dark: Bool, name: String, largest: Bool = false,
+                                  states: Set<String>? = nil) throws {
+        func shows(_ state: String) -> Bool { states?.contains(state) ?? true }
+        func update(_ card: LoungeCard) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card, darkAppearance: dark)
+        }
+        func reach(_ element: XCUIElement) {
+            for _ in 0..<6 where !element.isHittable { app.swipeUp() }
+        }
+        /// In the room the board keeps one place: over the bowls, below the cushion, whatever the state says.
+        /// The room is drawn for a 390-point width and scales with the screen's width.
+        var firstBoardTop: CGFloat?
+        func boardStaysInPlace(_ state: String) {
+            guard !largest else { return }
+            let board = app.descendants(matching: .any)["teamBoard"].frame
+            let scale = app.frame.width / 390
+            XCTAssertGreaterThanOrEqual(board.minY, 640 * scale, state)
+            XCTAssertLessThanOrEqual(board.minY, 662 * scale, state)
+            if let firstBoardTop {
+                XCTAssertEqual(board.minY, firstBoardTop, accuracy: 0.5, "The board moved for \(state)")
+            } else {
+                firstBoardTop = board.minY
+            }
+            XCTAssertFalse(app.buttons["cpuBowl"].exists, state)
+        }
+        let review = teamCard("awaiting_decision")
+        let offered = update(review)
+        try withDashboardUpdates(offered, key: key) {
+            openTeamReview(app)
+            let approve = app.buttons["team-approve"]
+            XCTAssertTrue(approve.waitForExistence(timeout: 5))
+            // The board's first sentence is in view as soon as the decision opens.
+            XCTAssertTrue(app.descendants(matching: .any)["teamMessage"].isHittable)
+            boardStaysInPlace("deciding")
+            saveScreenshot(app, named: name + " 1 deciding")
+            reach(approve)
+            for id in ["team-approve", "team-reject"] {
+                let button = app.buttons[id]
+                XCTAssertTrue(button.isHittable, id)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99, id)
+                XCTAssertGreaterThanOrEqual(button.frame.width, 43.99, id)
+            }
+            XCTAssertTrue(app.buttons["team-close"].isHittable)
+            func labelled(_ text: String) -> Bool {
+                app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch.exists
+            }
+            XCTAssertTrue(labelled("Dec 27"))
+            XCTAssertTrue(labelled("Decide by"))
+            XCTAssertFalse(labelled("2026-12-27"))
+            if shows("approve") { approve.tap() }
+        }
+        if shows("approve") {
+            XCTAssertEqual(try poll(offered, key: key).loungeReply, LoungeReply(card: review, choice: "approve"))
+        }
+        let steps: [(String, [String: String], String)] = [
+            ("pending_undo", [:], "teamMessage"),
+            ("held", ["Reason": "The paired connection was lost."], "team-hold"),
+            ("denied", [:], "teamMessage"),
+            ("unknown", ["Reason": "No other agent has read the file back to check it yet."], "team-unconfirmed"),
+            ("verified", ["Saved by": "worker", "Read by": "audit"], "team-readback"),
+        ]
+        /// Right after a change the TV and the board already show the new state alone: a second look a moment later
+        /// sees the same picture, so the words before it are not fading out under the new ones.
+        /// The inside of a rounded panel, without its corners, where the room behind it shows and the cat may move.
+        /// The first row of the picture that is on the screen. Where an element reaches above the screen, its
+        /// screenshot is padded with pure black.
+        func firstLitRow(_ picture: CGImage) -> Int {
+            let height = picture.height
+            guard let context = CGContext(data: nil, width: 1, height: height, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
+            context.draw(picture, in: CGRect(x: -CGFloat(picture.width / 2), y: 0,
+                                             width: CGFloat(picture.width), height: CGFloat(height)))
+            guard let data = context.data else { return 0 }
+            let pixels = data.bindMemory(to: UInt8.self, capacity: height * 4)
+            for row in 0..<height where pixels[row * 4] > 3 || pixels[row * 4 + 1] > 3 || pixels[row * 4 + 2] > 3 {
+                return row
+            }
+            return height
+        }
+        func inside(_ shot: XCUIScreenshot, by inset: CGFloat, statusBar: CGFloat = 0) -> Data? {
+            let image = shot.image
+            guard let picture = image.cgImage else { return nil }
+            let cut = inset * image.scale
+            // An element that reaches above the screen also holds the status bar, whose clock may turn a minute
+            // while we watch; only what lies below it is compared.
+            let lit = firstLitRow(picture)
+            let topCut = lit > 0 ? max(cut, CGFloat(lit) + statusBar * image.scale) : cut
+            guard CGFloat(picture.height) - topCut - cut > 0 else { return nil }
+            let rect = CGRect(x: cut, y: topCut, width: CGFloat(picture.width) - 2 * cut, height: CGFloat(picture.height) - topCut - cut)
+            return picture.cropping(to: rect).flatMap { UIImage(cgImage: $0).pngData() }
+        }
+        /// Watches the TV and the board while a new state arrives, until a moment after it is there. Without a fade they
+        /// show the old picture and then the new one; a fade adds the pictures in between, with both states' words.
+        func nothingLeftOver(_ state: String, arrived: XCUIElement, within wait: TimeInterval = 8) {
+            let panels = [("TV", app.descendants(matching: .any)["teamTV"], 12.0),
+                          ("board", app.descendants(matching: .any)["teamBoard"], 30.0)]
+            var seen: [String: [Data]] = [:]
+            var shots: [String: [XCUIScreenshot]] = [:]
+            // At the largest text the board reaches under the status bar, which ends where the header row begins.
+            let statusBar = app.descendants(matching: .any)["linkStatus"].frame.minY
+            let end = Date().addingTimeInterval(wait)
+            var there: Date?
+            while Date() < end {
+                for (name, element, inset) in panels where element.exists {
+                    let shot = element.screenshot()
+                    if let picture = inside(shot, by: inset, statusBar: statusBar), seen[name, default: []].last != picture {
+                        seen[name, default: []].append(picture)
+                        shots[name, default: []].append(shot)
+                    }
+                }
+                if there == nil, arrived.exists { there = Date() }
+                if let there, Date().timeIntervalSince(there) > 1.2 { break }
+            }
+            XCTAssertNotNil(there, state)
+            for (name, pictures) in shots where pictures.count > 2 {
+                for (index, picture) in pictures.enumerated() {
+                    let attachment = XCTAttachment(screenshot: picture)
+                    attachment.name = "\(state) \(name) \(index)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+                XCTFail("The \(name) faded through \(pictures.count - 2) pictures between two states for \(state).")
+            }
+        }
+        for (index, (state, fields, mark)) in steps.enumerated() where shows(state) {
+            try withDashboardUpdates(update(teamCard(state, fields: fields)), key: key) {
+                let element = app.descendants(matching: .any)[mark]
+                // The undo time keeps the decision's mark; its Undo button is what arrives with it.
+                nothingLeftOver(state, arrived: state == "pending_undo" ? app.buttons["team-revoke"] : element)
+                XCTAssertTrue(element.waitForExistence(timeout: 5), state)
+                // A new state starts at its sentence, even after the user scrolled down to the buttons.
+                XCTAssertTrue(element.isHittable, state)
+                XCTAssertFalse(app.buttons["team-approve"].exists, state)
+                if state == "pending_undo" { XCTAssertTrue(app.buttons["team-revoke"].exists) }
+                else { XCTAssertFalse(app.buttons["team-revoke"].exists, state) }
+                if state == "unknown" { XCTAssertFalse(app.descendants(matching: .any)["team-readback"].exists) }
+                boardStaysInPlace(state)
+                saveScreenshot(app, named: name + " \(index + 2) " + state)
+                if state != "pending_undo" {
+                    reach(app.buttons["team-back"])
+                    // A swipe's bounce settles before the next state arrives, so the next look sees only that state.
+                    Thread.sleep(forTimeInterval: 1)
+                }
+            }
+        }
+        if shows("disconnected") {
+            // No update for five seconds: the screen says so and offers nothing to send.
+            let lost = app.descendants(matching: .any)["team-disconnected"]
+            nothingLeftOver("disconnected", arrived: lost, within: 15)
+            XCTAssertTrue(lost.waitForExistence(timeout: 15))
+            XCTAssertTrue(lost.isHittable)
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            boardStaysInPlace("disconnected")
+            saveScreenshot(app, named: name + " 7 disconnected")
+        }
+        let close = app.buttons["team-close"]
+        if close.exists {
+            close.tap()
+            XCTAssertFalse(app.descendants(matching: .any)["teamBoard"].waitForExistence(timeout: 2))
+        }
+    }
+
+    /// Approved, then the connection drops in the undo time: the phone cannot send Undo and says what it cannot know.
+    func testLostConnectionDuringUndoTime() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            app.buttons["team-approve"].tap()
+        }
+        _ = try poll(offered, key: key)
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo")),
+                                 key: key) {
+            XCTAssertTrue(app.buttons["team-revoke"].waitForExistence(timeout: 5))
+        }
+        let lost = app.descendants(matching: .any)["team-disconnected"]
+        XCTAssertTrue(lost.waitForExistence(timeout: 15))
+        XCTAssertTrue(lost.label.contains("Undo can’t be sent"), lost.label)
+        XCTAssertTrue(lost.label.contains("can’t tell whether"), lost.label)
+        XCTAssertFalse(app.buttons["team-revoke"].exists)
+        saveScreenshot(app, named: "Lost connection during undo")
+    }
+
+    /// Approves and sends the Mac's confirmation challenge for the approval, the way AgentCottage asks once the undo
+    /// time is over. Returns the nonce the iPhone sent back.
+    private func approveAndConfirm(_ app: XCUIApplication, key: Data) throws -> String? {
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            app.buttons["team-approve"].tap()
+        }
+        _ = try poll(offered, key: key)
+        let waiting = teamCard("pending_undo")
+        let proof = LoungeConfirm(requestID: waiting.id, receiptID: waiting.digest, nonce: "confirm")
+        return try poll(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: waiting, loungeConfirm: proof),
+                        key: key).loungeConfirmed
+    }
+
+    /// Once the iPhone has sent the confirmation, the Mac may be making the change. The board no longer says nothing
+    /// changed or offers Undo, and the room's wand and "You can still undo it." go away. The next card is followed.
+    func testAConfirmedApprovalNoLongerPromisesUndo() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        XCTAssertEqual(try approveAndConfirm(app, key: key), "confirm")
+        let confirmed = app.descendants(matching: .any)["team-confirmed"]
+        let waiting = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo"))
+        try withDashboardUpdates(waiting, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(confirmed.waitForExistence(timeout: 5), "Right after the confirmation is sent.")
+            XCTAssertTrue(confirmed.label.contains("may have started"), confirmed.label)
+            XCTAssertFalse(app.buttons["team-revoke"].exists)
+            XCTAssertFalse(app.staticTexts["Nothing has changed on your Mac yet. Undo stops it."].exists)
+            saveScreenshot(app, named: "Approval confirmed")
+            app.buttons["team-back"].tap()
+            let wandGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                     object: app.buttons["signalWand"])
+            XCTAssertEqual(XCTWaiter.wait(for: [wandGone], timeout: 5), .completed, "No wand once Undo is over.")
+            XCTAssertFalse(app.staticTexts["You approved it. You can still undo it."].exists)
+        }
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("verified")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertFalse(confirmed.waitForExistence(timeout: 3), "The next card says where the request is.")
+            XCTAssertFalse(app.buttons["team-revoke"].exists)
+        }
+    }
+
+    /// The connection drops after the confirmation went out: the board says the Mac may have started, not that Undo
+    /// waits for the connection.
+    func testLostConnectionAfterTheConfirmationSaysTheChangeMayHaveStarted() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        XCTAssertEqual(try approveAndConfirm(app, key: key), "confirm")
+        let lost = app.descendants(matching: .any)["team-disconnected"]
+        XCTAssertTrue(lost.waitForExistence(timeout: 15))
+        XCTAssertTrue(lost.label.contains("may have started"), lost.label)
+        XCTAssertFalse(lost.label.contains("Undo can’t be sent"), lost.label)
+        XCTAssertFalse(app.buttons["team-revoke"].exists)
+        saveScreenshot(app, named: "Lost connection after the confirmation")
+    }
+
+    /// A request this iPhone can't send a choice for shows no Approve or Reject, says why, and sends nothing.
+    func testARequestThisIPhoneCannotAnswerSaysWhy() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil,
+                             loungeCard: teamCard("awaiting_decision", fields: ["Target": "notes.md"]))
+        try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+            openTeamReview(app)
+            let why = app.descendants(matching: .any)["team-cannot-decide"]
+            XCTAssertTrue(why.waitForExistence(timeout: 5))
+            XCTAssertTrue(why.label.contains("only on changes to schedule.md"), why.label)
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-reject"].exists)
+            saveScreenshot(app, named: "Request this iPhone cannot answer")
+        }
+        XCTAssertNil(try poll(update, key: key).loungeReply)
+    }
+
+    private func announcedLines(_ app: XCUIApplication) -> [String] {
+        let said = app.descendants(matching: .any)["catAnnounced"].value as? String ?? ""
+        return said.isEmpty ? [] : said.components(separatedBy: " | ")
+    }
+
+    /// VoiceOver comes on while the bubble counts down to closing: the bubble stays open.
+    func testTurningVoiceOverOnKeepsTheBubbleOpen() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestVoiceOverAfter", "3"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20))
+            XCTAssertTrue(bubble.waitForExistence(timeout: 2))
+            Thread.sleep(forTimeInterval: 12)
+            XCTAssertTrue(bubble.exists, "Still open well past the 9 seconds it closes after without VoiceOver.")
+        }
+    }
+
+    /// Review opened and closed again: the same words are not said twice. Words that change for the same request are.
+    func testReopeningReviewDoesNotRepeatTheCatsWords() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20))
+            XCTAssertTrue(app.buttons["team-review"].waitForExistence(timeout: 3))
+            XCTAssertEqual(announcedLines(app).count, 1, announcedLines(app).joined(separator: " | "))
+            app.buttons["team-review"].tap()
+            XCTAssertTrue(app.buttons["team-close"].waitForExistence(timeout: 5))
+            app.buttons["team-close"].tap()
+            XCTAssertTrue(app.buttons["signalWand"].waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 3)
+            XCTAssertEqual(announcedLines(app).count, 1, "Said once: " + announcedLines(app).joined(separator: " | "))
+        }
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo")),
+                                 key: key, rejectLoungeReplies: true) {
+            let changed = NSPredicate { _, _ in self.announcedLines(app).count == 2 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: nil)], timeout: 8),
+                           .completed, announcedLines(app).joined(separator: " | "))
+            XCTAssertTrue(announcedLines(app).last?.contains("You approved it. You can still undo it.") == true,
+                          announcedLines(app).joined(separator: " | "))
+        }
+    }
+
+    /// A page over the room: the cat's words wait for the room to show again, and so does the time the bubble stays.
+    func testAPageOverTheRoomHoldsTheCatsWordsAndTheirTime() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let page = app.navigationBars["Mac Storage"]
+        // The Mac shares disk space with no notice, so Disk Free opens Mac Storage.
+        let disk = MacStorage(notice: nil, reply: nil, noticeAge: nil, reviewID: UUID())
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, storage: disk), key: key) {
+            XCTAssertTrue(app.buttons["diskFree"].waitForExistence(timeout: 8))
+            app.buttons["diskFree"].tap()
+            XCTAssertTrue(page.waitForExistence(timeout: 5))
+        }
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, storage: disk,
+                                         loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            // Longer than the cat takes to climb and the bubble stays.
+            Thread.sleep(forTimeInterval: 14)
+            closeManagementPage("Mac Storage", in: app)
+            XCTAssertTrue(bubble.waitForExistence(timeout: 8), "The cat speaks once the room shows again.")
+            let shownAt = Date()
+            Thread.sleep(forTimeInterval: 4)
+            XCTAssertTrue(bubble.exists, "The bubble's time starts when the room shows again.")
+            let lines = announcedLines(app)
+            XCTAssertEqual(lines.count, 1, lines.joined(separator: " | "))
+            XCTAssertFalse(lines.contains { $0.hasPrefix("[covered]") }, "Nothing said under the page: " + lines.joined(separator: " | "))
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: bubble)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 12), .completed, "It still closes on its own.")
+            XCTAssertGreaterThan(Date().timeIntervalSince(shownAt), 7, "Counted from the room showing again.")
+        }
+    }
+
+    /// A deadline that passed before the card arrived: nothing to decide, so no wand, no words and nothing sent.
+    func testPassedDecisionDeadlineOffersNoChoice() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let late = teamCard("awaiting_decision",
+                            fields: ["expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))])
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: late)
+        try withDashboardUpdates(update, key: key) {
+            XCTAssertTrue(app.buttons["loungeCat"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["signalWand"].waitForExistence(timeout: 3))
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].exists)
+            XCTAssertFalse(app.buttons["team-review"].exists)
+            XCTAssertFalse(catValue(app, contains: "on the TV", timeout: 3), "The cat does not climb for it.")
+            saveScreenshot(app, named: "Decision deadline passed")
+        }
+        XCTAssertNil(try poll(update, key: key).loungeReply)
+    }
+
+    /// The choices belong to the request the user opened. Another request, or a new version of it, needs its own Review.
+    func testOpenDecisionDoesNotChooseForAChangedRequest() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        func update(_ card: LoungeCard) -> MacPoll { MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card) }
+        let opened = teamCard("awaiting_decision")
+        let other = teamCard("awaiting_decision", id: "team:other")
+        let newer = teamCard("awaiting_decision", version: "3", digest: "review-3-new",
+                             fields: ["Change": "2026-12-22 → 2026-12-30"])
+        for (name, changed) in [("another request", other), ("a new version", newer)] {
+            try withDashboardUpdates(update(opened), key: key) {
+                openTeamReview(app)
+                XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5), name)
+            }
+            let changedUpdate = update(changed)
+            try withDashboardUpdates(changedUpdate, key: key) {
+                let notice = app.descendants(matching: .any)["team-changed"]
+                XCTAssertTrue(notice.waitForExistence(timeout: 5), name)
+                XCTAssertFalse(app.buttons["team-approve"].exists, name)
+                XCTAssertFalse(app.buttons["team-reject"].exists, name)
+                saveScreenshot(app, named: "Request changed: " + name)
+            }
+            XCTAssertNil(try poll(changedUpdate, key: key).loungeReply, name)
+            let close = app.buttons["team-close"]
+            if close.exists { close.tap() }
+        }
+    }
+
+    /// Approved, then back in the room during the undo time: the wand stays and the cat says the approval can still be
+    /// undone, and Review reaches Undo. Once the change is saved the wand goes up and the cat comes down.
+    func testApprovalKeepsUndoInTheRoomUntilTheChangeIsSaved() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            app.buttons["team-approve"].tap()
+        }
+        _ = try poll(offered, key: key)
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        let wand = app.buttons["signalWand"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.buttons["team-revoke"].waitForExistence(timeout: 5))
+            app.buttons["team-close"].tap()
+            XCTAssertTrue(wand.waitForExistence(timeout: 5), "The wand stays while Undo is possible.")
+            if !bubble.waitForExistence(timeout: 3) { wand.tap() }
+            XCTAssertTrue(bubble.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["You approved it. You can still undo it."].exists)
+            XCTAssertFalse(app.staticTexts["A request needs your decision."].exists, "The decision is already made.")
+            saveScreenshot(app, named: "Undo time in the room")
+            app.buttons["team-review"].tap()
+            XCTAssertTrue(app.buttons["team-revoke"].waitForExistence(timeout: 5), "Review reaches Undo.")
+            app.buttons["team-close"].tap()
+        }
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("verified")),
+                                 key: key, rejectLoungeReplies: true) {
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: wand)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "No wand once the change is saved.")
+            XCTAssertFalse(bubble.exists)
+            XCTAssertFalse(app.staticTexts["A request needs your decision."].exists)
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 20), "The cat comes down.")
+            saveScreenshot(app, named: "Room after the change was saved")
+        }
+    }
+
+    /// Rejected: the board says nothing changed, and the room behind it has no wand and no words from the cat.
+    func testRejectionLeavesTheRoomQuiet() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-reject"].waitForExistence(timeout: 5))
+            app.buttons["team-reject"].tap()
+        }
+        _ = try poll(offered, key: key)
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("denied")),
+                                 key: key, rejectLoungeReplies: true) {
+            let back = app.buttons["team-back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 5), "The board shows the result.")
+            let wandGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                     object: app.buttons["signalWand"])
+            XCTAssertEqual(XCTWaiter.wait(for: [wandGone], timeout: 5), .completed, "The wand goes up behind the board.")
+            back.tap()
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].waitForExistence(timeout: 2))
+            XCTAssertFalse(app.staticTexts["A request needs your decision."].exists)
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 20), "The cat comes down.")
+            saveScreenshot(app, named: "Room after rejecting")
+        }
+    }
+
+    /// The deadline passes with no new card from the Mac: the open board drops its choices, and in the room the wand
+    /// goes up, at that time.
+    func testDeadlinePassingWithNoNewCardEndsTheChoice() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        func soon(_ id: String, in seconds: TimeInterval) -> MacPoll {
+            let at = ISO8601DateFormatter().string(from: Date().addingTimeInterval(seconds))
+            return MacPoll(metrics: loungeMetrics, receipt: nil,
+                           loungeCard: teamCard("awaiting_decision", id: id, fields: ["expires_at": at]))
+        }
+        // Open: the choices go away and the board says the time has passed.
+        try withDashboardUpdates(soon("team:open", in: 14), key: key, rejectLoungeReplies: true) {
+            openTeamReview(app)
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["team-expired"].waitForExistence(timeout: 20))
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-reject"].exists)
+            saveScreenshot(app, named: "Deadline passed while open")
+            app.buttons["team-back"].tap()
+            XCTAssertFalse(app.buttons["signalWand"].waitForExistence(timeout: 2))
+        }
+        // In the room: the wand goes up.
+        try withDashboardUpdates(soon("team:room", in: 12), key: key, rejectLoungeReplies: true) {
+            let wand = app.buttons["signalWand"]
+            XCTAssertTrue(wand.waitForExistence(timeout: 5))
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: wand)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 20), .completed, "The wand goes up at the deadline.")
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].exists)
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 20))
+            saveScreenshot(app, named: "Room after the deadline")
+        }
+    }
+
+    /// Opens the waiting decision from the cat's bubble, after reopening the bubble with the wand if it has closed.
+    private func openTeamReview(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let review = app.buttons["team-review"]
+        if !review.waitForExistence(timeout: 3) {
+            let wand = app.buttons["signalWand"]
+            XCTAssertTrue(wand.waitForExistence(timeout: 5), file: file, line: line)
+            wand.tap()
+            // Before the cat arrives the wand opens the decision itself; after, it opens the bubble again.
+            if app.descendants(matching: .any)["teamBoard"].waitForExistence(timeout: 3) { return }
+        }
+        XCTAssertTrue(review.waitForExistence(timeout: 5), file: file, line: line)
+        review.tap()
+    }
+
+    private func catValue(_ app: XCUIApplication, contains text: String, timeout: TimeInterval) -> Bool {
+        let cat = app.buttons["loungeCat"]
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", text), object: cat)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    /// A waiting decision: the feather comes down onto the TV, the cat climbs up and tells about it, and comes down
+    /// when the request ends. Every part opens the request before the cat arrives too.
+    private func walkFishingWand(dark: Bool, name: String) throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
+                               "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let card = teamCard("awaiting_decision")
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: card, darkAppearance: dark)
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        let cat = app.buttons["loungeCat"]
+        let announced = app.descendants(matching: .any)["catAnnounced"]
+        /// The bubble and the announcement come only with the cat on its spot.
+        func nothingSaidBeforeTheCat(_ moment: String) {
+            guard !(cat.value as? String ?? "").contains("telling") else { return }
+            XCTAssertFalse(bubble.exists, "No bubble before the cat arrives: " + moment)
+            XCTAssertFalse(app.buttons["team-review"].exists, moment)
+            XCTAssertEqual(announced.value as? String ?? "", "", "Nothing announced before the cat arrives: " + moment)
+        }
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            let wand = app.buttons["signalWand"]
+            XCTAssertTrue(wand.waitForExistence(timeout: 5))
+            saveScreenshot(app, named: name + " 1 feather coming down")
+            nothingSaidBeforeTheCat("the feather comes down")
+            XCTAssertTrue(wand.label.contains("Fishing wand"), wand.label)
+            XCTAssertTrue((wand.value as? String ?? "").contains("A request is waiting for your decision"))
+            XCTAssertGreaterThanOrEqual(wand.frame.width, 43.99)
+            XCTAssertGreaterThanOrEqual(wand.frame.height, 43.99)
+            XCTAssertFalse(app.staticTexts["loungeAnnouncement"].exists)
+            Thread.sleep(forTimeInterval: 2.6)
+            saveScreenshot(app, named: name + " 2 jumping up")
+            nothingSaidBeforeTheCat("jumping up")
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20), "The cat sits on the TV.")
+            XCTAssertTrue(bubble.waitForExistence(timeout: 2), "The cat speaks once it is there.")
+            saveScreenshot(app, named: name + " 3 speaking on the TV")
+            let review = app.buttons["team-review"]
+            XCTAssertTrue(review.isHittable)
+            XCTAssertGreaterThanOrEqual(review.frame.height, 43.99)
+            let said = announced.value as? String ?? ""
+            XCTAssertTrue(said.hasPrefix("The cat is on the TV. A request needs your decision."), said)
+            XCTAssertFalse(said.contains("|"), "Said once: " + said)
+            XCTAssertFalse(bubble.frame.intersects(cat.frame), "The bubble leaves the cat in view.")
+            XCTAssertGreaterThanOrEqual(bubble.frame.minY, 100, "The bubble stays below the header.")
+            // The feathers hang clear of the bubble, the cat and the header's menu.
+            XCTAssertFalse(wand.frame.intersects(bubble.frame), "The feathers stay outside the bubble.")
+            // The cat's frame keeps room on its right to turn; its body is in the left part, and the feathers hang
+            // right of it.
+            XCTAssertGreaterThan(wand.frame.minX, cat.frame.midX + 30, "The feathers leave the cat in view: \(wand.frame) \(cat.frame)")
+            let menu = app.buttons["Settings"]
+            if menu.exists { XCTAssertGreaterThan(wand.frame.minY, menu.frame.maxY, "The feathers stay below the menu.") }
+            for range in ["10 min", "30 min", "1 hr"] {
+                XCTAssertFalse(bubble.frame.intersects(app.buttons[range].frame), "The TV's \(range) stays in reach.")
+            }
+
+            // A tap elsewhere closes the bubble; the wand stays, and a tap on it opens the bubble again.
+            // The curtain on the left: nothing there to press.
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 20, dy: 230)).tap()
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: bubble)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 3), .completed)
+            XCTAssertTrue(wand.exists)
+            saveScreenshot(app, named: name + " 4 closed, the wand stays")
+            wand.tap()
+            XCTAssertTrue(bubble.waitForExistence(timeout: 3))
+            XCTAssertFalse(app.buttons["team-approve"].exists, "Reopening the bubble does not open the decision.")
+
+            review.tap()
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+            XCTAssertTrue(catValue(app, contains: "on the TV", timeout: 2), "The cat stays up while the user decides.")
+            let board = app.descendants(matching: .any)["teamBoard"]
+            XCTAssertFalse(board.frame.intersects(cat.frame), "The board does not cover the cat.")
+            saveScreenshot(app, named: name + " 5 deciding")
+            app.buttons["team-close"].tap()
+        }
+        // The request ends: the wand goes up and the cat comes down to its cushion.
+        let ended = MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: dark)
+        try withDashboardUpdates(ended, key: key, rejectLoungeReplies: true) {
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                 object: app.buttons["signalWand"])
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].exists)
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 20), "The cat comes down to its cushion.")
+            saveScreenshot(app, named: name + " 6 after coming down")
+        }
+    }
+
+    func testFishingWandCallsTheCatOntoTheTVLight() throws {
+        try walkFishingWand(dark: false, name: "Wand light")
+    }
+
+    func testFishingWandCallsTheCatOntoTheTVDark() throws {
+        try walkFishingWand(dark: true, name: "Wand dark")
+    }
+
+    /// Before the cat gets there, the feather, the cat and the box each open their page at once, without the bubble.
+    func testSignalsOpenTheirPageBeforeTheCatArrives() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        let cat = app.buttons["loungeCat"]
+        for (id, touch) in [("team:wand", "signalWand"), ("team:cat", "loungeCat")] {
+            let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision", id: id))
+            try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+                XCTAssertTrue(app.buttons["signalWand"].waitForExistence(timeout: 5), id)
+                XCTAssertFalse((cat.value as? String ?? "").contains("telling"), "The cat is still on its way: " + id)
+                app.buttons[touch].tap()
+                XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 3), "Opens at once: " + touch)
+                XCTAssertFalse(bubble.exists)
+                app.buttons["team-close"].tap()
+            }
+            try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil), key: key) {
+                XCTAssertTrue(catValue(app, contains: "resting", timeout: 25))
+            }
+        }
+        let open = StorageNotice(id: UUID(), threshold: 15_000_000_000, resolved: false)
+        let warning = MacPoll(metrics: loungeMetrics, receipt: nil,
+                              storage: MacStorage(notice: open, reply: nil, noticeAge: 3600, reviewID: UUID()))
+        try withDashboardUpdates(warning, key: key) {
+            let box = app.buttons["signalBox"]
+            XCTAssertTrue(box.waitForExistence(timeout: 5))
+            XCTAssertFalse((cat.value as? String ?? "").contains("telling"), "The cat is still on its way to the box.")
+            box.tap()
+            XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 3), "The box opens Mac Storage at once.")
+            closeManagementPage("Mac Storage", in: app)
+        }
+    }
+
+    /// One climb per request: the same request again, after it went away or after the app reopens, finds the cat
+    /// already on the TV.
+    func testTheSameRequestCallsTheCatOnce() throws {
+        let app = XCUIApplication()
+        let store = UUID().uuidString
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestSignalStore", store]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.buttons["signalWand"].waitForExistence(timeout: 5))
+            XCTAssertFalse(catValue(app, contains: "on the TV", timeout: 1.5), "A new request: the cat climbs first.")
+            XCTAssertTrue(catValue(app, contains: "on the TV", timeout: 20))
+        }
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil), key: key) {
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 20))
+        }
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.buttons["signalWand"].waitForExistence(timeout: 5))
+            XCTAssertTrue(catValue(app, contains: "on the TV", timeout: 2), "Told before: the cat is already up.")
+        }
+        app.terminate()
+        app.launch()
+        _ = try pollAfterActivation(offered, key: key)
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.buttons["signalWand"].waitForExistence(timeout: 8))
+            XCTAssertTrue(catValue(app, contains: "on the TV", timeout: 2), "After reopening, the cat starts in place.")
+            saveScreenshot(app, named: "Wand after reopening")
+        }
+    }
+
+    /// Reduce Motion: the arrived pose and still things, at once.
+    func testReduceMotionShowsTheCatAlreadyOnTheTV() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestReduceMotion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.buttons["signalWand"].waitForExistence(timeout: 5))
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 2))
+            XCTAssertTrue(app.descendants(matching: .any)["catBubble"].exists)
+            saveScreenshot(app, named: "Wand with Reduce Motion")
+        }
+    }
+
+    /// At the largest text the cat's words sit above the room at that size and do not close by themselves.
+    func testTheCatsWordsStayAtTheLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offered = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision"))
+        try withDashboardUpdates(offered, key: key, rejectLoungeReplies: true) {
+            let review = app.buttons["team-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 25))
+            XCTAssertTrue(review.isHittable)
+            saveScreenshot(app, named: "Wand largest text")
+            Thread.sleep(forTimeInterval: 11)
+            XCTAssertTrue(review.exists, "Not closed after the reading time at the largest text.")
+            review.tap()
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5))
+        }
+    }
+
+    /// Something to clean up: the box. With a decision too, the decision is told first and the box keeps its mark;
+    /// when the disk recovers, the box is plain again.
+    private func walkBox(dark: Bool, name: String) throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        // A suggestion that is already old brings no visit to the Mac; it is told at home.
+        let open = StorageNotice(id: UUID(), threshold: 15_000_000_000, resolved: false)
+        func storage(_ notice: StorageNotice?) -> MacStorage {
+            MacStorage(notice: notice, reply: nil, noticeAge: notice == nil ? nil : 3600, reviewID: UUID())
+        }
+        let warning = MacPoll(metrics: loungeMetrics, receipt: nil, storage: storage(open), darkAppearance: dark)
+        try withDashboardUpdates(warning, key: key) {
+            let box = app.buttons["signalBox"]
+            XCTAssertTrue(box.waitForExistence(timeout: 5))
+            XCTAssertTrue((box.value as? String ?? "").contains("needs cleaning up"))
+            if !(app.buttons["loungeCat"].value as? String ?? "").contains("telling") {
+                XCTAssertFalse(app.descendants(matching: .any)["catBubble"].exists, "No bubble before the cat is in the box.")
+            }
+            XCTAssertTrue(catValue(app, contains: "in the paper box, telling", timeout: 20))
+            let bubble = app.descendants(matching: .any)["catBubble"]
+            let cat = app.buttons["loungeCat"]
+            XCTAssertTrue(bubble.exists)
+            XCTAssertTrue(app.buttons["diskFree"].isHittable, "Disk Free stays in reach.")
+            XCTAssertFalse(app.buttons["storageSignal"].exists, "The box carries the suggestion; the header has no second button for it.")
+            XCTAssertFalse(bubble.frame.intersects(cat.frame), "The bubble leaves the cat in view.")
+            XCTAssertFalse(bubble.frame.intersects(app.buttons["1 hr"].frame))
+            XCTAssertFalse(bubble.frame.intersects(app.buttons["historyDisplay"].frame))
+            saveScreenshot(app, named: name + " announcing at the box")
+            app.buttons["boxReview"].tap()
+            XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5))
+            closeManagementPage("Mac Storage", in: app)
+            box.tap()
+            if !app.navigationBars["Mac Storage"].waitForExistence(timeout: 3) { box.tap() }
+            XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5), "The box opens Mac Storage.")
+            closeManagementPage("Mac Storage", in: app)
+        }
+        let both = MacPoll(metrics: loungeMetrics, receipt: nil, storage: storage(open),
+                           loungeCard: teamCard("awaiting_decision"), darkAppearance: dark)
+        try withDashboardUpdates(both, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.buttons["signalWand"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["team-review"].waitForExistence(timeout: 25), "The decision is told first.")
+            XCTAssertFalse(app.buttons["boxReview"].exists)
+            XCTAssertTrue(app.buttons["signalBox"].exists, "The box keeps its mark.")
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 25))
+            let bubble = app.descendants(matching: .any)["catBubble"]
+            XCTAssertFalse(app.buttons["storageSignal"].exists, "The marked box still carries the suggestion.")
+            XCTAssertFalse(bubble.frame.intersects(app.buttons["loungeCat"].frame))
+            XCTAssertFalse(bubble.frame.intersects(app.buttons["1 hr"].frame))
+            saveScreenshot(app, named: name + " decision before the box")
+        }
+        // The Mac reports the same suggestion resolved once the disk has room again.
+        let resolved = StorageNotice(id: open.id, threshold: open.threshold, resolved: true)
+        let recovered = MacPoll(metrics: loungeMetrics, receipt: nil, storage: storage(resolved), darkAppearance: dark)
+        try withDashboardUpdates(recovered, key: key) {
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"),
+                                                 object: app.buttons["signalBox"])
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].exists, "Nothing stays once the cause is gone.")
+            XCTAssertTrue(catValue(app, contains: "resting", timeout: 25))
+        }
+    }
+
+    func testBoxSignalForDiskSpaceLight() throws {
+        try walkBox(dark: false, name: "Box light")
+    }
+
+    func testBoxSignalForDiskSpaceDark() throws {
+        try walkBox(dark: true, name: "Box dark")
+    }
+
+    func testTeamDecisionInTheRoomLight() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try walkTeamDecision(app, key: key, dark: false, name: "Light default")
+    }
+
+    func testTeamDecisionInTheRoomDark() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try walkTeamDecision(app, key: key, dark: true, name: "Dark default")
+    }
+
+    func testTeamDecisionInTheRoomAtLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        try walkTeamDecision(app, key: key, dark: false, name: "Light largest", largest: true,
+                             states: ["approve", "pending_undo", "unknown", "verified", "disconnected"])
+        try walkTeamDecision(app, key: key, dark: true, name: "Dark largest", largest: true,
+                             states: ["held", "denied"])
+    }
+
     func testLoungeReviewOnPairedPhone() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
@@ -1806,30 +2687,34 @@ final class DashboardTests: XCTestCase {
         }
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         let cat = app.buttons["loungeCat"]
-        let signal = app.buttons["storageSignal"]
+        // While the suggestion is open the box carries it; the header has no button for it.
+        let signal = app.buttons["signalBox"]
         let history = app.descendants(matching: .any)["metricsHistory"]
         let result = app.staticTexts["storageResult"]
         try withVisitHost(host, update: update, key: key) {
             // A new suggestion sends the cat to the Mac once, then the cat tells the user at home.
-            XCTAssertTrue(signal.waitForExistence(timeout: 10), "An open suggestion shows the LCD signal.")
+            XCTAssertTrue(signal.waitForExistence(timeout: 10), "An open suggestion marks the box.")
+            XCTAssertFalse(app.buttons["storageSignal"].exists, "No second button in the header for the same page.")
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15), "The cat visits the Mac for the new suggestion.")
             XCTAssertTrue(waitFor(cat, label: "Cat", timeout: 20))
-            XCTAssertTrue(app.staticTexts["Your Mac is low on disk space. Tap the drive to review files."].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Your Mac is low on disk space. Review what takes the space."].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["signalBox"].exists)
             XCTAssertEqual(host.offeredVisits.count, 1)
             saveScreenshot(app, named: "Storage - Signal")
 
-            // The cat is back on its cushion before its place is read.
-            let resting = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value ENDSWITH %@", ", resting"), object: cat)
-            XCTAssertEqual(XCTWaiter.wait(for: [resting], timeout: 10), .completed)
+            // Home again, the cat goes into the box and stays there while the suggestion is open.
+            let inBox = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "in the paper box, telling"),
+                                                  object: cat)
+            XCTAssertEqual(XCTWaiter.wait(for: [inBox], timeout: 20), .completed)
             let lcd = signal.frame
             let room = cat.frame
-            // The signal sits in the room header, in reach, without covering the TV.
+            // The box is in reach, with a target larger than 44 points, and leaves the TV uncovered.
             XCTAssertTrue(history.exists)
             XCTAssertTrue(signal.isHittable)
             XCTAssertGreaterThanOrEqual(signal.frame.width, 43.99)
             XCTAssertGreaterThanOrEqual(signal.frame.height, 43.99)
-            XCTAssertEqual(signal.label, "Show Storage Suggestion")
-            signal.tap()
+            XCTAssertTrue((signal.value as? String ?? "").contains("Review what takes the space"))
+            openStorageFromBox(app)
             let review = app.buttons["reviewFiles"]
             XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5))
             XCTAssertTrue(review.waitForExistence(timeout: 5))
@@ -1904,7 +2789,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(signal.exists)
             host.setSharesDiskSpace(true)
             XCTAssertTrue(signal.waitForExistence(timeout: 5))
-            signal.tap()
+            openStorageFromBox(app)
             XCTAssertTrue(app.buttons["reviewFiles"].waitForExistence(timeout: 5), "Files are listed again only on request.")
             XCTAssertEqual(files.count, 0)
         }
@@ -1971,9 +2856,10 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         var lcd = CGRect.zero
         try withVisitHost(host, update: update, key: key) {
-            XCTAssertTrue(signal.waitForExistence(timeout: 10))
-            lcd = signal.frame
-            signal.tap()
+            // The open suggestion is on the box; the header button comes only with the move's result.
+            XCTAssertTrue(app.buttons["signalBox"].waitForExistence(timeout: 10))
+            XCTAssertFalse(signal.exists)
+            openStorageFromBox(app)
             app.buttons["reviewFiles"].tap()
             let file = app.buttons["storageFile"]
             XCTAssertTrue(file.waitForExistence(timeout: 10))
@@ -1998,7 +2884,8 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(history.waitForExistence(timeout: 5))
             XCTAssertEqual(signal.label, "Show Move Result", "The result stays reachable from the room by a button.")
             XCTAssertEqual(signal.value as? String, "File moved")
-            XCTAssertEqual(signal.frame, lcd, "The signal keeps its place in the room header.")
+            XCTAssertTrue(signal.isHittable)
+            lcd = signal.frame
             signal.tap()
             XCTAssertTrue(waitFor(result, label: general, timeout: 5))
             closeManagementPage("Mac Storage", in: app)
@@ -2057,7 +2944,7 @@ final class DashboardTests: XCTestCase {
             StorageReply(request: request.id, outcome: .listed, folder: "Downloads", files: [], destinations: [])
         }
         let cat = app.buttons["loungeCat"]
-        let signal = app.buttons["storageSignal"]
+        let signal = app.buttons["signalBox"]
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
@@ -2071,12 +2958,13 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             reveal(signal, in: app)
-            XCTAssertTrue(signal.isHittable)
+            XCTAssertTrue(signal.isHittable, "At the largest text the marked box stays in reach in the room.")
+            XCTAssertFalse(app.buttons["storageSignal"].exists)
             // The same suggestion after a relaunch is not announced again and the cat stays home.
             Thread.sleep(forTimeInterval: 4)
             XCTAssertEqual(host.offeredVisits.count, 1)
             XCTAssertEqual(cat.label, "Cat")
-            signal.tap()
+            openStorageFromBox(app)
             let review = app.buttons["reviewFiles"]
             reveal(review, in: app)
             review.tap()
@@ -2088,7 +2976,8 @@ final class DashboardTests: XCTestCase {
             closeManagementPage("Mac Storage", in: app)
             XCTAssertTrue(app.descendants(matching: .any)["metricsHistory"].waitForExistence(timeout: 5))
             let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: signal)
-            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "A resolved suggestion hides the signal.")
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed, "A resolved suggestion clears the box.")
+            XCTAssertFalse(app.buttons["storageSignal"].exists)
         }
         XCTAssertNil(host.state.withLock { $0.failure })
     }
@@ -2118,7 +3007,7 @@ final class DashboardTests: XCTestCase {
         }
         host.setStoragePressure(stage(.warning))
         let cat = app.buttons["loungeCat"]
-        let signal = app.buttons["storageSignal"]
+        let signal = app.buttons["signalBox"]
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             XCTAssertTrue(waitFor(cat, label: "Empty cushion", timeout: 15))
@@ -2140,9 +3029,10 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try pollAfterActivation(update, key: key).action)
         try withVisitHost(host, update: update, key: key) {
             reveal(signal, in: app)
+            XCTAssertFalse(app.buttons["storageSignal"].exists, "The box carries the disk stage; no header button.")
             Thread.sleep(forTimeInterval: 4)
             XCTAssertEqual(host.offeredVisits.count, 2, "the same stage is not announced after a relaunch")
-            signal.tap()
+            openStorageFromBox(app)
             XCTAssertTrue(app.staticTexts["Disk Space Critical"].waitForExistence(timeout: 10))
             let summary = app.descendants(matching: .any)["storageSummary"]
             XCTAssertTrue(summary.label.contains("At or under 2% of the disk"), summary.label)
@@ -3079,6 +3969,19 @@ extension DashboardTests {
     @discardableResult
     /// Scrolls the element into view, up or down, and says whether it can be touched there. Named apart from
     /// reveal(_:in:checkHitPoint:) so that calls to that one, which scroll both ways, never resolve to this.
+    /// Opens Mac Storage from the marked box: a tap opens it, unless the tap first brings back the cat's words, whose
+    /// Review Files button opens it.
+    private func openStorageFromBox(_ app: XCUIApplication) {
+        let box = app.buttons["signalBox"]
+        let page = app.navigationBars["Mac Storage"]
+        reveal(box, in: app)
+        box.tap()
+        if page.waitForExistence(timeout: 3) { return }
+        let review = app.buttons["boxReview"]
+        if review.exists { reveal(review, in: app); review.tap() } else { box.tap() }
+        XCTAssertTrue(page.waitForExistence(timeout: 5), "The box opens Mac Storage.")
+    }
+
     private func revealed(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
         reveal(element, in: app)
         // A row the list has not laid out has no frame, and asking whether it can be tapped would fail the test.

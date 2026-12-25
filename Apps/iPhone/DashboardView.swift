@@ -10,7 +10,16 @@ struct DashboardView: View {
     @State private var page: ManagementPage?
     @State private var selectedFile: String?
     @State private var approval: StorageFile?
-    @State private var announcement: CatAnnouncement?
+    /// Whether the decision screen is open over the room.
+    @State private var reviewingTeam = false
+    /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
+    /// still described after the connection drops and the phone lets go of the card.
+    @State private var openedTeam: LoungeCard?
+    /// Whether this screen sent the user's approval of the opened request.
+    @State private var approvedTeam = false
+    /// Whether the last card of the opened request is one this iPhone confirmed. Kept when the connection drops, so the
+    /// board still says the Mac may have started; a later card of the request says where it is instead.
+    @State private var confirmedOpened = false
 
     // Use the same preference for the visit clock, the cat's poses and the readings.
     private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
@@ -46,7 +55,9 @@ struct DashboardView: View {
                                range: $historyRange, memoryText: memory,
                                diskText: capacity(link.metrics?.diskFree),
                                review: keepsStoragePage ? { page = .storage } : nil,
-                               announcement: announcement?.text,
+                               lead: reviewingTeam ? nil : catCalls.first,
+                               marked: reviewingTeam ? catCalls : Array(catCalls.dropFirst()),
+                               decision: reviewingTeam ? teamDecision : nil,
                                headerAbove: dynamicTypeSize > .large, layout: link.loungeLayout,
                                covered: page != nil) {
                     roomHeader
@@ -64,15 +75,31 @@ struct DashboardView: View {
             }
         }
         .onChange(of: link.catCue) { _, cue in
-            guard let cue else { return }
-            if cue.reason == .lowSpace {
-                let text = link.storage.pressure.flatMap { $0.cueID == cue.id ? "\($0.name) on your Mac. Tap the drive to see why." : nil }
-                announcement = CatAnnouncement(id: cue.id, text: text ?? "Your Mac is low on disk space. Tap the drive to review files.")
-            }
+            guard cue != nil else { return }
             link.visitForCue(reduceMotion: reduceMotion)
+        }
+        .onChange(of: link.loungeCard) { _, card in
+            // The opened request follows its own later states; another request leaves it as it was.
+            if reviewingTeam, let card, let opened = openedTeam, TeamDecisionScreen.sameRequest(card, opened) {
+                openedTeam = card
+                confirmedOpened = link.confirmedTeam == card
+            }
+        }
+        .onChange(of: link.confirmedTeam) { _, confirmed in
+            if let confirmed, let opened = openedTeam, confirmed == link.loungeCard,
+               TeamDecisionScreen.sameRequest(confirmed, opened) {
+                confirmedOpened = true
+            }
         }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
+        }
+        .task(id: teamScreen?.deadline) {
+            guard let deadline = teamScreen?.deadline else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.05))
+                deadlineTick &+= 1
+            } catch { return }
         }
         .onChange(of: keepsStoragePage) { _, keeps in
             if !keeps, page == .storage, signalReason == nil { page = nil }
@@ -104,6 +131,77 @@ struct DashboardView: View {
             }
             .preferredColorScheme(.light)
         }
+    }
+
+    /// The team.v1 card the Mac shows now, as the room says it.
+    private var teamScreen: TeamDecisionScreen? {
+        guard let card = link.loungeCard, card.kind == "team.v1" else { return nil }
+        return TeamDecisionScreen(card: card, confirmed: link.confirmedTeam == card, live: link.status == .live,
+                                  sending: link.loungeReply != nil, now: now)
+    }
+
+    /// Bumped when a decision's deadline passes, so the wand and the buttons change then without a new card.
+    @State private var deadlineTick = 0
+    private var now: Date {
+        _ = deadlineTick
+        return Date()
+    }
+
+    /// What the cat tells about, in the order of `CatSignal`: a waiting decision first, then something to clean up. Each
+    /// lasts exactly as long as its record does, so nothing it says stays after its cause has gone.
+    private var catCalls: [CatCall] {
+        var calls: [CatCall] = []
+        // Only while the user can still act: a decision before its deadline, or an approval still in its undo time.
+        if let card = link.loungeCard, let screen = teamScreen, let line = screen.catLine {
+            calls.append(CatCall(signal: .wand, id: "team:\(card.id):\(card.generation)",
+                                 // In the undo time the card's title only repeats the state the line says.
+                                 text: line,
+                                 title: [.deciding, .cannotDecide].contains(screen.phase) ? screen.notice : nil,
+                                 act: openTeamDecision))
+        }
+        let storage = link.storage
+        if let alert = storage.pressure {
+            calls.append(CatCall(signal: .box, id: "box:\(alert.cueID.uuidString)",
+                                 text: "\(alert.name) on your Mac. Review what takes the space.",
+                                 actionTitle: "Review Files", actionID: "boxReview",
+                                 act: keepsStoragePage ? { page = .storage } : nil))
+        } else if let notice = storage.openSuggestion {
+            calls.append(CatCall(signal: .box, id: "box:\(notice.id.uuidString)",
+                                 text: "Your Mac is low on disk space. Review what takes the space.",
+                                 actionTitle: "Review Files", actionID: "boxReview",
+                                 act: keepsStoragePage ? { page = .storage } : nil))
+        }
+        return calls
+    }
+
+    private func openTeamDecision() {
+        openedTeam = link.loungeCard?.kind == "team.v1" ? link.loungeCard : nil
+        approvedTeam = false
+        confirmedOpened = openedTeam != nil && link.confirmedTeam == openedTeam
+        reviewingTeam = openedTeam != nil
+    }
+
+    /// The decision screen for the card the Mac shows now. A card that went away, or a lost connection, is said there
+    /// instead of closing the screen under the user.
+    private var teamDecision: TeamDecision {
+        TeamDecision(
+            screen: TeamDecisionScreen(card: link.loungeCard, opened: openedTeam, approved: approvedTeam,
+                                       confirmed: link.loungeCard.map { link.confirmedTeam == $0 } ?? confirmedOpened,
+                                       live: link.status == .live, sending: link.loungeReply != nil, now: now),
+            decide: { [link, openedTeam] action in
+                // Only the request the user opened: a different request or version that arrived meanwhile has not
+                // been read here. PhoneLink checks the exact card again before anything is sent.
+                guard let card = link.loungeCard, let opened = openedTeam,
+                      TeamDecisionScreen.sameRequest(card, opened) else { return }
+                // Recorded only when the approval really went out: PhoneLink sends nothing the card does not allow.
+                if link.chooseTeam(action.rawValue, on: card), action == .approve { approvedTeam = true }
+            },
+            close: {
+                reviewingTeam = false
+                openedTeam = nil
+                approvedTeam = false
+                confirmedOpened = false
+            })
     }
 
     /// Disk space and the storage suggestion, opened from the drive in the room or the storage signal.
@@ -186,7 +284,19 @@ struct DashboardView: View {
                     .accessibilityLabel("Connection Help")
                     .accessibilityIdentifier("connectionHelp")
                 }
-                managementMenu(ink: .primary).background(.thinMaterial, in: Circle().inset(by: 4))
+                if reviewingTeam {
+                    Button { reviewingTeam = false } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 17, weight: .bold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .background(.thinMaterial, in: Circle().inset(by: 2))
+                    .accessibilityLabel("Back to the room")
+                    .accessibilityIdentifier("team-close")
+                } else {
+                    managementMenu(ink: .primary).background(.thinMaterial, in: Circle().inset(by: 4))
+                }
             }
             .lineLimit(1).minimumScaleFactor(0.75)
             .padding(.horizontal, 20)
@@ -285,7 +395,15 @@ struct DashboardView: View {
 
     private var listedFiles: [String] { (link.storage.listing?.files ?? []).map { $0.id } }
 
-    private var showsStorageSignal: Bool { signalReason != nil }
+    /// While a suggestion is open the box in the room carries it and opens the same page, at every text size and
+    /// wherever the cat is, so the header shows no second button for it. A move that needs a look or a finished move
+    /// has no box, so only those keep the header button.
+    private var showsStorageSignal: Bool {
+        switch signalReason {
+        case nil, .suggestion: false
+        case .unconfirmedMove, .moveResult: true
+        }
+    }
 
     /// A warning or move result remains reachable even when the disk reading is absent.
     private enum SignalReason { case suggestion, unconfirmedMove, moveResult(StorageReply.Outcome) }

@@ -574,7 +574,7 @@ public struct TeamReceipt: Sendable {
         || (prior == "pending_undo" && submission == .revocation)
     }
     state = "unknown"
-    reason = "Waiting for independent readback."
+    reason = "No other agent has read the file back to check it yet."
     guard let reply else { return }
     if let receipt = reply.start {
       guard receipt.execution_id == "team:" + review.operationID,
@@ -633,6 +633,8 @@ public struct TeamReceipt: Sendable {
       "Executor": executor,
     ]
     fields["Reason"] = reason
+    // Read-only, for the phone's "Decide by": AgentCottage refuses a decision sent at or after this time.
+    if state == "awaiting_decision" { fields["expires_at"] = review.expiresAt }
     fields["Execution"] = start?.execution_id
     if state == "verified" {
       fields["Saved by"] = fields.removeValue(forKey: "Executor")

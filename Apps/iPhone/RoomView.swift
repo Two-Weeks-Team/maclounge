@@ -20,14 +20,22 @@ struct RoomsSection: View {
     @ViewBuilder private var roomsAndDecisions: some View {
         if link.status == .live, let card = link.loungeCard, card.kind == "team.v1" {
             Section("Shared document") {
-                if card.fields["State"] == "awaiting_decision" {
+                // The same conditions PhoneLink sends by: no button that would send nothing.
+                if TeamDecisionScreen.allows(.approve, on: card) {
                     Button("Approve change") { link.chooseTeam("approve", on: card) }
                         .accessibilityIdentifier("team-approve")
                     Button("Reject change", role: .destructive) { link.chooseTeam("reject", on: card) }
                         .accessibilityIdentifier("team-reject")
-                } else if card.fields["State"] == "pending_undo" {
+                } else if TeamDecisionScreen.allows(.revoke, on: card, confirmed: link.confirmedTeam == card) {
                     Button("Revoke approval", role: .destructive) { link.chooseTeam("revoke", on: card) }
                         .accessibilityIdentifier("team-revoke")
+                } else if card.fields["State"] == "awaiting_decision", let refusal = TeamDecisionScreen.refusal(for: card) {
+                    Label(refusal, systemImage: "exclamationmark.circle")
+                        .accessibilityIdentifier("team-cannot-decide")
+                } else if link.confirmedTeam == card {
+                    Label("Your iPhone confirmed your approval. It is not known yet whether the change started.",
+                          systemImage: "hourglass")
+                        .accessibilityIdentifier("team-confirmed")
                 } else if card.fields["State"] == "verified" {
                     Label("Independent readback confirmed", systemImage: "checkmark.seal")
                         .accessibilityIdentifier("team-readback")
