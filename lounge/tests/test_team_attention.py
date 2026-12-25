@@ -1,0 +1,256 @@
+"""ML06.1: an unresolved promise is suggested once, from the latest ledger, and nothing runs because of it."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+from cottage.core import Core, canonical, stamp, uid
+from lounge import notify_policy
+from lounge.executor import tick
+from lounge.runner import handle, resolve, seed
+from lounge.scenes import SCENES
+
+RULES = dict(confirmed=True, version=1, sources=["calendar"])
+PERSON = "나"
+
+
+@pytest.fixture(params=["ref", "rust"])
+def c(request, tmp_path):
+    c = Core(tmp_path / "lounge.db", request.param)
+    seed(c)
+    return c
+
+
+def suggested(c):
+    return [
+        f["body"]
+        for f in c.next_bridge(0, 100000)
+        if f["type"] == "card" and str(f["body"].get("id", "")).startswith("suggest-")
+    ]
+
+
+def effects(c):
+    """What could only come from acting: requests, decisions, receipts and the person's own rule."""
+    return [
+        c.q(f"SELECT count(*) FROM {t}")[0][0]
+        for t in ("approval_requests", "approval_decisions", "receipts")
+    ] + [len(notify_policy.versions(c, PERSON))]
+
+
+def request_of(c, event_id):
+    return [
+        r
+        for r in c.trace(event_id)["approval_requests"]
+        if not c.data("SELECT data FROM approval_decisions WHERE id=?", r["id"])
+    ][-1]
+
+
+def decide(c, e, **kw):
+    return notify_policy.attention(c, PERSON, e, kw.pop("rules", RULES), **kw)
+
+
+def test_team_attention(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    before = effects(c)
+    # The same evidence a hundred times: one suggestion, and nothing acts on it.
+    seen = [decide(c, a)["decision"] for _ in range(100)]
+    assert seen.count("propose") == 1 and set(seen) == {"propose", "silent"}
+    assert len(suggested(c)) == 1
+    assert suggested(c)[0]["question"].endswith("Nothing runs until you ask.")
+    assert effects(c) == before
+
+    # An important correction is suggested again, once.
+    b = handle(c, SCENES["promise_18"], "replay")
+    before = effects(c)
+    again = [decide(c, b)["decision"] for _ in range(100)]
+    assert again.count("propose") == 1 and len(suggested(c)) == 2
+    # The older revision is never suggested again once a newer one stands.
+    assert decide(c, a)["reason"] == "superseded"
+    assert effects(c) == before
+
+    # Handled work is never suggested: approved and confirmed by its receipt.
+    resolve(c, request_of(c, b["id"]), "approve")
+    tick(c, notify_policy.stamp(seconds=11))
+    assert [decide(c, b)["decision"] for _ in range(100)] == ["silent"] * 100
+    assert decide(c, b)["reason"] == "settled" and len(suggested(c)) == 2
+
+
+def test_quiet_states_and_consent(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    before = effects(c)
+    # Focus holds it; a source the room did not allow or a rule not yet confirmed never suggests.
+    assert decide(c, a, focused=True)["decision"] == "hold"
+    assert decide(c, a, rules=dict(RULES, sources=["mail"]))["decision"] == "silent"
+    assert decide(c, a, rules=dict(RULES, confirmed=False))["decision"] == "ask"
+    for text, outcome in (
+        ("감사합니다", "silent"),
+        ("완료했습니다", "silent"),
+        ("나중에 볼게요", "hold"),
+    ):
+        said = dict(a, payload=dict(a["payload"], text=text))
+        assert decide(c, said)["decision"] == outcome
+    # A suggested change to the person's own rule asks for consent and saves nothing.
+    change = dict(a, payload=dict(a["payload"], notify_policy=dict(max_per_day=1)))
+    assert decide(c, change) == dict(
+        decision="ask", reason="consent", object_key=decide(c, change)["object_key"]
+    )
+    assert not suggested(c) and effects(c) == before
+    # After focus the same evidence is suggested once.
+    assert decide(c, a)["decision"] == "propose" and len(suggested(c)) == 1
+
+
+def test_the_offer_snapshot_is_not_the_ledger(c):
+    a = handle(c, SCENES["promise_17"], "replay")
+    resolve(c, request_of(c, a["id"]), "approve")
+    tick(c, notify_policy.stamp(seconds=11))
+    # A HandoffV1 packet lists what was open when it was offered. The ledger decides what is open now.
+    snapshot = dict(
+        a, payload=dict(a["payload"], open_items=[dict(id=a["id"], state="open")])
+    )
+    assert decide(c, snapshot) == dict(
+        decision="silent", reason="settled", object_key=decide(c, a)["object_key"]
+    )
+    assert not suggested(c)
+
+
+def test_only_the_ledgers_allowed_source_is_suggested(c):
+    """The ledger's own source must be the one passed and be named in the room's list of sources."""
+    a = handle(c, SCENES["promise_17"], "replay")
+    before = effects(c)
+    relabelled = dict(a, source="mail")
+    for evidence, rules in (
+        (relabelled, dict(RULES, sources=["mail"])),
+        (relabelled, RULES),
+        (dict(a, source=None), dict(RULES, sources=[None])),
+        (a, dict(RULES, sources="other_calendar_data")),
+        (a, dict(RULES, sources="calendar")),
+        (a, dict(RULES, sources=[["calendar"]])),
+        (a, dict(RULES, sources={"calendar": True})),
+    ):
+        got = decide(c, evidence, rules=rules)
+        assert got["decision"] == "silent" and got["reason"] == "not_allowed", rules
+    assert not suggested(c) and effects(c) == before
+    assert not c.q(
+        "SELECT count(*) FROM store_items WHERE ns=?", notify_policy.SUGGESTIONS
+    )[0][0]
+    # The ledger's own source, allowed by the list, is suggested once as before.
+    assert decide(c, a)["decision"] == "propose" and len(suggested(c)) == 1
+
+
+def test_what_is_shown_held_or_asked_comes_from_the_ledger(c, tmp_path):
+    """Another title passed in is never shown, and a saved later or rule change holds or asks even when left out."""
+    a = handle(c, SCENES["promise_17"], "replay")
+    before = effects(c)
+    assert decide(c, dict(a, id="not-in-this-ledger"))["reason"] == "not_allowed"
+    assert decide(c, dict(a, subject="UNRELATED EXAMPLE"))["decision"] == "propose"
+    (card,) = suggested(c)
+    assert card["title"] == "Still open: " + c.get("events", a["id"])["subject"]
+    assert "UNRELATED" not in canonical(card)
+    assert effects(c) == before
+
+    assert len(suggested(c)) == 1 and effects(c) == before
+
+    raw = SCENES["promise_17"]
+    for name, extra, field, outcome in (
+        ("later", dict(text="나중에 볼게요"), "text", ("hold", "later")),
+        ("thanks", dict(text="감사합니다"), "text", ("silent", "thanks")),
+        ("change", dict(notify_policy=dict(max_per_day=1)), "notify_policy", ("ask", "consent")),
+    ):
+        other = Core(tmp_path / f"{name}.db", c.backend)
+        seed(other)
+        _, saved = other.ingest(dict(raw, payload=dict(raw["payload"], **extra)))
+        start = effects(other)
+        bare = dict(saved, payload={k: v for k, v in saved["payload"].items() if k != field})
+        got = notify_policy.attention(other, PERSON, bare, RULES)
+        assert (got["decision"], got["reason"]) == outcome, name
+        assert not suggested(other) and effects(other) == start, name
+
+
+def lounge(home, backend, *args):
+    env = dict(os.environ, LOUNGE_HOME=str(home))
+    env.pop("LOUNGE_REF", None)
+    if backend == "ref":
+        env["LOUNGE_REF"] = "1"
+    return subprocess.run(
+        [sys.executable, "-m", "lounge.cli", *args], env=env, capture_output=True, text=True
+    )
+
+
+def cards_after(path, after):
+    """The suggestion cards a Mac that last saw after_seq receives on connecting, with their sequence numbers."""
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(1.5)
+        client.connect(str(path))
+        hello = dict(v=1, id=uid(), ts=stamp(), type="hello", body=dict(after_seq=after))
+        client.sendall((canonical(hello) + "\n").encode())
+        got = []
+        with client.makefile("rb") as stream:
+            try:
+                while line := stream.readline():
+                    f = json.loads(line)
+                    if f["type"] == "card" and f["body"]["id"].startswith("suggest-"):
+                        got.append((f["seq"], f["body"]))
+            except (socket.timeout, TimeoutError):
+                pass
+    return got
+
+
+@pytest.mark.parametrize("backend", ["ref", "rust"])
+def test_the_suggest_command_reaches_the_mac_bridge_once(backend):
+    """Run as a command with every input explicit: one card on the bridge, none for what is held, none again."""
+    from test_bridge import host_ready
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        home = Path(d)
+        c = Core(home / "lounge.db", backend)
+        seed(c)
+        a = handle(c, SCENES["promise_17"], "replay")
+        before = effects(c)
+        (home / "rules.json").write_text(json.dumps(RULES))
+        (home / "draft.json").write_text(json.dumps(dict(RULES, confirmed=False)))
+
+        def run(*args):
+            out = lounge(home, backend, "suggest", *args)
+            assert out.returncode == 0, out.stderr
+            return json.loads(out.stdout)
+
+        rule = ("--rules", str(home / "rules.json"))
+        draft = ("--rules", str(home / "draft.json"))
+        person = ("--person", PERSON)
+        off, on = ("--focus", "off"), ("--focus", "on")
+        assert run(a["id"], *draft, *person, *off)["reason"] == "room_rules"
+        assert run(a["id"], *rule, *person, *on)["decision"] == "hold"
+        assert run("no-such-event", *rule, *person, *off)["reason"] == "not_found"
+        # Nothing is assumed: without the rule, the person or the focus state the command refuses.
+        for args in ((*person, *off), (*rule, *off), (*rule, *person)):
+            assert lounge(home, backend, "suggest", a["id"], *args).returncode == 2
+        assert not suggested(Core(home / "lounge.db", backend))
+
+        assert run(a["id"], *rule, *person, *off)["decision"] == "propose"
+        assert run(a["id"], *rule, *person, *off)["reason"] == "duplicate"
+        again = Core(home / "lounge.db", backend)
+        assert len(suggested(again)) == 1 and effects(again) == before
+
+        host = subprocess.Popen(
+            [sys.executable, "-m", "lounge.cli", "daemon"],
+            env=dict(os.environ, LOUNGE_HOME=d, LOUNGE_REF="1"),
+        )
+        try:
+            path = home / "cottaged.sock"
+            host_ready(path, host)
+            (first,) = cards_after(path, 0)
+            assert first[1]["title"] == "Still open: " + again.get("events", a["id"])["subject"]
+            assert first[1]["question"].endswith("Nothing runs until you ask.")
+            # A Mac that reconnects after the card sees nothing new; one that starts over sees the same card once.
+            assert cards_after(path, first[0]) == []
+            assert run(a["id"], *rule, *person, *off)["reason"] == "duplicate"
+            assert cards_after(path, first[0]) == [] and cards_after(path, 0) == [first]
+        finally:
+            host.terminate()
+            host.wait(timeout=5)
+        assert effects(Core(home / "lounge.db", backend)) == before

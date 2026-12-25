@@ -143,6 +143,14 @@ struct ApprovalView: View {
             }
           }
         }
+      } else if card.id.hasPrefix("suggest-") {
+        // A suggestion only points at a promise still open in the ledger. Setting it aside here asks the host
+        // for nothing and grants nothing; the host does not suggest the same revision again. The card's Question
+        // line already says nothing runs until asked, and the iPhone shows that line too, so it is not repeated here.
+        LoungeCardNote("Suggestion only.")
+          .accessibilityIdentifier("loungeSuggestionNote")
+        Button("Not Now") { client.cards.removeAll { $0.id == card.id } }
+          .accessibilityIdentifier("loungeSuggestionNotNow")
       } else if let people = card.candidates {
         // Who the drafted reply is for. Picking one asks for approval of that reply; nothing is sent yet.
         ForEach(Array(people.enumerated()), id: \.offset) { pick, person in
@@ -156,8 +164,7 @@ struct ApprovalView: View {
       } else {
         Button("Dismiss") { client.send("correct", ["verdict_id": card.id, "decision": "silent"]) }
       }
-    }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(
-      .quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }.padding(14).frame(maxWidth: .infinity, alignment: .leading).loungeCardBackground()
   }
 }
 
