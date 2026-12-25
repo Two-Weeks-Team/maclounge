@@ -696,7 +696,9 @@ final class DashboardTests: XCTestCase {
             let board = app.descendants(matching: .any)["teamBoard"]
             XCTAssertTrue(board.waitForExistence(timeout: 5))
             XCTAssertTrue(app.staticTexts["Nothing runs until you approve a request."].exists)
-            XCTAssertTrue(app.staticTexts["Comes here: Agents’ requests and cards"].exists)
+            // The drawer under the TV shows all of what comes here; it is not cut short.
+            let drawer = app.descendants(matching: .any)["teamDrawer"]
+            XCTAssertTrue(drawer.label.contains("Comes here") && drawer.label.contains("Requests, cards"), drawer.label)
             XCTAssertEqual(app.buttons["team-approve"].label, "Receive")
             XCTAssertEqual(app.buttons["team-reject"].label, "Don’t Receive")
             saveScreenshot(app, named: "Receive requests question")
@@ -708,7 +710,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(try poll(asking, key: key).sharingChoice, .receive)
         XCTAssertEqual(try poll(asking, key: key).sharingChoice, .receive)
         let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive)
-        XCTAssertEqual(try poll(saved, key: key).sharingChoice, .receive, "The status answering the saved poll")
+        XCTAssertNil(try poll(saved, key: key).sharingChoice, "The Mac saved it: nothing more is sent.")
         XCTAssertNil(try poll(saved, key: key).sharingChoice)
         XCTAssertFalse(app.buttons["sharing-review"].exists)
     }
@@ -740,6 +742,49 @@ final class DashboardTests: XCTestCase {
             toggle.switches.firstMatch.tap()
         }
         XCTAssertEqual(try poll(declined, key: key).sharingChoice, .receive)
+    }
+
+    /// The question at the largest text size, light and dark: every sentence and both answers can be reached, and the
+    /// answer still goes to the Mac.
+    private func walkSharingQuestionAtLargestText(dark: Bool, name: String) throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: dark, phoneSharing: .notAsked)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            let review = app.buttons["sharing-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 25))
+            XCTAssertTrue(review.isHittable)
+            saveScreenshot(app, named: name + " 1 the cat asks")
+            review.tap()
+            XCTAssertTrue(app.buttons["team-reject"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["teamMessage"].isHittable, "The first sentence is in view.")
+            saveScreenshot(app, named: name + " 2 the question")
+            for line in ["Your Mac can send its agents’ requests and cards to this iPhone.",
+                         "Nothing runs until you approve a request.",
+                         "You can change this later in Settings on this iPhone or in Lounge on your Mac."] {
+                XCTAssertTrue(app.staticTexts[line].exists, line)
+            }
+            for _ in 0..<6 where !app.buttons["team-reject"].isHittable { app.swipeUp() }
+            for id in ["team-approve", "team-reject"] {
+                let button = app.buttons[id]
+                XCTAssertTrue(button.isHittable, id)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99, id)
+            }
+            saveScreenshot(app, named: name + " 3 both answers")
+            app.buttons["team-reject"].tap()
+        }
+        XCTAssertEqual(try poll(asking, key: key).sharingChoice, .decline)
+    }
+
+    func testTheSharingQuestionAtTheLargestTextLight() throws {
+        try walkSharingQuestionAtLargestText(dark: false, name: "Sharing largest light")
+    }
+
+    func testTheSharingQuestionAtTheLargestTextDark() throws {
+        try walkSharingQuestionAtLargestText(dark: true, name: "Sharing largest dark")
     }
 
     /// An earlier Mac sends no choice: the phone neither asks nor shows the setting, and sends no answer.

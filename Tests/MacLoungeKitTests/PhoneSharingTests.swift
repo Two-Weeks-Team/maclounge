@@ -92,7 +92,7 @@ final class PhoneSharingTests: XCTestCase {
     XCTAssertNil(screen.target)
     XCTAssertNil(screen.change)
     XCTAssertNil(screen.version)
-    XCTAssertEqual(screen.drawer, .init(label: "Comes here", value: "Agents’ requests and cards"))
+    XCTAssertEqual(screen.drawer, .init(label: "Comes here", value: "Requests, cards"))
     XCTAssertEqual(screen.message, [
       "Your Mac can send its agents’ requests and cards to this iPhone.",
       "Nothing runs until you approve a request.",

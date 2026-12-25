@@ -110,7 +110,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
   public static func sharingQuestion() -> TeamDecisionScreen {
     TeamDecisionScreen(
       phase: .sharing, headline: "Receive requests from your Mac?",
-      drawer: Drawer(label: "Comes here", value: "Agents’ requests and cards"),
+      drawer: Drawer(label: "Comes here", value: "Requests, cards"),
       message: ["Your Mac can send its agents’ requests and cards to this iPhone.",
                 "Nothing runs until you approve a request.",
                 "You can change this later in Settings on this iPhone or in Lounge on your Mac."],
