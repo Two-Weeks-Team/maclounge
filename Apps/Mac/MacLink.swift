@@ -122,7 +122,9 @@ final class MacLink: ObservableObject {
     private var storagePressure = StoragePressure()
     /// The one build cache offered to the registered iPhone, and what became of the answer to it.
     // Orca names the chosen project again just before anything moves out of or back into its folder.
-    private let cacheDesk = PhoneCacheDesk(tools: .init(confirm: { ActionGate.shared.confirms($0) }))
+    // One owner for the offer, its result, the lookup of a moved item and any separate choice. Without a handler that
+    // can act on one exact item, the separate choice is never asked; moves still keep their same-volume readings.
+    private let cacheDesk = PhoneCacheExactItem(tools: .init(confirm: { ActionGate.shared.confirms($0) }))
     private var cacheWatch: [AnyCancellable] = []
     private var storageTrend = StorageTrend()
     /// Jobs started through maclounge-job; read every few seconds, never written by the app.
@@ -289,6 +291,7 @@ final class MacLink: ObservableObject {
             PhoneSharingChoice.shared.use(registration: VisitRegistration.tag(for: candidate.key))
             KnowingYou.shared.use(registration: VisitRegistration.tag(for: candidate.key))
             cacheDesk.update(nil)
+            cacheDesk.interruptReturns()
             agent.allowPhone = false
             agent.location = .unknown
             registration = candidate
@@ -313,6 +316,7 @@ final class MacLink: ObservableObject {
             PhoneSharingChoice.shared.forget()
             KnowingYou.shared.forget()
             cacheDesk.update(nil)
+            cacheDesk.interruptReturns()
             agent.allowPhone = false
             agent.location = .unknown
             registration = nil
@@ -560,6 +564,8 @@ final class MacLink: ObservableObject {
         let cacheShared = sharesDiskSpace && PhoneSharingChoice.shared.value.sends
         cacheDesk.update(cacheLive(current))
         if cacheShared, storagePressure.confirmedAlert != nil { cacheDesk.searchIfNeeded() }
+        // Checks, off the main thread, whether the move this connection just made may be asked about once more.
+        cacheDesk.prepareInvitation()
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
                               lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
@@ -619,12 +625,15 @@ final class MacLink: ObservableObject {
         let time = ProcessInfo.processInfo.systemUptime
         wifiPeer.authenticated(phoneStatus, via: response.route)
         let gap = lastSeen.map { time - $0 } ?? 0
+        let newSession = PhoneCacheSession.breaks(previous: activeRoute, route: response.route,
+                                                  lastSeen: lastSeen, now: time)
         lastSeen = time
         pollCount += 1
         let route = response.route
+        // Another authenticated session, on another route or the same one after the connection was lost: a question
+        // about a moved item is never carried over to it, before any answer in this reply is read.
+        if newSession { cacheDesk.interruptReturns() }
         if activeRoute != route {
-            // Another authenticated session: a question about a moved item is never carried over to it.
-            if activeRoute != nil { cacheDesk.interruptReturns() }
             logger.notice("\(route.displayName, privacy: .public) updates active. Gap in seconds: \(gap, privacy: .public)")
             activeRoute = route
         }

@@ -167,7 +167,7 @@ final class KnowingYou: ObservableObject {
 
   /// The folders of the projects the user chose on the registered iPhone, by project ID: only a list row that is the
   /// repository and remote chosen, once its first read named it in Orca, as for reading it.
-  var chosenFolders: [String: String] { projects.chosenFolders(in: catalog) }
+  var chosenFolders: ProjectReadingKeeper.CacheFolders { projects.cacheFolders(in: catalog) }
 
   func use(registration: String?) {
     registered = registration != nil
