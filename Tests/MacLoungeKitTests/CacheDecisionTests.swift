@@ -73,6 +73,18 @@ final class CacheDecisionTests: XCTestCase {
     XCTAssertEqual(relaunched.outcome?.state, .partial)
     relaunched.receive(offer: nil, outcome: CacheOutcome(offer: UUID(), state: .moved), now: 1)
     XCTAssertEqual(relaunched.outcome?.state, .partial, "Another answer's outcome is not shown.")
+    // Once read it is not told again, though the Mac keeps sending it.
+    relaunched.forgetOutcome()
+    relaunched.receive(offer: nil, outcome: CacheOutcome(offer: shown.id, state: .partial), now: 2)
+    XCTAssertNil(relaunched.outcome)
+    XCTAssertNil(CacheDecision(restoring: relaunched.saved).outcome)
+    // One still under way is not forgotten.
+    var working = CacheDecision()
+    working.receive(offer: shown, outcome: nil, now: 0)
+    working.choose(shown, approve: true, now: 0)
+    working.receive(offer: nil, outcome: CacheOutcome(offer: shown.id, state: .working), now: 1)
+    working.forgetOutcome()
+    XCTAssertEqual(working.outcome?.state, .working)
   }
 
   /// A Mac that predates the offer, or sends one this app can't read, leaves the rest of the poll as it was.

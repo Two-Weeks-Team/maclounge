@@ -206,6 +206,11 @@ public struct CacheDecision: Equatable, Sendable {
     return now < deadline
   }
 
+  /// The user read the final outcome: it is not told again. One still under way stays.
+  public mutating func forgetOutcome() {
+    if answer == nil { outcome = nil }
+  }
+
   /// Records the user's choice on the offer as shown. Nil when it can no longer be answered.
   @discardableResult
   public mutating func choose(_ offer: CacheOffer, approve: Bool, now: TimeInterval) -> CacheAnswer? {

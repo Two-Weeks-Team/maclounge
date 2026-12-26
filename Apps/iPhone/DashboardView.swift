@@ -132,9 +132,9 @@ struct DashboardView: View {
             CacheOfferSheet(link: link, offer: offer, close: { reviewingCache = nil })
         }
         .sheet(isPresented: $readingCacheOutcome, onDismiss: {
-            if let outcome = link.cache.outcome {
-                closedCalls.insert("cache-result:\(outcome.offer):\(outcome.state.rawValue)")
-            }
+            guard let outcome = link.cache.outcome else { return }
+            if outcome.isFinal { link.closeCacheOutcome() }
+            else { closedCalls.insert("cache-result:\(outcome.offer):\(outcome.state.rawValue)") }
         }) {
             CacheOutcomeSheet(link: link, close: { readingCacheOutcome = false })
         }
@@ -235,16 +235,12 @@ struct DashboardView: View {
                                  title: "Something I Noticed", actionID: "memory-review",
                                  act: { reviewingMemory = entry }))
         }
-        // One build cache in a folder the user chose, while it can still be answered; then what the Mac did with it.
+        // One build cache in a folder the user chose, while it can still be answered.
         if let offer = link.cacheOffer {
             calls.append(CatCall(signal: .box, id: "cache:\(offer.id)",
                                  text: "I found build files in \(offer.project) you can move to the Trash. Take a look?",
                                  title: "Build Files", actionTitle: "Review", actionID: "cache-review",
                                  act: { reviewingCache = offer }))
-        } else if let outcome = link.cache.outcome {
-            calls.append(CatCall(signal: .box, id: "cache-result:\(outcome.offer):\(outcome.state.rawValue)",
-                                 text: outcome.catLine, title: "Build Files", actionTitle: "See What Happened",
-                                 actionID: "cache-result", act: { readingCacheOutcome = true }))
         }
         let storage = link.storage
         if let alert = storage.pressure {
@@ -257,6 +253,12 @@ struct DashboardView: View {
                                  text: "Your Mac is low on disk space. Review what takes the space.",
                                  actionTitle: "Review Files", actionID: "boxReview",
                                  act: keepsStoragePage ? { page = .storage } : nil))
+        }
+        // What the Mac did with the answer, until the user read it; low disk space is told first.
+        if link.cacheOffer == nil, let outcome = link.cache.outcome {
+            calls.append(CatCall(signal: .box, id: "cache-result:\(outcome.offer):\(outcome.state.rawValue)",
+                                 text: outcome.catLine, title: "Build Files", actionTitle: "See What Happened",
+                                 actionID: "cache-result", act: { readingCacheOutcome = true }))
         }
         return calls
     }

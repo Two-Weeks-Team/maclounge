@@ -1020,8 +1020,18 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Free space")).firstMatch.exists,
                            "No freed space for a partial result.")
             saveScreenshot(app, named: "Build files partly back")
+            app.buttons["cache-outcome-close"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForNonExistence(timeout: 5))
+            // Read once, it is not told again, though the Mac still sends it; a relaunch does not bring it back.
+            XCTAssertFalse(app.buttons["cache-result"].waitForExistence(timeout: 3))
+            XCTAssertTrue(app.buttons["signalBox"].waitForNonExistence(timeout: 5))
         }
         XCTAssertNil(try poll(finished, key: key).cacheAnswer)
+        app.terminate()
+        app.launch()
+        try withDashboardUpdates(finished, key: key, rejectLoungeReplies: true) {
+            XCTAssertFalse(app.buttons["signalBox"].waitForExistence(timeout: 5))
+        }
     }
 
     /// Keep sends a keep for the offer as shown; an offer the Mac took back, or whose time ran out, has no buttons and

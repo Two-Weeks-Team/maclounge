@@ -117,6 +117,15 @@ final class PhoneLink: ObservableObject {
         return true
     }
 
+    /// The user read what the Mac did; the cat does not tell it again, also after a relaunch.
+    func closeCacheOutcome() {
+        var next = cache
+        next.forgetOutcome()
+        guard next != cache else { return }
+        cache = next
+        saveCache()
+    }
+
     private func loadCache(_ registration: String) {
         cacheRegistration = registration
         let saved = (try? Self.cacheLocation.read()).flatMap { try? JSONDecoder().decode(SavedCache.self, from: $0) }
