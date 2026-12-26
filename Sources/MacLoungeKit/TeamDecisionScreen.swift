@@ -6,6 +6,8 @@ public struct TeamDecisionScreen: Equatable, Sendable {
   public enum Phase: String, Equatable, Sendable {
     case deciding, cannotDecide, expired, undoWindow, confirmed, onHold, checking, unconfirmed, saved, declined,
       cancelled, changed, disconnected, gone
+    /// Not a card: the one question whether the Mac sends cards and requests to this iPhone at all.
+    case sharing
   }
 
   /// The choices the card allows. The raw values are the ones `PhoneLink.chooseTeam` sends.
@@ -48,6 +50,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     case .deciding: "A request needs your decision."
     case .cannotDecide: "A request came that can’t be decided on this iPhone."
     case .undoWindow: "You approved it. You can still undo it."
+    case .sharing: "Your Mac asks whether to send its requests here."
     default: nil
     }
   }
@@ -75,16 +78,50 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     return nil
   }
 
+  /// Whether the card's time to decide is over: the same test the board shows "The time to decide has passed" by.
+  /// AgentCottage refuses a choice after it, so none is offered or sent.
+  public static func passed(_ card: LoungeCard, now: Date = Date()) -> Bool {
+    guard let text = card.fields["expires_at"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+          let deadline = instant(text) else { return false }
+    return deadline <= now
+  }
+
   /// Whether this iPhone may send the choice on the card. `confirmed`: this iPhone already sent the confirmation of
   /// its approval. AgentCottage asks for it only after the undo time, and refuses an undo received after that time
   /// (`Ledger::cancel`, "too late"), so Undo is no longer offered or sent.
-  public static func allows(_ action: Action, on card: LoungeCard, confirmed: Bool = false) -> Bool {
+  public static func allows(_ action: Action, on card: LoungeCard, confirmed: Bool = false, now: Date = Date()) -> Bool {
     guard refusal(for: card) == nil else { return false }
     switch (card.fields["State"], action) {
-    case ("awaiting_decision", .approve), ("awaiting_decision", .reject): return true
+    case ("awaiting_decision", .approve), ("awaiting_decision", .reject): return !passed(card, now: now)
     case ("pending_undo", .revoke): return !confirmed
     default: return false
     }
+  }
+
+  /// The one question whether this iPhone receives the Mac's requests and updates. Receive is `approve`,
+  /// Don't Receive is `reject`; the answer only changes what the Mac sends, never what runs.
+  public static func sharingQuestion() -> TeamDecisionScreen {
+    TeamDecisionScreen(
+      phase: .sharing, headline: "Receive requests from your Mac?",
+      drawer: Drawer(label: "Comes here", value: "Requests, updates"),
+      message: ["Your Mac can send its agents’ requests and updates to this iPhone.",
+                "Nothing runs until you approve a request.",
+                "You can change this later in Settings on this iPhone or in Lounge on your Mac."],
+      actions: [.reject, .approve], notice: "Receive requests from your Mac?")
+  }
+
+  private init(phase: Phase, headline: String, drawer: Drawer?, message: [String], actions: [Action], notice: String?) {
+    self.phase = phase
+    self.headline = headline
+    target = nil
+    change = nil
+    version = nil
+    self.drawer = drawer
+    self.message = message
+    self.actions = actions
+    footnote = nil
+    self.notice = notice
+    deadline = nil
   }
 
   /// - Parameters:
@@ -224,7 +261,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
       lines = [reason ?? "Your Mac stopped this request for now.", unchanged]
     }
     headline = stage == .expired ? "The time to decide has passed" : card.title
-    choices = choices.filter { Self.allows($0, on: card, confirmed: confirmed) }
+    choices = choices.filter { Self.allows($0, on: card, confirmed: confirmed, now: now) }
     if sending, !choices.isEmpty {
       choices = []
       note = nil

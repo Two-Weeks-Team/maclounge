@@ -12,6 +12,11 @@ struct DashboardView: View {
     @State private var approval: StorageFile?
     /// Whether the decision screen is open over the room.
     @State private var reviewingTeam = false
+    /// Whether the question about receiving the Mac's requests is open over the room, on the same board.
+    @State private var reviewingSharing = false
+    /// The user closed the question without answering: the wand stays and opens it, and the cat does not raise its
+    /// bubble again until there is an answer.
+    @State private var sharingClosed = false
     /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
     /// still described after the connection drops and the phone lets go of the card.
     @State private var openedTeam: LoungeCard?
@@ -55,9 +60,9 @@ struct DashboardView: View {
                                range: $historyRange, memoryText: memory,
                                diskText: capacity(link.metrics?.diskFree),
                                review: keepsStoragePage ? { page = .storage } : nil,
-                               lead: reviewingTeam ? nil : catCalls.first,
-                               marked: reviewingTeam ? catCalls : Array(catCalls.dropFirst()),
-                               decision: reviewingTeam ? teamDecision : nil,
+                               lead: leadCall,
+                               marked: catCalls.filter { $0 != leadCall },
+                               decision: reviewingSharing ? sharingDecision : (reviewingTeam ? teamDecision : nil),
                                headerAbove: dynamicTypeSize > .large, layout: link.loungeLayout,
                                covered: page != nil) {
                     roomHeader
@@ -90,6 +95,10 @@ struct DashboardView: View {
                TeamDecisionScreen.sameRequest(confirmed, opened) {
                 confirmedOpened = true
             }
+        }
+        // Nothing left to ask: the user chose on the Mac, or the registration went. A lost connection keeps the question.
+        .onChange(of: link.macSharing?.asks != true || !link.isPaired) { _, gone in
+            if gone { reviewingSharing = false; sharingClosed = false }
         }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
@@ -147,16 +156,30 @@ struct DashboardView: View {
         return Date()
     }
 
+    /// The signal the cat tells about. None while a decision or the question is open, and not the question once the user
+    /// closed it without answering.
+    private var leadCall: CatCall? {
+        guard !reviewingTeam, !reviewingSharing else { return nil }
+        return catCalls.first { !(sharingClosed && $0.id == "sharing") }
+    }
+
     /// What the cat tells about, in the order of `CatSignal`: a waiting decision first, then something to clean up. Each
     /// lasts exactly as long as its record does, so nothing it says stays after its cause has gone.
     private var catCalls: [CatCall] {
         var calls: [CatCall] = []
+        // Asked once per registration, before any card: the Mac sends none until the user chooses to receive them.
+        if link.asksAboutSharing, link.loungeCard?.kind != "team.v1" {
+            let question = TeamDecisionScreen.sharingQuestion()
+            calls.append(CatCall(signal: .wand, id: "sharing", text: question.catLine ?? "", title: question.notice,
+                                 actionID: "sharing-review", act: { reviewingSharing = true }))
+        }
         // Only while the user can still act: a decision before its deadline, or an approval still in its undo time.
         if let card = link.loungeCard, let screen = teamScreen, let line = screen.catLine {
             calls.append(CatCall(signal: .wand, id: "team:\(card.id):\(card.generation)",
                                  // In the undo time the card's title only repeats the state the line says.
                                  text: line,
                                  title: [.deciding, .cannotDecide].contains(screen.phase) ? screen.notice : nil,
+                                 keepsText: screen.phase == .cannotDecide,
                                  act: openTeamDecision))
         }
         let storage = link.storage
@@ -202,6 +225,22 @@ struct DashboardView: View {
                 approvedTeam = false
                 confirmedOpened = false
             })
+    }
+
+    /// The question on the board. An answer goes to the Mac with the next status; the cat does not ask again.
+    private var sharingDecision: TeamDecision {
+        TeamDecision(screen: .sharingQuestion(),
+                     decide: { [link] action in
+                         link.chooseSharing(action == .approve ? .receive : .decline)
+                         reviewingSharing = false
+                     },
+                     close: { closeSharing() })
+    }
+
+    /// Back to the room without an answer: nothing is sent and the question stays to answer from the wand.
+    private func closeSharing() {
+        reviewingSharing = false
+        sharingClosed = true
     }
 
     /// Disk space and the storage suggestion, opened from the drive in the room or the storage signal.
@@ -284,8 +323,8 @@ struct DashboardView: View {
                     .accessibilityLabel("Connection Help")
                     .accessibilityIdentifier("connectionHelp")
                 }
-                if reviewingTeam {
-                    Button { reviewingTeam = false } label: {
+                if reviewingTeam || reviewingSharing {
+                    Button { if reviewingSharing { closeSharing() } else { reviewingTeam = false } } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 17, weight: .bold))
                             .frame(width: 44, height: 44)
@@ -577,6 +616,25 @@ private struct MacSettingsView: View {
                         .navigationTitle("Connection Help")
                 }
                 Button("Remove Registered Mac", role: .destructive) { confirmReset = true }
+            }
+            // Only a Mac that keeps the choice shows it; an earlier Mac has only its own switch.
+            if let saved = link.macSharing {
+                Section("Requests") {
+                    Toggle("Receive requests and updates from your Mac",
+                           isOn: Binding(get: { (link.sharingAnswer?.choice ?? saved).sends },
+                                         set: { link.chooseSharing($0 ? .receive : .decline) }))
+                        .disabled(link.status != .live)
+                        .accessibilityIdentifier("sharing-toggle")
+                    if link.sharingAnswer != nil {
+                        Text("Sending your choice to your Mac.").foregroundStyle(.secondary)
+                    } else if link.sharingUnsaved {
+                        Text("Your Mac couldn’t save this choice, so it kept the earlier one.")
+                            .foregroundStyle(.secondary)
+                    } else if saved == .unreadable {
+                        Text("Your Mac couldn’t read this choice, so it sends nothing until you choose again.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .alert("Remove this Mac?", isPresented: $confirmReset) {

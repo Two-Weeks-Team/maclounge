@@ -569,6 +569,97 @@ final class DashboardTests: XCTestCase {
         saveScreenshot(app, named: "Lost connection after the confirmation")
     }
 
+    /// Back on the same pending_undo card after the connection dropped: this iPhone already confirmed it, so Undo is
+    /// still not offered, and the remembered card is no reason to send a new confirmation (review 5, 1).
+    func testReconnectingToTheConfirmedCardStillOffersNoUndo() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        XCTAssertEqual(try approveAndConfirm(app, key: key), "confirm")
+        XCTAssertTrue(app.descendants(matching: .any)["team-disconnected"].waitForExistence(timeout: 15))
+        let waiting = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo"))
+        try withDashboardUpdates(waiting, key: key, rejectLoungeReplies: true) {
+            let confirmed = app.descendants(matching: .any)["team-confirmed"]
+            XCTAssertTrue(confirmed.waitForExistence(timeout: 10), "Back on the card it confirmed.")
+            XCTAssertTrue(confirmed.label.contains("may have started"), confirmed.label)
+            XCTAssertFalse(app.buttons["team-revoke"].exists)
+            XCTAssertFalse(app.staticTexts["Nothing has changed on your Mac yet. Undo stops it."].exists)
+            saveScreenshot(app, named: "Reconnected to the confirmed card")
+        }
+        let card = teamCard("pending_undo")
+        let again = LoungeConfirm(requestID: card.id, receiptID: card.digest, nonce: "again")
+        XCTAssertNil(try poll(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("pending_undo"),
+                                      loungeConfirm: again), key: key).loungeConfirmed,
+                     "No new confirmation from the remembered card.")
+    }
+
+    /// The Mac Agent page offers no choice on a decision whose time passed, and says so, as the board does (review 5, 3).
+    func testTheMacAgentPageOffersNoChoiceAfterTheDeadline() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let late = teamCard("awaiting_decision",
+                            fields: ["expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))])
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: late)
+        try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+            openManagementMenu(in: app)
+            tapMenuItem("Mac Agent", in: app)
+            let passed = app.descendants(matching: .any)["team-expired"]
+            XCTAssertTrue(passed.waitForExistence(timeout: 5))
+            XCTAssertTrue(passed.label.contains("The time to decide has passed"), passed.label)
+            XCTAssertFalse(app.buttons["team-approve"].exists)
+            XCTAssertFalse(app.buttons["team-reject"].exists)
+        }
+        XCTAssertNil(try poll(update, key: key).loungeReply)
+    }
+
+    /// The bubble for a request this iPhone can't decide keeps the cat's sentence, which is all it has to say; when
+    /// space is short the request's title goes instead (review 5, 4).
+    func testTheBubbleForARequestThisIPhoneCannotDecideKeepsItsSentence() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil,
+                             loungeCard: teamCard("awaiting_decision", fields: ["Target": "notes.md"]))
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20))
+            XCTAssertTrue(bubble.waitForExistence(timeout: 2))
+            let line = bubble.staticTexts["A request came that can’t be decided on this iPhone."]
+            XCTAssertTrue(line.exists, "The sentence is in the bubble.")
+            XCTAssertTrue(bubble.frame.contains(line.frame), "Inside the bubble: \(line.frame) \(bubble.frame)")
+            XCTAssertTrue(line.isHittable, "On screen, not cut off.")
+            XCTAssertTrue(app.buttons["team-review"].exists)
+            saveScreenshot(app, named: "Bubble for a request this iPhone cannot decide")
+        }
+    }
+
+    /// Words said while VoiceOver is off are not heard, so they are not counted as said: VoiceOver coming on with the
+    /// bubble open says them once (review 5, 2).
+    func testVoiceOverComingOnSaysTheOpenBubbleOnce() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestVoiceOverAfter", "4", "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(catValue(app, contains: "on the TV, telling", timeout: 20))
+            XCTAssertTrue(bubble.waitForExistence(timeout: 2))
+            XCTAssertEqual(announcedLines(app), [], "Nothing said while VoiceOver is off.")
+            let said = NSPredicate { _, _ in self.announcedLines(app).count == 1 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: said, object: nil)], timeout: 8),
+                           .completed, "Said once VoiceOver is on: " + announcedLines(app).joined(separator: " | "))
+            XCTAssertTrue(announcedLines(app).first?.contains("A request needs your decision.") == true)
+            Thread.sleep(forTimeInterval: 3)
+            XCTAssertEqual(announcedLines(app).count, 1, "Not again: " + announcedLines(app).joined(separator: " | "))
+        }
+    }
+
     /// A request this iPhone can't send a choice for shows no Approve or Reject, says why, and sends nothing.
     func testARequestThisIPhoneCannotAnswerSaysWhy() throws {
         let app = XCUIApplication()
@@ -587,6 +678,260 @@ final class DashboardTests: XCTestCase {
             saveScreenshot(app, named: "Request this iPhone cannot answer")
         }
         XCTAssertNil(try poll(update, key: key).loungeReply)
+    }
+
+    /// A registration not asked yet: the cat asks once, on the same board, and the answer goes to the Mac until it says
+    /// it saved the same. No card arrives before that.
+    func testTheCatAsksOnceWhetherToReceiveRequests() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
+        XCTAssertNil(try poll(asking, key: key).sharingAnswer)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            let review = app.buttons["sharing-review"]
+            if !review.waitForExistence(timeout: 20) { app.buttons["signalWand"].tap() }
+            if review.waitForExistence(timeout: 3) { review.tap() }
+            let board = app.descendants(matching: .any)["teamBoard"]
+            XCTAssertTrue(board.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Nothing runs until you approve a request."].exists)
+            // The drawer under the TV shows all of what comes here; it is not cut short.
+            let drawer = app.descendants(matching: .any)["teamDrawer"]
+            XCTAssertTrue(drawer.label.contains("Comes here") && drawer.label.contains("Requests, updates"), drawer.label)
+            XCTAssertEqual(app.buttons["team-approve"].label, "Receive")
+            XCTAssertEqual(app.buttons["team-reject"].label, "Don’t Receive")
+            saveScreenshot(app, named: "Receive requests question")
+            app.buttons["team-approve"].tap()
+            XCTAssertTrue(board.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["sharing-review"].waitForExistence(timeout: 3), "Asked only once.")
+        }
+        // Sent until the Mac reports this answer, then no more.
+        let sent = try XCTUnwrap(try poll(asking, key: key).sharingAnswer)
+        XCTAssertEqual(sent.choice, .receive)
+        XCTAssertEqual(try poll(asking, key: key).sharingAnswer, sent, "The same answer, with the same ID.")
+        let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                            sharingReceipt: SharingReceipt(id: sent.id, saved: true))
+        XCTAssertNil(try poll(saved, key: key).sharingAnswer, "The Mac saved it: nothing more is sent.")
+        XCTAssertNil(try poll(saved, key: key).sharingAnswer)
+        XCTAssertFalse(app.buttons["sharing-review"].exists)
+    }
+
+    /// Don't Receive is not asked again, and Settings changes it later.
+    func testDontReceiveIsNotAskedAgainAndSettingsChangesIt() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            let review = app.buttons["sharing-review"]
+            if !review.waitForExistence(timeout: 20) { app.buttons["signalWand"].tap() }
+            if review.waitForExistence(timeout: 3) { review.tap() }
+            XCTAssertTrue(app.buttons["team-reject"].waitForExistence(timeout: 5))
+            app.buttons["team-reject"].tap()
+        }
+        let sent = try XCTUnwrap(try poll(asking, key: key).sharingAnswer)
+        XCTAssertEqual(sent.choice, .decline)
+        let declined = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                               sharingReceipt: SharingReceipt(id: sent.id, saved: true))
+        _ = try poll(declined, key: key)
+        XCTAssertNil(try poll(declined, key: key).sharingAnswer)
+        try withDashboardUpdates(declined, key: key, rejectLoungeReplies: true) {
+            XCTAssertFalse(app.buttons["sharing-review"].waitForExistence(timeout: 12), "Not asked again.")
+            openManagementPage("Settings", in: app)
+            let toggle = app.switches["sharing-toggle"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            XCTAssertEqual(toggle.value as? String, "0")
+            XCTAssertEqual(toggle.label, "Receive requests and updates from your Mac")
+            saveScreenshot(app, named: "Requests in Settings")
+            toggle.switches.firstMatch.tap()
+        }
+        let again = try XCTUnwrap(try poll(declined, key: key).sharingAnswer)
+        XCTAssertEqual(again.choice, .receive)
+        XCTAssertNotEqual(again.id, sent.id, "A new answer.")
+    }
+
+    /// The question at the largest text size, light and dark: every sentence and both answers can be reached, and the
+    /// answer still goes to the Mac.
+    private func walkSharingQuestionAtLargestText(dark: Bool, name: String) throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: dark, phoneSharing: .notAsked)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            let review = app.buttons["sharing-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 25))
+            XCTAssertTrue(review.isHittable)
+            saveScreenshot(app, named: name + " 1 the cat asks")
+            review.tap()
+            XCTAssertTrue(app.buttons["team-reject"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.descendants(matching: .any)["teamMessage"].isHittable, "The first sentence is in view.")
+            saveScreenshot(app, named: name + " 2 the question")
+            for line in ["Your Mac can send its agents’ requests and updates to this iPhone.",
+                         "Nothing runs until you approve a request.",
+                         "You can change this later in Settings on this iPhone or in Lounge on your Mac."] {
+                XCTAssertTrue(app.staticTexts[line].exists, line)
+            }
+            for _ in 0..<6 where !app.buttons["team-reject"].isHittable { app.swipeUp() }
+            for id in ["team-approve", "team-reject"] {
+                let button = app.buttons[id]
+                XCTAssertTrue(button.isHittable, id)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99, id)
+            }
+            saveScreenshot(app, named: name + " 3 both answers")
+            app.buttons["team-reject"].tap()
+        }
+        XCTAssertEqual(try poll(asking, key: key).sharingAnswer?.choice, .decline)
+    }
+
+    func testTheSharingQuestionAtTheLargestTextLight() throws {
+        try walkSharingQuestionAtLargestText(dark: false, name: "Sharing largest light")
+    }
+
+    func testTheSharingQuestionAtTheLargestTextDark() throws {
+        try walkSharingQuestionAtLargestText(dark: true, name: "Sharing largest dark")
+    }
+
+    /// An earlier Mac sends no choice: the phone neither asks nor shows the setting, and sends no answer.
+    func testAnEarlierMacIsNotAsked() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let earlier = MacPoll(metrics: loungeMetrics, receipt: nil)
+        try withDashboardUpdates(earlier, key: key, rejectLoungeReplies: true) {
+            XCTAssertFalse(app.buttons["sharing-review"].waitForExistence(timeout: 12))
+            openManagementPage("Settings", in: app)
+            XCTAssertTrue(app.buttons["Remove Registered Mac"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.switches["sharing-toggle"].exists)
+        }
+        XCTAssertNil(try poll(earlier, key: key).sharingAnswer)
+    }
+
+    /// Opens the question from the cat's bubble, or from the wand when the bubble is not up.
+    private func openSharingQuestion(_ app: XCUIApplication) {
+        let review = app.buttons["sharing-review"]
+        if !review.waitForExistence(timeout: 20) { app.buttons["signalWand"].tap() }
+        if review.waitForExistence(timeout: 3) { review.tap() }
+        XCTAssertTrue(app.buttons["team-reject"].waitForExistence(timeout: 5))
+    }
+
+    /// The iPhone stops sending its answer only when the Mac reports that answer, by its ID. Receive is chosen; the Mac
+    /// takes it and the user turns it off on the Mac before the iPhone hears so. The Mac's off then shows here too.
+    func testTheAnswerStopsOnlyWhenTheMacReportsIt() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            openSharingQuestion(app)
+            app.buttons["team-approve"].tap()
+        }
+        let sent = try XCTUnwrap(try poll(asking, key: key).sharingAnswer)
+        XCTAssertEqual(sent.choice, .receive)
+        // A report of another answer, with the same value saved, does not stop this one.
+        let other = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                            sharingReceipt: SharingReceipt(id: UUID(), saved: true))
+        XCTAssertEqual(try poll(other, key: key).sharingAnswer, sent, "The value alone does not stop it.")
+        // Turned off on the Mac before it reported the answer: still the same answer goes, which the Mac only confirms.
+        let off = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline)
+        XCTAssertEqual(try poll(off, key: key).sharingAnswer, sent)
+        let reported = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                               sharingReceipt: SharingReceipt(id: sent.id, saved: true))
+        XCTAssertNil(try poll(reported, key: key).sharingAnswer, "Stops on the report, though the Mac's value differs.")
+        XCTAssertNil(try poll(reported, key: key).sharingAnswer)
+        try withDashboardUpdates(reported, key: key, rejectLoungeReplies: true) {
+            openManagementPage("Settings", in: app)
+            let toggle = app.switches["sharing-toggle"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            XCTAssertEqual(toggle.value as? String, "0", "The Mac's later choice shows.")
+            XCTAssertFalse(app.staticTexts["Sending your choice to your Mac."].exists)
+        }
+    }
+
+    /// The Mac could not save the answer: the iPhone stops sending it, shows what is saved, off, and says so. It sends a
+    /// new answer only when the user chooses again.
+    func testAnAnswerTheMacCouldNotSaveIsNotShownAsOn() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            openSharingQuestion(app)
+            app.buttons["team-approve"].tap()
+        }
+        let sent = try XCTUnwrap(try poll(asking, key: key).sharingAnswer)
+        let failed = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked,
+                             sharingReceipt: SharingReceipt(id: sent.id, saved: false))
+        XCTAssertNil(try poll(failed, key: key).sharingAnswer, "Not sent again after the Mac said it could not save it.")
+        XCTAssertNil(try poll(failed, key: key).sharingAnswer)
+        try withDashboardUpdates(failed, key: key, rejectLoungeReplies: true) {
+            openManagementPage("Settings", in: app)
+            let toggle = app.switches["sharing-toggle"]
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            XCTAssertEqual(toggle.value as? String, "0", "Not shown as on.")
+            XCTAssertTrue(app.staticTexts["Your Mac couldn’t save this choice, so it kept the earlier one."].exists)
+            saveScreenshot(app, named: "Requests not saved")
+            toggle.switches.firstMatch.tap()
+        }
+        let again = try XCTUnwrap(try poll(failed, key: key).sharingAnswer)
+        XCTAssertEqual(again.choice, .receive)
+        XCTAssertNotEqual(again.id, sent.id, "Only a new choice sends a new answer.")
+    }
+
+    /// The question closes without an answer, with the same X as a decision. Nothing is sent and nothing is saved; the
+    /// wand stays and opens the question again, and the cat does not raise its bubble again before the user answers.
+    func testTheQuestionClosesWithoutAnAnswer() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            openSharingQuestion(app)
+            let close = app.buttons["team-close"]
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            XCTAssertTrue(close.isHittable)
+            XCTAssertEqual(close.label, "Back to the room")
+            close.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["teamBoard"].waitForNonExistence(timeout: 5))
+            let wand = app.buttons["signalWand"]
+            XCTAssertTrue(wand.waitForExistence(timeout: 5), "The wand stays.")
+            XCTAssertFalse(app.descendants(matching: .any)["catBubble"].waitForExistence(timeout: 10),
+                           "The bubble does not come up again.")
+            saveScreenshot(app, named: "Question closed")
+            wand.tap()
+            XCTAssertTrue(app.buttons["team-approve"].waitForExistence(timeout: 5), "The wand opens the question.")
+            close.tap()
+        }
+        XCTAssertNil(try poll(asking, key: key).sharingAnswer, "Closing is no answer.")
+    }
+
+    /// The board closes when nothing is left to ask: the user chose on the Mac meanwhile. A lost connection does not
+    /// close it.
+    func testTheQuestionClosesWhenTheMacNoLongerAsks() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
+        let board = app.descendants(matching: .any)["teamBoard"]
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            openSharingQuestion(app)
+        }
+        // No updates: the connection is lost, and the board stays.
+        Thread.sleep(forTimeInterval: 8)
+        XCTAssertTrue(board.exists, "A lost connection does not close the question.")
+        let chosen = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive)
+        try withDashboardUpdates(chosen, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(board.waitForNonExistence(timeout: 8), "Chosen on the Mac: nothing is left to ask.")
+        }
+        XCTAssertNil(try poll(chosen, key: key).sharingAnswer)
     }
 
     private func announcedLines(_ app: XCUIApplication) -> [String] {
@@ -615,7 +960,7 @@ final class DashboardTests: XCTestCase {
     func testReopeningReviewDoesNotRepeatTheCatsWords() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
-                               "-MacLoungeUITestRecordAnnouncements"]
+                               "-MacLoungeUITestVoiceOverOn", "-MacLoungeUITestRecordAnnouncements"]
         app.launch()
         let key = try registerTestMac(in: app)
         try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, loungeCard: teamCard("awaiting_decision")),
@@ -666,12 +1011,40 @@ final class DashboardTests: XCTestCase {
             let shownAt = Date()
             Thread.sleep(forTimeInterval: 4)
             XCTAssertTrue(bubble.exists, "The bubble's time starts when the room shows again.")
-            let lines = announcedLines(app)
-            XCTAssertEqual(lines.count, 1, lines.joined(separator: " | "))
-            XCTAssertFalse(lines.contains { $0.hasPrefix("[covered]") }, "Nothing said under the page: " + lines.joined(separator: " | "))
+            XCTAssertEqual(announcedLines(app), [], "VoiceOver is off: nothing is said, so nothing counts as said.")
             let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: bubble)
             XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 12), .completed, "It still closes on its own.")
             XCTAssertGreaterThan(Date().timeIntervalSince(shownAt), 7, "Counted from the room showing again.")
+        }
+    }
+
+    /// With VoiceOver on, a page over the room holds the cat's words until the room shows again, and says them once.
+    func testAPageOverTheRoomHoldsTheCatsWordsForVoiceOver() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestVoiceOverOn", "-MacLoungeUITestRecordAnnouncements"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let page = app.navigationBars["Mac Storage"]
+        let disk = MacStorage(notice: nil, reply: nil, noticeAge: nil, reviewID: UUID())
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, storage: disk), key: key) {
+            XCTAssertTrue(app.buttons["diskFree"].waitForExistence(timeout: 8))
+            app.buttons["diskFree"].tap()
+            XCTAssertTrue(page.waitForExistence(timeout: 5))
+        }
+        let bubble = app.descendants(matching: .any)["catBubble"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil, storage: disk,
+                                         loungeCard: teamCard("awaiting_decision")),
+                                 key: key, rejectLoungeReplies: true) {
+            Thread.sleep(forTimeInterval: 14)
+            XCTAssertEqual(announcedLines(app), [], "Nothing said under the page.")
+            closeManagementPage("Mac Storage", in: app)
+            XCTAssertTrue(bubble.waitForExistence(timeout: 8), "The cat speaks once the room shows again.")
+            let said = NSPredicate { _, _ in self.announcedLines(app).count == 1 }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: said, object: nil)], timeout: 5),
+                           .completed, announcedLines(app).joined(separator: " | "))
+            let lines = announcedLines(app)
+            XCTAssertFalse(lines.contains { $0.hasPrefix("[covered]") }, "Nothing said under the page: " + lines.joined(separator: " | "))
         }
     }
 
@@ -858,7 +1231,7 @@ final class DashboardTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
-                               "-MacLoungeUITestRecordAnnouncements"]
+                               "-MacLoungeUITestVoiceOverOn", "-MacLoungeUITestRecordAnnouncements"]
         app.launch()
         let key = try registerTestMac(in: app)
         let card = teamCard("awaiting_decision")
@@ -1075,15 +1448,26 @@ final class DashboardTests: XCTestCase {
             let bubble = app.descendants(matching: .any)["catBubble"]
             let cat = app.buttons["loungeCat"]
             XCTAssertTrue(bubble.exists)
-            XCTAssertTrue(app.buttons["diskFree"].isHittable, "Disk Free stays in reach.")
             XCTAssertFalse(app.buttons["storageSignal"].exists, "The box carries the suggestion; the header has no second button for it.")
-            XCTAssertFalse(bubble.frame.intersects(cat.frame), "The bubble leaves the cat in view.")
+            XCTAssertFalse(bubble.frame.intersects(cat.frame), "The bubble leaves the cat in view: \(bubble.frame) \(cat.frame)")
+            // Above the box, its tail toward the cat in it: clear of the box and its tag, and of the bowls' numbers.
+            XCTAssertLessThanOrEqual(bubble.frame.maxY, box.frame.minY, "The bubble sits above the box.")
+            XCTAssertGreaterThan(box.frame.minY - bubble.frame.maxY, -1)
+            XCTAssertLessThan(box.frame.minY - bubble.frame.maxY, 48, "Near the box, not across the room: \(bubble.frame) \(box.frame)")
+            XCTAssertTrue(bubble.frame.minX < box.frame.midX && box.frame.midX < bubble.frame.maxX,
+                          "Over the box, where its tail points at the cat.")
+            for bowl in ["cpuBowl", "memoryBowl"] where app.buttons[bowl].exists {
+                XCTAssertFalse(bubble.frame.intersects(app.buttons[bowl].frame), "\(bowl) stays in view.")
+            }
             XCTAssertFalse(bubble.frame.intersects(app.buttons["1 hr"].frame))
             XCTAssertFalse(bubble.frame.intersects(app.buttons["historyDisplay"].frame))
             saveScreenshot(app, named: name + " announcing at the box")
             app.buttons["boxReview"].tap()
             XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5))
             closeManagementPage("Mac Storage", in: app)
+            // The bubble may cover Disk Free while it is open; once it closes Disk Free is in reach again.
+            XCTAssertTrue(bubble.waitForNonExistence(timeout: 12))
+            XCTAssertTrue(app.buttons["diskFree"].isHittable, "Disk Free is in reach once the bubble closes.")
             box.tap()
             if !app.navigationBars["Mac Storage"].waitForExistence(timeout: 3) { box.tap() }
             XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5), "The box opens Mac Storage.")

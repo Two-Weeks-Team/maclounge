@@ -6,6 +6,7 @@ import WebKit
 struct LoungePanel: View {
   @ObservedObject var client = BridgeClient.shared
   @ObservedObject var collector = BridgeClient.shared.collector
+  @ObservedObject var sharing = PhoneSharingChoice.shared
   @State var share = ""
   @State private var trusted = AXIsProcessTrusted()
   var body: some View {
@@ -18,7 +19,9 @@ struct LoungePanel: View {
         Button("Workflow") { FlowWindow.show() }
       }
       PracticeRoomButton(.mac)
-      Toggle("Send cards and approval requests to the paired iPhone", isOn: $client.shareWithPhone)
+      Toggle("Send requests and updates to the paired iPhone",
+             isOn: Binding(get: { sharing.value.sends }, set: { sharing.choose($0 ? .receive : .decline) }))
+      if let problem = sharing.problem { Text(problem).foregroundStyle(.secondary) }
       if trusted {
         // The switch shows what the collector does, so a permission revoked while it ran shows as off.
         Toggle(

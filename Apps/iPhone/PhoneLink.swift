@@ -63,9 +63,26 @@ final class PhoneLink: ObservableObject {
     /// A team approval is scoped to one exact card on this foreground connection.
     private var teamApproval: LoungeCard?
     /// The exact card whose approval this iPhone confirmed in a reply to the Mac. From then on the Mac may be making
-    /// the change and an undo would be refused, so nothing offers Undo for it. The next card, a lost connection or
-    /// a reset clears it, so it never applies to another card.
+    /// the change and an undo would be refused, so nothing offers Undo for it. It stays through a lost connection, so
+    /// coming back to the same card does not offer Undo again. The next card or a reset clears it, so it never applies
+    /// to another card.
     @Published private(set) var confirmedTeam: LoungeCard?
+    /// What the Mac saved about sending requests and updates here; nil from a Mac that predates the choice.
+    @Published private(set) var macSharing: PhoneSharing?
+    /// The user's answer, sent with every status until the Mac reports what it did with this answer.
+    @Published private(set) var sharingAnswer: SharingAnswer?
+    /// The Mac could not save the user's last answer. Nothing more is sent until the user chooses again.
+    @Published private(set) var sharingUnsaved = false
+
+    /// Whether the cat should ask the user, once, whether to receive requests and updates.
+    var asksAboutSharing: Bool { isPaired && status == .live && macSharing?.asks == true && sharingAnswer == nil }
+
+    /// Records the user's answer for the Mac, as a new answer with its own ID. Only receive or decline count.
+    func chooseSharing(_ choice: PhoneSharing) {
+        guard choice.isAnswer, isPaired else { return }
+        sharingAnswer = SharingAnswer(choice: choice)
+        sharingUnsaved = false
+    }
 
     /// Sends the choice when `TeamDecisionScreen.allows` does on this exact card, live. Returns whether it did.
     @discardableResult
@@ -80,9 +97,11 @@ final class PhoneLink: ObservableObject {
         return true
     }
 
+    /// A lost connection ends what this iPhone may still send on the card. It keeps which card it confirmed, so coming
+    /// back to the same card does not offer Undo again; that is no reason to send a confirmation (`teamApproval` is
+    /// cleared). A different card, or removing the registration, clears it.
     private func endTeamSession() {
         teamApproval = nil
-        confirmedTeam = nil
         if loungeCard?.kind == "team.v1" {
             loungeReply = nil
             loungeConfirmed = nil
@@ -476,6 +495,10 @@ final class PhoneLink: ObservableObject {
         loungeCard = nil
         loungeReply = nil
         loungeAccess = []
+        macSharing = nil
+        // An answer belongs to the registration it was given for.
+        sharingAnswer = nil
+        sharingUnsaved = false
         rooms = RoomInbox()
         macSendsRooms = false
         askedHandoffs = []
@@ -777,6 +800,13 @@ final class PhoneLink: ObservableObject {
             if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
             // A new card says where the request is now; what this iPhone confirmed was about the card before it.
             if let confirmed = confirmedTeam, confirmed != loungeCard { confirmedTeam = nil }
+            if macSharing != poll.phoneSharing { macSharing = poll.phoneSharing }
+            // The Mac took this answer, or could not save it: stop sending it. Only this answer's ID counts, so a value
+            // the user chose on the Mac meanwhile neither stops nor restarts it.
+            if let answer = sharingAnswer, let receipt = poll.sharingReceipt, receipt.id == answer.id {
+                sharingAnswer = nil
+                sharingUnsaved = !receipt.saved
+            }
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
             if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
@@ -862,7 +892,8 @@ final class PhoneLink: ObservableObject {
                                      loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: switchingReply ?? loungeReply, catStage: visit.stage,
                                      keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
                                      room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
-                                     wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil)
+                                     wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil,
+                                     sharingAnswer: sharingAnswer)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,
