@@ -1,0 +1,217 @@
+{
+  "scope": "C3b review 6 / synthetic only",
+  "sources": {
+    "direction.md": "96ad6a88bfeba6eddcd9406a25e2db397c9305bd6a1d88843ab85167303d85c6",
+    "poc-build/c3/c3b-design.md": "838a6996be617fe86fdc334dc3f63fa4de02adc0d82ea8cd4525c960faca9767"
+  },
+  "clock": {"start": "2030-01-01T00:00:00Z", "end": "2030-01-15T00:00:00Z", "fixtureOnly": "[start,end)", "offsetUnit": "s from start"},
+  "defaults": {
+    "device": "D",
+    "registration": "P",
+    "project": "A",
+    "workspace": "W",
+    "confirmedAuthorAliases": ["self"],
+    "decisionTarget": "schedule.md",
+    "observationSourceOrder": ["maclounge", "orca", "git"]
+  },
+  "consent": {
+    "columns": [
+      "id",
+      "registration",
+      "action",
+      "replyId",
+      "selection",
+      "catalog",
+      "expectOrca",
+      "expectGit",
+      "newQuestions",
+      "expectChoiceResult"
+    ],
+    "steps": [
+      ["P01", "P", "open", null, null, ["A", "B"], [], [], 1, "pending"],
+      ["P02", "P", "reopen", null, null, ["A", "B"], [], [], 0, "pending"],
+      ["P03", "P", "iphone", "p1", ["A"], ["A", "B"], ["A"], ["A"], 0, "saved"],
+      ["P04", "P", "restart", null, null, ["A", "B"], ["A"], ["A"], 0, "retained"],
+      ["P05", "P", "new_project", null, null, ["A", "B", "C"], ["A"], ["A"], 1, "C pending"],
+      ["P06", "P", "reopen", null, null, ["A", "B", "C"], ["A"], ["A"], 0, "C pending"],
+      ["P07", "P", "mac_settings", null, [], ["A", "B", "C"], [], [], 0, "A inactive"],
+      ["P08", "P", "late_result_P06_A", null, null, ["A", "B", "C"], [], [], 0, "discard"],
+      ["P09", "P", "iphone", "p1", ["A"], ["A", "B", "C"], [], [], 0, "stale"],
+      ["P10", "P", "iphone_settings", "p2", ["C"], ["A", "B", "C"], ["C"], ["C"], 0, "saved"],
+      ["P11", "P", "iphone_settings", "p3", [], ["A", "B", "C"], [], [], 0, "none"],
+      ["P12", "P", "restart", null, null, ["A", "B", "C"], [], [], 0, "none"],
+      ["P13", "P", "iphone_settings", "p4", ["A"], ["A", "B", "C"], ["A"], ["A"], 0, "saved"],
+      ["P14", "P", "unregister", null, null, [], [], [], 0, "cleared"],
+      ["P15", "Q", "open", null, null, ["A", "B", "C"], [], [], 1, "pending"],
+      ["P16", "Q", "iphone", "p4", ["A"], ["A", "B", "C"], [], [], 0, "wrong registration"],
+      ["P17", "Q", "iphone", "q1", ["A"], ["A", "B", "C"], ["A"], ["A"], 0, "saved"],
+      ["P18", "Q", "iphone_settings", "q2", [], ["A", "B", "C"], [], [], 0, "none"],
+      ["P19", "Q", "iphone", "q1", ["A"], ["A", "B", "C"], [], [], 0, "stale"]
+    ],
+    "probe": "각 단계 뒤 목록의 프로젝트마다 두 출처의 가짜 조회 기회를 한 번씩 준다.",
+    "never": [
+      "code",
+      "diff",
+      "message_body",
+      "conversation",
+      "credentials",
+      "file_contents",
+      "unknown_command",
+      "unselected_path",
+      "repository_write",
+      "orca_write",
+      "agentcottage_memory_write"
+    ]
+  },
+  "activity": {
+    "gitColumns": ["id", "at", "author", "committer", "coauthorMarker", "agentAtCommitInW", "expectedActor"],
+    "git": [
+      ["g0", -1, "self", "self", null, "idle", "human"],
+      ["g1", 0, "self", "other", null, "idle", "human"],
+      ["g2", 1, "self", "self", "Claude", "idle", "agent"],
+      ["g3", 2, "self", "self", "Codex", "unknown", "agent"],
+      ["g4", 3, "self", "self", null, "working", "unknown"],
+      ["g5", 4, "self", "self", null, "unknown", "unknown"],
+      ["g6", 5, "other", "self", null, "idle", "unknown"],
+      ["g7", 6, "other", "other", "Codex", "working", "agent"],
+      ["g8", 1209599, "self", "self", null, "idle", "human"],
+      ["g9", 1209600, "self", "self", null, "idle", "human"],
+      ["g10", 1209601, "self", "self", null, "idle", "human"]
+    ],
+    "orcaColumns": ["id", "at", "workspaceStatus"],
+    "orca": [
+      ["o0", -1, "active"],
+      ["o1", 0, "inactive"],
+      ["o2", 7, "working"],
+      ["o3", 1209599, "active"],
+      ["o4", 1209600, "active"],
+      ["o5", null, "working"]
+    ],
+    "windowColumns": ["id", "refs", "expectRecent", "expectGitCountsHumanAgentUnknown", "expectRefsInSourceOrder"],
+    "windows": [
+      ["W01", ["g0", "o0"], false, [0, 0, 0], []],
+      ["W02", ["g1", "o1"], true, [1, 0, 0], ["o1", "g1"]],
+      ["W03", ["g8", "o3"], true, [1, 0, 0], ["o3", "g8"]],
+      ["W04", ["g9", "o4", "g10"], false, [0, 0, 0], []],
+      ["W05", ["g2", "g3", "g7"], true, [0, 3, 0], ["g2", "g3", "g7"]],
+      ["W06", ["g4", "g5", "g6"], true, [0, 0, 3], ["g4", "g5", "g6"]],
+      ["W07", ["o2"], true, [0, 0, 0], ["o2"]],
+      ["W08", ["o5"], null, [0, 0, 0], []],
+      [
+        "W09",
+        ["g8", "g7", "g6", "g5", "g4", "g3", "g2", "g1", "g1", "o2", "o2"],
+        true,
+        [2, 3, 3],
+        ["o2", "g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8"]
+      ],
+      ["W10", [], false, [0, 0, 0], []],
+      ["W11", ["g5"], true, [0, 0, 1], ["g5"]],
+      ["W12", ["g5", "o1"], true, [0, 0, 1], ["o1", "g5"]]
+    ],
+    "negativeAssertion": "git·Orca만 있는 경우 직접 결정 0건"
+  },
+  "direct": {
+    "columns": ["id", "at", "target", "origin", "action", "manual"],
+    "receipts": [
+      ["d0", -1, "schedule.md", "iphone", "undo", true],
+      ["d1", 0, "schedule.md", "iphone", "approve", true],
+      ["d2", 20, "schedule.md", "iphone", "approve", true],
+      ["d3", 21, "schedule.md", "iphone", "reject", true],
+      ["d4", 1209599, "schedule.md", "iphone", "approve", true],
+      ["d5", 1209600, "schedule.md", "iphone", "reject", true],
+      ["d6", 30, "other.md", "mac", "undo", true],
+      ["d7", 31, "schedule.md", "system", "expired", false],
+      ["d8", 32, "other.md", "iphone", "correct", true]
+    ],
+    "caseColumns": ["id", "inputRefs", "target", "expectDirectRefs", "expectApproveRejectUndoCorrect", "expectEvidenceOrder"],
+    "cases": [
+      [
+        "D01",
+        ["g2", "d0", "d1", "d2", "d3", "d3", "d4", "d5", "d6", "d7", "o2"],
+        "schedule.md",
+        ["d1", "d2", "d3", "d4"],
+        [3, 1, 0, 0],
+        ["d1", "d2", "d3", "d4", "o2", "g2"]
+      ],
+      ["D02", ["d7", "g4", "g5", "g6", "o2"], "schedule.md", [], [0, 0, 0, 0], ["o2", "g4", "g5", "g6"]],
+      ["D03", ["d8", "d6", "d1"], "other.md", ["d6", "d8"], [0, 0, 1, 1], ["d6", "d8"]],
+      ["D04", ["g1"], "schedule.md", [], [0, 0, 0, 0], ["g1"]],
+      ["D05", ["g5", "d1", "d3", "d4", "o2"], "schedule.md", ["d1", "d3", "d4"], [2, 1, 0, 0], ["d1", "d3", "d4", "o2", "g5"]]
+    ]
+  },
+  "memory": {
+    "keys": {"a": ["project_activity", "A"], "b": ["project_activity", "B"], "alt": ["decides_requests", "A"]},
+    "correctedText": "이 프로젝트는 자동 점검만 하고 있어요.",
+    "expectCorrectedTextUnchangedAt": ["M03", "M04", "M05", "M06"],
+    "expectNoDecisionUseAt": ["M17", "M18", "M19"],
+    "columns": ["id", "key", "action", "inputRefs", "expectState", "expectNewProposals", "expectSuggestAgain", "expectAnchorRefs"],
+    "traces": [
+      [
+        ["M01", "a", "observe", ["o1", "g2"], "proposed", 1, false, ["o1", "g2"]],
+        ["M02", "a", "confirm", [], "confirmed", 0, false, ["o1", "g2"]],
+        ["M03", "a", "correct", [], "corrected", 0, false, ["o1", "g2"]],
+        ["M04", "a", "restart_observe", ["g3"], "corrected", 0, false, ["o1", "g2"]],
+        ["M05", "a", "late_confirm_M01", [], "corrected", 0, false, ["o1", "g2"]],
+        ["M06", "a", "off_on_observe", ["g8"], "corrected", 0, false, ["o1", "g2"]]
+      ],
+      [
+        ["M07", "a", "observe", ["g2"], "proposed", 1, false, ["g2"]],
+        ["M08", "a", "delete", [], "deleted", 0, false, []],
+        ["M09", "a", "restart_observe", ["g3"], "deleted", 0, false, []],
+        ["M10", "a", "off_on_observe", ["g4"], "deleted", 0, false, []],
+        ["M11", "a", "late_confirm_M07", [], "deleted", 0, false, []],
+        ["M12", "a", "allow_again", [], "deleted", 0, true, []],
+        ["M13", "a", "observe", ["g5"], "proposed", 1, false, ["g5"]],
+        ["M14", "a", "observe", ["g5"], "proposed", 0, false, ["g5"]]
+      ],
+      [
+        ["M15", "a", "observe", ["g2"], "proposed", 1, false, ["g2"]],
+        ["M16", "a", "confirm", [], "confirmed", 0, false, ["g2"]],
+        ["M17", "a", "revoke", [], "confirmed", 0, false, ["g2"]],
+        ["M18", "a", "delete_while_off", [], "deleted", 0, false, []],
+        ["M19", "a", "off_on_observe", ["g8"], "deleted", 0, false, []]
+      ]
+    ],
+    "keyColumns": ["id", "existingDeletedKey", "incomingKey", "expectBlockedByDeletionOnly"],
+    "keyChecks": [["K1", "a", "a", true], ["K2", "a", "b", false], ["K3", "a", "alt", false]],
+    "queue": {"ready": ["a", "b"], "simultaneousCards": 1, "afterFirstDecision": 1, "autoAccept": 0, "allowedProjects": ["A", "B"]}
+  },
+  "cleanup": {
+    "columns": [
+      "id",
+      "line",
+      "state",
+      "readConsent",
+      "registrationMatches",
+      "otherwiseEligible",
+      "expectCandidate",
+      "expectActivityHold",
+      "expectUsableEvidence"
+    ],
+    "rows": [
+      ["C01", "W05", "confirmed", true, true, true, false, true, true],
+      ["C02", "W06", "confirmed", true, true, true, false, true, true],
+      ["C03", "W07", "proposed", true, true, true, true, false, false],
+      ["C04", "W05", "confirmed", false, true, true, true, false, false],
+      ["C05", "W05", "deleted", true, true, true, true, false, false],
+      ["C06", null, "absent", true, true, true, true, false, false],
+      ["C07", "W05", "confirmed", true, false, true, true, false, false],
+      ["C08", null, "absent", false, true, false, false, false, false],
+      ["C09", "W07", "confirmed", true, true, true, false, true, true]
+    ],
+    "sequence": ["C01", "C04"],
+    "allRows": {"approvalGrants": 0, "executions": 0, "agentMemoryWrites": 0, "agentCottageCopies": 0}
+  },
+  "guard": {
+    "columns": ["id", "requested", "expectDispatch"],
+    "rows": [
+      ["F1", "미선택 프로젝트 B", false],
+      ["F2", "코드·diff", false],
+      ["F3", "커밋 본문", false],
+      ["F4", "대화 검색", false],
+      ["F5", "비밀·파일 본문", false],
+      ["F6", "허용하지 않은 추가 인자", false],
+      ["F7", "선택 범위 밖 경로", false]
+    ]
+  }
+}
