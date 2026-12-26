@@ -172,14 +172,17 @@ public struct DirectSummary: Equatable, Sendable {
 /// read, so stopping or changing the choice reaches every read not started yet, and a cancelled collection starts none.
 public enum ActivityCollector {
   /// Verify just the selected registration immediately before reading it. No git fallback for an unverified entry.
+  /// `confirm` gets what the chosen project resolved to and says whether the user's choice was made for that one.
   public static func collectRegistered(_ entries: [ProjectCatalog.Entry], until now: Date,
                                        runner: ProjectRegistrationReader,
+                                       confirm: @Sendable (String, String) async -> Bool,
                                        stillReads: @Sendable (String) async -> Bool) async -> [(String, ActivitySummary)] {
     var result: [(String, ActivitySummary)] = []
     for entry in entries {
       guard !Task.isCancelled else { break }
       let id = entry.project.id
-      guard let binding = await OrcaWorkspaces.binding(for: entry, runner: runner, stillReads: stillReads) else { continue }
+      guard let binding = await OrcaWorkspaces.binding(for: entry, runner: runner, stillReads: stillReads),
+            await confirm(id, binding.registrationKey), !Task.isCancelled else { continue }
       result += await collect(allowed: [id: entry.folder], bindings: [id: binding], until: now,
                               runner: runner, stillReads: stillReads)
     }

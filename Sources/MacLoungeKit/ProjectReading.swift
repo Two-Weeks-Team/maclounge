@@ -80,6 +80,8 @@ public struct ProjectReadingStore: Sendable {
     public var retired: [UUID]? = nil
     /// Local catalog identity. Never sent to the phone or used as a memory-line key.
     public var repositories: [String: String]? = nil
+    /// What each chosen project resolved to in Orca the first time it was read after the choice. Local only.
+    public var registrations: [String: String]? = nil
   }
 
   /// What was saved for this registration, nil when nothing is or the file belongs to another registration. Throws
@@ -209,6 +211,28 @@ public struct ProjectReadingKeeper {
                            asking: asking)
   }
 
+  /// What a chosen project resolved to in Orca, just before anything is read there. The first one after the choice
+  /// is kept with it. A different one later means the choice no longer names the same project: that choice is
+  /// dropped, the user is asked again and nothing is read.
+  @discardableResult
+  public mutating func confirm(project id: String, registration key: String) -> Bool {
+    guard !failed, var current = saved, reading.contains(id) else { return false }
+    if let kept = current.registrations?[id] {
+      guard kept != key else { return true }
+      current.retired = Array(((current.retired ?? []) + [current.question]).suffix(8))
+      current.question = UUID()
+      current.reading.removeAll { $0 == id }
+      current.answered.removeAll { $0 == id }
+      current.raised.removeAll { $0 == id }
+      if !write(current) { failed = true }
+      return false
+    }
+    var registrations = current.registrations ?? [:]
+    registrations[id] = key
+    current.registrations = registrations
+    return write(current)
+  }
+
   /// Whether a read started in this generation may still be used.
   public func accepts(_ generation: Int) -> Bool { generation == self.generation }
 
@@ -246,7 +270,13 @@ public struct ProjectReadingKeeper {
     return .saved
   }
 
-  private mutating func write(_ next: ProjectReadingStore.Saved) -> Bool {
+  private mutating func write(_ proposed: ProjectReadingStore.Saved) -> Bool {
+    var next = proposed
+    // A registration is kept only with a choice to read: a new choice starts from what Orca says then.
+    if let kept = next.registrations {
+      let left = kept.filter { next.reading.contains($0.key) }
+      next.registrations = left.isEmpty ? nil : left
+    }
     let before = Set(saved?.reading ?? [])
     do {
       try store.save(next)

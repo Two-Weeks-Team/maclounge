@@ -203,7 +203,16 @@ final class KnowingYou: ObservableObject {
       let now = Date()
       // Each read asks first whether its project may still be read now.
       let gathered = await ActivityCollector.collectRegistered(allowed, until: now,
-                                                               runner: SystemReadRunner(orca: Self.orca)) { id in
+                                                               runner: SystemReadRunner(orca: Self.orca),
+                                                               confirm: { id, key in
+        // A choice is for the project Orca named when it was first read; another one is asked about again.
+        await MainActor.run {
+          guard self.projects.accepts(generation) else { return false }
+          let same = self.projects.confirm(project: id, registration: key)
+          if !same { self.publish() }
+          return same
+        }
+      }) { id in
         await MainActor.run { self.projects.accepts(generation) && self.projects.reading.contains(id) }
       }
       await MainActor.run {

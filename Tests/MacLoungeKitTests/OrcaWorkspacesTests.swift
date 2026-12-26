@@ -242,7 +242,7 @@ final class OrcaWorkspacesTests: XCTestCase {
     let runner = Registration()
     runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
     let entries = catalog(["repo-a"])
-    let found = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner) { _ in true }
+    let found = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner, confirm: { _, _ in true }) { _ in true }
     XCTAssertEqual(runner.requests, [
       ["repo", "show", "--repo", "id:repo-a", "--environment", "local", "--json"],
       ["project", "setups", "--project", "github:example/atlas", "--host", "local", "--environment", "local", "--json"]
@@ -256,7 +256,7 @@ final class OrcaWorkspacesTests: XCTestCase {
     XCTAssertNil(summary.line(project: "Atlas"))
     let empty = Registration()
     empty.workspaces = data(answer(rows: [], hosts: ["local"]))
-    let second = await ActivityCollector.collectRegistered(entries, until: Date(), runner: empty) { _ in true }
+    let second = await ActivityCollector.collectRegistered(entries, until: Date(), runner: empty, confirm: { _, _ in true }) { _ in true }
     XCTAssertEqual(second.count, 1)
     XCTAssertNil(second.first?.1.recent)
   }
@@ -274,12 +274,12 @@ final class OrcaWorkspacesTests: XCTestCase {
     for (index, mutate) in cases.enumerated() {
       let runner = Registration()
       mutate(runner)
-      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner) { _ in true }
+      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner, confirm: { _, _ in true }) { _ in true }
       XCTAssertTrue(result.isEmpty && runner.activity.isEmpty, "case \(index)")
     }
     for ids in [[""], ["../r"], ["repo-a", "repo-b"]] {
       let runner = Registration()
-      _ = await ActivityCollector.collectRegistered(catalog(ids), until: Date(), runner: runner) { _ in true }
+      _ = await ActivityCollector.collectRegistered(catalog(ids), until: Date(), runner: runner, confirm: { _, _ in true }) { _ in true }
       XCTAssertTrue(runner.requests.isEmpty && runner.activity.isEmpty)
     }
   }
@@ -289,7 +289,7 @@ final class OrcaWorkspacesTests: XCTestCase {
       let runner = Registration()
       runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
       let ticks = Counter()
-      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner) { _ in
+      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner, confirm: { _, _ in true }) { _ in
         ticks.add() <= limit
       }
       XCTAssertTrue(result.isEmpty)
@@ -304,7 +304,7 @@ final class OrcaWorkspacesTests: XCTestCase {
       var value = registeredRow()
       value[field] = field == "identity" ? ["instanceId": "inst-1", "executionHostId": "other"] as Any : "other"
       runner.workspaces = data(answer(rows: [value], hosts: ["local", "other"]))
-      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner) { _ in true }
+      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner, confirm: { _, _ in true }) { _ in true }
       XCTAssertTrue(result.isEmpty)
       XCTAssertEqual(runner.activity.map(\.source), [.orca])
     }
@@ -335,7 +335,7 @@ final class OrcaWorkspacesTests: XCTestCase {
       let reading = keeper.reading
       XCTAssertTrue(reading.isEmpty)
       let runner = Registration()
-      _ = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner) { reading.contains($0) }
+      _ = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner, confirm: { _, _ in true }) { reading.contains($0) }
       XCTAssertTrue(runner.requests.isEmpty && runner.activity.isEmpty)
     }
   }
@@ -345,7 +345,7 @@ final class OrcaWorkspacesTests: XCTestCase {
     runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
     runner.commits = Data(["abc1234", "1700000000", "x", "x", "", ""].joined(separator: "\u{1f}").utf8)
     let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(timeIntervalSince1970: 1700000100),
-                                                           runner: runner) { _ in true }
+                                                           runner: runner, confirm: { _, _ in true }) { _ in true }
     let summary = try XCTUnwrap(result.first?.1)
     XCTAssertEqual(summary.recent, true)
     XCTAssertEqual(summary.evidence.map(\.source), [.git])
@@ -371,7 +371,7 @@ final class OrcaWorkspacesTests: XCTestCase {
     let reading = keeper.reading
     let runner = Registration()
     runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
-    let found = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner) { reading.contains($0) }
+    let found = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner, confirm: { _, _ in true }) { reading.contains($0) }
     XCTAssertEqual(found.map { $0.0 }, [chosen])
     XCTAssertEqual(runner.requests.count, 2)
     XCTAssertEqual(runner.activity.map(\.scope), ["repo-a", "/synthetic/A"])
@@ -400,5 +400,102 @@ final class OrcaWorkspacesTests: XCTestCase {
     XCTAssertEqual(keeper.reading, Set(answer.reading))
     keeper.use(registration: nil)
     XCTAssertTrue(keeper.reading.isEmpty)
+  }
+  private final class Keeper: @unchecked Sendable {
+    var value: ProjectReadingKeeper
+    init(_ value: ProjectReadingKeeper) { self.value = value }
+  }
+
+  private func read(_ entries: [ProjectCatalog.Entry], _ keeper: Keeper, _ runner: Registration) async {
+    _ = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner,
+                                                  confirm: { keeper.value.confirm(project: $0, registration: $1) }) {
+      keeper.value.reading.contains($0)
+    }
+  }
+
+  func testChangedRemoteOrSetupNeedsTheChoiceAgainBeforeAnyRead() async throws {
+    for change in ["remote", "setup"] {
+      let scratch = temporaryStore()
+      defer { try? FileManager.default.removeItem(at: scratch) }
+      let store = ProjectReadingStore(folder: scratch)
+      let entries = catalog(["repo-a"])
+      let ids = entries.map(\.project.id)
+      let keeper = Keeper(ProjectReadingKeeper(store: store))
+      keeper.value.use(registration: "phone")
+      keeper.value.update(catalog: entries)
+      let question = try XCTUnwrap(keeper.value.question)
+      let grant = ProjectAnswer(question: question.id, reading: ids)
+      XCTAssertEqual(keeper.value.receive(grant), .saved)
+      let first = Registration()
+      first.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+      await read(entries, keeper, first)
+      XCTAssertEqual(first.activity.map(\.source), [.orca, .git])
+      // The Mac restarts: the same project is read again as before.
+      keeper.value = ProjectReadingKeeper(store: store)
+      keeper.value.use(registration: "phone")
+      keeper.value.update(catalog: entries)
+      let again = Registration()
+      again.workspaces = first.workspaces
+      await read(entries, keeper, again)
+      XCTAssertEqual(again.activity.map(\.source), [.orca, .git], change)
+      // The same repository and folder now lead to another project or setup.
+      let moved = Registration()
+      if change == "remote" {
+        moved.repo["gitRemoteIdentity"] = ["canonicalKey": "github.com/Example/Other"]
+        moved.setup["projectId"] = "github:example/other"
+      } else {
+        moved.setup["id"] = "setup-2"
+      }
+      moved.workspaces = first.workspaces
+      await read(entries, keeper, moved)
+      XCTAssertTrue(moved.activity.isEmpty, change)
+      XCTAssertEqual(moved.requests.count, 2, change)
+      XCTAssertTrue(keeper.value.reading.isEmpty, change)
+      XCTAssertEqual(keeper.value.asking, ids, change)
+      XCTAssertEqual(keeper.value.receive(grant), .stale, change)
+      // Asked again and chosen again, the new one is read and kept.
+      let fresh = try XCTUnwrap(keeper.value.question)
+      XCTAssertNotEqual(fresh.id, question.id)
+      XCTAssertEqual(keeper.value.receive(ProjectAnswer(question: fresh.id, reading: ids)), .saved)
+      let regranted = Registration()
+      regranted.repo = moved.repo
+      regranted.setup = moved.setup
+      var row = registeredRow()
+      if change == "remote" { row["projectId"] = "github:example/other" } else { row["projectHostSetupId"] = "setup-2" }
+      regranted.workspaces = data(answer(rows: [row], hosts: ["local"]))
+      await read(entries, keeper, regranted)
+      XCTAssertEqual(regranted.activity.map(\.source), [.orca, .git], change)
+      // The first one is now another project: reading it again needs the choice again.
+      let back = Registration()
+      back.workspaces = first.workspaces
+      await read(entries, keeper, back)
+      XCTAssertTrue(back.activity.isEmpty, change)
+    }
+  }
+
+  func testAStoppedChoiceForgetsWhatItWasReadAs() async throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let entries = catalog(["repo-a"])
+    let ids = entries.map(\.project.id)
+    let keeper = Keeper(ProjectReadingKeeper(store: ProjectReadingStore(folder: scratch)))
+    keeper.value.use(registration: "phone")
+    keeper.value.update(catalog: entries)
+    XCTAssertTrue(keeper.value.choose(reading: ids))
+    let first = Registration()
+    first.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+    await read(entries, keeper, first)
+    XCTAssertEqual(first.activity.map(\.source), [.orca, .git])
+    // Stopped, then chosen again after the project changed in Orca: the new choice is for what Orca says now.
+    XCTAssertTrue(keeper.value.choose(reading: []))
+    XCTAssertFalse(keeper.value.confirm(project: ids[0], registration: "anything"))
+    XCTAssertTrue(keeper.value.choose(reading: ids))
+    let moved = Registration()
+    moved.setup["id"] = "setup-2"
+    var row = registeredRow()
+    row["projectHostSetupId"] = "setup-2"
+    moved.workspaces = data(answer(rows: [row], hosts: ["local"]))
+    await read(entries, keeper, moved)
+    XCTAssertEqual(moved.activity.map(\.source), [.orca, .git])
   }
 }
