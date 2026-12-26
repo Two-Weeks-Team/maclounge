@@ -470,6 +470,9 @@ public struct CacheReceipt: Codable, Equatable, Sendable {
     public let freeAfter: Int64?
     public let at: Date
 
+    // Absent on old receipts. Stored only in the local, immutable phone result.
+    var volumeEvidence: [Int: MoveVolume]? = nil
+
     public var measuredChange: Int64? {
         guard let freeBefore, let freeAfter else { return nil }
         return freeAfter - freeBefore
@@ -609,6 +612,8 @@ public struct PhoneCacheOffer: Sendable {
         try save(.moved(receipt), approve: true, in: &record)
     }
 
+    /// readVolume measures each moved object locally. Without it the legacy free values are
+    /// observations of cache.home only, never evidence for a particular folder.
     /// registration comes from the authenticated connection. current must read live Mac state for this
     /// card (nil on withdrawal). Both policy callbacks should read synchronized snapshots.
     /// A matching answer consumes the offer even on keep or a failed recheck. Only keep returns success(nil).
@@ -617,6 +622,7 @@ public struct PhoneCacheOffer: Sendable {
                         current: () -> Scope?, now: () -> Date = Date.init, activity: CacheActivity = .system,
                         ledger: CacheLedger = .standard, spent: SpentApprovals = CacheCleanup.spentStandard,
                         free: (URL) -> Int64? = SimulatorCleanup.freeBytes,
+                        readVolume: CacheReceipt.VolumeReader? = nil,
                         restoreIO: ResultCleanup.RestoreIO = .exclusive,
                         recovery: ([Recovery]) -> Void = { _ in },
                         mover: ResultCleanup.Mover = ResultCleanup.trash) -> Result<CacheReceipt?, ResultCleanup.Held> {
@@ -642,9 +648,10 @@ public struct PhoneCacheOffer: Sendable {
         } else if !BuildCaches.inside(cache.home, root: root.path) {
             result = .failure(.changed)
         } else {
-            let before = free(URL(fileURLWithPath: cache.home))
+            let before = readVolume == nil ? free(URL(fileURLWithPath: cache.home)) : nil
             result = CacheCleanup.perform(approval, root: scope.root, now: now(), activity: activity, ledger: ledger,
                                           claim: .phone(self, before), free: free, mover: mover, check: check,
+                                          readVolume: readVolume,
                                           restoreIO: restoreIO, report: { rows = $0 }).map(Optional.some)
         }
 
@@ -693,6 +700,7 @@ public enum CacheCleanup {
     fileprivate static func perform(_ approval: CacheApproval, root: URL, now: Date, activity: CacheActivity,
                                     ledger: CacheLedger, claim: Claim, free: (URL) -> Int64?,
                                     mover: ResultCleanup.Mover, check: () -> ResultCleanup.Held?,
+                                    readVolume: CacheReceipt.VolumeReader? = nil,
                                     restoreIO: ResultCleanup.RestoreIO = .exclusive,
                                     report: ([PhoneCacheOffer.Recovery]) -> Void = { _ in }) -> Result<CacheReceipt, ResultCleanup.Held> {
         guard approval.valid(at: now) else { return .failure(.expired) }
@@ -756,8 +764,14 @@ public enum CacheCleanup {
             })
             return .failure(left.isEmpty ? held : .incomplete(held, left))
         }
+        var pairs: [(CacheReceipt.Reading?, CacheReceipt.Reading?)] = []
         for folder in cache.folders {
             let url = URL(fileURLWithPath: folder)
+            if readVolume != nil {
+                if let held = check() { return undo(held) }
+                guard BuildCaches.inside(folder, root: realRoot.path) else { return undo(.changed) }
+            }
+            let prior = readVolume?(folder)
             // Again just before it moves: still inside the chosen folder with no link on the way.
             guard BuildCaches.inside(folder, root: realRoot.path) else { return undo(.changed) }
             guard let expected = approval.files[folder], ResultBundles.describe(url).fingerprint == expected else { return undo(.changed) }
@@ -771,10 +785,14 @@ public enum CacheCleanup {
             }
             moved.append(.init(original: folder, trashed: to.path, fingerprint: expected))
             guard restoreIO.probe(to.path, expected) == .matching else { return undo(.changed) }
+            if let readVolume {
+                pairs.append((prior, check() == nil ? readVolume(to.path) : nil))
+            }
         }
         let receipt = CacheReceipt(cache: cache.id, planned: cache.folders, moved: moved, allocated: cache.allocated,
                                    regenerated: candidate.regenerated, freeBefore: before,
-                                   freeAfter: free(URL(fileURLWithPath: cache.home)), at: now)
+                                   freeAfter: readVolume == nil ? free(URL(fileURLWithPath: cache.home)) : nil, at: now)
+            .recordingVolumes(offer: approval.id, pairs: pairs)
         // Unrecorded, a move would be counted again later: put it back instead.
         do {
             try ledger.update { r in
