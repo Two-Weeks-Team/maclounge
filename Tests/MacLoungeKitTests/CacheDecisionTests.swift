@@ -29,6 +29,31 @@ final class CacheDecisionTests: XCTestCase {
     XCTAssertNil(gone.choose(shown, approve: true, now: 1), "Not after the Mac took it back.")
   }
 
+  /// The Mac counts the time left again with every poll. The offer as opened stays answerable until the end the
+  /// first card gave, never later, and time is not counted twice.
+  func testTheSameOfferWithATimeLeftThatShrinksStaysAnswerable() {
+    var decision = CacheDecision()
+    let id = UUID()
+    func card(_ left: Double) -> CacheOffer {
+      CacheOffer(id: id, target: "t", revision: 7, project: "Atlas", kind: "Cargo · incremental build data",
+                 allocated: 1, lastChanged: nil, expires: Date(timeIntervalSince1970: 0), secondsLeft: left)
+    }
+    let opened = card(600)
+    decision.receive(offer: opened, outcome: nil, now: 1000)
+    decision.receive(offer: card(299), outcome: nil, now: 1301)
+    XCTAssertTrue(decision.canAnswer(opened, now: 1301), "The board opened on the first card keeps its buttons.")
+    XCTAssertTrue(decision.canAnswer(card(299), now: 1599))
+    XCTAssertFalse(decision.canAnswer(opened, now: 1600))
+    // A later card that says less time is left moves the end earlier, never later.
+    decision.receive(offer: card(100), outcome: nil, now: 1400)
+    XCTAssertFalse(decision.canAnswer(opened, now: 1500))
+    XCTAssertTrue(decision.canAnswer(opened, now: 1499))
+    let other = CacheOffer(id: id, target: "changed", revision: 7, project: "Atlas", kind: "x", allocated: 1,
+                           lastChanged: nil, expires: Date(timeIntervalSince1970: 0), secondsLeft: 600)
+    XCTAssertFalse(decision.canAnswer(other, now: 1401), "Not what was shown.")
+    XCTAssertEqual(decision.choose(opened, approve: true, now: 1401)?.target, "t")
+  }
+
   /// The answer goes until the Mac's final outcome names it; a working outcome or another offer's outcome does not
   /// end it, and a relaunch keeps both.
   func testTheAnswerGoesUntilItsFinalOutcome() {
