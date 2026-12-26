@@ -328,7 +328,7 @@ public struct SpentApprovals: Sendable {
         let fd = open(url.path + ".lock", O_CREAT | O_RDWR, 0o600)
         guard fd >= 0 else { return false }
         defer { close(fd) }
-        flock(fd, LOCK_EX)
+        guard flock(fd, LOCK_EX) == 0 else { return false }
         defer { flock(fd, LOCK_UN) }
         var spent: [String] = []
         if FileManager.default.fileExists(atPath: url.path) {
@@ -365,8 +365,8 @@ public struct ResultReceipt: Codable, Equatable, Sendable {
 }
 
 /// A file that could not go back, where it is now and why.
-public struct Unrestored: Equatable, Sendable {
-    public enum Why: String, Equatable, Sendable {
+public struct Unrestored: Codable, Equatable, Sendable {
+    public enum Why: String, Codable, Equatable, Sendable {
         /// Something else is at its original place.
         case occupied
         /// It is no longer where it was moved.
@@ -380,7 +380,7 @@ public struct Unrestored: Equatable, Sendable {
 }
 
 public enum ResultCleanup {
-    public indirect enum Held: Error, Equatable {
+    public indirect enum Held: Error, Codable, Equatable {
         case expired, wrongFolder, gone, changed, notReady([ResultCandidate.Reason]), moveFailed, unreadable
         /// This approval was already used.
         case alreadyUsed

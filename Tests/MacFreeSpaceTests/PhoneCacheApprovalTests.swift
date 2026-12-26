@@ -71,11 +71,11 @@ final class PhoneCacheApprovalTests: XCTestCase {
         try XCTUnwrap(Offer(scope: scope, now: start, activity: idle, ledger: ledger, eligible: { _ in true }))
     }
 
-    private func reply(_ card: Offer, id: UUID? = nil, registration: String = "P", revision: Int = 1,
+    private func reply(_ card: Offer, id: UUID? = nil, target: String? = nil, registration: String = "P", revision: Int = 1,
                        approve: Bool = true, current: (() -> Offer.Scope?)? = nil, now: (() -> Date)? = nil,
                        activity: CacheActivity? = nil, beforeMove: () throws -> Void = {}) -> Result<CacheReceipt?, ResultCleanup.Held> {
         var first = true
-        return card.respond(id: id ?? card.id, registration: registration, revision: revision, approve: approve,
+        return card.respond(id: id ?? card.id, target: target ?? card.target, registration: registration, revision: revision, approve: approve,
                             current: current ?? { self.scope }, now: now ?? { self.clock },
                             activity: activity ?? idle, ledger: ledger, spent: spent, free: { _ in
             if first {
@@ -100,7 +100,7 @@ final class PhoneCacheApprovalTests: XCTestCase {
         let receipt = try XCTUnwrap(reply(card, activity: activity).get())
         XCTAssertEqual(receipt.planned, card.cache.folders)
         XCTAssertEqual(receipt.moved.map(\.original), card.cache.folders)
-        XCTAssertEqual(reply(card), .failure(.alreadyUsed))
+        XCTAssertEqual(reply(card), .success(receipt))
         XCTAssertEqual(calls, card.cache.folders)
         XCTAssertEqual(try ledger.read().cleaned.count, 1)
     }
@@ -110,7 +110,7 @@ final class PhoneCacheApprovalTests: XCTestCase {
             let card = try offer()
             if !late { try swapTarget() }
             XCTAssertEqual(reply(card, beforeMove: { if late { try self.swapTarget() } }), .failure(.changed))
-            XCTAssertEqual(reply(card), .failure(.alreadyUsed))
+            XCTAssertEqual(reply(card), .failure(.changed))
             XCTAssertTrue(calls.isEmpty)
             XCTAssertTrue(try ledger.read().cleaned.isEmpty)
         }
@@ -122,7 +122,7 @@ final class PhoneCacheApprovalTests: XCTestCase {
             XCTAssertEqual(self.reply(card), .failure(.alreadyUsed))
         }).get())
         XCTAssertEqual(receipt.planned, [target.path])
-        XCTAssertEqual(reply(card), .failure(.alreadyUsed))
+        XCTAssertEqual(reply(card), .success(receipt))
         XCTAssertEqual(calls, [target.path])
     }
 
@@ -132,8 +132,8 @@ final class PhoneCacheApprovalTests: XCTestCase {
         XCTAssertEqual(reply(card, registration: "Q"), .failure(.changed))
         XCTAssertEqual(reply(card, revision: 2), .failure(.changed))
         XCTAssertEqual(reply(card, approve: false), .success(nil))
-        XCTAssertEqual(reply(card, approve: false), .failure(.alreadyUsed))
-        XCTAssertEqual(reply(card), .failure(.alreadyUsed))
+        XCTAssertEqual(reply(card, approve: false), .success(nil))
+        XCTAssertEqual(reply(card), .failure(.changed))
         XCTAssertTrue(calls.isEmpty)
     }
 
@@ -146,7 +146,7 @@ final class PhoneCacheApprovalTests: XCTestCase {
                 let card = try offer()
                 var live = late ? scope : other
                 XCTAssertEqual(reply(card, current: { live }, beforeMove: { live = other }), .failure(.changed))
-                XCTAssertEqual(reply(card), .failure(.alreadyUsed))
+                XCTAssertEqual(reply(card), .failure(.changed))
                 XCTAssertTrue(calls.isEmpty)
             }
         }
@@ -171,7 +171,7 @@ final class PhoneCacheApprovalTests: XCTestCase {
         let busy = CacheActivity(openFiles: { _ in FileManager.default.fileExists(atPath: flag.path) },
                                  working: { _ in false }, reproducible: { _ in true })
         XCTAssertEqual(reply(card, activity: busy, beforeMove: { try Data().write(to: flag) }), .failure(.notReady([.running])))
-        XCTAssertEqual(reply(card), .failure(.alreadyUsed))
+        XCTAssertEqual(reply(card), .failure(.notReady([.running])))
         XCTAssertTrue(calls.isEmpty)
     }
 
@@ -240,7 +240,151 @@ final class PhoneCacheApprovalTests: XCTestCase {
         XCTAssertEqual(reply(card, beforeMove: {
             try Data("changed".utf8).write(to: last.appendingPathComponent("part.bin"))
         }), .failure(.changed))
+        XCTAssertEqual(reply(card), .failure(.changed))
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    func testLostReplySurvivesReopenWithoutRescanningOrRecounting() throws {
+        let card = try offer()
+        let time = start.addingTimeInterval(42.375)
+        var free: [Int64] = [701, 689]
+        let first = try XCTUnwrap(card.respond(id: card.id, target: card.target, registration: "P", revision: 1,
+            approve: true, current: { self.scope }, now: { time }, activity: idle, ledger: ledger, spent: spent,
+            free: { _ in free.removeFirst() }, mover: count).get())
+        XCTAssertEqual(first.at, time)
+        XCTAssertEqual(first.measuredChange, -12)
+        let history = try ledger.read().cleaned
+        XCTAssertEqual(history.count, 1)
+        try swapTarget()
+        let bytes = try Data(contentsOf: ledger.url)
+        // No offer object, approval file, mover or activity probe needed on restart.
+        let answer = Offer.replay(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+                                  current: { self.scope }, ledger: CacheLedger(url: ledger.url))
+        XCTAssertEqual(answer, .success(first))
+        XCTAssertEqual(reply(card, now: { card.expires }), .success(first))
+        XCTAssertEqual(try Data(contentsOf: ledger.url), bytes)
+        XCTAssertEqual(try ledger.read().cleaned, history)
+        XCTAssertEqual(calls, [target.path])
+    }
+
+    func testReplayBoundToCurrentGrantTargetAndDecision() throws {
+        let card = try offer()
+        XCTAssertEqual(reply(card, target: "other"), .failure(.changed))
+        XCTAssertTrue(calls.isEmpty)
+        let receipt = try XCTUnwrap(reply(card).get())
+        let old = try Data(contentsOf: ledger.url)
+        func replay(_ registration: String = "P", _ revision: Int = 1, target: String? = nil,
+                    approve: Bool = true, live: Offer.Scope?) -> Result<CacheReceipt?, ResultCleanup.Held>? {
+            Offer.replay(id: card.id, target: target ?? card.target, registration: registration, revision: revision,
+                         approve: approve, current: { live }, ledger: ledger)
+        }
+        XCTAssertEqual(replay("Q", live: .init(registration: "Q", root: root, revision: 1)), .failure(.changed))
+        XCTAssertEqual(replay("P", 2, live: .init(registration: "P", root: root, revision: 2)), .failure(.changed))
+        XCTAssertEqual(replay(live: nil), .failure(.changed))
+        XCTAssertEqual(replay(live: .init(registration: "P", root: root.appendingPathComponent("A"), revision: 1)), .failure(.changed))
+        XCTAssertEqual(replay(approve: false, live: scope), .failure(.changed))
+        XCTAssertEqual(reply(card, current: { nil }), .failure(.changed))
+        try swapTarget()
+        let other = try offer()
+        XCTAssertNotEqual(other.target, card.target)
+        XCTAssertEqual(replay(target: other.target, live: scope), .failure(.changed))
+        XCTAssertNil(Offer.replay(id: other.id, target: card.target, registration: "P", revision: 1,
+                                  approve: true, current: { self.scope }, ledger: ledger))
+        XCTAssertEqual(replay(live: scope), .success(receipt))
+        XCTAssertEqual(try Data(contentsOf: ledger.url), old)
+        XCTAssertEqual(calls.count, 1)
+    }
+
+    func testInterruptedClaimHasNoReceiptAndCannotRunAgain() throws {
+        let card = try offer()
+        XCTAssertTrue(spent.spend(card.id))
+        XCTAssertNil(Offer.replay(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+                                  current: { self.scope }, ledger: ledger))
         XCTAssertEqual(reply(card), .failure(.alreadyUsed))
         XCTAssertTrue(calls.isEmpty)
+        XCTAssertTrue(try ledger.read().cleaned.isEmpty)
+    }
+
+    func testCommitFailureKeepsPreviousReceiptAndDoesNotRetryMove() throws {
+        let old = try offer()
+        let original = try XCTUnwrap(reply(old).get())
+        let next = try offer()
+        let lock = ledger.url.path + ".lock"
+        let before = try ledger.read()
+        let failed = next.respond(id: next.id, target: next.target, registration: "P", revision: 1, approve: true,
+            current: { self.scope }, now: { self.clock }, activity: idle, ledger: ledger, spent: spent,
+            free: { _ in 100 }, mover: { url in
+                // Break only the synthetic ledger lock after preflight. Original still occupied, so undo cannot write.
+                try FileManager.default.removeItem(atPath: lock)
+                try FileManager.default.createDirectory(atPath: lock, withIntermediateDirectories: false)
+                return self.count(url)
+            })
+        guard case .failure(.incomplete(.unreadable, let left)) = failed else { return XCTFail("uncommitted move") }
+        XCTAssertEqual(left.map(\.why), [.occupied])
+        try FileManager.default.removeItem(atPath: lock)
+        XCTAssertNil(Offer.replay(id: next.id, target: next.target, registration: "P", revision: 1, approve: true,
+                                  current: { self.scope }, ledger: ledger))
+        XCTAssertEqual(reply(next), .failure(.alreadyUsed))
+        XCTAssertEqual(reply(old), .success(original))
+        XCTAssertEqual(try ledger.read(), before)
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testIncompleteMoveReplaysOnlyTheRecordedRemainder() throws {
+        let home = root.appendingPathComponent("S/.build")
+        let config = home.appendingPathComponent("arm64/debug")
+        for part in ["One.build", "Two.build"] {
+            try folder(config.appendingPathComponent(part), bytes: 65536)
+        }
+        try Data("{}".utf8).write(to: home.appendingPathComponent("workspace-state.json"))
+        try Data("{}".utf8).write(to: config.appendingPathComponent("description.json"))
+        let card = try offer()
+        let first = card.respond(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+            current: { self.scope }, now: { self.clock }, activity: idle, ledger: ledger, spent: spent,
+            free: { _ in 100 }, mover: { url in
+                _ = self.count(url)
+                if self.calls.count == 2 { throw CacheLedger.Unreadable() }
+                return url
+            })
+        guard case .failure(.incomplete(.moveFailed, let left)) = first else { return XCTFail("missing remainder") }
+        XCTAssertEqual(left.map(\.why), [.occupied])
+        XCTAssertEqual(left.map(\.item.original), [card.cache.folders[0]])
+        XCTAssertEqual(Offer.replay(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+                                    current: { self.scope }, ledger: ledger), first)
+        XCTAssertEqual(reply(card), first)
+        XCTAssertEqual(calls, card.cache.folders)
+        XCTAssertTrue(try ledger.read().cleaned.isEmpty)
+    }
+
+    func testLegacyHistorySurvivesAndReceiptAloneNeverPermitsAnotherMove() throws {
+        try ledger.update { $0.cleaned.append(.init(folder: "prior", allocated: 137, at: start)) }
+        let prior = try ledger.read()
+        XCTAssertFalse(try String(contentsOf: ledger.url, encoding: .utf8).contains("phoneResults"))
+        let first = try offer()
+        let receipt = try XCTUnwrap(reply(first).get())
+        let second = try offer()
+        XCTAssertEqual(reply(second, approve: false), .success(nil))
+        let history = try ledger.read().cleaned
+        XCTAssertEqual(history.count, 2)
+        XCTAssertEqual(history.first, prior.cleaned.first)
+        try FileManager.default.removeItem(at: spent.url)
+        XCTAssertEqual(reply(first), .success(receipt))
+        XCTAssertEqual(reply(second, approve: false), .success(nil))
+        XCTAssertEqual(reply(second), .failure(.changed))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: spent.url.path))
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(try ledger.read().cleaned, history)
+    }
+
+    func testRevocationBeforeDeliverySuppressesCommittedReceipt() throws {
+        let card = try offer()
+        var live: Offer.Scope? = scope
+        let response = card.respond(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+            current: { live }, now: { self.clock }, activity: idle, ledger: ledger, spent: spent,
+            free: { _ in 100 }, mover: { url in live = nil; return self.count(url) })
+        XCTAssertEqual(response, .failure(.changed))
+        XCTAssertEqual(reply(card, current: { live }), .failure(.changed))
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(try ledger.read().cleaned.count, 1)
     }
 }

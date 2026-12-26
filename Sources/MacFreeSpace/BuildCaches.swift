@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -185,6 +186,7 @@ public struct CacheRecord: Codable, Equatable, Sendable {
     }
     public var version = 1
     public var cleaned: [Cleaned] = []
+    fileprivate var phoneResults: [String: Data]?
     public init() {}
 
     public func regenerated(_ cache: BuildCache) -> Bool {
@@ -220,15 +222,15 @@ public struct CacheLedger: Sendable {
         return r
     }
 
-    public func update(_ body: (inout CacheRecord) -> Void) throws {
+    public func update(_ body: (inout CacheRecord) throws -> Void) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let fd = open(url.path + ".lock", O_CREAT | O_RDWR, 0o600)
         guard fd >= 0 else { throw Unreadable() }
         defer { close(fd) }
-        flock(fd, LOCK_EX)
+        guard flock(fd, LOCK_EX) == 0 else { throw Unreadable() }
         defer { flock(fd, LOCK_UN) }
         var r = try read()
-        body(&r)
+        try body(&r)
         let e = JSONEncoder()
         e.dateEncodingStrategy = .iso8601
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -468,7 +470,7 @@ public struct CacheReceipt: Codable, Equatable, Sendable {
 
 /// Retain on the Mac from presentation through reply. Never reconstruct it from a phone payload.
 public struct PhoneCacheOffer: Sendable {
-    public struct Scope: Equatable, Sendable {
+    public struct Scope: Codable, Equatable, Sendable {
         public let registration: String
         public let root: URL
         public let revision: Int
@@ -480,7 +482,7 @@ public struct PhoneCacheOffer: Sendable {
         }
     }
 
-    private struct Root: Equatable, Sendable {
+    private struct Root: Codable, Equatable, Sendable {
         let path: String
         let device: dev_t
         let inode: ino_t
@@ -497,6 +499,8 @@ public struct PhoneCacheOffer: Sendable {
 
     public let scope: Scope
     public let cache: BuildCache
+    /// Identifies the exact selection without sending paths. A multi-folder cache ID alone can collide.
+    public let target: String
     public var id: UUID { approval.id }
     public var expires: Date { approval.expires }
     private let approval: CacheApproval
@@ -515,29 +519,103 @@ public struct PhoneCacheOffer: Sendable {
         self.eligible = eligible
         cache = best.cache
         approval = CacheApproval(best.cache, now: now)
+        let parts = [cache.project, cache.id] + zip(cache.folders, cache.items).flatMap { [$0, $1.fingerprint] }
+        target = Data(SHA256.hash(data: Data(parts.joined(separator: "\0").utf8))).base64EncodedString()
+    }
+
+    private struct Saved: Codable {
+        enum Outcome: Codable {
+            case moved(CacheReceipt)
+            case kept
+            case held(ResultCleanup.Held)
+        }
+        let id: UUID
+        let target: String
+        let scope: Scope
+        let root: Root
+        let approve: Bool
+        let outcome: Outcome
+    }
+
+    /// Read only. Missing results (including an interrupted claim) are unknown, never permission to execute.
+    /// current must still authorize this exact card. Expiry limits moving, not reading its original receipt.
+    public static func replay(id: UUID, target: String, registration: String, revision: Int, approve: Bool,
+                              current: () -> Scope?, ledger: CacheLedger = .standard) -> Result<CacheReceipt?, ResultCleanup.Held>? {
+        do {
+            guard let bytes = try ledger.read().phoneResults?[id.uuidString] else { return nil }
+            let saved = try JSONDecoder().decode(Saved.self, from: bytes)
+            guard saved.id == id, saved.target == target, saved.approve == approve,
+                  saved.scope.registration == registration, saved.scope.revision == revision,
+                  current() == saved.scope, Root(saved.scope.root) == saved.root else { return .failure(.changed) }
+            switch saved.outcome {
+            case .moved(let receipt): return .success(receipt)
+            case .kept: return .success(nil)
+            case .held(let held): return .failure(held)
+            }
+        } catch { return .failure(.unreadable) }
+    }
+
+    private func save(_ outcome: Saved.Outcome, approve: Bool, in record: inout CacheRecord) throws {
+        guard record.phoneResults?[id.uuidString] == nil else { throw CacheLedger.Unreadable() }
+        let saved = Saved(id: id, target: target, scope: scope, root: root, approve: approve, outcome: outcome)
+        // Preserve subsecond receipt times independently of the v1 ledger's whole-second ISO dates.
+        let bytes = try JSONEncoder().encode(saved)
+        if record.phoneResults == nil { record.phoneResults = [:] }
+        record.phoneResults?[id.uuidString] = bytes
+    }
+
+    fileprivate func saveMove(_ receipt: CacheReceipt, in record: inout CacheRecord) throws {
+        try save(.moved(receipt), approve: true, in: &record)
     }
 
     /// registration comes from the authenticated connection. current must read live Mac state for this
     /// card (nil on withdrawal). Both policy callbacks should read synchronized snapshots.
     /// A matching answer consumes the offer even on keep or a failed recheck. Only keep returns success(nil).
-    public func respond(id: UUID, registration: String, revision: Int, approve: Bool,
+    /// alreadyUsed without a saved result is unresolved, never a successful move.
+    public func respond(id: UUID, target: String, registration: String, revision: Int, approve: Bool,
                         current: () -> Scope?, now: () -> Date = Date.init, activity: CacheActivity = .system,
                         ledger: CacheLedger = .standard, spent: SpentApprovals = CacheCleanup.spentStandard,
                         free: (URL) -> Int64? = SimulatorCleanup.freeBytes,
                         mover: ResultCleanup.Mover = ResultCleanup.trash) -> Result<CacheReceipt?, ResultCleanup.Held> {
-        guard id == self.id, registration == scope.registration, revision == scope.revision else { return .failure(.changed) }
-        guard spent.spend(id) else { return .failure(.alreadyUsed) }
+        guard id == self.id, target == self.target, registration == scope.registration, revision == scope.revision
+        else { return .failure(.changed) }
+        func previous() -> Result<CacheReceipt?, ResultCleanup.Held>? {
+            Self.replay(id: id, target: target, registration: registration, revision: revision,
+                        approve: approve, current: current, ledger: ledger)
+        }
+        if let result = previous() { return result }
+        // The winner can commit between the read and spend. Never run a second time if it has not.
+        guard spent.spend(id) else { return previous() ?? .failure(.alreadyUsed) }
         func check() -> ResultCleanup.Held? {
             guard current() == scope, Root(scope.root) == root, eligible(cache) else { return .changed }
             return approval.valid(at: now()) ? nil : .expired
         }
-        if let held = check() { return .failure(held) }
-        guard approve else { return .success(nil) }
-        guard BuildCaches.inside(cache.home, root: root.path) else { return .failure(.changed) }
-        // Measure before the final discovery so changes during measurement cannot pass on stale facts.
-        let before = free(URL(fileURLWithPath: cache.home))
-        return CacheCleanup.perform(approval, root: scope.root, now: now(), activity: activity, ledger: ledger,
-                                    claim: .phone(cache, before), free: free, mover: mover, check: check).map(Optional.some)
+        let result: Result<CacheReceipt?, ResultCleanup.Held>
+        if let held = check() {
+            result = .failure(held)
+        } else if !approve {
+            result = .success(nil)
+        } else if !BuildCaches.inside(cache.home, root: root.path) {
+            result = .failure(.changed)
+        } else {
+            let before = free(URL(fileURLWithPath: cache.home))
+            result = CacheCleanup.perform(approval, root: scope.root, now: now(), activity: activity, ledger: ledger,
+                                          claim: .phone(self, before), free: free, mover: mover, check: check).map(Optional.some)
+        }
+
+        do {
+            switch result {
+            case .success(.some), .failure(.unreadable), .failure(.incomplete(.unreadable, _)):
+                // Moves commit with cleaned. A failed commit must not get a second, independent write.
+                break
+            case .success(nil):
+                try ledger.update { try save(.kept, approve: false, in: &$0) }
+            case .failure(let held):
+                try ledger.update { try save(.held(held), approve: approve, in: &$0) }
+            }
+        } catch { return .failure(.unreadable) }
+        guard current() == scope, Root(scope.root) == root else { return .failure(.changed) }
+        return result
     }
 }
 
@@ -562,7 +640,7 @@ public enum CacheCleanup {
 
     fileprivate enum Claim {
         case local(SpentApprovals)
-        case phone(BuildCache, Int64?) // Already consumed and measured before revalidation.
+        case phone(PhoneCacheOffer, Int64?) // Already consumed and measured before revalidation.
     }
 
     fileprivate static func perform(_ approval: CacheApproval, root: URL, now: Date, activity: CacheActivity,
@@ -578,7 +656,8 @@ public enum CacheCleanup {
         case .local:
             guard let found = BuildCaches.discover(in: root).first(where: { $0.id == approval.cache }) else { return .failure(.gone) }
             cache = found
-        case let .phone(shown, _):
+        case let .phone(offer, _):
+            let shown = offer.cache
             if let held = check() { return .failure(held) }
             // A multi-folder cache ID includes the count, not every path. Match the entire offer.
             guard BuildCaches.inside(shown.home, root: realRoot.path),
@@ -622,6 +701,7 @@ public enum CacheCleanup {
         // Unrecorded, a move would be counted again later: put it back instead.
         do {
             try ledger.update { r in
+                if case let .phone(offer, _) = claim { try offer.saveMove(receipt, in: &r) }
                 r.cleaned += zip(cache.folders, cache.items).map { .init(folder: $0, allocated: $1.allocated, at: now) }
             }
         } catch { return undo(.unreadable) }
