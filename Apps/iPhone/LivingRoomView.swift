@@ -242,7 +242,7 @@ struct LivingRoomView<Header: View>: View {
             .position(x: x, y: RoomMotion.Floor.floorY - 96 + 54)
             .accessibilityLabel(CatSignal.box.name)
             .accessibilityValue("\(CatSignal.box.meaning). \(box.text)")
-            .accessibilityHint("Opens Mac Storage")
+            .accessibilityHint(box.title.map { "Opens \($0)" } ?? "Opens Mac Storage")
             .accessibilityIdentifier("signalBox")
         }
         if !headerAbove, decision == nil, let lead, bubbleShown {
