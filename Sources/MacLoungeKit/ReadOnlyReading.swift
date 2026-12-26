@@ -12,7 +12,7 @@ public enum EvidenceSource: String, Codable, Comparable, Sendable {
 /// One of the read commands MacLounge runs, always for one project the user chose. Nothing else is ever run: no code,
 /// diff, commit message, conversation, secret or file contents, and no command that writes.
 public enum ReadCommand: Equatable, Sendable {
-  /// `orca worktree list --repo <repo> --json`: the project's workspaces, their state and last activity.
+  /// `orca worktree list --repo id:<repo> --json`: the workspaces of the one Orca repository bound to the project.
   case orcaWorkspaces(repo: String)
   /// `git log` heads only in the window: commit, time, author and committer addresses, parents, and the
   /// Co-Authored-By trailer values. No message, no diff.
@@ -47,7 +47,7 @@ public enum ReadCommand: Equatable, Sendable {
   public var arguments: [String] {
     switch self {
     case .orcaWorkspaces(let repo):
-      ["worktree", "list", "--repo", repo, "--json"]
+      ["worktree", "list", "--repo", "id:" + repo, "--json"]
     case .gitLog(let path, let since, let until):
       Self.gitGuards + ["-C", path, "log", "--all", "--no-patch", "--no-color", "--no-show-signature",
                         "--since=@\(since)", "--until=@\(until)", Self.gitFormat]
@@ -57,8 +57,8 @@ public enum ReadCommand: Equatable, Sendable {
   /// The command these arguments are, only when they are exactly one of the forms above.
   public static func parse(executable: String, arguments a: [String]) -> ReadCommand? {
     if executable == "orca", a.count == 5, a[0] == "worktree", a[1] == "list", a[2] == "--repo", a[4] == "--json",
-       !a[3].isEmpty, !a[3].hasPrefix("-") {
-      return .orcaWorkspaces(repo: a[3])
+       a[3].hasPrefix("id:"), OrcaWorkspaces.isID(String(a[3].dropFirst(3))) {
+      return .orcaWorkspaces(repo: String(a[3].dropFirst(3)))
     }
     if executable == "/usr/bin/git", a.count == gitGuards.count + 10, Array(a.prefix(gitGuards.count)) == gitGuards {
       let r = Array(a.dropFirst(gitGuards.count))
@@ -83,15 +83,18 @@ public protocol ReadRunner: Sendable {
 /// in that project's own folder. Anything else is refused before it runs.
 public struct ReadGate: Sendable {
   public enum Refusal: Error, Equatable, Sendable {
-    case notAllowedCommand, projectNotChosen, outsideProject
+    case notAllowedCommand, projectNotChosen, outsideProject, notBound
   }
 
   /// Project ID to its folder, for the projects that may be read now.
   public let allowed: [String: String]
+  /// Project ID to the Orca repository and project it is bound to, for the chosen projects whose binding is known.
+  public let bindings: [String: OrcaWorkspaces.Binding]
   public let runner: ReadRunner
 
-  public init(allowed: [String: String], runner: ReadRunner) {
+  public init(allowed: [String: String], bindings: [String: OrcaWorkspaces.Binding] = [:], runner: ReadRunner) {
     self.allowed = allowed
+    self.bindings = bindings
     self.runner = runner
   }
 
@@ -107,6 +110,12 @@ public struct ReadGate: Sendable {
       return .failure(.notAllowedCommand)
     }
     guard let folder = allowed[project] else { return .failure(.projectNotChosen) }
+    if case .orcaWorkspaces(let repo) = command {
+      // Orca is read only by the repository bound to this chosen project: a name, path or branch is never enough.
+      guard let binding = bindings[project] else { return .failure(.notBound) }
+      guard binding.repoId == repo else { return .failure(.outsideProject) }
+      return .success(runner.run(command))
+    }
     let own = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
     let asked = URL(fileURLWithPath: command.scope).standardizedFileURL.resolvingSymlinksInPath().path
     guard own == asked else { return .failure(.outsideProject) }

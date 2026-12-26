@@ -171,20 +171,26 @@ public struct DirectSummary: Equatable, Sendable {
 /// Reads commit heads of the allowed projects one at a time. Each read first asks whether that project may still be
 /// read, so stopping or changing the choice reaches every read not started yet, and a cancelled collection starts none.
 public enum ActivityCollector {
-  public static func collect(allowed: [String: String], until now: Date, runner: ReadRunner,
+  public static func collect(allowed: [String: String], bindings: [String: OrcaWorkspaces.Binding] = [:],
+                             until now: Date, runner: ReadRunner,
                              stillReads: @Sendable (String) async -> Bool) async -> [(String, ActivitySummary)] {
     let window = ActivityWindow.last14Days(until: now)
     var found: [(String, ActivitySummary)] = []
     for (id, folder) in allowed.sorted(by: { $0.key < $1.key }) {
       guard !Task.isCancelled else { break }
       guard await stillReads(id) else { continue }
+      let gate = ReadGate(allowed: [id: folder], bindings: bindings[id].map { [id: $0] } ?? [:], runner: runner)
+      // Orca only for a bound project; its list says a workspace exists, never when anyone worked.
+      var evidence = OrcaWorkspaces.read(project: id, gate: gate).evidence
+      // A stop or change while Orca answered throws the answer away and reads nothing more for this project.
+      if gate.bindings[id] != nil {
+        guard !Task.isCancelled, await stillReads(id) else { continue }
+      }
       let command = ReadCommand.gitLog(path: folder, since: Int64(window.start.timeIntervalSince1970),
                                        until: Int64(now.timeIntervalSince1970))
-      guard case .success(let data?) = ReadGate(allowed: [id: folder], runner: runner).run(command, for: id) else {
-        continue
-      }
+      guard case .success(let data?) = gate.run(command, for: id) else { continue }
       // No record here says when no agent worked, so no commit is counted as a person's.
-      let evidence = CommitHead.parse(data).map { Evidence.commit($0, confirmedAuthors: [], agentAtTime: .unknown) }
+      evidence += CommitHead.parse(data).map { Evidence.commit($0, confirmedAuthors: [], agentAtTime: .unknown) }
       found.append((id, ActivitySummary(evidence, window: window)))
     }
     return found
