@@ -20,6 +20,11 @@ struct DashboardView: View {
     /// The project question or a line to answer, open over the room.
     @State private var reviewingProjects = false
     @State private var reviewingMemory: MemoryEntry?
+    /// The cache offer the user opened, kept as opened: a choice goes only to it, and it still says what it was after
+    /// the Mac took it back.
+    @State private var reviewingCache: CacheOffer?
+    /// The Mac's outcome for the user's cache answer, open over the room.
+    @State private var readingCacheOutcome = false
     /// Questions the user closed without answering: the wand stays, the bubble does not come up again for them.
     @State private var closedCalls: Set<String> = []
     /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
@@ -121,6 +126,18 @@ struct DashboardView: View {
             MemoryCardSheet(entry: entry, answer: { link.answerMemory(entry, $0, text: $1); reviewingMemory = nil },
                             close: { reviewingMemory = nil })
         }
+        .sheet(item: $reviewingCache, onDismiss: {
+            if let offer = link.cacheOffer { closedCalls.insert("cache:\(offer.id)") }
+        }) { offer in
+            CacheOfferSheet(link: link, offer: offer, close: { reviewingCache = nil })
+        }
+        .sheet(isPresented: $readingCacheOutcome, onDismiss: {
+            if let outcome = link.cache.outcome {
+                closedCalls.insert("cache-result:\(outcome.offer):\(outcome.state.rawValue)")
+            }
+        }) {
+            CacheOutcomeSheet(link: link, close: { readingCacheOutcome = false })
+        }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
@@ -180,7 +197,8 @@ struct DashboardView: View {
     /// The signal the cat tells about. None while a decision or the question is open, and not the question once the user
     /// closed it without answering.
     private var leadCall: CatCall? {
-        guard !reviewingTeam, !reviewingSharing, !reviewingProjects, reviewingMemory == nil else { return nil }
+        guard !reviewingTeam, !reviewingSharing, !reviewingProjects, reviewingMemory == nil, reviewingCache == nil,
+              !readingCacheOutcome else { return nil }
         return catCalls.first { !(sharingClosed && $0.id == "sharing") && !closedCalls.contains($0.id) }
     }
 
@@ -216,6 +234,17 @@ struct DashboardView: View {
                                  text: "I think I noticed something about how you work. Is it right?",
                                  title: "Something I Noticed", actionID: "memory-review",
                                  act: { reviewingMemory = entry }))
+        }
+        // One build cache in a folder the user chose, while it can still be answered; then what the Mac did with it.
+        if let offer = link.cacheOffer {
+            calls.append(CatCall(signal: .box, id: "cache:\(offer.id)",
+                                 text: "I found build files in \(offer.project) you can move to the Trash. Take a look?",
+                                 title: "Build Files", actionTitle: "Review", actionID: "cache-review",
+                                 act: { reviewingCache = offer }))
+        } else if let outcome = link.cache.outcome {
+            calls.append(CatCall(signal: .box, id: "cache-result:\(outcome.offer):\(outcome.state.rawValue)",
+                                 text: outcome.catLine, title: "Build Files", actionTitle: "See What Happened",
+                                 actionID: "cache-result", act: { readingCacheOutcome = true }))
         }
         let storage = link.storage
         if let alert = storage.pressure {
@@ -979,5 +1008,114 @@ struct MemoryCardSheet: View {
             }
         }
         .accessibilityIdentifier("memoryBoard")
+    }
+}
+
+/// The one build cache the Mac offers, as it was opened. The choice goes to the Mac, which checks the cache again before
+/// anything moves; after the Mac stopped taking an answer for it, there is nothing to choose.
+struct CacheOfferSheet: View {
+    @ObservedObject var link: PhoneLink
+    let offer: CacheOffer
+    let close: () -> Void
+
+    private var size: String { ByteCountFormatter.string(fromByteCount: offer.allocated, countStyle: .file) }
+
+    var body: some View {
+        NavigationStack {
+            // Counted again each second, so the buttons go when the time to decide runs out.
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let open = link.canAnswerCache(offer)
+                List {
+                    Section {
+                        LabeledContent("Project", value: offer.project).accessibilityIdentifier("cache-project")
+                        LabeledContent("What", value: offer.kind).accessibilityIdentifier("cache-kind")
+                        LabeledContent("Size", value: size).accessibilityIdentifier("cache-size")
+                        if let changed = offer.lastChanged {
+                            LabeledContent("Last Changed") { Text(changed, style: .date) }
+                                .accessibilityIdentifier("cache-changed")
+                        }
+                        LabeledContent("Decide By") { Text(offer.expires, style: .time) }
+                            .accessibilityIdentifier("cache-expires")
+                    } footer: {
+                        Text("The build tool makes these files again when it needs them. Moving them to the Trash frees no space until the Trash is emptied. Your Mac checks them again first and moves nothing that changed.")
+                    }
+                    if open {
+                        Section {
+                            Button("Move to Trash", role: .destructive) {
+                                if link.answerCache(offer, approve: true) { close() }
+                            }
+                            .accessibilityIdentifier("cache-approve")
+                            Button("Keep") {
+                                if link.answerCache(offer, approve: false) { close() }
+                            }
+                            .accessibilityIdentifier("cache-keep")
+                        }
+                    } else {
+                        Section {
+                            Text(link.cache.answer?.offer == offer.id || link.cache.outcome?.offer == offer.id
+                                 ? "You already answered this. Your Mac tells what it did."
+                                 : "Your Mac no longer takes an answer for these files. Nothing moved.")
+                                .accessibilityIdentifier("cache-closed")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Build Files")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { close() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Back to the room")
+                        .accessibilityIdentifier("cache-close")
+                }
+            }
+        }
+        .accessibilityIdentifier("cacheBoard")
+    }
+}
+
+/// What the Mac did with the user's answer, from the Mac's own record: each folder and where it is.
+struct CacheOutcomeSheet: View {
+    @ObservedObject var link: PhoneLink
+    let close: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let outcome = link.cache.outcome {
+                    Section {
+                        ForEach(Array(outcome.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                            .enumerated()), id: \.offset) { item in
+                            Text(item.element).accessibilityIdentifier("cache-outcome-\(item.offset)")
+                        }
+                    }
+                    if let folders = outcome.folders, !folders.isEmpty {
+                        Section("Folders") {
+                            ForEach(Array(folders.enumerated()), id: \.offset) { item in
+                                VStack(alignment: .leading) {
+                                    Text(item.element.name)
+                                    Text(item.element.state.title + (item.element.why.map { ". " + $0 } ?? ""))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("cache-folder-\(item.offset)")
+                            }
+                        }
+                    }
+                } else {
+                    Text("Your Mac hasn’t said what happened yet.").accessibilityIdentifier("cache-outcome-none")
+                }
+            }
+            .navigationTitle("Build Files")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { close() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Back to the room")
+                        .accessibilityIdentifier("cache-outcome-close")
+                }
+            }
+        }
+        .accessibilityIdentifier("cacheOutcomeBoard")
     }
 }
