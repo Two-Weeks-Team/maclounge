@@ -23,6 +23,8 @@ public struct MemoryLine: Codable, Equatable, Sendable {
   public let key: MemoryKey
   /// The project whose reading this line needs, nil for a line from MacLounge's own record.
   public let project: String?
+  /// Local discriminator for activity at a reused folder. Absent on legacy lines and other rules.
+  fileprivate var activityScope: String?
   public var text: String
   public var evidence: [Evidence]
   public var state: State
@@ -220,9 +222,15 @@ public struct UserMemoryKeeper {
   /// be offered it again, and then once.
   @discardableResult
   public mutating func observe(_ key: MemoryKey, text: String, evidence: [Evidence], project: String?,
-                               at now: Date) -> Int {
+                               at now: Date, projects: ProjectReadingKeeper? = nil) -> Int {
     guard var current = saved, !evidence.isEmpty else { return 0 }
-    if let i = current.lines.firstIndex(where: { $0.key == key }) {
+    var scope: String?
+    if let projects, key.kind == "project_activity" {
+      guard let project, key.target == project,
+            let verified = projects.activityScope(for: project, registration: registration) else { return 0 }
+      scope = verified
+    }
+    if let i = current.lines.firstIndex(where: { $0.key == key && $0.activityScope == scope }) {
       var line = current.lines[i]
       guard line.state == .deleted, line.suggestAgain else { return 0 }
       line.text = text
@@ -234,19 +242,46 @@ public struct UserMemoryKeeper {
       line.revision += 1
       current.lines[i] = line
     } else {
-      current.lines.append(MemoryLine(id: UUID(), key: key, project: project, text: text,
-                                      evidence: Evidence.ordered(evidence), state: .proposed, corrected: nil,
-                                      decidedAt: nil, suggestAgain: false, revision: 1))
+      // A legacy decision has no trustworthy setup. Keep its veto at the old folder
+      // until the user opts in. Consume that opt-in once, without reusing its ID or proof.
+      if scope != nil, let i = current.lines.firstIndex(where: { $0.key == key && $0.activityScope == nil }) {
+        let old = current.lines[i]
+        if old.state == .corrected { return 0 }
+        if old.state == .deleted {
+          guard old.suggestAgain else { return 0 }
+          current.lines[i].suggestAgain = false
+          current.lines[i].revision += 1
+        }
+      }
+      var line = MemoryLine(id: UUID(), key: key, project: project, text: text,
+                            evidence: Evidence.ordered(evidence), state: .proposed, corrected: nil,
+                            decidedAt: nil, suggestAgain: false, revision: 1)
+      line.activityScope = scope
+      current.lines.append(line)
     }
     return write(current) ? 1 : 0
   }
 
-  /// The one line the cat asks about now: the oldest proposed line. The next one comes after the user answers it.
-  public var card: MemoryLine? { lines.first { $0.state == .proposed } }
+  /// Without a verified reading context, only unscoped cards are available.
+  public var card: MemoryLine? { nextCard(projects: nil) }
 
-  public var view: MemoryView? {
+  private func nextCard(projects: ProjectReadingKeeper?) -> MemoryLine? {
+    lines.first { $0.state == .proposed && matches($0, projects) }
+  }
+
+  private func matches(_ line: MemoryLine, _ projects: ProjectReadingKeeper?) -> Bool {
+    guard line.key.kind == "project_activity" else { return true }
+    guard let projects else { return line.activityScope == nil }
+    guard let id = line.project, id == line.key.target, let scope = line.activityScope else { return false }
+    return projects.activityScope(for: id, registration: registration) == scope
+  }
+
+  public var view: MemoryView? { view(projects: nil) }
+
+  /// Saved decisions remain available for deletion even when the user stops reading a project.
+  public func view(projects: ProjectReadingKeeper?) -> MemoryView? {
     guard saved != nil else { return nil }
-    return MemoryView(card: card.map(MemoryEntry.init),
+    return MemoryView(card: nextCard(projects: projects).map(MemoryEntry.init),
                       kept: lines.filter { $0.state == .confirmed || $0.state == .corrected }.map(MemoryEntry.init),
                       deleted: lines.filter { $0.state == .deleted }.map(MemoryEntry.init))
   }
@@ -255,18 +290,21 @@ public struct UserMemoryKeeper {
 
   /// An answer from the registered iPhone's authenticated status.
   @discardableResult
-  public mutating func receive(_ answer: MemoryAnswer, at now: Date) -> Outcome {
-    let outcome = take(answer, at: now)
+  public mutating func receive(_ answer: MemoryAnswer, at now: Date, projects: ProjectReadingKeeper? = nil) -> Outcome {
+    let outcome = take(answer, at: now, projects: projects)
     receipt = SharingReceipt(id: answer.id, saved: outcome != .notSaved)
     return outcome
   }
 
-  private mutating func take(_ answer: MemoryAnswer, at now: Date) -> Outcome {
+  private mutating func take(_ answer: MemoryAnswer, at now: Date, projects: ProjectReadingKeeper?) -> Outcome {
     guard var current = saved else { return failed ? .notSaved : .ignored }
     if current.taken.contains(answer.id) { return .stale }
     guard let i = current.lines.firstIndex(where: { $0.id == answer.line }), current.lines[i].revision == answer.revision
     else { return .ignored }
     var line = current.lines[i]
+    if answer.action == .confirm || answer.action == .correct, !matches(line, projects) {
+      return .ignored
+    }
     switch (answer.action, line.state) {
     case (.confirm, .proposed):
       line.state = .confirmed
@@ -294,7 +332,14 @@ public struct UserMemoryKeeper {
   /// The lines a decision may use: confirmed by the user, for a project that may still be read. A corrected line is
   /// kept and shown but not used: what the user's sentence means for a decision is not decided here.
   public func usable(reading: Set<String>) -> [MemoryLine] {
-    lines.filter { $0.state == .confirmed && ($0.project.map(reading.contains) ?? true) }
+    lines.filter { $0.state == .confirmed && $0.activityScope == nil && ($0.project.map(reading.contains) ?? true) }
+  }
+
+  public func usable(projects: ProjectReadingKeeper) -> [MemoryLine] {
+    let reading = projects.reading
+    return lines.filter {
+      $0.state == .confirmed && ($0.project.map(reading.contains) ?? true) && matches($0, projects)
+    }
   }
 
   private mutating func write(_ next: UserMemoryStore.Saved) -> Bool {

@@ -116,6 +116,8 @@ public struct ProjectReadingKeeper {
   private let store: ProjectReadingStore
   private var saved: ProjectReadingStore.Saved?
   private var registration: String?
+  // A stored choice alone does not prove the current setup after a restart.
+  private var verified = Set<String>()
   /// The file could not be read or written: nothing is read until it can be.
   public private(set) var failed = false
   public private(set) var projects: [ReadableProject] = []
@@ -129,6 +131,7 @@ public struct ProjectReadingKeeper {
   /// The registration in use, or nil when none.
   public mutating func use(registration: String?) {
     self.registration = registration
+    verified = []
     generation += 1
     receipt = nil
     projects = []
@@ -167,6 +170,7 @@ public struct ProjectReadingKeeper {
 
   private mutating func update(projects: [ReadableProject], repositories: [String: String]?) -> Bool {
     self.projects = projects
+    verified.formIntersection(reading)
     guard let registration, !failed else { return false }
     var current = saved ?? .init(registration: registration, question: UUID(), reading: [], answered: [], raised: [],
                                  taken: [])
@@ -226,7 +230,11 @@ public struct ProjectReadingKeeper {
   public mutating func confirm(project id: String, registration key: String) -> Bool {
     guard !failed, var current = saved, reading.contains(id) else { return false }
     if let kept = current.registrations?[id] {
-      guard kept != key else { return true }
+      if kept == key {
+        verified.insert(id)
+        return true
+      }
+      verified.remove(id)
       current.retired = Array(((current.retired ?? []) + [current.question]).suffix(8))
       current.question = UUID()
       current.reading.removeAll { $0 == id }
@@ -238,7 +246,16 @@ public struct ProjectReadingKeeper {
     var registrations = current.registrations ?? [:]
     registrations[id] = key
     current.registrations = registrations
-    return write(current)
+    guard write(current) else { return false }
+    verified.insert(id)
+    return true
+  }
+
+  /// Local only. The display name can change and the same folder can host a different setup.
+  func activityScope(for id: String, registration: String?) -> String? {
+    guard let registration, registration == self.registration, verified.contains(id), reading.contains(id),
+          let binding = saved?.registrations?[id], !binding.isEmpty, let identity = identity(of: id) else { return nil }
+    return RoomSync.sha256("maclounge.activity:" + RoomSync.sha256(identity) + binding)
   }
 
   /// Whether a read started in this generation may still be used.
@@ -289,6 +306,7 @@ public struct ProjectReadingKeeper {
     do {
       try store.save(next)
       saved = next
+      verified.formIntersection(reading)
       if Set(next.reading) != before { generation += 1 }
       return true
     } catch {

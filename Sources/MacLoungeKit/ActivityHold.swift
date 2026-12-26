@@ -11,8 +11,8 @@ public struct ActivityHold: Equatable, Sendable {
   /// The evidence the hold rests on, empty when there is none.
   public let evidence: [Evidence]
 
-  /// The hold for a project from the lines a decision may use (see `UserMemoryKeeper.usable(reading:)`). Only a
-  /// confirmed activity line whose evidence is still inside the window holds.
+  /// The hold for a project from the lines a decision may use (see `UserMemoryKeeper.usable(projects:)`, which keeps
+  /// only the current setup's activity). Only a confirmed activity line whose evidence is still inside the window holds.
   public static func evaluate(project: String, name: String, usable: [MemoryLine], window: ActivityWindow)
     -> ActivityHold
   {

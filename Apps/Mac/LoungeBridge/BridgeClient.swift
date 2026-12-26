@@ -125,7 +125,7 @@ final class KnowingYou: ObservableObject {
 
   var question: ProjectQuestion? { projects.question }
   var projectReceipt: SharingReceipt? { projects.receipt }
-  var view: MemoryView? { memory.view }
+  var view: MemoryView? { memory.view(projects: projects) }
   var memoryReceipt: SharingReceipt? { memory.receipt }
 
   func use(registration: String?) {
@@ -179,7 +179,7 @@ final class KnowingYou: ObservableObject {
   }
 
   func receive(_ answer: MemoryAnswer) {
-    memory.receive(answer, at: Date())
+    memory.receive(answer, at: Date(), projects: projects)
     publish()
     objectWillChange.send()
   }
@@ -205,7 +205,7 @@ final class KnowingYou: ObservableObject {
   }
 
   /// The lines a decision may use now.
-  var usable: [MemoryLine] { memory.usable(reading: projects.reading) }
+  var usable: [MemoryLine] { memory.usable(projects: projects) }
 
   /// Whether a project folder holds a build product the user's confirmed activity line keeps.
   func keeps(projectFolder: URL) -> Bool {
@@ -244,7 +244,8 @@ final class KnowingYou: ObservableObject {
         guard !Task.isCancelled, self.projects.accepts(generation) else { return }
         for (id, summary) in gathered where self.projects.reading.contains(id) {
           guard let text = summary.line(project: names[id] ?? id) else { continue }
-          self.memory.observe(.activity(project: id), text: text, evidence: summary.evidence, project: id, at: now)
+          self.memory.observe(.activity(project: id), text: text, evidence: summary.evidence, project: id,
+                              at: now, projects: self.projects)
         }
         self.publish()
         self.objectWillChange.send()
