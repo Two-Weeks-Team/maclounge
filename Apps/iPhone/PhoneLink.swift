@@ -74,6 +74,43 @@ final class PhoneLink: ObservableObject {
     /// The Mac could not save the user's last answer. Nothing more is sent until the user chooses again.
     @Published private(set) var sharingUnsaved = false
 
+    /// Which Orca projects the Mac may read, as the Mac saved it; nil from a Mac that predates the question.
+    @Published private(set) var macProjects: ProjectQuestion?
+    /// The user's project choice, sent until the Mac reports it by ID.
+    @Published private(set) var projectAnswer: ProjectAnswer?
+    @Published private(set) var projectsUnsaved = false
+    /// What MacLounge understood: one line to answer, the lines kept and the lines deleted.
+    @Published private(set) var macMemory: MemoryView?
+    /// The user's answer about a line, sent until the Mac reports it by ID.
+    @Published private(set) var memoryAnswer: MemoryAnswer?
+    @Published private(set) var memoryUnsaved = false
+
+    /// Whether the cat asks which projects MacLounge may read: some project has not been answered yet.
+    var asksAboutProjects: Bool {
+        isPaired && status == .live && macProjects?.asking.isEmpty == false && projectAnswer == nil
+    }
+
+    /// The line the cat asks about now, unless an answer about it is on its way.
+    var memoryCard: MemoryEntry? {
+        guard isPaired, status == .live, memoryAnswer == nil else { return nil }
+        return macMemory?.card
+    }
+
+    /// Records which projects the user lets the Mac read, for the Mac's question as shown.
+    func chooseProjects(_ reading: [String]) {
+        guard isPaired, let question = macProjects else { return }
+        let known = Set(question.projects.map(\.id))
+        projectAnswer = ProjectAnswer(question: question.id, reading: reading.filter(known.contains))
+        projectsUnsaved = false
+    }
+
+    /// Records what the user did with a line, for the line's revision as shown.
+    func answerMemory(_ entry: MemoryEntry, _ action: MemoryAnswer.Action, text: String? = nil) {
+        guard isPaired else { return }
+        memoryAnswer = MemoryAnswer(line: entry.id, revision: entry.revision, action: action, text: text)
+        memoryUnsaved = false
+    }
+
     /// Whether the cat should ask the user, once, whether to receive requests and updates.
     var asksAboutSharing: Bool { isPaired && status == .live && macSharing?.asks == true && sharingAnswer == nil }
 
@@ -499,6 +536,12 @@ final class PhoneLink: ObservableObject {
         // An answer belongs to the registration it was given for.
         sharingAnswer = nil
         sharingUnsaved = false
+        macProjects = nil
+        projectAnswer = nil
+        projectsUnsaved = false
+        macMemory = nil
+        memoryAnswer = nil
+        memoryUnsaved = false
         rooms = RoomInbox()
         macSendsRooms = false
         askedHandoffs = []
@@ -807,6 +850,18 @@ final class PhoneLink: ObservableObject {
                 sharingAnswer = nil
                 sharingUnsaved = !receipt.saved
             }
+            if macProjects != poll.projectQuestion { macProjects = poll.projectQuestion }
+            if let answer = projectAnswer, let receipt = poll.projectReceipt, receipt.id == answer.id {
+                projectAnswer = nil
+                projectsUnsaved = !receipt.saved
+            }
+            // The Mac changed the choice itself and asks a new question: the answer to the old one would undo it.
+            if let answer = projectAnswer, poll.projectQuestion?.id != answer.question { projectAnswer = nil }
+            if macMemory != poll.memory { macMemory = poll.memory }
+            if let answer = memoryAnswer, let receipt = poll.memoryReceipt, receipt.id == answer.id {
+                memoryAnswer = nil
+                memoryUnsaved = !receipt.saved
+            }
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
             if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
@@ -893,7 +948,8 @@ final class PhoneLink: ObservableObject {
                                      keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
                                      room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
                                      wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil,
-                                     sharingAnswer: sharingAnswer)
+                                     sharingAnswer: sharingAnswer, projectAnswer: projectAnswer,
+                                     memoryAnswer: memoryAnswer)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,

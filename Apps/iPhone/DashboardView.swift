@@ -17,6 +17,11 @@ struct DashboardView: View {
     /// The user closed the question without answering: the wand stays and opens it, and the cat does not raise its
     /// bubble again until there is an answer.
     @State private var sharingClosed = false
+    /// The project question or a line to answer, open over the room.
+    @State private var reviewingProjects = false
+    @State private var reviewingMemory: MemoryEntry?
+    /// Questions the user closed without answering: the wand stays, the bubble does not come up again for them.
+    @State private var closedCalls: Set<String> = []
     /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
     /// still described after the connection drops and the phone lets go of the card.
     @State private var openedTeam: LoungeCard?
@@ -100,6 +105,22 @@ struct DashboardView: View {
         .onChange(of: link.macSharing?.asks != true || !link.isPaired) { _, gone in
             if gone { reviewingSharing = false; sharingClosed = false }
         }
+        .sheet(isPresented: $reviewingProjects, onDismiss: {
+            if let question = link.macProjects, link.projectAnswer == nil {
+                closedCalls.insert("projects:\(question.id):\(question.asking.joined(separator: ","))")
+            }
+        }) {
+            if let question = link.macProjects {
+                ProjectReadingSheet(question: question, choose: { link.chooseProjects($0); reviewingProjects = false },
+                                    close: { reviewingProjects = false })
+            }
+        }
+        .sheet(item: $reviewingMemory, onDismiss: {
+            if let entry = link.memoryCard { closedCalls.insert("memory:\(entry.id):\(entry.revision)") }
+        }) { entry in
+            MemoryCardSheet(entry: entry, answer: { link.answerMemory(entry, $0, text: $1); reviewingMemory = nil },
+                            close: { reviewingMemory = nil })
+        }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
@@ -159,8 +180,8 @@ struct DashboardView: View {
     /// The signal the cat tells about. None while a decision or the question is open, and not the question once the user
     /// closed it without answering.
     private var leadCall: CatCall? {
-        guard !reviewingTeam, !reviewingSharing else { return nil }
-        return catCalls.first { !(sharingClosed && $0.id == "sharing") }
+        guard !reviewingTeam, !reviewingSharing, !reviewingProjects, reviewingMemory == nil else { return nil }
+        return catCalls.first { !(sharingClosed && $0.id == "sharing") && !closedCalls.contains($0.id) }
     }
 
     /// What the cat tells about, in the order of `CatSignal`: a waiting decision first, then something to clean up. Each
@@ -181,6 +202,20 @@ struct DashboardView: View {
                                  title: [.deciding, .cannotDecide].contains(screen.phase) ? screen.notice : nil,
                                  keepsText: screen.phase == .cannotDecide,
                                  act: openTeamDecision))
+        }
+        // Nothing in a project is read until the user chose it here; a project added later is asked about once.
+        if link.asksAboutProjects, let question = link.macProjects {
+            calls.append(CatCall(signal: .wand, id: "projects:\(question.id):\(question.asking.joined(separator: ","))",
+                                 text: "May I look at when your projects changed, to learn how you work?",
+                                 title: "Projects to Read", actionID: "projects-review",
+                                 act: { reviewingProjects = true }))
+        }
+        // One line at a time; nothing is used until the user says it is right.
+        if let entry = link.memoryCard {
+            calls.append(CatCall(signal: .wand, id: "memory:\(entry.id):\(entry.revision)",
+                                 text: "I think I noticed something about how you work. Is it right?",
+                                 title: "Something I Noticed", actionID: "memory-review",
+                                 act: { reviewingMemory = entry }))
         }
         let storage = link.storage
         if let alert = storage.pressure {
@@ -604,6 +639,7 @@ private struct MacSettingsView: View {
     @ObservedObject var link: PhoneLink
     @Environment(\.dismiss) private var dismiss
     @State private var confirmReset = false
+    @State private var choosingProjects = false
 
     var body: some View {
         List {
@@ -635,6 +671,60 @@ private struct MacSettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+            }
+            if let question = link.macProjects {
+                Section("Projects") {
+                    let names = question.projects.filter { question.reading.contains($0.id) }.map(\.name)
+                    Text(names.isEmpty ? "MacLounge reads no projects."
+                         : "MacLounge reads when commits were made, and by whom, in: " + names.joined(separator: ", "))
+                        .accessibilityIdentifier("projects-summary")
+                    Button("Choose Projects…") { choosingProjects = true }
+                        .disabled(link.status != .live || question.projects.isEmpty)
+                        .accessibilityIdentifier("projects-choose")
+                    if link.projectAnswer != nil {
+                        Text("Sending your choice to your Mac.").foregroundStyle(.secondary)
+                    } else if link.projectsUnsaved {
+                        Text("Your Mac couldn’t save this choice, so it kept the earlier one.").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let memory = link.macMemory {
+                if !memory.kept.isEmpty {
+                    Section("What MacLounge Understood") {
+                        ForEach(memory.kept, id: \.id) { entry in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(entry.text)
+                                Button("Delete", role: .destructive) { link.answerMemory(entry, .delete) }
+                                    .disabled(link.status != .live || link.memoryAnswer != nil)
+                                    .accessibilityIdentifier("memory-kept-delete")
+                            }
+                        }
+                    }
+                }
+                if !memory.deleted.isEmpty {
+                    Section {
+                        ForEach(memory.deleted, id: \.id) { entry in
+                            HStack {
+                                Text(entry.suggestAgain ? "Will be suggested again when there is new evidence."
+                                     : "A line you deleted. It won’t be suggested again.")
+                                Spacer()
+                                if !entry.suggestAgain {
+                                    Button("Suggest Again") { link.answerMemory(entry, .suggestAgain) }
+                                        .disabled(link.status != .live || link.memoryAnswer != nil)
+                                        .accessibilityIdentifier("memory-suggest-again")
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Deleted Lines")
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $choosingProjects) {
+            if let question = link.macProjects {
+                ProjectReadingSheet(question: question, choose: { link.chooseProjects($0); choosingProjects = false },
+                                    close: { choosingProjects = false })
             }
         }
         .alert("Remove this Mac?", isPresented: $confirmReset) {
@@ -779,5 +869,115 @@ private struct ManagementMenu: UIViewRepresentable {
         context.coordinator.rows = rows
         context.coordinator.choose = choose
         button.tintColor = UIColor(ink)
+    }
+}
+
+extension MemoryEntry: Identifiable {}
+
+/// Which projects MacLounge may read, chosen once on this iPhone. What is read and what never is is said first; nothing
+/// is chosen for the user.
+struct ProjectReadingSheet: View {
+    let question: ProjectQuestion
+    let choose: ([String]) -> Void
+    let close: () -> Void
+    @State private var chosen: Set<String>
+
+    init(question: ProjectQuestion, choose: @escaping ([String]) -> Void, close: @escaping () -> Void) {
+        self.question = question
+        self.choose = choose
+        self.close = close
+        _chosen = State(initialValue: Set(question.reading))
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("MacLounge can look at when commits were made in these projects, and by whom, to learn how you work.")
+                    Text("It never reads code, changes, commit messages, conversations, passwords or files.")
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("projects-explain")
+                Section("Projects on Your Mac") {
+                    ForEach(question.projects, id: \.id) { project in
+                        Toggle(project.name, isOn: Binding(
+                            get: { chosen.contains(project.id) },
+                            set: { if $0 { chosen.insert(project.id) } else { chosen.remove(project.id) } }))
+                            .accessibilityIdentifier("project-toggle")
+                    }
+                }
+                Section {
+                    Button("Read Selected Projects") { choose(question.projects.map(\.id).filter(chosen.contains)) }
+                        .disabled(chosen.isEmpty)
+                        .accessibilityIdentifier("projects-read")
+                    Button("Read None") { choose([]) }
+                        .accessibilityIdentifier("projects-none")
+                } footer: {
+                    Text("Projects added later are asked about here first. You can change this in Settings.")
+                }
+            }
+            .navigationTitle("Projects to Read")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { close() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Back to the room")
+                        .accessibilityIdentifier("projects-close")
+                }
+            }
+        }
+        .accessibilityIdentifier("projectsBoard")
+    }
+}
+
+/// One line MacLounge understood, with how much it rests on. Right keeps it, Fix keeps the user's own words, Delete
+/// keeps it from being suggested again.
+struct MemoryCardSheet: View {
+    let entry: MemoryEntry
+    let answer: (MemoryAnswer.Action, String?) -> Void
+    let close: () -> Void
+    @State private var fixing = false
+    @State private var text = ""
+
+    private var from: String {
+        let sources = entry.sources.map(\.label).joined(separator: ", ")
+        return entry.evidenceCount == 1 ? "From 1 record in \(sources)." : "From \(entry.evidenceCount) records in \(sources)."
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(entry.text).font(.headline).accessibilityIdentifier("memory-line")
+                    Text(from).foregroundStyle(.secondary).accessibilityIdentifier("memory-evidence")
+                } footer: {
+                    Text("MacLounge uses a line only after you say it’s right. A deleted line isn’t suggested again.")
+                }
+                Section {
+                    Button("That’s Right") { answer(.confirm, nil) }.accessibilityIdentifier("memory-confirm")
+                    Button("Fix It") { fixing = true; text = entry.text }.accessibilityIdentifier("memory-fix")
+                    Button("Delete", role: .destructive) { answer(.delete, nil) }.accessibilityIdentifier("memory-delete")
+                }
+                if fixing {
+                    Section("In Your Words") {
+                        TextField("What is right", text: $text, axis: .vertical)
+                            .accessibilityIdentifier("memory-fix-text")
+                        Button("Save") { answer(.correct, text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("memory-fix-save")
+                    }
+                }
+            }
+            .navigationTitle("Something I Noticed")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { close() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Back to the room")
+                        .accessibilityIdentifier("memory-close")
+                }
+            }
+        }
+        .accessibilityIdentifier("memoryBoard")
     }
 }

@@ -52,6 +52,195 @@ final class PhoneSharingChoice: ObservableObject {
   }
 }
 
+/// The project folders a confirmed activity line holds now, as a copy the Disk Space window can read off the main
+/// thread.
+final class HeldProjects: @unchecked Sendable {
+  static let shared = HeldProjects()
+  private let lock = NSLock()
+  private var folders: [String: String] = [:]
+  private var held: Set<String> = []
+
+  func set(folders: [String: String], held: Set<String>) {
+    lock.lock(); defer { lock.unlock() }
+    self.folders = folders
+    self.held = held
+  }
+
+  func holds(_ project: URL) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    return ActivityHold.holds(projectFolder: project.path, folders: folders, held: held)
+  }
+}
+
+/// What MacLounge may read about the user's projects and what it understood from it, chosen on the registered iPhone
+/// and kept per registration. Nothing in a project is read before the user chose it there; only commit heads are read
+/// then, in the background, and a read started before a change is thrown away.
+@MainActor
+final class KnowingYou: ObservableObject {
+  static let shared = KnowingYou(projects: ProjectReadingStore(folder: KnowingYou.folder),
+                                 memory: UserMemoryStore(folder: KnowingYou.folder))
+  private static var folder: URL { URL.applicationSupportDirectory.appending(path: "MacLounge") }
+  /// Orca's command line, found where Orca installs it.
+  private static let orca = ["/Applications/Orca.app/Contents/Resources/bin/orca", "/usr/local/bin/orca"]
+    .first { FileManager.default.isExecutableFile(atPath: $0) }
+
+  @Published private(set) var reading: [ReadableProject] = []
+  private var projects: ProjectReadingKeeper
+  private var memory: UserMemoryKeeper
+  private var catalog: [ProjectCatalog.Entry] = []
+  private var folders: [String: String] { Dictionary(uniqueKeysWithValues: catalog.map { ($0.project.id, $0.folder) }) }
+  private var registered = false
+  private var refreshed: Date?
+  /// The read in progress, cancelled when what may be read changes.
+  private var collecting: Task<Void, Never>?
+
+  init(projects: ProjectReadingStore, memory: UserMemoryStore) {
+    self.projects = ProjectReadingKeeper(store: projects)
+    self.memory = UserMemoryKeeper(store: memory)
+  }
+
+  var question: ProjectQuestion? { projects.question }
+  var projectReceipt: SharingReceipt? { projects.receipt }
+  var view: MemoryView? { memory.view }
+  var memoryReceipt: SharingReceipt? { memory.receipt }
+
+  func use(registration: String?) {
+    registered = registration != nil
+    catalog = []
+    collecting?.cancel()
+    projects.use(registration: registration)
+    memory.use(registration: registration)
+    publish()
+    refresh()
+  }
+
+  func forget() {
+    registered = false
+    collecting?.cancel()
+    projects.forget()
+    memory.forget()
+    catalog = []
+    publish()
+  }
+
+  /// Asks Orca which projects it knows, so the question lists them; then reads what the user allowed.
+  func refresh() {
+    guard registered else { return }
+    refreshed = Date()
+    let runner = SystemReadRunner(orca: Self.orca)
+    let generation = projects.generation
+    Task.detached(priority: .utility) {
+      let entries = runner.catalog().map(ProjectCatalog.parse) ?? []
+      await MainActor.run {
+        guard self.registered, self.projects.accepts(generation) else { return }
+        self.catalog = entries
+        self.projects.update(catalog: entries)
+        self.publish()
+        self.collect()
+      }
+    }
+  }
+
+  /// Asks again at most every ten minutes, so a project added in Orca is asked about once.
+  func refreshIfStale() {
+    if refreshed.map({ Date().timeIntervalSince($0) > 600 }) ?? true { refresh() }
+  }
+
+  /// The registered iPhone's answer, from its authenticated status.
+  func receive(_ answer: ProjectAnswer) {
+    let before = projects.generation
+    projects.receive(answer)
+    publish()
+    if projects.generation != before { collect() }
+  }
+
+  func receive(_ answer: MemoryAnswer) {
+    memory.receive(answer, at: Date())
+    publish()
+    objectWillChange.send()
+  }
+
+  /// The user turned reading off on this Mac: nothing more is read, and lines from those projects are not used.
+  func stopReading() {
+    collecting?.cancel()
+    _ = projects.choose(reading: [])
+    publish()
+  }
+
+  /// One decision the user made in MacLounge, which says what kind of requests they decide themselves.
+  func record(_ decision: DirectDecision) {
+    guard memory.record(decision, at: Date()) else { return }
+    let window = ActivityWindow.last14Days(until: Date())
+    let target = decision.target
+    let summary = DirectSummary(decisions: memory.decisions, activity: [], target: target, window: window)
+    guard let line = summary.line(target: target) else { return }
+    let evidence = memory.decisions.filter { summary.decisions.contains($0.id) }
+      .map { Evidence(id: $0.id, source: .maclounge, at: $0.at, actor: .human) }
+    memory.observe(.decisions(target: target), text: line, evidence: evidence, project: nil, at: Date())
+    objectWillChange.send()
+  }
+
+  /// The lines a decision may use now.
+  var usable: [MemoryLine] { memory.usable(reading: projects.reading) }
+
+  /// Whether a project folder holds a build product the user's confirmed activity line keeps.
+  func keeps(projectFolder: URL) -> Bool {
+    let window = ActivityWindow.last14Days(until: Date())
+    let held = Set(reading.map(\.id).filter {
+      ActivityHold.evaluate(project: $0, name: $0, usable: usable, window: window).held
+    })
+    return ActivityHold.holds(projectFolder: projectFolder.path, folders: folders, held: held)
+  }
+
+  /// Reads commit heads of the allowed projects, off the main thread, and turns them into lines to ask about.
+  private func collect() {
+    collecting?.cancel()
+    let generation = projects.generation
+    // Only a project chosen as this repository and remote; a list that changed since is asked about again first.
+    let allowed = catalog.filter { projects.reading.contains($0.project.id) && projects.identity(of: $0.project.id) == $0.identity }
+    guard !allowed.isEmpty else { return }
+    let names = Dictionary(uniqueKeysWithValues: projects.projects.map { ($0.id, $0.name) })
+    collecting = Task.detached(priority: .utility) {
+      let now = Date()
+      // Each read asks first whether its project may still be read now.
+      let gathered = await ActivityCollector.collectRegistered(allowed, until: now,
+                                                               runner: SystemReadRunner(orca: Self.orca),
+                                                               confirm: { id, key in
+        // A choice is for the project Orca named when it was first read; another one is asked about again.
+        await MainActor.run {
+          guard self.projects.accepts(generation) else { return false }
+          let same = self.projects.confirm(project: id, registration: key)
+          if !same { self.publish() }
+          return same
+        }
+      }) { id in
+        await MainActor.run { self.projects.accepts(generation) && self.projects.reading.contains(id) }
+      }
+      await MainActor.run {
+        guard !Task.isCancelled, self.projects.accepts(generation) else { return }
+        for (id, summary) in gathered where self.projects.reading.contains(id) {
+          guard let text = summary.line(project: names[id] ?? id) else { continue }
+          self.memory.observe(.activity(project: id), text: text, evidence: summary.evidence, project: id, at: now)
+        }
+        self.publish()
+        self.objectWillChange.send()
+      }
+    }
+  }
+
+  private func publish() {
+    let now = projects.projects.filter { projects.reading.contains($0.id) }
+    if reading != now { reading = now }
+    // The Disk Space window asks off the main thread, so it gets a copy of what holds now.
+    let window = ActivityWindow.last14Days(until: Date())
+    let usable = self.usable
+    let held = Set(projects.reading.filter {
+      ActivityHold.evaluate(project: $0, name: $0, usable: usable, window: window).held
+    })
+    HeldProjects.shared.set(folders: folders, held: held)
+  }
+}
+
 @MainActor
 final class BridgeClient: ObservableObject {
   /// Created when the Lounge window first opens, so the Mac app never touches Lounge files or the socket before.
@@ -375,6 +564,11 @@ final class BridgeClient: ObservableObject {
         ["approve", "reject", "revoke"].contains(reply.choice)
       else { return }
       team.receive(.choice(reply))
+      KnowingYou.shared.record(DirectDecision(id: reply.id + ":" + UUID().uuidString, at: Date(), target: "team",
+                                              origin: .iphone,
+                                              action: reply.choice == "approve" ? .approve
+                                                : reply.choice == "reject" ? .reject : .undo,
+                                              manual: true))
       return
     }
     // A standalone choice may already be in flight when the display switches.

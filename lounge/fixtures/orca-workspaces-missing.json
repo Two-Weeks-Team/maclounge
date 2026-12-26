@@ -1,0 +1,92 @@
+{
+  "syntheticOnly": true,
+  "assume": "synthetic authorized local scope, matching bound fields, timestamp semantics unverified, no session history",
+  "columns": [
+    "case",
+    "conditionOverride",
+    "scopeHandling",
+    "activityInPastWindow",
+    "agentIdleAtCommit"
+  ],
+  "cases": [
+    [
+      "unbound",
+      {
+        "binding": "missing"
+      },
+      "block",
+      "unknown",
+      "unknown"
+    ],
+    [
+      "missing-repo",
+      {
+        "repoId": "missing"
+      },
+      "discard",
+      "unknown",
+      "unknown"
+    ],
+    [
+      "foreign-project",
+      {
+        "projectId": "mismatch"
+      },
+      "discard",
+      "unknown",
+      "unknown"
+    ],
+    [
+      "other-instance",
+      {
+        "identity.instanceId": "mismatch"
+      },
+      "discard",
+      "unknown",
+      "unknown"
+    ],
+    [
+      "time-missing",
+      {
+        "lastActivityAt": "missing"
+      },
+      "retain-scope",
+      "unknown",
+      "unknown"
+    ],
+    [
+      "time-null",
+      {
+        "lastActivityAt": "null"
+      },
+      "retain-scope",
+      "unknown",
+      "unknown"
+    ],
+    [
+      "time-unit-unknown",
+      {},
+      "retain-scope",
+      "unknown",
+      "unknown"
+    ],
+    [
+      "status-missing",
+      {
+        "workspaceStatus": "missing"
+      },
+      "retain-scope",
+      "unknown",
+      "unknown"
+    ],
+    [
+      "partial",
+      {
+        "truncated": "true"
+      },
+      "partial",
+      "unknown",
+      "unknown"
+    ]
+  ]
+}
