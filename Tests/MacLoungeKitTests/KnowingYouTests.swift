@@ -474,6 +474,102 @@ final class KnowingYouTests: XCTestCase {
     XCTAssertEqual((queue["autoAccept"] as! NSNumber).intValue, 0)
   }
 
+  func testDeletionErasesContentFromStorageAndNextPoll() throws {
+    let store = UserMemoryStore(folder: folder)
+    var keeper = UserMemoryKeeper(store: store)
+    keeper.use(registration: "P")
+    let key = MemoryKey.activity(project: "A")
+    let ref = Evidence(id: "TEST-REF-74", source: .git, at: start, actor: .agent)
+    keeper.observe(key, text: "TEST-ORIG-41", evidence: [ref], project: "A", at: start)
+    let id = try XCTUnwrap(keeper.card).id
+    let edit = MemoryAnswer(line: id, revision: 1, action: .correct, text: "TEST-EDIT-52")
+    XCTAssertEqual(keeper.receive(edit, at: start), .saved)
+    let file = folder.appendingPathComponent(UserMemoryStore.fileName)
+    let before = try Data(contentsOf: file)
+    let delete = MemoryAnswer(line: id, revision: 2, action: .delete)
+    XCTAssertEqual(keeper.receive(delete, at: start), .saved)
+    let after = try Data(contentsOf: file)
+    keeper = UserMemoryKeeper(store: store)
+    keeper.use(registration: "P")
+    let metrics = Metrics(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil)
+    let poll = MacPoll(metrics: metrics, receipt: nil, memory: keeper.view).fittingRoom()
+    let payload = try JSONEncoder().encode(poll)
+    for marker in ["TEST-ORIG-41", "TEST-EDIT-52", "TEST-REF-74"] {
+      XCTAssertNotNil(before.range(of: Data(marker.utf8)))
+      XCTAssertNil(after.range(of: Data(marker.utf8)), "stored: \(marker)")
+      XCTAssertNil(payload.range(of: Data(marker.utf8)), "poll: \(marker)")
+    }
+    XCTAssertEqual(poll.memory?.deleted.map(\.id), [id])
+    XCTAssertEqual(keeper.receive(delete, at: start), .stale)
+    XCTAssertEqual(keeper.receive(MemoryAnswer(line: id, revision: 2, action: .suggestAgain), at: start), .ignored)
+    XCTAssertTrue(keeper.usable(reading: ["A"]).isEmpty)
+    XCTAssertEqual(keeper.observe(key, text: "new", evidence: [ref], project: "A", at: start), 0)
+    XCTAssertEqual(keeper.receive(MemoryAnswer(line: id, revision: 3, action: .suggestAgain), at: start), .saved)
+    XCTAssertEqual(keeper.observe(key, text: "new", evidence: [ref], project: "A", at: start), 1)
+    XCTAssertEqual(keeper.card?.text, "new")
+    XCTAssertEqual(keeper.observe(key, text: "again", evidence: [ref], project: "A", at: start), 0)
+  }
+
+  func testLegacyDeletionDropsOnlyDeletedContent() throws {
+    let store = UserMemoryStore(folder: folder)
+    let ref = Evidence(id: "old-ref", source: .git, at: start)
+    let old = MemoryLine(id: UUID(), key: .activity(project: "A"), project: "A", text: "old-original",
+                         evidence: [ref], state: .deleted, corrected: "old-edit", decidedAt: start,
+                         suggestAgain: true, revision: 4)
+    let kept = MemoryLine(id: UUID(), key: .activity(project: "B"), project: "B", text: "other",
+                          evidence: [ref], state: .corrected, corrected: "keep me", decidedAt: start,
+                          suggestAgain: false, revision: 2)
+    let prior = MemoryAnswer(line: old.id, revision: 3, action: .suggestAgain)
+    try store.save(.init(registration: "P", lines: [old, kept], taken: [prior.id], decisions: []))
+    let file = folder.appendingPathComponent(UserMemoryStore.fileName)
+    let before = try Data(contentsOf: file)
+    var keeper = UserMemoryKeeper(store: store)
+    keeper.use(registration: "Q")
+    XCTAssertEqual(try Data(contentsOf: file), before)
+    keeper.use(registration: "P")
+    var mark = old
+    mark.text = ""
+    mark.corrected = nil
+    mark.evidence = []
+    XCTAssertEqual(keeper.lines, [mark, kept])
+    XCTAssertEqual(MemoryEntry(old), MemoryEntry(mark))
+    XCTAssertEqual(keeper.view?.deleted, [MemoryEntry(mark)])
+    XCTAssertEqual(keeper.view?.kept, [MemoryEntry(kept)])
+    XCTAssertEqual(keeper.receive(prior, at: start), .stale)
+    let after = try Data(contentsOf: file)
+    for marker in ["old-original", "old-edit"] {
+      XCTAssertNotNil(before.range(of: Data(marker.utf8)))
+      XCTAssertNil(after.range(of: Data(marker.utf8)))
+    }
+  }
+
+  func testFailedDeletionDoesNotConsumeTheAnswer() throws {
+    let store = UserMemoryStore(folder: folder)
+    var keeper = UserMemoryKeeper(store: store)
+    keeper.use(registration: "P")
+    let ref = Evidence(id: "ref", source: .git, at: start)
+    keeper.observe(.activity(project: "A"), text: "keep", evidence: [ref], project: "A", at: start)
+    let original = try XCTUnwrap(keeper.card)
+    let answer = MemoryAnswer(line: original.id, revision: 1, action: .delete)
+    let file = folder.appendingPathComponent(UserMemoryStore.fileName)
+    let backup = folder.appendingPathComponent("saved")
+    try FileManager.default.moveItem(at: file, to: backup)
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+    XCTAssertEqual(keeper.receive(answer, at: start), .notSaved)
+    XCTAssertEqual(keeper.receipt, SharingReceipt(id: answer.id, saved: false))
+    XCTAssertEqual(keeper.card, original)
+    var unavailable = UserMemoryKeeper(store: store)
+    unavailable.use(registration: "P")
+    XCTAssertTrue(unavailable.failed)
+    XCTAssertNil(unavailable.view)
+    XCTAssertEqual(unavailable.receive(answer, at: start), .notSaved)
+    XCTAssertEqual(unavailable.receipt, SharingReceipt(id: answer.id, saved: false))
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.moveItem(at: backup, to: file)
+    XCTAssertEqual(keeper.receive(answer, at: start), .saved)
+    XCTAssertNil(keeper.card)
+  }
+
   /// Lines and their deletions come back after a restart, belong to their registration only, and are owner-only.
   func testLinesStayOnThisMacForTheirRegistration() throws {
     var keeper = UserMemoryKeeper(store: UserMemoryStore(folder: folder))
