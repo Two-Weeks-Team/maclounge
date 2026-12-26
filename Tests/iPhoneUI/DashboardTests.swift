@@ -1058,8 +1058,15 @@ final class DashboardTests: XCTestCase {
                 : app.textFields["memory-fix-text"]
             XCTAssertTrue(field.waitForExistence(timeout: 5))
             field.tap()
-            field.press(forDuration: 1.2)
-            if app.menuItems["Select All"].waitForExistence(timeout: 2) { app.menuItems["Select All"].tap() }
+            // Where a tap leaves the cursor differs between runs, so put it after the last character and delete back
+            // until the field holds nothing of the old line.
+            for _ in 0..<3 {
+                let current = (field.value as? String) ?? ""
+                if current.isEmpty || current == field.placeholderValue { break }
+                field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.95)).tap()
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 2))
+            }
+            XCTAssertFalse(((field.value as? String) ?? "").contains(card.text))
             field.typeText("Only automated checks run in Atlas.")
             app.buttons["memory-fix-save"].tap()
             XCTAssertTrue(app.descendants(matching: .any)["memoryBoard"].waitForNonExistence(timeout: 5))
@@ -1068,7 +1075,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(sent.action, .correct)
         XCTAssertEqual(sent.line, card.id)
         XCTAssertEqual(sent.revision, card.revision)
-        XCTAssertTrue(sent.text?.hasSuffix("Only automated checks run in Atlas.") == true, sent.text ?? "")
+        XCTAssertEqual(sent.text, "Only automated checks run in Atlas.")
         let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
                             memory: MemoryView(card: nil, kept: [], deleted: []),
                             memoryReceipt: SharingReceipt(id: sent.id, saved: true))
