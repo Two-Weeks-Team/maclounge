@@ -80,6 +80,9 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     public var free: (URL) -> Int64?
     public var restoreIO: ResultCleanup.RestoreIO
     public var second: SecondIO?
+    /// Reads the moved object before and after a move, on the same volume, for the receipt only. Separate from D3:
+    /// with no second choice the reading still stays with the receipt and grants nothing.
+    public var volume: CacheReceipt.VolumeReader?
     public var mover: ResultCleanup.Mover
     /// Asked just before anything moves out of or back into a chosen folder: whether it is still the project the user
     /// chose, as Orca names it now. Without an answer nothing changes there.
@@ -214,6 +217,8 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       guard let found = look.offer else { continue }
       if best.map({ found.cache.allocated > $0.cache.allocated }) ?? true { best = found }
     }
+    // The offer is made now, at the time its approval starts. A stamp the ledger cannot keep stays unknown.
+    if best != nil, lockedLive(key) != nil { best?.proposed = tools.ledger.stampProposal(at: now) }
     lock.lock(); defer { lock.unlock() }
     searching = false
     // A choice that changed while the folders were read takes the offer back before it is shown.
@@ -450,7 +455,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     }
     // Every check reads the live choice now, not the one the request came with.
     let snapshot = back.resolve(registration: registration, current: { self.returnLive(key) }, ledger: tools.ledger,
-                                io: tools.restoreIO, choice: choice)
+                                io: tools.restoreIO, choice: choice, now: tools.now)
     let view: CacheReturnView
     if let snapshot, !refused {
       var result: CacheSecondResult?
@@ -513,7 +518,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
                                revision: answer.revision, approve: answer.approve,
                                current: { self.lockedCurrent(offer.scope, look: key) }, now: tools.now,
                                activity: tools.activity, ledger: tools.ledger, spent: tools.spent, free: tools.free,
-                               readVolume: tools.second?.readVolume, restoreIO: tools.restoreIO,
+                               readVolume: tools.second?.readVolume ?? tools.volume, restoreIO: tools.restoreIO,
                                recovery: { rows = $0 }, mover: { url in
       // The final eligibility callback also runs outside the lock.
       guard self.lockedCurrent(offer.scope, look: key) != nil else { throw ResultCleanup.Held.changed }

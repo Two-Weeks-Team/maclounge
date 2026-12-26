@@ -35,7 +35,8 @@ public struct PhoneCacheReturn: Sendable {
     /// Run off the main thread. Supply the authenticated registration and a synchronized live choice
     /// (nil if either share is off). A nil choice only reads. A nil result grants no authority to retry.
     public func resolve(registration: String, current: @escaping () -> PhoneCacheDesk.Live?, ledger: CacheLedger,
-                        io: ResultCleanup.RestoreIO = .exclusive, choice: Choice? = nil) -> Snapshot? {
+                        io: ResultCleanup.RestoreIO = .exclusive, choice: Choice? = nil,
+                        now: () -> Date = Date.init) -> Snapshot? {
         let key = offer.uuidString
         guard !registration.isEmpty, current()?.registration == registration,
               let record = try? ledger.read(),
@@ -54,9 +55,9 @@ public struct PhoneCacheReturn: Sendable {
         var progress = record.phoneReturns?[key] ?? .init()
         var failures: [Int: Unrestored.Why] = [:]
 
-        func save(_ next: CacheRecord.ReturnProgress) throws {
+        func save(_ next: CacheRecord.ReturnProgress, restored: [Int: Date] = [:]) throws {
             try ledger.commitChoice(offer: offer, target: target, source: (scope, root, receipt),
-                                    replacing: progress, with: next)
+                                    replacing: progress, with: next, restored: restored)
             progress = next
         }
 
@@ -99,15 +100,18 @@ public struct PhoneCacheReturn: Sendable {
                 guard (try? save(claim)) != nil else { return nil }
                 var done = claim
                 done.inFlight = []
+                var restored = [Int: Date]()
                 for index in remaining.sorted() {
                     let item = items[index]
                     guard allowed(item.original) else { break }
                     let result = Self.restore(item, using: io, allowed: allowed)
                     failures[index] = result.failure
                     if result.stop { done.finished.insert(index) }
+                    // Only a put back this Mac wrote and then saw home has a time. One found home has none.
+                    if result.wrote, result.failure == nil { restored[index] = now() }
                 }
                 // An interrupted claim remains unknown and cannot be executed again.
-                guard (try? save(done)) != nil else { return nil }
+                guard (try? save(done, restored: restored)) != nil else { return nil }
             }
         }
 
@@ -123,7 +127,7 @@ public struct PhoneCacheReturn: Sendable {
     // A positive writer result consumes this item even if the post-check fails. Only observing the
     // fingerprint back home and the old location empty may label it putBack.
     private static func restore(_ item: ResultReceipt.Moved, using io: ResultCleanup.RestoreIO,
-                                allowed: @escaping (String) -> Bool) -> (failure: Unrestored.Why?, stop: Bool) {
+                                allowed: @escaping (String) -> Bool) -> (failure: Unrestored.Why?, stop: Bool, wrote: Bool) {
         var wrote = false
         var guarded = io
         guarded.putBack = { move in
@@ -134,14 +138,15 @@ public struct PhoneCacheReturn: Sendable {
         let left = ResultCleanup.restore([item], using: guarded, allowed: allowed)
         let alreadyHome = !wrote && allowed(item.original) && io.probe(item.trashed, nil) == .absent && allowed(item.original)
             && io.probe(item.original, item.fingerprint) == .matching
-        return (left.first?.why, wrote || alreadyHome)
+        return (left.first?.why, wrote || alreadyHome, wrote)
     }
 }
 
 extension CacheLedger {
     /// D2 and D3 compete for the same generation under the original receipt lock.
     func commitChoice(offer: UUID, target: String, source: PhoneCacheOffer.ReturnSource,
-                      replacing old: CacheRecord.ReturnProgress, with next: CacheRecord.ReturnProgress) throws {
+                      replacing old: CacheRecord.ReturnProgress, with next: CacheRecord.ReturnProgress,
+                      restored: [Int: Date] = [:]) throws {
         try update { record in
             let key = offer.uuidString
             guard (record.phoneReturns?[key] ?? .init()) == old,
@@ -150,6 +155,16 @@ extension CacheLedger {
                   saved == source else { throw CacheLedger.Unreadable() }
             if record.phoneReturns == nil { record.phoneReturns = [:] }
             record.phoneReturns?[key] = next
+            // Times go with the finished rows they describe, in one write, in the order the rows went back.
+            guard !restored.isEmpty else { return }
+            var times = record.hostStamps?[key] ?? CacheHostTimes()
+            for (index, at) in restored.sorted(by: { $0.key < $1.key }) where next.finished.contains(index) {
+                guard times.restored?[index] == nil else { continue }
+                if times.restored == nil { times.restored = [:] }
+                times.restored?[index] = CacheHostStamp(at: at, sequence: record.nextSequence())
+            }
+            if record.hostStamps == nil { record.hostStamps = [:] }
+            record.hostStamps?[key] = times
         }
     }
 }

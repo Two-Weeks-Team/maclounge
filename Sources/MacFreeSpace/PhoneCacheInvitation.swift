@@ -28,9 +28,10 @@ public final class PhoneCacheInvitation: @unchecked Sendable {
     public convenience init(tools: PhoneCacheDesk.Tools,
                             performExactItem: ((PhoneCacheSecondChoice.Action) -> UUID?)?) {
         var configured = tools
+        let meter = CacheSystemMeasure()
+        configured.volume = meter.readVolume
         configured.second = performExactItem.map { perform in
-            let meter = CacheSystemMeasure()
-            return .init(readVolume: meter.readVolume, measure: meter.measure, perform: perform)
+            .init(readVolume: meter.readVolume, measure: meter.measure, perform: perform)
         }
         self.init(tools: configured, eligible: PhoneCacheDesk.eligible)
     }

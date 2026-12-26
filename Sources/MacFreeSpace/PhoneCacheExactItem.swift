@@ -156,6 +156,8 @@ public final class PhoneCacheExactItem: @unchecked Sendable {
     init(tools: PhoneCacheDesk.Tools, provider: Provider?, read: @escaping CacheReceipt.VolumeReader,
          measure: @escaping (Action, Phase) -> Sample?, eligible: @escaping @Sendable (BuildCache) -> Bool) {
         var bound = tools
+        // Moves keep their same-volume readings whether or not a handler for the separate choice exists.
+        bound.volume = read
         bound.second = provider.map { [gate] provider in
             .init(readVolume: { path in
                 gate.observe(read(path), provider: provider)

@@ -195,7 +195,25 @@ public struct CacheRecord: Codable, Equatable, Sendable {
         var secondChoices: [UUID: PhoneCacheSecondChoice.Outcome]?
     }
     var phoneReturns: [String: ReturnProgress]?
+    // Both absent on ledgers written before the Mac kept its own order. Never filled in afterwards.
+    var hostSequence: Int?
+    var hostStamps: [String: CacheHostTimes]?
     public init() {}
+
+    /// The next number in this Mac's own order of what it did. Only taken inside a ledger update.
+    mutating func nextSequence() -> Int {
+        let next = (hostSequence ?? 0) + 1
+        hostSequence = next
+        return next
+    }
+
+    /// When this Mac made the offer, finished the move and put each folder back, as it saw each one happen.
+    /// nil without a successful move for this exact card; a missing field is unknown, not zero or now.
+    public func hostTimes(offer: UUID, target: String, revision: Int, registration: String) -> CacheHostTimes? {
+        guard PhoneCacheOffer.returnSource(in: self, id: offer, target: target, revision: revision,
+                                           registration: registration) != nil else { return nil }
+        return hostStamps?[offer.uuidString] ?? CacheHostTimes()
+    }
 
     public func regenerated(_ cache: BuildCache) -> Bool {
         cache.folders.contains { f in cleaned.contains { $0.folder == f } }
@@ -203,6 +221,28 @@ public struct CacheRecord: Codable, Equatable, Sendable {
     /// Space moved to the Trash once per folder, whatever was made again after.
     public var countedOnce: Int64 {
         Dictionary(grouping: cleaned, by: \.folder).values.compactMap { $0.min { $0.at < $1.at }?.allocated }.reduce(0, +)
+    }
+}
+
+/// A time this Mac read from its own clock when it saw something happen, and its place in this Mac's order.
+/// Times are kept to the second; the sequence orders events within one.
+public struct CacheHostStamp: Codable, Equatable, Sendable {
+    public let at: Date
+    public let sequence: Int
+}
+
+public struct CacheHostTimes: Codable, Equatable, Sendable {
+    /// When the offer was made on this Mac, before the iPhone saw it.
+    public var proposed: CacheHostStamp?
+    /// When every folder had moved and the receipt was written.
+    public var moved: CacheHostStamp?
+    /// By row: when this Mac put the folder back itself and saw it home. A row put back elsewhere has none.
+    public var restored: [Int: CacheHostStamp]?
+
+    public init(proposed: CacheHostStamp? = nil, moved: CacheHostStamp? = nil, restored: [Int: CacheHostStamp]? = nil) {
+        self.proposed = proposed
+        self.moved = moved
+        self.restored = restored
     }
 }
 
@@ -228,6 +268,14 @@ public struct CacheLedger: Sendable {
             throw Unreadable()
         }
         return r
+    }
+
+    /// A stamp for an offer this Mac is making now. nil when the ledger cannot be written: then the offer's time is
+    /// unknown, never guessed later.
+    func stampProposal(at time: Date) -> CacheHostStamp? {
+        var stamp: CacheHostStamp?
+        try? update { stamp = CacheHostStamp(at: time, sequence: $0.nextSequence()) }
+        return stamp
     }
 
     public func update(_ body: (inout CacheRecord) throws -> Void) throws {
@@ -525,6 +573,8 @@ public struct PhoneCacheOffer: Sendable {
     private let approval: CacheApproval
     private let root: Root
     private let eligible: @Sendable (BuildCache) -> Bool
+    /// Set by the Mac that makes the offer, once. Kept with the receipt only if this card moves.
+    var proposed: CacheHostStamp?
 
     /// The host supplies the selected project and a live exclusion check for protected projects and CI.
     public init?(scope: Scope, now: Date, activity: CacheActivity = .system, ledger: CacheLedger = .standard,
@@ -678,7 +728,7 @@ public struct PhoneCacheOffer: Sendable {
             let before = readVolume == nil ? free(URL(fileURLWithPath: cache.home)) : nil
             result = CacheCleanup.perform(approval, root: scope.root, now: now(), activity: activity, ledger: ledger,
                                           claim: .phone(self, before), free: free, mover: mover, check: check,
-                                          readVolume: readVolume,
+                                          readVolume: readVolume, clock: now,
                                           restoreIO: restoreIO, report: { rows = $0 }).map(Optional.some)
         }
 
@@ -728,6 +778,7 @@ public enum CacheCleanup {
                                     ledger: CacheLedger, claim: Claim, free: (URL) -> Int64?,
                                     mover: ResultCleanup.Mover, check: () -> ResultCleanup.Held?,
                                     readVolume: CacheReceipt.VolumeReader? = nil,
+                                    clock: () -> Date = Date.init,
                                     restoreIO: ResultCleanup.RestoreIO = .exclusive,
                                     report: ([PhoneCacheOffer.Recovery]) -> Void = { _ in }) -> Result<CacheReceipt, ResultCleanup.Held> {
         guard approval.valid(at: now) else { return .failure(.expired) }
@@ -820,10 +871,17 @@ public enum CacheCleanup {
                                    regenerated: candidate.regenerated, freeBefore: before,
                                    freeAfter: readVolume == nil ? free(URL(fileURLWithPath: cache.home)) : nil, at: now)
             .recordingVolumes(offer: approval.id, pairs: pairs)
+        // Every folder is away and was seen where it landed: the move is done now, if the receipt is written with it.
+        let finished = clock()
         // Unrecorded, a move would be counted again later: put it back instead.
         do {
             try ledger.update { r in
-                if case let .phone(offer, _) = claim { try offer.saveMove(receipt, in: &r) }
+                if case let .phone(offer, _) = claim {
+                    try offer.saveMove(receipt, in: &r)
+                    let moved = CacheHostStamp(at: finished, sequence: r.nextSequence())
+                    if r.hostStamps == nil { r.hostStamps = [:] }
+                    r.hostStamps?[offer.id.uuidString] = CacheHostTimes(proposed: offer.proposed, moved: moved)
+                }
                 r.cleaned += zip(cache.folders, cache.items).map { .init(folder: $0, allocated: $1.allocated, at: now) }
             }
         } catch { return undo(.unreadable) }
