@@ -36,11 +36,14 @@ public enum OrcaWorkspaces {
 
   static func binding(for entry: ProjectCatalog.Entry, runner: ProjectRegistrationReader,
                       stillReads: @Sendable (String) async -> Bool) async -> Binding? {
-    guard let repoId = entry.repoId, isID(repoId), await stillReads(entry.project.id), !Task.isCancelled,
+    // The remote shown with the question must be the one Orca has now; without one, nothing is asked.
+    guard let repoId = entry.repoId, isID(repoId), let remote = entry.remote,
+          await stillReads(entry.project.id), !Task.isCancelled,
           let data = runner.registration(.init(["repo", "show", "--repo", "id:" + repoId])),
           let shown = try? JSONDecoder().decode(Envelope<Show>.self, from: data), shown.ok else { return nil }
     let repo = shown.result.repo
-    guard repo.kind == "git", repo.id == repoId, repo.path.utf8.elementsEqual(entry.folder.utf8) else { return nil }
+    guard repo.kind == "git", repo.id == repoId, repo.path.utf8.elementsEqual(entry.folder.utf8),
+          repo.gitRemoteIdentity.canonicalKey.lowercased() == remote else { return nil }
 
     // The remote key is only a lookup hint. Only a unique ready setup can supply the binding.
     let parts = repo.gitRemoteIdentity.canonicalKey.split(separator: "/", omittingEmptySubsequences: false)
