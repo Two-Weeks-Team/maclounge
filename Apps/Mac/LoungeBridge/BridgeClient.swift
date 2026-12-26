@@ -104,6 +104,12 @@ final class KnowingYou: ObservableObject {
   var view: MemoryView? { memory.view }
   var memoryReceipt: SharingReceipt? { memory.receipt }
 
+  /// The folders of the projects the user chose on the registered iPhone, by project ID.
+  var chosenFolders: [String: String] {
+    let reading = projects.reading
+    return folders.filter { reading.contains($0.key) }
+  }
+
   func use(registration: String?) {
     registered = registration != nil
     catalog = []

@@ -117,6 +117,8 @@ final class MacLink: ObservableObject {
     }
     private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
     private var storagePressure = StoragePressure()
+    /// The one build cache offered to the registered iPhone, and what became of the answer to it.
+    private let cacheDesk = PhoneCacheDesk()
     private var storageTrend = StorageTrend()
     /// Jobs started through maclounge-job; read every few seconds, never written by the app.
     private let storageJobs = StorageJobLedger.standard
@@ -539,6 +541,13 @@ final class MacLink: ObservableObject {
         // The saved room goes whole with every poll, so a phone that missed a reply or relaunched catches up.
         // Rooms go only to a phone that said it reads them, and never push the poll past what the wire carries.
         let roomFrame = phoneReadsRooms ? BridgeClient.started?.roomFrame() : nil
+        // One build cache in a folder the user chose on this iPhone, only while disk space and requests are shared
+        // with it, and looked for only when disk space runs low.
+        let cacheShared = sharesDiskSpace && PhoneSharingChoice.shared.value.sends
+        cacheDesk.update(cacheShared ? current.map {
+            PhoneCacheDesk.Live(registration: VisitRegistration.tag(for: $0.key), folders: KnowingYou.shared.chosenFolders)
+        } : nil)
+        if cacheShared, storagePressure.confirmedAlert != nil { cacheDesk.searchIfNeeded() }
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
                               lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
@@ -552,7 +561,8 @@ final class MacLink: ObservableObject {
                               projectQuestion: KnowingYou.shared.question,
                               projectReceipt: KnowingYou.shared.projectReceipt,
                               memory: KnowingYou.shared.view,
-                              memoryReceipt: KnowingYou.shared.memoryReceipt)
+                              memoryReceipt: KnowingYou.shared.memoryReceipt,
+                              cacheOffer: cacheDesk.cacheOffer, cacheOutcome: cacheDesk.cacheOutcome)
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -629,6 +639,7 @@ final class MacLink: ObservableObject {
         if let answer = phoneStatus.sharingAnswer { PhoneSharingChoice.shared.receive(answer) }
         if let answer = phoneStatus.projectAnswer { KnowingYou.shared.receive(answer) }
         if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
+        cacheDesk.receive(phoneStatus.cacheAnswer, registration: VisitRegistration.tag(for: current.key))
         KnowingYou.shared.refreshIfStale()
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
         phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)
