@@ -65,13 +65,43 @@ final class PhoneCacheDeskTests: XCTestCase {
     return folder
   }
 
+  /// Stands in for Orca naming the chosen project again just before a change.
+  private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var allowing = true
+    private(set) var asked: [String] = []
+    var allows: Bool {
+      get { lock.lock(); defer { lock.unlock() }; return allowing }
+      set { lock.lock(); allowing = newValue; lock.unlock() }
+    }
+    func confirm(_ root: URL) -> Bool {
+      lock.lock(); defer { lock.unlock() }
+      asked.append(root.standardizedFileURL.path)
+      return allowing
+    }
+  }
+
+  private final class Count: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var n: Int { lock.lock(); defer { lock.unlock() }; return value }
+    func add() { lock.lock(); value += 1; lock.unlock() }
+  }
+
+  private var gate = Gate()
+  private let putBacks = Count()
+
   private func desk(eligible: @escaping @Sendable (BuildCache) -> Bool = { _ in true }) -> PhoneCacheDesk {
-    let clock = clock!, trash = trash!
+    let clock = clock!, trash = trash!, gate = gate, putBacks = putBacks
     var frees = self.frees
+    var io = ResultCleanup.RestoreIO.exclusive
+    let write = io.putBack
+    io.putBack = { putBacks.add(); return write($0) }
     let tools = PhoneCacheDesk.Tools(
       now: { clock.now }, activity: idle, ledger: CacheLedger(url: root.appendingPathComponent(".record/cache.json")),
       spent: SpentApprovals(url: root.appendingPathComponent(".record/spent.json")),
-      free: { _ in frees.isEmpty ? nil : frees.removeFirst() }, mover: { try trash.move($0) })
+      free: { _ in frees.isEmpty ? nil : frees.removeFirst() }, restoreIO: io, mover: { try trash.move($0) },
+      confirm: { gate.confirm($0) })
     return PhoneCacheDesk(tools: tools, eligible: eligible)
   }
 
@@ -281,5 +311,127 @@ final class PhoneCacheDeskTests: XCTestCase {
     XCTAssertEqual(PhoneCacheDesk.outcome(id, .failure(.alreadyUsed), rows: nil, root: rootURL, moverCalled: false).state, .unknown)
     XCTAssertEqual(PhoneCacheDesk.outcome(id, .failure(.notReady([])), rows: nil, root: rootURL, moverCalled: false).reason,
                    "The build files were in use or changed recently, so nothing moved.")
+  }
+
+  private func lookup(_ offer: CacheOffer, _ look: CacheReturnView? = nil, _ indices: [Int]? = nil) -> CacheReturnRequest {
+    CacheReturnRequest(offer: offer.id, target: offer.target, revision: offer.revision,
+                       choice: indices.flatMap { indices in
+                         look.map { .init(look: $0.look, generation: $0.generation, indices: indices) }
+                       })
+  }
+
+  private func moved(_ desk: PhoneCacheDesk, _ live: PhoneCacheDesk.Live) throws -> CacheOffer {
+    let offer = try XCTUnwrap(offered(desk, live))
+    desk.receive(answer(offer), registration: "P")
+    desk.settle()
+    XCTAssertEqual(desk.cacheOutcome?.state, .moved)
+    return offer
+  }
+
+  private func look(_ desk: PhoneCacheDesk, _ request: CacheReturnRequest, as registration: String = "P") -> CacheReturnView? {
+    desk.receive(request, registration: registration)
+    desk.settle()
+    return desk.cacheReturn
+  }
+
+  /// After a move the phone sees where its folders are by their place in the receipt, never a path. A folder chosen
+  /// on the Mac's latest look comes back once; the same choice again, a lost reply or a restart only reads.
+  func testAMovedFolderComesBackOnceFromItsReceipt() throws {
+    let a = try cargo("Atlas", bytes: 4096)
+    let live = PhoneCacheDesk.Live(registration: "P", folders: ["atlas": a.path])
+    let desk = desk()
+    let offer = try moved(desk, live)
+    let home = a.appendingPathComponent("target/debug/incremental")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: home.path))
+    XCTAssertNil(look(desk, lookup(offer), as: "Q"), "Another registration sees nothing.")
+    let first = try XCTUnwrap(look(desk, lookup(offer)))
+    XCTAssertEqual(first.offer, offer.id)
+    XCTAssertEqual(first.generation, 0)
+    XCTAssertFalse(first.inFlight)
+    XCTAssertEqual(first.folders, [.init(name: "target/debug/incremental", state: .moved)])
+    XCTAssertFalse(String(decoding: try JSONEncoder().encode(first), as: UTF8.self).contains(root.path))
+    XCTAssertEqual(putBacks.n, 0, "Looking puts nothing back.")
+    let choice = lookup(offer, first, [0])
+    let after = try XCTUnwrap(look(desk, choice))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("part.bin").path))
+    XCTAssertEqual(putBacks.n, 1)
+    XCTAssertEqual(after.generation, 1)
+    XCTAssertEqual(after.folders, [.init(name: "target/debug/incremental", state: .putBack)])
+    XCTAssertEqual(gate.asked, [a.standardizedFileURL.path, a.standardizedFileURL.path], "Orca is asked before the move and before the put back.")
+    clock.advance(10)
+    XCTAssertEqual(look(desk, choice), after, "The same choice again only reads.")
+    let again = self.desk()
+    again.update(live)
+    let restarted = try XCTUnwrap(look(again, choice))
+    XCTAssertEqual(restarted.folders, after.folders)
+    XCTAssertEqual(restarted.generation, 1)
+    XCTAssertNotEqual(restarted.look, first.look, "A restart is a new look.")
+    XCTAssertNil(look(again, lookup(offer, restarted, [0])).flatMap { $0.folders?.first { $0.state == .moved } })
+    XCTAssertEqual(putBacks.n, 1, "No second put back.")
+    XCTAssertEqual(trash.moved.count, 1, "Nothing moves again.")
+  }
+
+  /// A choice made before sharing stopped, or before the choice of folders changed, puts nothing back when it comes
+  /// back; while sharing is off nothing is shown or taken.
+  func testAChoiceFromBeforeSharingStoppedPutsNothingBack() throws {
+    let a = try cargo("Atlas", bytes: 4096)
+    let live = PhoneCacheDesk.Live(registration: "P", folders: ["atlas": a.path])
+    let desk = desk()
+    let offer = try moved(desk, live)
+    let first = try XCTUnwrap(look(desk, lookup(offer)))
+    desk.update(nil)
+    XCTAssertNil(desk.cacheReturn)
+    XCTAssertNil(look(desk, lookup(offer, first, [0])))
+    desk.update(live)
+    clock.advance(10)
+    let back = try XCTUnwrap(look(desk, lookup(offer, first, [0])))
+    XCTAssertNotEqual(back.look, first.look)
+    XCTAssertEqual(back.folders?.first?.state, .moved)
+    XCTAssertEqual(putBacks.n, 0)
+    let b = try cargo("Birch", bytes: 1024)
+    desk.update(PhoneCacheDesk.Live(registration: "P", folders: ["atlas": a.path, "birch": b.path]))
+    clock.advance(10)
+    let changed = try XCTUnwrap(look(desk, lookup(offer, back, [0])))
+    XCTAssertNil(changed.folders, "Another choice of folders shows nothing of the old one.")
+    XCTAssertEqual(putBacks.n, 0)
+  }
+
+  /// Nothing moves out or comes back unless Orca names the chosen project again just before; a keep asks nothing.
+  func testNothingMovesOrComesBackWithoutTheChosenProjectNamedAgain() throws {
+    let a = try cargo("Atlas", bytes: 4096)
+    let live = PhoneCacheDesk.Live(registration: "P", folders: ["atlas": a.path])
+    gate.allows = false
+    let refusing = desk()
+    let offer = try XCTUnwrap(offered(refusing, live))
+    refusing.receive(answer(offer), registration: "P")
+    refusing.settle()
+    XCTAssertEqual(refusing.cacheOutcome?.state, .notMoved)
+    XCTAssertEqual(refusing.cacheOutcome?.reason,
+                   "Your Mac could not confirm this is still the project you chose, so nothing moved.")
+    XCTAssertTrue(trash.moved.isEmpty)
+    XCTAssertEqual(gate.asked, [a.standardizedFileURL.path])
+
+    gate = Gate()
+    gate.allows = false
+    clock.advance(1000)
+    let keeping = desk()
+    let kept = try XCTUnwrap(offered(keeping, live))
+    keeping.receive(answer(kept, approve: false), registration: "P")
+    keeping.settle()
+    XCTAssertEqual(keeping.cacheOutcome?.state, .kept)
+    XCTAssertTrue(gate.asked.isEmpty, "A keep changes nothing, so nothing is asked.")
+
+    gate = Gate()
+    clock.advance(1000)
+    let desk = desk()
+    let moving = try moved(desk, live)
+    let first = try XCTUnwrap(look(desk, lookup(moving)))
+    gate.allows = false
+    let refused = try XCTUnwrap(look(desk, lookup(moving, first, [0])))
+    XCTAssertNil(refused.folders)
+    XCTAssertEqual(refused.reason, "Your Mac could not confirm this is still the project you chose, so nothing was put back.")
+    XCTAssertEqual(putBacks.n, 0)
+    clock.advance(10)
+    XCTAssertEqual(look(desk, lookup(moving))?.folders?.first?.state, .moved, "Still in the Trash.")
   }
 }

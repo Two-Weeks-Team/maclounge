@@ -118,7 +118,8 @@ final class MacLink: ObservableObject {
     private let storageWatchFile = DurableFile.applicationSupport("StorageWatch.json", folder: "org.maclounge.mac")
     private var storagePressure = StoragePressure()
     /// The one build cache offered to the registered iPhone, and what became of the answer to it.
-    private let cacheDesk = PhoneCacheDesk()
+    // Orca names the chosen project again just before anything moves out of or back into its folder.
+    private let cacheDesk = PhoneCacheDesk(tools: .init(confirm: { ActionGate.shared.confirms($0) }))
     private var storageTrend = StorageTrend()
     /// Jobs started through maclounge-job; read every few seconds, never written by the app.
     private let storageJobs = StorageJobLedger.standard
@@ -562,7 +563,8 @@ final class MacLink: ObservableObject {
                               projectReceipt: KnowingYou.shared.projectReceipt,
                               memory: KnowingYou.shared.view,
                               memoryReceipt: KnowingYou.shared.memoryReceipt,
-                              cacheOffer: cacheDesk.cacheOffer, cacheOutcome: cacheDesk.cacheOutcome)
+                              cacheOffer: cacheDesk.cacheOffer, cacheOutcome: cacheDesk.cacheOutcome,
+                              cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn)
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -640,6 +642,7 @@ final class MacLink: ObservableObject {
         if let answer = phoneStatus.projectAnswer { KnowingYou.shared.receive(answer) }
         if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
         cacheDesk.receive(phoneStatus.cacheAnswer, registration: VisitRegistration.tag(for: current.key))
+        cacheDesk.receive(phoneStatus.cacheReturn, registration: VisitRegistration.tag(for: current.key))
         KnowingYou.shared.refreshIfStale()
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
         phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)

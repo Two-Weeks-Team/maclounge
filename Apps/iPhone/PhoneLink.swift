@@ -117,6 +117,17 @@ final class PhoneLink: ObservableObject {
         return true
     }
 
+    /// Asks the Mac to put one moved folder back, by its place in the Mac's latest look. The Mac checks it all again.
+    @discardableResult
+    func putBackCache(_ index: Int) -> Bool {
+        guard isPaired, status == .live else { return false }
+        var next = cache
+        guard next.putBack(index) else { return false }
+        cache = next
+        saveCache()
+        return true
+    }
+
     /// The user read what the Mac did; the cat does not tell it again, also after a relaunch.
     func closeCacheOutcome() {
         var next = cache
@@ -922,7 +933,8 @@ final class PhoneLink: ObservableObject {
             let cacheTag = VisitRegistration.tag(for: key)
             if cacheRegistration != cacheTag { loadCache(cacheTag) }
             var nextCache = cache
-            nextCache.receive(offer: poll.cacheOffer, outcome: poll.cacheOutcome, now: now())
+            nextCache.receive(offer: poll.cacheOffer, outcome: poll.cacheOutcome, now: now(), shared: poll.cacheShared,
+                              returned: poll.cacheReturn)
             if nextCache != cache {
                 let changed = nextCache.saved != cache.saved
                 cache = nextCache
@@ -1015,7 +1027,8 @@ final class PhoneLink: ObservableObject {
                                      room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
                                      wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil,
                                      sharingAnswer: sharingAnswer, projectAnswer: projectAnswer,
-                                     memoryAnswer: memoryAnswer, cacheAnswer: cache.answer)
+                                     memoryAnswer: memoryAnswer, cacheAnswer: cache.answer,
+                                     cacheReturn: cache.returnRequest)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,

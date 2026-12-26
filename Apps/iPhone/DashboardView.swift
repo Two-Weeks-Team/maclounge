@@ -1080,6 +1080,22 @@ struct CacheOfferSheet: View {
 struct CacheOutcomeSheet: View {
     @ObservedObject var link: PhoneLink
     let close: () -> Void
+    /// The folder the user is asked about before it goes back.
+    @State private var confirming: Int?
+
+    /// The Mac's latest look at the folders when it is for this result; otherwise what the result said.
+    private func folders(_ outcome: CacheOutcome) -> [CacheOutcome.Folder]? {
+        if let look = link.cache.returned, look.offer == outcome.offer, let folders = look.folders { return folders }
+        return outcome.folders
+    }
+
+    private func status(_ index: Int, _ folder: CacheOutcome.Folder, _ outcome: CacheOutcome) -> String {
+        if link.cache.returning?.choice?.indices.contains(index) == true { return "Asking your Mac to put it back." }
+        if let look = link.cache.returned, look.offer == outcome.offer, look.inFlight {
+            return "Your Mac started putting folders back and hasn’t confirmed it yet."
+        }
+        return folder.state.title + (folder.why.map { ". " + $0 } ?? "")
+    }
 
     var body: some View {
         NavigationStack {
@@ -1090,23 +1106,53 @@ struct CacheOutcomeSheet: View {
                             .enumerated()), id: \.offset) { item in
                             Text(item.element).accessibilityIdentifier("cache-outcome-\(item.offset)")
                         }
+                        if let look = link.cache.returned, look.offer == outcome.offer, let reason = look.reason {
+                            Text(reason).accessibilityIdentifier("cache-return-reason")
+                        }
                     }
-                    if let folders = outcome.folders, !folders.isEmpty {
-                        Section("Folders") {
+                    if let folders = folders(outcome), !folders.isEmpty {
+                        Section {
                             ForEach(Array(folders.enumerated()), id: \.offset) { item in
-                                VStack(alignment: .leading) {
-                                    Text(item.element.name)
-                                    Text(item.element.state.title + (item.element.why.map { ". " + $0 } ?? ""))
-                                        .foregroundStyle(.secondary)
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text(item.element.name)
+                                        Text(status(item.offset, item.element, outcome)).foregroundStyle(.secondary)
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityIdentifier("cache-folder-\(item.offset)")
+                                    Spacer(minLength: 8)
+                                    if link.cache.canPutBack(item.offset) {
+                                        Button("Put Back") { confirming = item.offset }
+                                            .buttonStyle(.bordered)
+                                            .accessibilityLabel("Put back \(item.element.name)")
+                                            .accessibilityIdentifier("cache-putback-\(item.offset)")
+                                    }
                                 }
-                                .accessibilityElement(children: .combine)
-                                .accessibilityIdentifier("cache-folder-\(item.offset)")
+                            }
+                        } header: {
+                            Text("Folders")
+                        } footer: {
+                            if folders.indices.contains(where: link.cache.canPutBack) {
+                                Text("Put Back moves a folder from the Trash to where it was. Your Mac checks it again first.")
                             }
                         }
                     }
                 } else {
                     Text("Your Mac hasn’t said what happened yet.").accessibilityIdentifier("cache-outcome-none")
                 }
+            }
+            .confirmationDialog("Put this folder back?",
+                                isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                                titleVisibility: .visible, presenting: confirming) { index in
+                Button("Put Back") {
+                    link.putBackCache(index)
+                    confirming = nil
+                }
+                .accessibilityIdentifier("cache-putback-confirm")
+                Button("Cancel", role: .cancel) { confirming = nil }
+            } message: { index in
+                let name = link.cache.outcome.flatMap { folders($0) }.flatMap { $0.indices.contains(index) ? $0[index].name : nil }
+                Text("\(name ?? "This folder") goes from the Trash back to where it was, and takes up space again.")
             }
             .navigationTitle("Build Files")
             .navigationBarTitleDisplayMode(.inline)
