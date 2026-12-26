@@ -98,20 +98,13 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     }
   }
 
-  /// - Parameters:
-  ///   - card: the card the Mac sends now, or nil.
-  ///   - opened: the latest card of the request the user opened with Review, kept while the connection is lost.
-  ///   - approved: whether this screen sent the user's approval of that request.
-  ///   - confirmed: whether this iPhone sent the confirmation of that approval to the Mac, for the card shown.
-  ///   - live: whether the iPhone is connected to the Mac now.
-  ///   - sending: whether a choice on this card is on its way to the Mac.
-  /// The one question whether this iPhone receives the Mac's cards and approval requests. Receive is `approve`,
+  /// The one question whether this iPhone receives the Mac's requests and updates. Receive is `approve`,
   /// Don't Receive is `reject`; the answer only changes what the Mac sends, never what runs.
   public static func sharingQuestion() -> TeamDecisionScreen {
     TeamDecisionScreen(
       phase: .sharing, headline: "Receive requests from your Mac?",
-      drawer: Drawer(label: "Comes here", value: "Requests, cards"),
-      message: ["Your Mac can send its agents’ requests and cards to this iPhone.",
+      drawer: Drawer(label: "Comes here", value: "Requests, updates"),
+      message: ["Your Mac can send its agents’ requests and updates to this iPhone.",
                 "Nothing runs until you approve a request.",
                 "You can change this later in Settings on this iPhone or in Lounge on your Mac."],
       actions: [.reject, .approve], notice: "Receive requests from your Mac?")
@@ -131,6 +124,13 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     deadline = nil
   }
 
+  /// - Parameters:
+  ///   - card: the card the Mac sends now, or nil.
+  ///   - opened: the latest card of the request the user opened with Review, kept while the connection is lost.
+  ///   - approved: whether this screen sent the user's approval of that request.
+  ///   - confirmed: whether this iPhone sent the confirmation of that approval to the Mac, for the card shown.
+  ///   - live: whether the iPhone is connected to the Mac now.
+  ///   - sending: whether a choice on this card is on its way to the Mac.
   public init(
     card: LoungeCard?, opened: LoungeCard? = nil, approved: Bool = false, confirmed: Bool = false, live: Bool,
     sending: Bool,

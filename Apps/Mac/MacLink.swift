@@ -544,7 +544,8 @@ final class MacLink: ObservableObject {
                               loungeConfirm: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneConfirm : nil },
                               loungeRefused: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.refusals.phoneNotice : nil },
                               loungeAccess: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneAccess : nil },
-                              phoneSharing: PhoneSharingChoice.shared.value)
+                              phoneSharing: PhoneSharingChoice.shared.value,
+                              sharingReceipt: PhoneSharingChoice.shared.receipt)
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -618,7 +619,7 @@ final class MacLink: ObservableObject {
         apply(commands, interactive: phoneStatus.visit?.interactive == true)
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
         // Only this registration's authenticated status gets here, so its answer is the user's choice on that iPhone.
-        if let choice = phoneStatus.sharingChoice { PhoneSharingChoice.shared.choose(choice) }
+        if let answer = phoneStatus.sharingAnswer { PhoneSharingChoice.shared.receive(answer) }
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
         phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)
         if let lounge = BridgeClient.started, let room = phoneStatus.room { lounge.phone(room) }

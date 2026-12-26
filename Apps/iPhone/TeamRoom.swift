@@ -347,18 +347,35 @@ struct TeamDrawer: View {
     let dark: Bool
 
     var body: some View {
-        HStack {
+        Group {
             if let drawer {
-                Text(verbatim: drawer.label).font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text(verbatim: drawer.value).font(.system(size: 17, weight: .bold)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.7)
+                // On one line when it fits, else the value under its label: never cut short.
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        label(drawer)
+                        Spacer(minLength: 8)
+                        value(drawer)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        label(drawer)
+                        value(drawer).minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .frame(width: 190, height: 46)
         .foregroundStyle(dark ? Color.white : DeviceFinish.caseInk)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("teamDrawer")
+    }
+
+    private func label(_ drawer: TeamDecisionScreen.Drawer) -> some View {
+        Text(verbatim: drawer.label).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+    }
+
+    private func value(_ drawer: TeamDecisionScreen.Drawer) -> some View {
+        Text(verbatim: drawer.value).font(.system(size: 17, weight: .bold)).monospacedDigit().lineLimit(1)
     }
 }
 
