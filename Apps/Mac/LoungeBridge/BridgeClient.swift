@@ -196,7 +196,8 @@ final class KnowingYou: ObservableObject {
   private func collect() {
     collecting?.cancel()
     let generation = projects.generation
-    let allowed = catalog.filter { projects.reading.contains($0.project.id) }
+    // Only a project chosen as this repository and remote; a list that changed since is asked about again first.
+    let allowed = catalog.filter { projects.reading.contains($0.project.id) && projects.identity(of: $0.project.id) == $0.identity }
     guard !allowed.isEmpty else { return }
     let names = Dictionary(uniqueKeysWithValues: projects.projects.map { ($0.id, $0.name) })
     collecting = Task.detached(priority: .utility) {

@@ -224,8 +224,13 @@ final class OrcaWorkspacesTests: XCTestCase {
     }
   }
 
-  private func catalog(_ ids: [String]) -> [ProjectCatalog.Entry] {
-    let rows = ids.map { ["id": $0, "kind": "git", "path": "/synthetic/A", "displayName": "Atlas"] }
+  private func catalog(_ ids: [String], remote: String? = "github.com/Example/Atlas",
+                       name: String = "Atlas") -> [ProjectCatalog.Entry] {
+    let rows = ids.map { id -> [String: Any] in
+      var row: [String: Any] = ["id": id, "kind": "git", "path": "/synthetic/A", "displayName": name]
+      if let remote { row["gitRemoteIdentity"] = ["canonicalKey": remote] }
+      return row
+    }
     return ProjectCatalog.parse(data(["ok": true, "result": ["repos": rows]]))
   }
 
@@ -354,9 +359,11 @@ final class OrcaWorkspacesTests: XCTestCase {
   }
 
   func testOnlyChosenRegistrationIsQueriedEvenWhenNamesMatch() async throws {
-    let rows = [
-      ["id": "repo-b", "kind": "git", "path": "/synthetic/B", "displayName": "Atlas"],
-      ["id": "repo-a", "kind": "git", "path": "/synthetic/A", "displayName": "Atlas"]
+    let rows: [[String: Any]] = [
+      ["id": "repo-b", "kind": "git", "path": "/synthetic/B", "displayName": "Atlas",
+       "gitRemoteIdentity": ["canonicalKey": "github.com/Example/Atlas-Fork"]],
+      ["id": "repo-a", "kind": "git", "path": "/synthetic/A", "displayName": "Atlas",
+       "gitRemoteIdentity": ["canonicalKey": "github.com/Example/Atlas"]]
     ]
     let entries = ProjectCatalog.parse(data(["ok": true, "result": ["repos": rows]]))
     XCTAssertEqual(entries.count, 2)
@@ -418,7 +425,7 @@ final class OrcaWorkspacesTests: XCTestCase {
       let scratch = temporaryStore()
       defer { try? FileManager.default.removeItem(at: scratch) }
       let store = ProjectReadingStore(folder: scratch)
-      let entries = catalog(["repo-a"])
+      var entries = catalog(["repo-a"])
       let ids = entries.map(\.project.id)
       let keeper = Keeper(ProjectReadingKeeper(store: store))
       keeper.value.use(registration: "phone")
@@ -449,7 +456,14 @@ final class OrcaWorkspacesTests: XCTestCase {
       moved.workspaces = first.workspaces
       await read(entries, keeper, moved)
       XCTAssertTrue(moved.activity.isEmpty, change)
-      XCTAssertEqual(moved.requests.count, 2, change)
+      if change == "remote" {
+        // The remote no longer matches the list: refused at the first lookup. The next list asks again.
+        XCTAssertEqual(moved.requests.count, 1, change)
+        entries = catalog(["repo-a"], remote: "github.com/Example/Other")
+        keeper.value.update(catalog: entries)
+      } else {
+        XCTAssertEqual(moved.requests.count, 2, change)
+      }
       XCTAssertTrue(keeper.value.reading.isEmpty, change)
       XCTAssertEqual(keeper.value.asking, ids, change)
       XCTAssertEqual(keeper.value.receive(grant), .stale, change)
@@ -497,5 +511,113 @@ final class OrcaWorkspacesTests: XCTestCase {
     moved.workspaces = data(answer(rows: [row], hosts: ["local"]))
     await read(entries, keeper, moved)
     XCTAssertEqual(moved.activity.map(\.source), [.orca, .git])
+  }
+  func testARemoteChangedAfterTheQuestionMakesTheShownAnswerStale() throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let a = catalog(["repo-a"]), b = catalog(["repo-a"], remote: "github.com/Example/Other")
+    let ids = a.map(\.project.id)
+    XCTAssertEqual(ids, b.map(\.project.id))
+    var keeper = ProjectReadingKeeper(store: ProjectReadingStore(folder: scratch))
+    keeper.use(registration: "phone")
+    keeper.update(catalog: a)
+    let shown = try XCTUnwrap(keeper.question)
+    // The list changes before the answer to A arrives: same folder and repository, another project.
+    keeper.update(catalog: b)
+    XCTAssertEqual(keeper.receive(ProjectAnswer(question: shown.id, reading: ids)), .stale)
+    XCTAssertTrue(keeper.reading.isEmpty)
+    XCTAssertEqual(keeper.asking, ids)
+    XCTAssertNotEqual(try XCTUnwrap(keeper.question).id, shown.id)
+  }
+
+  func testARemoteChangedBeforeTheFirstReadReadsNothing() async throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let a = catalog(["repo-a"])
+    let ids = a.map(\.project.id)
+    let keeper = Keeper(ProjectReadingKeeper(store: ProjectReadingStore(folder: scratch)))
+    keeper.value.use(registration: "phone")
+    keeper.value.update(catalog: a)
+    let shown = try XCTUnwrap(keeper.value.question)
+    XCTAssertEqual(keeper.value.receive(ProjectAnswer(question: shown.id, reading: ids)), .saved)
+    // Before anything was read, the same folder and repository now lead to another project.
+    let moved = Registration()
+    moved.repo["gitRemoteIdentity"] = ["canonicalKey": "github.com/Example/Other"]
+    moved.setup["projectId"] = "github:example/other"
+    var row = registeredRow()
+    row["projectId"] = "github:example/other"
+    moved.workspaces = data(answer(rows: [row], hosts: ["local"]))
+    await read(a, keeper, moved)
+    XCTAssertTrue(moved.activity.isEmpty)
+    XCTAssertEqual(moved.requests.count, 1)
+  }
+
+  func testARestartOrANewNameDoesNotAskAgain() async throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let store = ProjectReadingStore(folder: scratch)
+    let a = catalog(["repo-a"])
+    let ids = a.map(\.project.id)
+    var keeper = ProjectReadingKeeper(store: store)
+    keeper.use(registration: "phone")
+    keeper.update(catalog: a)
+    let shown = try XCTUnwrap(keeper.question)
+    XCTAssertEqual(keeper.receive(ProjectAnswer(question: shown.id, reading: ids)), .saved)
+    let box = Keeper(ProjectReadingKeeper(store: store))
+    box.value.use(registration: "phone")
+    box.value.update(catalog: catalog(["repo-a"], name: "Atlas (renamed)"))
+    XCTAssertTrue(box.value.asking.isEmpty)
+    XCTAssertEqual(box.value.reading, Set(ids))
+    XCTAssertEqual(try XCTUnwrap(box.value.question).id, shown.id)
+    let runner = Registration()
+    runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+    await read(a, box, runner)
+    XCTAssertEqual(runner.activity.map(\.source), [.orca, .git])
+  }
+  func testAChoiceSavedWithoutTheRemoteIsAskedAgainButARefusalStays() throws {
+    for granted in [true, false] {
+      let scratch = temporaryStore()
+      defer { try? FileManager.default.removeItem(at: scratch) }
+      let store = ProjectReadingStore(folder: scratch)
+      let a = catalog(["repo-a"])
+      let ids = a.map(\.project.id)
+      // What the previous version saved: the repository ID only.
+      try store.save(.init(registration: "phone", question: UUID(), reading: granted ? ids : [], answered: ids,
+                           raised: ids, taken: [], repositories: [ids[0]: "repo-a"]))
+      var keeper = ProjectReadingKeeper(store: store)
+      keeper.use(registration: "phone")
+      keeper.update(catalog: a)
+      XCTAssertTrue(keeper.reading.isEmpty)
+      XCTAssertEqual(keeper.asking, granted ? ids : [])
+    }
+  }
+
+  func testAListRowWithoutARemoteIsNeverRead() async throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let a = catalog(["repo-a"], remote: nil)
+    let ids = a.map(\.project.id)
+    let keeper = Keeper(ProjectReadingKeeper(store: ProjectReadingStore(folder: scratch)))
+    keeper.value.use(registration: "phone")
+    keeper.value.update(catalog: a)
+    XCTAssertTrue(keeper.value.choose(reading: ids))
+    let runner = Registration()
+    runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+    await read(a, keeper, runner)
+    XCTAssertTrue(runner.requests.isEmpty && runner.activity.isEmpty)
+    // The remote appears later: that is a new project to ask about, not the old choice.
+    keeper.value.update(catalog: catalog(["repo-a"]))
+    XCTAssertTrue(keeper.value.reading.isEmpty)
+    XCTAssertEqual(keeper.value.asking, ids)
+  }
+
+  func testTheQuestionCarriesNoRemoteOrFolder() throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    var keeper = ProjectReadingKeeper(store: ProjectReadingStore(folder: scratch))
+    keeper.use(registration: "phone")
+    keeper.update(catalog: catalog(["repo-a"]))
+    let sent = String(decoding: try JSONEncoder().encode(try XCTUnwrap(keeper.question)), as: UTF8.self).lowercased()
+    for secret in ["github.com", "example/atlas", "/synthetic", "repo-a"] { XCTAssertFalse(sent.contains(secret), secret) }
   }
 }

@@ -154,7 +154,7 @@ public struct ProjectReadingKeeper {
   public mutating func update(catalog: [ProjectCatalog.Entry]) -> Bool {
     let byProject = Dictionary(grouping: catalog, by: { $0.project.id })
     let valid = catalog.filter { $0.repoId != nil && byProject[$0.project.id]?.count == 1 }
-    let ids = Dictionary(uniqueKeysWithValues: valid.compactMap { row in row.repoId.map { (row.project.id, $0) } })
+    let ids = Dictionary(uniqueKeysWithValues: valid.compactMap { row in row.identity.map { (row.project.id, $0) } })
     return update(projects: valid.map(\.project), repositories: ids)
   }
 
@@ -177,9 +177,14 @@ public struct ProjectReadingKeeper {
         current.retired = Array(((current.retired ?? []) + [current.question]).suffix(8))
         current.question = UUID()
         current.reading.removeAll(where: replaced.contains)
-        // Keep an explicit refusal on upgrade. An old, path-only grant needs a fresh choice.
+        // Keep an explicit refusal on upgrade. An old grant that did not record the remote needs a fresh choice.
         let declined = Set(current.answered).subtracting(saved?.reading ?? [])
-        current.answered.removeAll { replaced.contains($0) && !(declined.contains($0) && current.repositories?[$0] == nil) }
+        let before = current.repositories
+        let upgraded = { (id: String) -> Bool in
+          guard let old = before?[id] else { return true }
+          return !old.contains("\u{1f}") && repositories[id]?.hasPrefix(old + "\u{1f}") == true
+        }
+        current.answered.removeAll { replaced.contains($0) && !(declined.contains($0) && upgraded($0)) }
         current.raised.removeAll(where: replaced.contains)
       }
       current.repositories = (current.repositories ?? [:]).merging(repositories) { _, new in new }
@@ -190,6 +195,9 @@ public struct ProjectReadingKeeper {
     guard write(current) else { failed = true; return false }
     return !fresh.isEmpty
   }
+
+  /// The repository and remote a project was chosen as, nil when the choice did not record one.
+  public func identity(of id: String) -> String? { saved?.repositories?[id] }
 
   /// The project IDs that may be read now: chosen by the user and still in Orca.
   public var reading: Set<String> {
@@ -296,6 +304,13 @@ public enum ProjectCatalog {
     public let project: ReadableProject
     public let folder: String
     public let repoId: String?
+    /// The remote Orca named for this registration in the list, lowercased. Local only: never sent to the iPhone.
+    public let remote: String?
+
+    /// What the user is asked about: this repository with this remote. Kept on this Mac as a digest only.
+    public var identity: String? {
+      repoId.map { $0 + "\u{1f}" + (remote.map { RoomSync.sha256("maclounge.remote:" + $0).prefix(16) } ?? "") }
+    }
   }
 
   public static let arguments = ["repo", "list", "--json"]
@@ -323,7 +338,10 @@ public enum ProjectCatalog {
         ok && path.utf8.elementsEqual(folder.utf8) && OrcaWorkspaces.isID(candidate) && byID[candidate]?.count == 1
           && byFolder[folder]?.count == 1 ? candidate : nil
       }
-      return Entry(project: ReadableProject(id: id, name: String(name.prefix(80))), folder: folder, repoId: repoId)
+      let remote = ((repo["gitRemoteIdentity"] as? [String: Any])?["canonicalKey"] as? String)
+        .flatMap { $0.isEmpty ? nil : $0.lowercased() }
+      return Entry(project: ReadableProject(id: id, name: String(name.prefix(80))), folder: folder, repoId: repoId,
+                   remote: remote)
     }
   }
 }
