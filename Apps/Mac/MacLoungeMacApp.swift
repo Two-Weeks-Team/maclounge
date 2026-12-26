@@ -19,6 +19,8 @@ enum MacLoungeLauncher {
                     $0.processIdentifier != getpid() && $0.isFinishedLaunching && !$0.isTerminated
                 }) { return }
             }
+            // The Disk Space window's cache check keeps what the user's confirmed activity lines hold.
+            ConfirmedActivity.use { HeldProjects.shared.holds($0) }
             withExtendedLifetime(lock) { MacLoungeMacApp.main() }
         } catch {
             NSLog("MacLounge could not acquire its application lock: %@", error.localizedDescription)

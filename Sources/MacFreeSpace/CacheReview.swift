@@ -57,6 +57,7 @@ struct CacheReview: View {
         case .uniqueSource: return t("다시 받을 수 있는지 확인되지 않은 패키지 소스(변경·미추적·원격에 없는 커밋)",
                                      "Package sources not shown to come back as they are (changes, untracked files, unpushed commit)")
         case .holdsResults: return t("안에 시험 결과가 있음", "Test results inside")
+        case .confirmedActivity: return t("최근 활동이 있다고 확인한 프로젝트라 남김", "Kept: you confirmed recent activity in this project")
         }
     }
 
