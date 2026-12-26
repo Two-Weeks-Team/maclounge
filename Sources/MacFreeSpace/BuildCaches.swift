@@ -187,6 +187,13 @@ public struct CacheRecord: Codable, Equatable, Sendable {
     public var version = 1
     public var cleaned: [Cleaned] = []
     fileprivate var phoneResults: [String: Data]?
+    // Separate from the original R7 receipt. Absent on v1 ledgers before the first explicit return.
+    struct ReturnProgress: Codable, Equatable, Sendable {
+        var generation = 0
+        var inFlight: Set<Int> = []
+        var finished: Set<Int> = []
+    }
+    var phoneReturns: [String: ReturnProgress]?
     public init() {}
 
     public func regenerated(_ cache: BuildCache) -> Bool {
@@ -482,7 +489,7 @@ public struct PhoneCacheOffer: Sendable {
         }
     }
 
-    private struct Root: Codable, Equatable, Sendable {
+    struct Root: Codable, Equatable, Sendable {
         let path: String
         let device: dev_t
         let inode: ino_t
@@ -550,6 +557,20 @@ public struct PhoneCacheOffer: Sendable {
         let approve: Bool
         let outcome: Outcome
         let recovery: [Recovery]?
+    }
+
+    /// Only a successful move can be the source of a later user-requested return.
+    static func returnSource(in record: CacheRecord, id: UUID, target: String, revision: Int,
+                             registration: String) -> (scope: Scope, root: Root, receipt: CacheReceipt)? {
+        guard let bytes = record.phoneResults?[id.uuidString],
+              let saved = try? JSONDecoder().decode(Saved.self, from: bytes),
+              saved.id == id, saved.target == target, saved.approve, saved.recovery == nil,
+              saved.scope.registration == registration, saved.scope.revision == revision,
+              case let .moved(receipt) = saved.outcome, !receipt.moved.isEmpty,
+              receipt.planned == receipt.moved.map(\.original),
+              Set(receipt.planned).count == receipt.moved.count,
+              Set(receipt.moved.map(\.trashed)).count == receipt.moved.count else { return nil }
+        return (saved.scope, saved.root, receipt)
     }
 
     /// Read only. Missing results (including an interrupted claim) are unknown, never permission to execute.
