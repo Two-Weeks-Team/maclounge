@@ -97,6 +97,8 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   private let eligible: @Sendable (BuildCache) -> Bool
   private var live: Live?
   private var offer: PhoneCacheOffer?
+  /// Chosen folders the latest look left out only because of the user's confirmed recent activity there.
+  private var kept: [String] = []
   private var outcome: CacheOutcome?
   /// The answer on this screen outranks historical lookups. A lookup itself never owns the screen.
   private var answeredHere = false
@@ -143,6 +145,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       // Equal settings after a pause are a new look. Only the saved receipts survive it.
       look = UUID()
       offer = nil
+      kept = []
       outcome = nil
       answeredHere = false
       searchedAt = nil
@@ -157,7 +160,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     let now = tools.now()
     // Past its time it is no longer shown, and is kept so a late answer is told it came too late.
     guard now < offer.expires else { return nil }
-    return Self.card(offer, now: now)
+    return Self.card(offer, now: now, kept: kept)
   }
 
   /// What the Mac did with the latest answer, for the registration it came from.
@@ -187,12 +190,15 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   private func search(_ live: Live, look key: UUID) {
     let now = tools.now()
     var best: PhoneCacheOffer?
+    var keptHere: [String] = []
     for folder in live.folders.values.sorted() {
       guard lockedLive(key) != nil else { break }
       let root = URL(fileURLWithPath: folder)
-      guard let scope = live.scope(root),
-            let found = PhoneCacheOffer(scope: scope, now: now, activity: tools.activity, ledger: tools.ledger,
-                                        eligible: eligible) else { continue }
+      guard let scope = live.scope(root) else { continue }
+      let look = PhoneCacheOffer.look(scope: scope, now: now, activity: tools.activity, ledger: tools.ledger,
+                                      eligible: eligible)
+      if look.keptByActivity { keptHere.append(root.standardizedFileURL.lastPathComponent) }
+      guard let found = look.offer else { continue }
       if best.map({ found.cache.allocated > $0.cache.allocated }) ?? true { best = found }
     }
     lock.lock(); defer { lock.unlock() }
@@ -200,6 +206,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     // A choice that changed while the folders were read takes the offer back before it is shown.
     guard let best, look == key, self.live == live, offer == nil, busy.isEmpty else { return }
     offer = best
+    kept = keptHere.sorted()
     outcome = nil
     answeredHere = false
   }
@@ -529,7 +536,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     CacheOutcome(offer: offer, state: .unknown, reason: reason)
   }
 
-  static func card(_ offer: PhoneCacheOffer, now: Date) -> CacheOffer {
+  static func card(_ offer: PhoneCacheOffer, now: Date, kept: [String] = []) -> CacheOffer {
     let cache = offer.cache
     let tool = switch cache.tool {
     case .cargo: "Cargo"
@@ -548,7 +555,8 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     return CacheOffer(id: offer.id, target: offer.target, revision: offer.scope.revision,
                       project: offer.scope.root.standardizedFileURL.lastPathComponent, kind: tool + " · " + part,
                       allocated: cache.allocated, lastChanged: cache.modified == .distantPast ? nil : cache.modified,
-                      expires: offer.expires, secondsLeft: max(0, offer.expires.timeIntervalSince(now)))
+                      expires: offer.expires, secondsLeft: max(0, offer.expires.timeIntervalSince(now)),
+                      keptByActivity: kept.isEmpty ? nil : kept)
   }
 
   /// The name of a folder inside the chosen folder, without the path to it.

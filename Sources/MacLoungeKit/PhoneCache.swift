@@ -21,9 +21,12 @@ public struct CacheOffer: Codable, Equatable, Identifiable, Sendable {
   /// Seconds left when the Mac sent it. The iPhone counts from when it arrived, so a clock that differs does not keep
   /// the choice open after the Mac stopped taking it.
   public let secondsLeft: Double
+  /// The names of chosen folders where a cache was not offered only because the user confirmed recent activity in
+  /// that project, for this registration. Older Macs omit it. A folder not named here says nothing about activity.
+  public let keptByActivity: [String]?
 
   public init(id: UUID, target: String, revision: Int, project: String, kind: String, allocated: Int64,
-              lastChanged: Date?, expires: Date, secondsLeft: Double) {
+              lastChanged: Date?, expires: Date, secondsLeft: Double, keptByActivity: [String]? = nil) {
     self.id = id
     self.target = target
     self.revision = revision
@@ -33,6 +36,7 @@ public struct CacheOffer: Codable, Equatable, Identifiable, Sendable {
     self.lastChanged = lastChanged
     self.expires = expires
     self.secondsLeft = secondsLeft
+    self.keptByActivity = keptByActivity
   }
 }
 

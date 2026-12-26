@@ -521,8 +521,27 @@ public struct PhoneCacheOffer: Sendable {
     /// The host supplies the selected project and a live exclusion check for protected projects and CI.
     public init?(scope: Scope, now: Date, activity: CacheActivity = .system, ledger: CacheLedger = .standard,
                  eligible: @escaping @Sendable (BuildCache) -> Bool) {
-        guard !scope.registration.isEmpty, let root = Root(scope.root), let record = try? ledger.read() else { return nil }
+        guard let found = Self.look(scope: scope, now: now, activity: activity, ledger: ledger, eligible: eligible).offer
+        else { return nil }
+        self = found
+    }
+
+    /// One look at a chosen folder: the cache to offer, if any, and whether a cache there that would otherwise be
+    /// ready was kept only because the user confirmed recent activity in the project. Nothing is said about a
+    /// project without such a line: no line is not "no recent activity".
+    public static func look(scope: Scope, now: Date, activity: CacheActivity = .system, ledger: CacheLedger = .standard,
+                            eligible: @escaping @Sendable (BuildCache) -> Bool)
+        -> (offer: PhoneCacheOffer?, keptByActivity: Bool) {
+        guard !scope.registration.isEmpty, let root = Root(scope.root), let record = try? ledger.read() else {
+            return (nil, false)
+        }
         let rows = CacheReview.candidates(in: scope.root, now: now, activity: activity, record: record, eligible: eligible)
+        let kept = rows.contains { $0.status == .keep([.confirmedActivity]) }
+        return (PhoneCacheOffer(scope: scope, root: root, rows: rows, now: now, eligible: eligible), kept)
+    }
+
+    private init?(scope: Scope, root: Root, rows: [CacheCandidate], now: Date,
+                  eligible: @escaping @Sendable (BuildCache) -> Bool) {
         guard let best = rows.filter({ $0.status == .ready }).max(by: { $0.cache.allocated < $1.cache.allocated }),
               Root(scope.root) == root else { return nil }
         self.scope = scope

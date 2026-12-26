@@ -1117,6 +1117,13 @@ struct CacheOfferSheet: View {
                     } footer: {
                         Text("The build tool makes these files again when it needs them. Moving them to the Trash frees no space until the Trash is emptied. Your Mac checks them again first and moves nothing that changed.")
                     }
+                    if let kept = offer.keptByActivity, !kept.isEmpty {
+                        Section {
+                            Text("Not offered from " + kept.joined(separator: ", ")
+                                 + ": you confirmed recent activity there.")
+                                .accessibilityIdentifier("cache-kept-activity")
+                        }
+                    }
                     if open {
                         Section {
                             Button("Move to Trash", role: .destructive) {
