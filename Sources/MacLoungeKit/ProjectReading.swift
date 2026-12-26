@@ -76,6 +76,8 @@ public struct ProjectReadingStore: Sendable {
     public var raised: [String]
     /// The last iPhone answers taken, so a copy is never taken again, also after a restart.
     public var taken: [UUID]
+    /// Questions the Mac replaced by changing the choice itself: an answer to one is stale.
+    public var retired: [UUID]? = nil
   }
 
   /// What was saved for this registration, nil when nothing is or the file belongs to another registration. Throws
@@ -185,6 +187,9 @@ public struct ProjectReadingKeeper {
   @discardableResult
   public mutating func choose(reading: [String]) -> Bool {
     guard var current = saved else { return false }
+    // A new question, so an iPhone answer still on its way to the old one can't undo this change.
+    current.retired = Array(((current.retired ?? []) + [current.question]).suffix(8))
+    current.question = UUID()
     current.reading = reading.filter { id in projects.contains { $0.id == id } }
     current.answered = Array(Set(current.answered).union(projects.map(\.id))).sorted()
     return write(current)
@@ -194,6 +199,7 @@ public struct ProjectReadingKeeper {
   @discardableResult
   public mutating func receive(_ answer: ProjectAnswer) -> Outcome {
     guard var current = saved else { return .ignored }
+    if current.retired?.contains(answer.question) == true { return .stale }
     guard answer.question == current.question else { return .wrongRegistration }
     if current.taken.contains(answer.id) {
       receipt = SharingReceipt(id: answer.id, saved: true)

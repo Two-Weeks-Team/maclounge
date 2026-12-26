@@ -90,6 +90,8 @@ final class KnowingYou: ObservableObject {
   private var folders: [String: String] = [:]
   private var registered = false
   private var refreshed: Date?
+  /// The read in progress, cancelled when what may be read changes.
+  private var collecting: Task<Void, Never>?
 
   init(projects: ProjectReadingStore, memory: UserMemoryStore) {
     self.projects = ProjectReadingKeeper(store: projects)
@@ -103,6 +105,7 @@ final class KnowingYou: ObservableObject {
 
   func use(registration: String?) {
     registered = registration != nil
+    collecting?.cancel()
     projects.use(registration: registration)
     memory.use(registration: registration)
     publish()
@@ -111,6 +114,7 @@ final class KnowingYou: ObservableObject {
 
   func forget() {
     registered = false
+    collecting?.cancel()
     projects.forget()
     memory.forget()
     folders = [:]
@@ -155,6 +159,7 @@ final class KnowingYou: ObservableObject {
 
   /// The user turned reading off on this Mac: nothing more is read, and lines from those projects are not used.
   func stopReading() {
+    collecting?.cancel()
     _ = projects.choose(reading: [])
     publish()
   }
@@ -186,24 +191,17 @@ final class KnowingYou: ObservableObject {
 
   /// Reads commit heads of the allowed projects, off the main thread, and turns them into lines to ask about.
   private func collect() {
+    collecting?.cancel()
     let generation = projects.generation
     let allowed = folders.filter { projects.reading.contains($0.key) }
     guard !allowed.isEmpty else { return }
     let names = Dictionary(uniqueKeysWithValues: projects.projects.map { ($0.id, $0.name) })
-    Task.detached(priority: .utility) {
+    collecting = Task.detached(priority: .utility) {
       let now = Date()
-      let window = ActivityWindow.last14Days(until: now)
-      let gate = ReadGate(allowed: allowed, runner: SystemReadRunner())
-      var found: [(String, ActivitySummary)] = []
-      for (id, folder) in allowed.sorted(by: { $0.key < $1.key }) {
-        let command = ReadCommand.gitLog(path: folder, since: Int64(window.start.timeIntervalSince1970),
-                                         until: Int64(now.timeIntervalSince1970))
-        guard case .success(let data?) = gate.run(command, for: id) else { continue }
-        // No record here says when no agent worked, so no commit is counted as a person's.
-        let evidence = CommitHead.parse(data).map { Evidence.commit($0, confirmedAuthors: [], agentAtTime: .unknown) }
-        found.append((id, ActivitySummary(evidence, window: window)))
+      // Each read asks first whether its project may still be read now.
+      let gathered = await ActivityCollector.collect(allowed: allowed, until: now, runner: SystemReadRunner()) { id in
+        await MainActor.run { self.projects.accepts(generation) && self.projects.reading.contains(id) }
       }
-      let gathered = found
       await MainActor.run {
         guard self.projects.accepts(generation) else { return }
         for (id, summary) in gathered where self.projects.reading.contains(id) {

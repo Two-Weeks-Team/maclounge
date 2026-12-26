@@ -998,6 +998,12 @@ final class DashboardTests: XCTestCase {
         let off = try XCTUnwrap(try poll(saved, key: key).projectAnswer)
         XCTAssertEqual(off.reading, [])
         XCTAssertNotEqual(off.id, sent.id)
+        // Reading was stopped on the Mac before this answer arrived: the Mac asks a new question, and the answer to
+        // the old one is dropped instead of sent again.
+        let stopped = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                              projectQuestion: ProjectQuestion(id: UUID(uuidString: "4F2D0C1A-0000-4000-8000-00000000C3B1")!,
+                                                               projects: [atlas, birch], reading: [], asking: []))
+        XCTAssertNil(try poll(stopped, key: key).projectAnswer)
     }
 
     /// Closing the question sends nothing; the wand opens it again and the bubble does not come back on its own.

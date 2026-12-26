@@ -855,6 +855,8 @@ final class PhoneLink: ObservableObject {
                 projectAnswer = nil
                 projectsUnsaved = !receipt.saved
             }
+            // The Mac changed the choice itself and asks a new question: the answer to the old one would undo it.
+            if let answer = projectAnswer, poll.projectQuestion?.id != answer.question { projectAnswer = nil }
             if macMemory != poll.memory { macMemory = poll.memory }
             if let answer = memoryAnswer, let receipt = poll.memoryReceipt, receipt.id == answer.id {
                 memoryAnswer = nil
