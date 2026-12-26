@@ -1,0 +1,359 @@
+import Foundation
+
+/// One build cache the Mac offers to move to the Trash, as the iPhone shows it. The Mac keeps the approval itself and
+/// checks the cache again before anything moves; the iPhone gets only what it shows and the IDs it answers with. No
+/// path leaves the Mac.
+public struct CacheOffer: Codable, Equatable, Identifiable, Sendable {
+  public let id: UUID
+  /// The Mac's digest of exactly what was shown, sent back with the answer.
+  public let target: String
+  /// The choice of folders the offer was made for. An answer for another revision moves nothing.
+  public let revision: Int
+  /// The name of the folder the user chose on this iPhone.
+  public let project: String
+  /// What the build tool keeps there, such as "Cargo · incremental build data".
+  public let kind: String
+  /// What it takes on disk now, in bytes. Moving it to the Trash frees nothing until the Trash is emptied.
+  public let allocated: Int64
+  public let lastChanged: Date?
+  /// When the Mac stops taking an answer.
+  public let expires: Date
+  /// Seconds left when the Mac sent it. The iPhone counts from when it arrived, so a clock that differs does not keep
+  /// the choice open after the Mac stopped taking it.
+  public let secondsLeft: Double
+
+  public init(id: UUID, target: String, revision: Int, project: String, kind: String, allocated: Int64,
+              lastChanged: Date?, expires: Date, secondsLeft: Double) {
+    self.id = id
+    self.target = target
+    self.revision = revision
+    self.project = project
+    self.kind = kind
+    self.allocated = allocated
+    self.lastChanged = lastChanged
+    self.expires = expires
+    self.secondsLeft = secondsLeft
+  }
+}
+
+/// The user's choice on one offer: move it to the Trash, or keep it. Sent until the Mac's outcome names the offer.
+public struct CacheAnswer: Codable, Equatable, Sendable {
+  public let offer: UUID
+  public let target: String
+  public let revision: Int
+  public let approve: Bool
+
+  public init(offer: UUID, target: String, revision: Int, approve: Bool) {
+    self.offer = offer
+    self.target = target
+    self.revision = revision
+    self.approve = approve
+  }
+}
+
+/// What the Mac did with an answer, from its own record. Measurements the Mac did not take are left out.
+public struct CacheOutcome: Codable, Equatable, Sendable {
+  public enum State: String, Codable, Sendable {
+    /// The Mac took the answer and is checking the cache again and moving it.
+    case working
+    case moved
+    /// The user chose to keep it. Nothing moved.
+    case kept
+    /// Nothing moved; `reason` says why.
+    case notMoved
+    /// Some folders moved and not all of them went back. Each folder says where it is.
+    case partial
+    /// The Mac has no result it can vouch for. Nothing more is moved for this answer.
+    case unknown
+  }
+
+  public struct Folder: Codable, Equatable, Sendable {
+    public enum State: String, Codable, Sendable { case notMoved, moved, putBack, held, unknown }
+    /// The folder's place inside the chosen folder, such as "target/debug/incremental".
+    public let name: String
+    public let state: State
+    public let why: String?
+
+    public init(name: String, state: State, why: String? = nil) {
+      self.name = name
+      self.state = state
+      self.why = why
+    }
+  }
+
+  public let offer: UUID
+  public let state: State
+  public let reason: String?
+  public let planned: Int?
+  public let moved: Int?
+  public let freeBefore: Int64?
+  public let freeAfter: Int64?
+  public let at: Date?
+  public let folders: [Folder]?
+
+  public init(offer: UUID, state: State, reason: String? = nil, planned: Int? = nil, moved: Int? = nil,
+              freeBefore: Int64? = nil, freeAfter: Int64? = nil, at: Date? = nil, folders: [Folder]? = nil) {
+    self.offer = offer
+    self.state = state
+    self.reason = reason
+    self.planned = planned
+    self.moved = moved
+    self.freeBefore = freeBefore
+    self.freeAfter = freeAfter
+    self.at = at
+    self.folders = folders
+  }
+
+  public var isFinal: Bool { state != .working }
+
+  /// What the cat says about it in the room.
+  public var catLine: String {
+    switch state {
+    case .working: "I’m checking the build files again and moving them."
+    case .moved: "I moved the build files to the Trash."
+    case .kept: "I kept the build files."
+    case .notMoved: "The build files didn’t move."
+    case .partial: "Some build files moved, and not all of them came back."
+    case .unknown: "I can’t tell what happened to the build files."
+    }
+  }
+
+  /// Sentences for the result board, each from a value the Mac sent.
+  public func lines(bytes: (Int64) -> String) -> [String] {
+    var lines: [String] = []
+    switch state {
+    case .working: lines.append("Your Mac is checking the build files again before it moves them.")
+    case .moved:
+      if let moved, let planned { lines.append("Moved to the Trash: \(moved) of \(planned) \(planned == 1 ? "folder" : "folders").") }
+      else { lines.append("Moved to the Trash.") }
+    case .kept: lines.append("Kept. Nothing moved.")
+    case .notMoved, .partial, .unknown: break
+    }
+    if let reason { lines.append(reason) }
+    if let freeBefore, let freeAfter {
+      lines.append("Free space before: \(bytes(freeBefore)). After: \(bytes(freeAfter)).")
+    }
+    if state == .moved { lines.append("The space comes back when the Trash is emptied.") }
+    return lines
+  }
+}
+
+extension CacheOutcome.Folder.State {
+  public var title: String {
+    switch self {
+    case .notMoved: "Not moved"
+    case .moved: "In the Trash"
+    case .putBack: "Put back"
+    case .held: "Still in the Trash"
+    case .unknown: "Not known"
+    }
+  }
+}
+
+/// The iPhone asks where each folder of one moved cache is now, and may ask to put chosen ones back. It names the
+/// answer that moved them and places in the Mac's receipt, never a path.
+public struct CacheReturnRequest: Codable, Equatable, Sendable {
+  public struct Choice: Codable, Equatable, Sendable {
+    /// The Mac's look it was chosen on. A choice made before sharing stopped, before a restart or before another
+    /// choice of folders names an older look and puts nothing back.
+    public let look: UUID
+    /// The number of put-backs that look showed. Each number puts back once, whatever is sent again.
+    public let generation: Int
+    /// Places in the receipt, from 0.
+    public let indices: [Int]
+
+    public init(look: UUID, generation: Int, indices: [Int]) {
+      self.look = look
+      self.generation = generation
+      self.indices = indices
+    }
+  }
+
+  public let offer: UUID
+  public let target: String
+  public let revision: Int
+  /// Nil only asks where the folders are now.
+  public let choice: Choice?
+
+  public init(offer: UUID, target: String, revision: Int, choice: Choice? = nil) {
+    self.offer = offer
+    self.target = target
+    self.revision = revision
+    self.choice = choice
+  }
+}
+
+/// Where each folder of one moved cache is now, from the Mac's own receipt and a fresh look, in the receipt's order.
+public struct CacheReturnView: Codable, Equatable, Sendable {
+  public let offer: UUID
+  /// New whenever what may be shown changes on the Mac, and with every start of the app.
+  public let look: UUID
+  /// Counts the put-backs of this receipt. A choice names the number it was made on.
+  public let generation: Int
+  /// A put back started and was not recorded as finished. Nothing more is put back from this receipt until it is.
+  public let inFlight: Bool
+  /// Nil when the Mac can't show them now; `reason` says why. Nothing is put back then.
+  public let folders: [CacheOutcome.Folder]?
+  public let reason: String?
+
+  public init(offer: UUID, look: UUID, generation: Int, inFlight: Bool, folders: [CacheOutcome.Folder]?,
+              reason: String? = nil) {
+    self.offer = offer
+    self.look = look
+    self.generation = generation
+    self.inFlight = inFlight
+    self.folders = folders
+    self.reason = reason
+  }
+}
+
+/// The iPhone side of a cache offer: the offer the Mac shows now, and the user's answer until the Mac's final outcome
+/// for it. An answer is given once per offer and never for an offer that is gone or past its time.
+public struct CacheDecision: Equatable, Sendable {
+  /// What a relaunch keeps: the answer still on its way, and the latest outcome.
+  public struct Saved: Codable, Equatable, Sendable {
+    public var answer: CacheAnswer?
+    public var outcome: CacheOutcome?
+    public var returning: Returning?
+    public init(answer: CacheAnswer? = nil, outcome: CacheOutcome? = nil, returning: Returning? = nil) {
+      self.answer = answer
+      self.outcome = outcome
+      self.returning = returning
+    }
+  }
+
+  /// The answer that moved a cache, kept so its folders can be looked up and put back, with a put back on its way.
+  public struct Returning: Codable, Equatable, Sendable {
+    public let offer: UUID
+    public let target: String
+    public let revision: Int
+    public var choice: CacheReturnRequest.Choice?
+  }
+
+  public private(set) var offer: CacheOffer?
+  /// When the time to answer the shown offer ends on this iPhone's clock: when its first card arrived plus the time it
+  /// gave, moved earlier by a later card that gives less, never later.
+  private var deadline: TimeInterval?
+  /// Sent with every status until the Mac's final outcome names its offer.
+  public private(set) var answer: CacheAnswer?
+  /// The Mac's latest outcome for the answer this iPhone sent.
+  public private(set) var outcome: CacheOutcome?
+
+  /// The moved cache whose folders are looked up, and the put back still on its way.
+  public private(set) var returning: Returning?
+  /// The Mac's latest look at those folders.
+  public private(set) var returned: CacheReturnView?
+
+  public init(restoring saved: Saved = Saved()) {
+    answer = saved.answer
+    outcome = saved.outcome
+    returning = saved.returning
+  }
+
+  public var saved: Saved { Saved(answer: answer, outcome: outcome, returning: returning) }
+
+  /// Sent with every status while a moved cache's folders are shown or a put back is on its way.
+  public var returnRequest: CacheReturnRequest? {
+    returning.map { CacheReturnRequest(offer: $0.offer, target: $0.target, revision: $0.revision, choice: $0.choice) }
+  }
+
+  /// Whether this folder can be put back now: the Mac's latest look shows it in the Trash and nothing is under way.
+  public func canPutBack(_ index: Int) -> Bool {
+    guard let returning, returning.choice == nil, let view = returned, view.offer == returning.offer, !view.inFlight,
+          let folders = view.folders, folders.indices.contains(index) else { return false }
+    return folders[index].state == .moved
+  }
+
+  /// Records the choice to put one folder back, on the Mac's latest look. False when it can't be chosen now.
+  @discardableResult
+  public mutating func putBack(_ index: Int) -> Bool {
+    guard canPutBack(index), let view = returned else { return false }
+    returning?.choice = .init(look: view.look, generation: view.generation, indices: [index])
+    return true
+  }
+
+  public mutating func receive(offer: CacheOffer?, outcome: CacheOutcome?, now: TimeInterval, shared: Bool? = nil,
+                               returned view: CacheReturnView? = nil) {
+    if let offer {
+      let end = now + offer.secondsLeft
+      deadline = offer.id == self.offer?.id ? min(deadline ?? end, end) : end
+    } else {
+      deadline = nil
+    }
+    self.offer = offer
+    if shared == false {
+      // Sharing stopped: nothing chosen before goes on to the Mac, now or when it comes back, and nothing is guessed.
+      if let answer {
+        if answer.approve {
+          returning = Returning(offer: answer.offer, target: answer.target, revision: answer.revision, choice: nil)
+        }
+        self.outcome = CacheOutcome(offer: answer.offer, state: .unknown,
+                                    reason: "Sharing stopped before your Mac said what happened. Nothing more is sent for this answer.")
+        self.answer = nil
+      }
+      returning?.choice = nil
+      returned = nil
+      return
+    }
+    if let outcome {
+      // Only the outcome of what this iPhone answered counts; a newer one for the same answer replaces it.
+      if let answer, outcome.offer == answer.offer {
+        self.outcome = outcome
+        if outcome.isFinal {
+          if outcome.state == .moved, answer.approve {
+            returning = Returning(offer: answer.offer, target: answer.target, revision: answer.revision, choice: nil)
+          }
+          self.answer = nil
+        }
+      } else if answer == nil, self.outcome?.offer == outcome.offer {
+        self.outcome = outcome
+      }
+    }
+    guard let view, let current = returning, view.offer == current.offer else { return }
+    // An older look, or an unfinished one of the same number, never replaces a newer one.
+    let stale = returned.map { old in
+      old.offer == view.offer && old.look == view.look && old.folders != nil && view.folders != nil
+        && (view.generation < old.generation || (view.generation == old.generation && view.inFlight && !old.inFlight))
+    } ?? false
+    if !stale { returned = view }
+    // The choice ends once a newer look shows it handled, or when its look is gone or shows nothing.
+    if let choice = current.choice,
+       view.look != choice.look || view.folders == nil || view.generation > choice.generation {
+      returning?.choice = nil
+    }
+    // A result already read ends the lookup once nothing more is on its way.
+    if self.outcome == nil, answer == nil, returning?.choice == nil {
+      returning = nil
+      returned = nil
+    }
+  }
+
+  /// Whether the user can still answer this offer: it is the one the Mac shows now, for the same cache and choice of
+  /// folders, it was not answered, and its time has not run out. The time left changes with every card, so only what
+  /// was decided on is compared.
+  public func canAnswer(_ offer: CacheOffer, now: TimeInterval) -> Bool {
+    guard let current = self.offer, current.id == offer.id, current.target == offer.target,
+          current.revision == offer.revision, let deadline, answer == nil, outcome?.offer != offer.id else { return false }
+    return now < deadline
+  }
+
+  /// The user read the final outcome: it is not told again. One still under way stays.
+  public mutating func forgetOutcome() {
+    guard answer == nil else { return }
+    outcome = nil
+    if returning?.choice == nil {
+      returning = nil
+      returned = nil
+    }
+  }
+
+  /// Records the user's choice on the offer as shown. Nil when it can no longer be answered.
+  @discardableResult
+  public mutating func choose(_ offer: CacheOffer, approve: Bool, now: TimeInterval) -> CacheAnswer? {
+    guard canAnswer(offer, now: now) else { return nil }
+    let answer = CacheAnswer(offer: offer.id, target: offer.target, revision: offer.revision, approve: approve)
+    self.answer = answer
+    outcome = nil
+    return answer
+  }
+}

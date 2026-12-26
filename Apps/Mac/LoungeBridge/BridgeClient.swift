@@ -72,6 +72,41 @@ final class HeldProjects: @unchecked Sendable {
   }
 }
 
+/// Just before the Mac moves anything out of or back into a chosen folder, Orca is asked again whether that folder is
+/// still the project the user chose, as its first read named it. Asked off the main thread, so it keeps a copy of the
+/// chosen projects; a folder not in it, an Orca that can't be asked or any other answer allows nothing.
+final class ActionGate: @unchecked Sendable {
+  static let shared = ActionGate()
+  private final class Answer: @unchecked Sendable { var allowed = false }
+  private let lock = NSLock()
+  private var chosen: [String: (entry: ProjectCatalog.Entry, pinned: String)] = [:]
+  private var orca: String?
+
+  func set(_ entries: [(ProjectCatalog.Entry, String)], orca: String?) {
+    lock.lock(); defer { lock.unlock() }
+    // One folder listed for two projects names neither.
+    chosen = Dictionary(grouping: entries, by: { URL(fileURLWithPath: $0.0.folder).standardizedFileURL.path })
+      .compactMapValues { $0.count == 1 ? (entry: $0[0].0, pinned: $0[0].1) : nil }
+    self.orca = orca
+  }
+
+  func confirms(_ root: URL) -> Bool {
+    lock.lock()
+    let found = chosen[root.standardizedFileURL.path]
+    let orca = self.orca
+    lock.unlock()
+    guard let found, let orca else { return false }
+    let answer = Answer()
+    let done = DispatchSemaphore(value: 0)
+    Task.detached(priority: .userInitiated) {
+      answer.allowed = await OrcaWorkspaces.confirmsAction(found.entry, pinned: found.pinned,
+                                                           runner: SystemReadRunner(orca: orca))
+      done.signal()
+    }
+    return done.wait(timeout: .now() + 45) == .success && answer.allowed
+  }
+}
+
 /// What MacLounge may read about the user's projects and what it understood from it, chosen on the registered iPhone
 /// and kept per registration. Nothing in a project is read before the user chose it there; only commit heads are read
 /// then, in the background, and a read started before a change is thrown away.
@@ -103,6 +138,10 @@ final class KnowingYou: ObservableObject {
   var projectReceipt: SharingReceipt? { projects.receipt }
   var view: MemoryView? { memory.view }
   var memoryReceipt: SharingReceipt? { memory.receipt }
+
+  /// The folders of the projects the user chose on the registered iPhone, by project ID: only a list row that is the
+  /// repository and remote chosen, once its first read named it in Orca, as for reading it.
+  var chosenFolders: [String: String] { projects.chosenFolders(in: catalog) }
 
   func use(registration: String?) {
     registered = registration != nil
@@ -238,6 +277,11 @@ final class KnowingYou: ObservableObject {
       ActivityHold.evaluate(project: $0, name: $0, usable: usable, window: window).held
     })
     HeldProjects.shared.set(folders: folders, held: held)
+    let chosen = projects.chosenFolders(in: catalog)
+    ActionGate.shared.set(catalog.compactMap { entry in
+      guard chosen[entry.project.id] == entry.folder, let pinned = projects.registration(of: entry.project.id) else { return nil }
+      return (entry, pinned)
+    }, orca: Self.orca)
   }
 }
 

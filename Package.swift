@@ -14,7 +14,7 @@ let package = Package(
         .target(name: "MacLoungeKit"),
         .executableTarget(name: "StorageJobRunner", dependencies: ["MacLoungeKit", "MacFreeSpace"]),
         .target(name: "MacLoungeHost", dependencies: ["MacLoungeKit"]),
-        .target(name: "MacFreeSpace", resources: [.copy("Engine")]),
+        .target(name: "MacFreeSpace", dependencies: ["MacLoungeKit"], resources: [.copy("Engine")]),
         .testTarget(name: "MacFreeSpaceTests", dependencies: ["MacFreeSpace"]),
         .testTarget(name: "MacLoungeKitTests", dependencies: ["MacLoungeKit"]),
         .testTarget(name: "MacLoungeHostTests", dependencies: ["MacLoungeHost", "MacLoungeKit"]),

@@ -84,6 +84,70 @@ final class PhoneLink: ObservableObject {
     /// The user's answer about a line, sent until the Mac reports it by ID.
     @Published private(set) var memoryAnswer: MemoryAnswer?
     @Published private(set) var memoryUnsaved = false
+    /// The one build cache the Mac offers to move to the Trash, the user's answer until the Mac's final outcome names
+    /// it, and that outcome. The answer and outcome are kept for this registration across a relaunch, so an answer
+    /// tapped before a lost connection still reaches the Mac and gets its one result.
+    @Published private(set) var cache = CacheDecision()
+    private var cacheRegistration: String?
+    private struct SavedCache: Codable {
+        var registration: String
+        var saved: CacheDecision.Saved
+    }
+    private static var cacheLocation: DurableFile { .applicationSupport("CacheDecision.json") }
+
+    /// The cache the cat tells about now, while the Mac shows it and it can still be answered here.
+    var cacheOffer: CacheOffer? {
+        guard isPaired, status == .live, let offer = cache.offer, cache.canAnswer(offer, now: now()) else { return nil }
+        return offer
+    }
+
+    /// Whether the user can still answer this offer as it was opened.
+    func canAnswerCache(_ offer: CacheOffer) -> Bool {
+        isPaired && status == .live && cache.canAnswer(offer, now: now())
+    }
+
+    /// Records the user's choice on the offer as opened. Nothing moves here: the Mac checks it all again first.
+    @discardableResult
+    func answerCache(_ offer: CacheOffer, approve: Bool) -> Bool {
+        guard isPaired, status == .live else { return false }
+        var next = cache
+        guard next.choose(offer, approve: approve, now: now()) != nil else { return false }
+        cache = next
+        saveCache()
+        return true
+    }
+
+    /// Asks the Mac to put one moved folder back, by its place in the Mac's latest look. The Mac checks it all again.
+    @discardableResult
+    func putBackCache(_ index: Int) -> Bool {
+        guard isPaired, status == .live else { return false }
+        var next = cache
+        guard next.putBack(index) else { return false }
+        cache = next
+        saveCache()
+        return true
+    }
+
+    /// The user read what the Mac did; the cat does not tell it again, also after a relaunch.
+    func closeCacheOutcome() {
+        var next = cache
+        next.forgetOutcome()
+        guard next != cache else { return }
+        cache = next
+        saveCache()
+    }
+
+    private func loadCache(_ registration: String) {
+        cacheRegistration = registration
+        let saved = (try? Self.cacheLocation.read()).flatMap { try? JSONDecoder().decode(SavedCache.self, from: $0) }
+        cache = CacheDecision(restoring: saved?.registration == registration ? saved!.saved : CacheDecision.Saved())
+    }
+
+    private func saveCache() {
+        guard let cacheRegistration,
+              let data = try? JSONEncoder().encode(SavedCache(registration: cacheRegistration, saved: cache.saved)) else { return }
+        do { try Self.cacheLocation.write(data) } catch { logger.error("Could not save the cache answer.") }
+    }
 
     /// Whether the cat asks which projects MacLounge may read: some project has not been answered yet.
     var asksAboutProjects: Bool {
@@ -542,6 +606,9 @@ final class PhoneLink: ObservableObject {
         macMemory = nil
         memoryAnswer = nil
         memoryUnsaved = false
+        // The saved answer stays with its registration; a relaunch of the same one sends it again.
+        cache = CacheDecision()
+        cacheRegistration = nil
         rooms = RoomInbox()
         macSendsRooms = false
         askedHandoffs = []
@@ -862,6 +929,17 @@ final class PhoneLink: ObservableObject {
                 memoryAnswer = nil
                 memoryUnsaved = !receipt.saved
             }
+            // Only this registration's answer and outcome; the Mac's outcome for it ends sending the answer.
+            let cacheTag = VisitRegistration.tag(for: key)
+            if cacheRegistration != cacheTag { loadCache(cacheTag) }
+            var nextCache = cache
+            nextCache.receive(offer: poll.cacheOffer, outcome: poll.cacheOutcome, now: now(), shared: poll.cacheShared,
+                              returned: poll.cacheReturn)
+            if nextCache != cache {
+                let changed = nextCache.saved != cache.saved
+                cache = nextCache
+                if changed { saveCache() }
+            }
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
             if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
@@ -949,7 +1027,8 @@ final class PhoneLink: ObservableObject {
                                      room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
                                      wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil,
                                      sharingAnswer: sharingAnswer, projectAnswer: projectAnswer,
-                                     memoryAnswer: memoryAnswer)
+                                     memoryAnswer: memoryAnswer, cacheAnswer: cache.answer,
+                                     cacheReturn: cache.returnRequest)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,

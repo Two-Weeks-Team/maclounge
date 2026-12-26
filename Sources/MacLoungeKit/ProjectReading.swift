@@ -199,6 +199,23 @@ public struct ProjectReadingKeeper {
   /// The repository and remote a project was chosen as, nil when the choice did not record one.
   public func identity(of id: String) -> String? { saved?.repositories?[id] }
 
+  /// What Orca named a chosen project the first time it was read, nil before that read.
+  public func registration(of id: String) -> String? { saved?.registrations?[id] }
+
+  /// The folders a change may be offered in, by project ID: only a list row that is the repository and remote the
+  /// user chose, after the first read named it in Orca. The same condition as reading it; Orca is asked again just
+  /// before the change itself.
+  public func chosenFolders(in catalog: [ProjectCatalog.Entry]) -> [String: String] {
+    let reading = self.reading
+    let rows = catalog.filter { entry in
+      let id = entry.project.id
+      guard reading.contains(id), entry.remote != nil, let identity = entry.identity else { return false }
+      return self.identity(of: id) == identity && registration(of: id) != nil
+    }
+    // A project listed twice names no one folder.
+    return Dictionary(grouping: rows, by: \.project.id).compactMapValues { $0.count == 1 ? $0[0].folder : nil }
+  }
+
   /// The project IDs that may be read now: chosen by the user and still in Orca.
   public var reading: Set<String> {
     guard !failed, let saved else { return [] }
