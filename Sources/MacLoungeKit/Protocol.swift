@@ -133,6 +133,11 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let memory: MemoryView?
     /// What this Mac did with the phone's latest answer about a line, by its ID.
     public let memoryReceipt: SharingReceipt?
+    /// The one build cache this Mac offers to move to the Trash, while the user shares disk space and requests with
+    /// this phone. Earlier apps omit it.
+    public let cacheOffer: CacheOffer?
+    /// What this Mac did with the phone's latest cache answer, by its offer.
+    public let cacheOutcome: CacheOutcome?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
@@ -141,7 +146,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
                 phoneSharing: PhoneSharing? = nil, sharingReceipt: SharingReceipt? = nil,
                 sharingRevision: UUID? = nil, sharingStopPending: Bool? = nil,
                 projectQuestion: ProjectQuestion? = nil, projectReceipt: SharingReceipt? = nil, memory: MemoryView? = nil,
-                memoryReceipt: SharingReceipt? = nil) {
+                memoryReceipt: SharingReceipt? = nil, cacheOffer: CacheOffer? = nil, cacheOutcome: CacheOutcome? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -164,10 +169,14 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.projectReceipt = projectReceipt
         self.memory = memory
         self.memoryReceipt = memoryReceipt
+        self.cacheOffer = cacheOffer
+        self.cacheOutcome = cacheOutcome
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        cacheOffer = try? container.decodeIfPresent(CacheOffer.self, forKey: .cacheOffer)
+        cacheOutcome = try? container.decodeIfPresent(CacheOutcome.self, forKey: .cacheOutcome)
         projectQuestion = try? container.decodeIfPresent(ProjectQuestion.self, forKey: .projectQuestion)
         projectReceipt = try? container.decodeIfPresent(SharingReceipt.self, forKey: .projectReceipt)
         memory = try? container.decodeIfPresent(MemoryView.self, forKey: .memory)
@@ -224,13 +233,15 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public let projectAnswer: ProjectAnswer?
     /// What the user did with a line MacLounge understood. Sent until the Mac's `memoryReceipt` names it.
     public let memoryAnswer: MemoryAnswer?
+    /// The user's choice on the Mac's cache offer. Sent until the Mac's final `cacheOutcome` names the offer.
+    public let cacheAnswer: CacheAnswer?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
                 catStage: PhoneVisit.Stage? = nil, keepAwakeStop: UUID? = nil, roomCapabilities: [String]? = nil,
                 room: RoomFrame? = nil, loungeConfirmed: String? = nil, wifiAddress: String? = nil,
                 sharingAnswer: SharingAnswer? = nil, projectAnswer: ProjectAnswer? = nil,
-                memoryAnswer: MemoryAnswer? = nil) {
+                memoryAnswer: MemoryAnswer? = nil, cacheAnswer: CacheAnswer? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
@@ -246,6 +257,7 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         self.sharingAnswer = sharingAnswer
         self.projectAnswer = projectAnswer
         self.memoryAnswer = memoryAnswer
+        self.cacheAnswer = cacheAnswer
     }
 
     public init(from decoder: Decoder) throws {
@@ -255,6 +267,7 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
             .flatMap { $0.choice.isAnswer ? $0 : nil }
         projectAnswer = try? container.decodeIfPresent(ProjectAnswer.self, forKey: .projectAnswer)
         memoryAnswer = try? container.decodeIfPresent(MemoryAnswer.self, forKey: .memoryAnswer)
+        cacheAnswer = try? container.decodeIfPresent(CacheAnswer.self, forKey: .cacheAnswer)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
         wifiAddress = try? container.decodeIfPresent(String.self, forKey: .wifiAddress)
@@ -336,6 +349,6 @@ extension MacPoll {
                        sharingReceipt: sharingReceipt, sharingRevision: sharingRevision,
                        sharingStopPending: sharingStopPending,
                        projectQuestion: projectQuestion, projectReceipt: projectReceipt,
-                       memory: memory, memoryReceipt: memoryReceipt)
+                       memory: memory, memoryReceipt: memoryReceipt, cacheOffer: cacheOffer, cacheOutcome: cacheOutcome)
     }
 }
