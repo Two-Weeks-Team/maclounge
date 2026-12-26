@@ -232,6 +232,51 @@ final class KnowingYouTests: XCTestCase {
   }
   #endif
 
+  /// Stopping on this Mac outranks an iPhone answer still on its way: the stop asks a new question, so the answer to the
+  /// old one is stale and reads nothing.
+  func testAStopOnThisMacOutranksAnAnswerStillOnItsWay() throws {
+    var keeper = ProjectReadingKeeper(store: ProjectReadingStore(folder: folder))
+    keeper.use(registration: "R")
+    keeper.update(projects: [ReadableProject(id: "A", name: "Atlas"), ReadableProject(id: "B", name: "Birch")])
+    let asked = try XCTUnwrap(keeper.question)
+    XCTAssertEqual(keeper.receive(ProjectAnswer(question: asked.id, reading: ["A"])), .saved)
+    let onItsWay = ProjectAnswer(question: asked.id, reading: ["A", "B"])
+    XCTAssertTrue(keeper.choose(reading: []))
+    XCTAssertNotEqual(keeper.question?.id, asked.id)
+    XCTAssertEqual(keeper.receive(onItsWay), .stale)
+    XCTAssertEqual(keeper.reading, [])
+    // An answer to the new question is taken as before.
+    let next = try XCTUnwrap(keeper.question)
+    XCTAssertEqual(keeper.receive(ProjectAnswer(question: next.id, reading: ["B"])), .saved)
+    XCTAssertEqual(keeper.reading, ["B"])
+  }
+
+  /// Reads go one project at a time, and each asks first whether that project may still be read, so a stop or a
+  /// changed choice reaches every read not started yet; a cancelled collection starts no more reads.
+  func testAStopReachesTheReadsNotYetStarted() async throws {
+    let runner = Runner()
+    let allowed = ["A": folderFor("A"), "B": folderFor("B"), "C": folderFor("C")]
+    let stopped = Flag()
+    let found = await ActivityCollector.collect(allowed: allowed, until: start, runner: runner) { id in
+      if id == "B" { stopped.set() }
+      return !stopped.value
+    }
+    XCTAssertEqual(runner.calls.count, 1)
+    XCTAssertEqual(found.map(\.0), ["A"])
+    let none = Runner()
+    let task = Task { await ActivityCollector.collect(allowed: allowed, until: start, runner: none) { _ in true } }
+    task.cancel()
+    _ = await task.value
+    XCTAssertEqual(none.calls.count, 0)
+  }
+
+  private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    func set() { lock.lock(); on = true; lock.unlock() }
+    var value: Bool { lock.lock(); defer { lock.unlock() }; return on }
+  }
+
   /// The question lists only git projects Orca knows, by name, each once, with an ID that says nothing of its folder.
   func testTheQuestionListsOnlyGitProjectsByName() {
     let json = #"{"result":{"repos":[{"displayName":"Atlas","kind":"git","path":"/Users/x/a"},"# +
