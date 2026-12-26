@@ -191,6 +191,7 @@ final class MacLink: ObservableObject {
             registration = try store.load()
             lounge.usePhone(registration: registration.map { VisitRegistration.tag(for: $0.key) })
             PhoneSharingChoice.shared.use(registration: registration.map { VisitRegistration.tag(for: $0.key) })
+            KnowingYou.shared.use(registration: registration.map { VisitRegistration.tag(for: $0.key) })
             if registration != nil { status = .paired }
             visits.load(registration: registration.map { VisitRegistration.tag(for: $0.key) })
             storageAssistant.registration = registration.map { VisitRegistration.tag(for: $0.key) }
@@ -272,6 +273,7 @@ final class MacLink: ObservableObject {
             try store.save(candidate)
             // A new registration starts unasked: what an earlier one chose never reaches this iPhone.
             PhoneSharingChoice.shared.use(registration: VisitRegistration.tag(for: candidate.key))
+            KnowingYou.shared.use(registration: VisitRegistration.tag(for: candidate.key))
             agent.allowPhone = false
             agent.location = .unknown
             registration = candidate
@@ -294,6 +296,7 @@ final class MacLink: ObservableObject {
         do {
             try store.remove()
             PhoneSharingChoice.shared.forget()
+            KnowingYou.shared.forget()
             agent.allowPhone = false
             agent.location = .unknown
             registration = nil
@@ -545,7 +548,11 @@ final class MacLink: ObservableObject {
                               loungeRefused: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.refusals.phoneNotice : nil },
                               loungeAccess: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneAccess : nil },
                               phoneSharing: PhoneSharingChoice.shared.value,
-                              sharingReceipt: PhoneSharingChoice.shared.receipt)
+                              sharingReceipt: PhoneSharingChoice.shared.receipt,
+                              projectQuestion: KnowingYou.shared.question,
+                              projectReceipt: KnowingYou.shared.projectReceipt,
+                              memory: KnowingYou.shared.view,
+                              memoryReceipt: KnowingYou.shared.memoryReceipt)
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -620,6 +627,9 @@ final class MacLink: ObservableObject {
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
         // Only this registration's authenticated status gets here, so its answer is the user's choice on that iPhone.
         if let answer = phoneStatus.sharingAnswer { PhoneSharingChoice.shared.receive(answer) }
+        if let answer = phoneStatus.projectAnswer { KnowingYou.shared.receive(answer) }
+        if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
+        KnowingYou.shared.refreshIfStale()
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
         phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)
         if let lounge = BridgeClient.started, let room = phoneStatus.room { lounge.phone(room) }

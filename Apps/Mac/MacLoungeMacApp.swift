@@ -195,6 +195,7 @@ private extension MacLink {
 
 private struct MacView: View {
     @ObservedObject var link: MacLink
+    @ObservedObject private var knowing = KnowingYou.shared
     @State private var selectedDevice = ""
     @State private var code = ""
     @State private var confirmReset = false
@@ -237,6 +238,18 @@ private struct MacView: View {
                     .help("Inspect storage locally. Inspection results stay on this Mac.")
             }
             LowSpaceSettings(link: link)
+            if !link.needsPairing {
+                HStack {
+                    Text(knowing.reading.isEmpty ? "MacLounge reads no projects."
+                         : "MacLounge reads commit times and authors in: " + knowing.reading.map(\.name).joined(separator: ", "))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Stop Reading Projects") { knowing.stopReading() }
+                        .disabled(knowing.reading.isEmpty)
+                        .help("Choose again on your iPhone in Settings. Code, changes, messages and conversations are never read.")
+                }
+            }
             if let free = link.metrics?.diskFree {
                 Text("Mac disk free: \(ByteCountFormatter.string(fromByteCount: Int64(clamping: free), countStyle: .decimal))")
                     .font(.footnote)
