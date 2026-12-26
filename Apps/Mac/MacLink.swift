@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import MacFreeSpace
 import MacLoungeHost
@@ -30,6 +31,8 @@ final class MacLink: ObservableObject {
             UserDefaults.standard.set(sharesDiskSpace, forKey: "sharesDiskSpace")
             // A request that arrives after sharing stopped is refused, even while a poll is under way.
             storageSession.sharing = sharesDiskSpace
+            // Turned off here: the cache offer and any question about a moved item end now, not at the next poll.
+            if !sharesDiskSpace { cacheDesk.update(nil) }
             if !sharesDiskSpace { endFileVisit() }
         }
     }
@@ -120,6 +123,7 @@ final class MacLink: ObservableObject {
     /// The one build cache offered to the registered iPhone, and what became of the answer to it.
     // Orca names the chosen project again just before anything moves out of or back into its folder.
     private let cacheDesk = PhoneCacheDesk(tools: .init(confirm: { ActionGate.shared.confirms($0) }))
+    private var cacheWatch: [AnyCancellable] = []
     private var storageTrend = StorageTrend()
     /// Jobs started through maclounge-job; read every few seconds, never written by the app.
     private let storageJobs = StorageJobLedger.standard
@@ -144,6 +148,13 @@ final class MacLink: ObservableObject {
     }
 
     init() {
+        // A change of sharing or of the chosen projects ends the cache offer and any question about a moved item at
+        // once, so turning one off and on again between two polls is never taken for no change.
+        let desk = cacheDesk
+        cacheWatch = [
+            PhoneSharingChoice.shared.$value.dropFirst().removeDuplicates().sink { _ in desk.update(nil) },
+            KnowingYou.shared.$reading.dropFirst().removeDuplicates().sink { _ in desk.update(nil) },
+        ]
         // What the desktop cat shows when Mac Agent and the lounge both have news.
         var catPhase = CatPhaseMixer()
         overlay.agentPhase = { [weak agent] in
@@ -277,6 +288,7 @@ final class MacLink: ObservableObject {
             // A new registration starts unasked: what an earlier one chose never reaches this iPhone.
             PhoneSharingChoice.shared.use(registration: VisitRegistration.tag(for: candidate.key))
             KnowingYou.shared.use(registration: VisitRegistration.tag(for: candidate.key))
+            cacheDesk.update(nil)
             agent.allowPhone = false
             agent.location = .unknown
             registration = candidate
@@ -300,6 +312,7 @@ final class MacLink: ObservableObject {
             try store.remove()
             PhoneSharingChoice.shared.forget()
             KnowingYou.shared.forget()
+            cacheDesk.update(nil)
             agent.allowPhone = false
             agent.location = .unknown
             registration = nil
@@ -545,9 +558,7 @@ final class MacLink: ObservableObject {
         // One build cache in a folder the user chose on this iPhone, only while disk space and requests are shared
         // with it, and looked for only when disk space runs low.
         let cacheShared = sharesDiskSpace && PhoneSharingChoice.shared.value.sends
-        cacheDesk.update(cacheShared ? current.map {
-            PhoneCacheDesk.Live(registration: VisitRegistration.tag(for: $0.key), folders: KnowingYou.shared.chosenFolders)
-        } : nil)
+        cacheDesk.update(cacheLive(current))
         if cacheShared, storagePressure.confirmedAlert != nil { cacheDesk.searchIfNeeded() }
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
                               lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
@@ -612,6 +623,8 @@ final class MacLink: ObservableObject {
         pollCount += 1
         let route = response.route
         if activeRoute != route {
+            // Another authenticated session: a question about a moved item is never carried over to it.
+            if activeRoute != nil { cacheDesk.interruptReturns() }
             logger.notice("\(route.displayName, privacy: .public) updates active. Gap in seconds: \(gap, privacy: .public)")
             activeRoute = route
         }
@@ -645,8 +658,10 @@ final class MacLink: ObservableObject {
         }
         if let answer = phoneStatus.projectAnswer { KnowingYou.shared.receive(answer) }
         if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
-        cacheDesk.receive(phoneStatus.cacheAnswer, registration: VisitRegistration.tag(for: current.key))
-        cacheDesk.receive(phoneStatus.cacheReturn, registration: VisitRegistration.tag(for: current.key))
+        // The sharing and projects this same reply just changed apply before its cache answer, never the copy the
+        // Mac computed before sending.
+        cacheDesk.receive(phoneStatus.cacheAnswer, phoneStatus.cacheReturn, live: cacheLive(current),
+                          registration: VisitRegistration.tag(for: current.key))
         KnowingYou.shared.refreshIfStale()
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
         phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)
@@ -769,8 +784,17 @@ final class MacLink: ObservableObject {
         visits.drawingSkipped(id)
     }
 
+    /// What the cache desk may offer now: only while disk space and requests are shared with this registration, inside
+    /// the folders of the projects the user chose on it.
+    private func cacheLive(_ current: Registration?) -> PhoneCacheDesk.Live? {
+        guard sharesDiskSpace, PhoneSharingChoice.shared.value.sends, let current else { return nil }
+        return PhoneCacheDesk.Live(registration: VisitRegistration.tag(for: current.key),
+                                   folders: KnowingYou.shared.chosenFolders)
+    }
+
     private func markDisconnected() {
         BridgeClient.started?.phoneLost()
+        cacheDesk.interruptReturns()
         agent.location = .unknown
         pendingShows.disconnect { id in visits.drawingSkipped(id) }
         if let id = visits.visit.showing, storageSession.pointsAtFile(visit: id) {

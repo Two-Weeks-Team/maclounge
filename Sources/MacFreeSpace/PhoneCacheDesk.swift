@@ -261,6 +261,15 @@ public final class PhoneCacheDesk: @unchecked Sendable {
                            inFlight: view.inFlight, folders: view.folders, question: question)
   }
 
+  /// One authenticated reply from the registered iPhone. What it changed about sharing and the chosen folders applies
+  /// first, so a cache answer or return request in the same reply is judged by the newest choice, never by the one the
+  /// Mac sent before it.
+  public func receive(_ answer: CacheAnswer?, _ request: CacheReturnRequest?, live: Live?, registration: String) {
+    update(live)
+    receive(answer, registration: registration)
+    receive(request, registration: registration)
+  }
+
   /// Call at disconnect or session replacement, including reauthentication with unchanged settings.
   public func interruptReturns() {
     lock.lock(); defer { lock.unlock() }
