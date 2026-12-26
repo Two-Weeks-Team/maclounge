@@ -67,6 +67,19 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
+  MacLoungePhoneUnitTests:
+    type: bundle.unit-test
+    platform: iOS
+    # The iPhone's own decision types, built with their tests and without launching the app.
+    sources:
+      - Tests/iPhoneUnit
+      - path: Apps/iPhone/PhoneCacheChoice.swift
+    dependencies:
+      - package: MacLoungeKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.maclounge.phone.unittests
+        GENERATE_INFOPLIST_FILE: YES
   MacLoungePhoneUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -88,4 +101,5 @@ schemes:
         MacLoungePhone: all
     test:
       targets:
+        - MacLoungePhoneUnitTests
         - MacLoungePhoneUITests

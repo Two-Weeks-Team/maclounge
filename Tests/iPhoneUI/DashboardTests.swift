@@ -1260,6 +1260,211 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(done, key: key).cacheReturn?.choice, "Nor again once sharing comes back.")
     }
 
+    /// What the iPhone sent about one moved folder, as the mock Mac's background polls saw it.
+    private final class SecondReplies: @unchecked Sendable {
+        private let lock = NSLock()
+        private var replies: [CacheSecondReply] = []
+        func add(_ status: PhoneStatus) {
+            guard let second = status.cacheReturn?.second else { return }
+            lock.lock(); replies.append(second); lock.unlock()
+        }
+        func answers(_ decision: UUID) -> [CacheSecondReply.Choice] {
+            lock.lock(); defer { lock.unlock() }
+            return replies.filter { $0.key.decision == decision && $0.choice != .status }.map(\.choice)
+        }
+        var anyAnswer: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return replies.contains { $0.choice != .status }
+        }
+    }
+
+    private let movedRows: [CacheOutcome.Folder] = [.init(name: "target/debug/incremental/a", state: .moved),
+                                                    .init(name: "target/debug/incremental/b", state: .moved)]
+
+    /// Offered, approved and moved: what the Mac says after the move of both folders.
+    private func moveBothFolders(_ app: XCUIApplication, key: Data, kept: [String]? = nil) throws -> CacheOffer {
+        let base = cacheOffer()
+        let offer = CacheOffer(id: base.id, target: base.target, revision: base.revision, project: base.project,
+                               kind: base.kind, allocated: base.allocated, lastChanged: base.lastChanged,
+                               expires: base.expires, secondsLeft: base.secondsLeft, keptByActivity: kept)
+        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: offer,
+                               cacheShared: true)
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForExistence(timeout: 5))
+            let approve = app.buttons["cache-approve"]
+            for _ in 0..<8 where !(approve.exists && approve.isHittable) { app.swipeUp() }
+            XCTAssertTrue(approve.isHittable)
+            if let kept {
+                let note = app.staticTexts["cache-kept-activity"]
+                XCTAssertTrue(note.waitForExistence(timeout: 5))
+                XCTAssertEqual(note.label, "Not offered from " + kept.joined(separator: ", ")
+                               + ": you confirmed recent activity there.")
+                saveScreenshot(app, named: "Build files kept for recent activity")
+            }
+            approve.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        return offer
+    }
+
+    /// The Mac's question about the second folder, with its own decision, on its latest look.
+    private func askingAbout(_ offer: CacheOffer, decision: UUID, look: UUID, generation: Int = 0,
+                             result: CacheSecondResult.State? = nil, delta: Int64? = nil) throws -> MacPoll {
+        let moved = CacheOutcome(offer: offer.id, state: .moved, planned: 2, moved: 2, folders: movedRows)
+        let view = CacheReturnView(offer: offer.id, look: look, generation: generation, inFlight: false,
+                                   folders: movedRows)
+        let request = CacheReturnRequest(offer: offer.id, target: offer.target, revision: offer.revision)
+        let gate = try XCTUnwrap(CacheSecondGate(decision: decision, request: request, view: view, index: 1,
+                                                 now: Date(), expires: Date(timeIntervalSinceNow: 600)))
+        let question = gate.question(current: view, now: Date())
+        let done = try result.map { state in
+            try XCTUnwrap(CacheSecondResult(matching: try XCTUnwrap(question).key, decision: decision, offer: offer.id,
+                                            index: 1, state: state, verifiedDeltaBytes: delta))
+        }
+        guard let done else {
+            return MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: moved,
+                           cacheShared: true,
+                           cacheReturn: CacheReturnView(offer: offer.id, look: look, generation: generation,
+                                                        inFlight: false, folders: movedRows, question: question))
+        }
+        // A result comes with the Mac's next look; a deleted folder is no longer where the Trash had it.
+        var rows = movedRows
+        if result == .completed { rows[1] = .init(name: rows[1].name, state: .unknown) }
+        return MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: moved,
+                       cacheShared: true,
+                       cacheReturn: CacheReturnView(offer: offer.id, look: look, generation: generation + 1,
+                                                    inFlight: false, folders: rows, secondResult: done))
+    }
+
+    /// After a move the Mac may ask about one moved folder on its own. The review names that one folder and says
+    /// nothing else is deleted. Close and Not Now send nothing, Leave in Trash declines, Delete Permanently approves
+    /// once, and a lost reply or a new connection only asks for the result. The result shows only what the Mac measured
+    /// on that volume. The offer also says which chosen folder was kept for the user's confirmed recent activity.
+    func testOneMovedFolderIsDecidedSeparatelyAndOnlyOnce() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = try moveBothFolders(app, key: key, kept: ["Birch"])
+        let seen = SecondReplies()
+        let look = UUID()
+        let first = UUID()
+        try withDashboardUpdates(try askingAbout(offer, decision: first, look: look), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            let review = app.buttons["cache-second-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 8))
+            XCTAssertEqual(review.label, "Review permanent deletion of Folder 2 of 2 · target/debug/incremental/b")
+            saveScreenshot(app, named: "One more choice")
+            review.tap()
+            let folder = app.staticTexts["cache-second-folder"]
+            XCTAssertTrue(folder.waitForExistence(timeout: 5))
+            XCTAssertEqual(folder.label, "Folder 2 of 2 · target/debug/incremental/b")
+            XCTAssertTrue(app.staticTexts["cache-second-warning"].label.contains("No other folder will be deleted."))
+            XCTAssertEqual(app.buttons["cache-second-confirm"].label,
+                           "Permanently delete Folder 2 of 2 · target/debug/incremental/b and its contents")
+            saveScreenshot(app, named: "Permanent deletion review")
+            // Closing is no answer.
+            app.buttons["cache-second-close"].tap()
+            XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
+            sleep(2)
+            XCTAssertFalse(seen.anyAnswer, "Close sends nothing.")
+            // Not Now is no answer either, and puts the question away.
+            XCTAssertTrue(review.waitForExistence(timeout: 5))
+            review.tap()
+            XCTAssertTrue(app.buttons["cache-second-postpone"].waitForExistence(timeout: 5))
+            app.buttons["cache-second-postpone"].tap()
+            XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
+            sleep(2)
+            XCTAssertFalse(seen.anyAnswer, "Not Now sends nothing.")
+        }
+        // A new question: Leave in Trash declines it, once.
+        let second = UUID()
+        try withDashboardUpdates(try askingAbout(offer, decision: second, look: look), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            let review = app.buttons["cache-second-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 8))
+            review.tap()
+            XCTAssertTrue(app.buttons["cache-second-decline"].waitForExistence(timeout: 5))
+            app.buttons["cache-second-decline"].tap()
+            sleep(3)
+        }
+        XCTAssertEqual(seen.answers(second), [.decline])
+        XCTAssertEqual(seen.answers(first), [])
+        // The Mac's result for it ends that question; nothing was deleted.
+        try withDashboardUpdates(try askingAbout(offer, decision: second, look: look, result: .cancelled), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            let result = app.staticTexts["cache-second-result-1"]
+            XCTAssertTrue(result.waitForExistence(timeout: 8))
+            XCTAssertEqual(result.label, "Permanent deletion declined.")
+        }
+        XCTAssertEqual(seen.answers(second), [.decline], "Declined once, not again.")
+        // Another question: Delete Permanently approves it, once. Later polls ask only for the result.
+        let third = UUID()
+        let asking = try askingAbout(offer, decision: third, look: look, generation: 1)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true, observe: seen.add) {
+            let review = app.buttons["cache-second-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 8))
+            review.tap()
+            XCTAssertTrue(app.buttons["cache-second-confirm"].waitForExistence(timeout: 5))
+            app.buttons["cache-second-confirm"].tap()
+            sleep(3)
+        }
+        XCTAssertEqual(seen.answers(third), [.approvePermanently], "Approved once, a lost reply is never approved again.")
+        XCTAssertEqual(seen.answers(second), [.decline])
+        // A new connection after a pause: still only a lookup.
+        sleep(6)
+        let again = try poll(asking, key: key)
+        XCTAssertNotEqual(again.cacheReturn?.second?.choice, .approvePermanently)
+        XCTAssertNotEqual(again.cacheReturn?.second?.choice, .decline)
+        // The Mac's result for that folder: only the change it measured on that volume.
+        let done = try askingAbout(offer, decision: third, look: look, generation: 1, result: .completed,
+                                   delta: 12_000_000)
+        try withDashboardUpdates(done, key: key, rejectLoungeReplies: true, observe: seen.add) {
+            let result = app.staticTexts["cache-second-result-1"]
+            XCTAssertTrue(result.waitForExistence(timeout: 8))
+            XCTAssertEqual(result.label,
+                           "Permanently deleted. Measured change in free space on that volume: +12000000 bytes.")
+            XCTAssertFalse(app.staticTexts["cache-second-result-0"].exists, "The other folder has no such result.")
+            saveScreenshot(app, named: "Permanent deletion result")
+        }
+        XCTAssertEqual(seen.answers(third), [.approvePermanently])
+    }
+
+    /// At the largest text size the review of one moved folder scrolls to its name, warning and all three choices.
+    func testThePermanentDeletionReviewFitsTheLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = try moveBothFolders(app, key: key)
+        let seen = SecondReplies()
+        try withDashboardUpdates(try askingAbout(offer, decision: UUID(), look: UUID()), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            let review = app.buttons["cache-second-review"]
+            for _ in 0..<8 where !(review.exists && review.isHittable) { app.swipeUp() }
+            XCTAssertTrue(review.isHittable)
+            review.tap()
+            XCTAssertTrue(app.staticTexts["cache-second-folder"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Permanent deletion review, largest text")
+            for id in ["cache-second-decline", "cache-second-postpone", "cache-second-confirm"] {
+                let button = app.buttons[id]
+                for _ in 0..<8 where !(button.exists && button.isHittable) { app.swipeUp() }
+                XCTAssertTrue(button.isHittable, id)
+            }
+            saveScreenshot(app, named: "Permanent deletion choices, largest text")
+            app.buttons["cache-second-close"].tap()
+            XCTAssertTrue(app.staticTexts["cache-second-folder"].waitForNonExistence(timeout: 5))
+            sleep(2)
+        }
+        XCTAssertFalse(seen.anyAnswer, "Only looking and closing sends nothing.")
+    }
+
     /// Keep sends a keep for the offer as shown; an offer the Mac took back, or whose time ran out, has no buttons and
     /// sends nothing.
     func testKeepAndAnOfferThatIsGoneOrLateSendNoMove() throws {
@@ -4743,6 +4948,7 @@ final class DashboardTests: XCTestCase {
     private func withDashboardUpdates(_ update: MacPoll, key: Data, expecting expectedAction: MacAction? = nil,
                                       rejectLoungeReplies: Bool = false,
                                       reply: ((ActionRequest) -> MacPoll)? = nil,
+                                      observe: (@Sendable (PhoneStatus) -> Void)? = nil,
                                       during gesture: () -> Void) throws -> ActionRequest? {
         let initial = try poll(update, key: key)
         XCTAssertNil(initial.action)
@@ -4766,6 +4972,7 @@ final class DashboardTests: XCTestCase {
             guard received == nil || answer != nil else { return }
             do {
                 let status = try poll(answer ?? update, key: key)
+                observe?(status)
                 if rejectLoungeReplies, status.loungeReply != nil { throw TransportError.unexpectedAction }
                 updates.updated()
                 missedConnections.withLock { $0 = 0 }
