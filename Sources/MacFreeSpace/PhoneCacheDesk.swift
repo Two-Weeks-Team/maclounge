@@ -42,6 +42,22 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     }
   }
 
+  /// D3 is opt-in. The host must measure and act conditionally on the exact approved object.
+  public struct SecondIO {
+    public typealias Action = PhoneCacheSecondChoice.Action
+    public let readVolume: CacheReceipt.VolumeReader
+    public let measure: (Action, PhoneCacheSecondChoice.Phase) -> PhoneCacheSecondChoice.Sample?
+    public let perform: (Action) -> UUID?
+
+    public init(readVolume: @escaping CacheReceipt.VolumeReader,
+                measure: @escaping (Action, PhoneCacheSecondChoice.Phase) -> PhoneCacheSecondChoice.Sample?,
+                perform: @escaping (Action) -> UUID?) {
+      self.readVolume = readVolume
+      self.measure = measure
+      self.perform = perform
+    }
+  }
+
   /// What reads and moves files. Tests give synthetic folders and a stand-in for the Trash.
   public struct Tools: @unchecked Sendable {
     public var now: @Sendable () -> Date
@@ -50,6 +66,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     public var spent: SpentApprovals
     public var free: (URL) -> Int64?
     public var restoreIO: ResultCleanup.RestoreIO
+    public var second: SecondIO?
     public var mover: ResultCleanup.Mover
     /// Asked just before anything moves out of or back into a chosen folder: whether it is still the project the user
     /// chose, as Orca names it now. Without an answer nothing changes there.
@@ -89,7 +106,16 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   /// The latest look at a moved cache's folders, and its key: new whenever what may be shown changes.
   private var returned: CacheReturnView?
   private var look = UUID()
+  private var returnLook = UUID()
   private var returning = false
+  private var answeringSecond: CacheReturnRequest?
+  private var preparing: (id: UUID, request: CacheReturnRequest)?
+  private struct Pending {
+    let request: CacheReturnRequest
+    let gate: CacheSecondGate
+    let choice: PhoneCacheSecondChoice
+  }
+  private var pending: Pending?
   private var lookedAt: Date?
 
   public init(tools: Tools = Tools(), eligible: @escaping @Sendable (BuildCache) -> Bool = PhoneCacheDesk.eligible) {
@@ -120,8 +146,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       outcome = nil
       answeredHere = false
       searchedAt = nil
-      returned = nil
-      lookedAt = nil
+      resetReturns()
     }
   }
 
@@ -227,34 +252,159 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   /// Where the folders of the phone's moved cache are now, for the registration that asked.
   public var cacheReturn: CacheReturnView? {
     lock.lock(); defer { lock.unlock() }
-    return live == nil ? nil : returned
+    guard live != nil, let view = returned else { return nil }
+    guard let question = pending?.gate.question(current: view, now: tools.now()) else {
+      pending = nil
+      return view
+    }
+    return CacheReturnView(offer: view.offer, look: view.look, generation: view.generation,
+                           inFlight: view.inFlight, folders: view.folders, question: question)
   }
 
-  /// The phone's request to look up a moved cache, and to put chosen folders back. Only a choice made on the look
-  /// shown now, for its number, is taken, and only once; anything else only reads, in the background.
+  /// Call at disconnect or session replacement, including reauthentication with unchanged settings.
+  public func interruptReturns() {
+    lock.lock(); defer { lock.unlock() }
+    resetReturns()
+  }
+
+  private func resetReturns() {
+    returnLook = UUID()
+    returned = nil
+    lookedAt = nil
+    cancelQuestion()
+  }
+
+  private func cancelQuestion() {
+    preparing = nil
+    pending?.gate.invalidate()
+    pending = nil
+  }
+
+  /// An explicit Mac invitation on a settled lookup. Neither a poll nor a replay creates one.
+  public func askSecond(for request: CacheReturnRequest, on view: CacheReturnView, index: Int,
+                        expires: Date, registration: String) {
+    lock.lock(); defer { lock.unlock() }
+    guard let io = tools.second, live?.registration == registration, !registration.isEmpty,
+          preparing == nil, !returning, answeringSecond == nil, pending == nil,
+          view == returned, view.look == returnLook, view.offer == request.offer,
+          !view.inFlight, let folders = view.folders, folders.indices.contains(index),
+          folders[index].state == .moved, request.choice == nil, request.second == nil else { return }
+    let id = UUID()
+    preparing = (id, request)
+    work.async {
+      let question = self.prepare(request, view, index, expires, registration, io)
+      self.lock.lock(); defer { self.lock.unlock() }
+      guard self.returnLook == view.look, self.preparing?.id == id else { return }
+      self.preparing = nil
+      if self.returned == view { self.pending = question }
+    }
+  }
+
+  private func prepare(_ request: CacheReturnRequest, _ view: CacheReturnView, _ index: Int,
+                       _ expires: Date, _ registration: String, _ io: SecondIO) -> Pending? {
+    let start = tools.now()
+    guard start < expires, returnLive(view.look) != nil, let record = try? tools.ledger.read(),
+          let source = PhoneCacheOffer.returnSource(in: record, id: request.offer, target: request.target,
+                                                    revision: request.revision, registration: registration),
+          source.receipt.moved.indices.contains(index),
+          returnLive(view.look)?.scope(source.scope.root) == source.scope,
+          tools.confirm(source.scope.root), returnLive(view.look) != nil else { return nil }
+    let item = source.receipt.moved[index]
+    guard let volume = record.currentMoveVolume(offer: request.offer, target: request.target,
+            revision: request.revision, registration: registration, index: index, item: item, read: io.readVolume),
+          let choice = PhoneCacheSecondChoice(
+            offer: request.offer, target: request.target, revision: request.revision,
+            generation: view.generation, index: index, registration: registration, expires: expires,
+            ledger: tools.ledger, current: { [weak self] in self?.returnLive(view.look) },
+            now: tools.now, io: tools.restoreIO, verifiedVolume: { id, row, moved in
+              // After its own durable claim the row is in flight. Recheck the pinned object directly.
+              guard id == request.offer, row == index, moved == item,
+                    let reading = io.readVolume(item.trashed), reading.matches(item.trashed, item),
+                    reading.volume == volume else { return nil }
+              return volume.uuidString
+            }),
+          let gate = CacheSecondGate(decision: choice.id, request: request, view: view, index: index,
+                                     now: start, expires: expires) else { return nil }
+    return Pending(request: request, gate: gate, choice: choice)
+  }
+
+  private func returnLive(_ key: UUID) -> Live? {
+    lock.lock(); defer { lock.unlock() }
+    return returnLook == key ? live : nil
+  }
+
+  /// Accept a D2 choice on this look or a separate answer on the retained D3 question.
+  /// A nil request from this registration ends the lookup. No answer is recovered from disk.
   public func receive(_ request: CacheReturnRequest?, registration: String) {
-    guard let request, request.choice.map({ $0.indices.count <= 64 }) ?? true else { return }
-    lock.lock()
+    lock.lock(); defer { lock.unlock() }
+    guard let live, live.registration == registration else { return }
+    guard let request else {
+      if returned != nil || returning || answeringSecond != nil { resetReturns() }
+      return
+    }
     let now = tools.now()
-    guard let live, live.registration == registration, !returning, !busy.contains(request.offer) else {
-      lock.unlock()
+    let key = returnLook
+    if let active = answeringSecond {
+      // Replacing the lookup interrupts the old request. A competing decision cannot replace it.
+      if request.choice == nil, request.second == nil, active != request { resetReturns() }
       return
     }
+    guard !busy.contains(request.offer) else { return }
+    // A replay for another look must not dismiss a newer question. Only a status for
+    // this exact decision retires it (including status arriving before the answer).
+    if pending != nil || preparing != nil {
+      if let choice = request.choice {
+        guard choice.look == key, choice.generation == returned?.generation,
+              request.offer == returned?.offer else { return }
+      }
+      if let reply = request.second {
+        guard pending?.gate.question(current: returned, now: now)?.key == reply.key else { return }
+      }
+    }
+    if let reply = request.second, reply.choice != .status {
+      // A single-use answer may arrive during a read-only refresh. Queue behind that read.
+      guard let pending, let answer = pending.gate.take(request, current: returned, now: now) else { return }
+      self.pending = nil
+      answeringSecond = pending.request
+      work.async {
+        self.answer(pending.choice, request, registration, key, approve: answer == .approvePermanently)
+        self.resolve(request, take: false, registration: registration, look: key, answered: true)
+      }
+      return
+    }
+    if let original = pending?.request ?? preparing?.request, original != request { cancelQuestion() }
+    guard !returning, request.choice.map({ $0.indices.count <= 64 }) ?? true else { return }
     let shown = returned.flatMap { $0.offer == request.offer && $0.folders != nil && !$0.inFlight ? $0 : nil }
-    let take = request.choice.map { $0.look == look && $0.generation == shown?.generation } ?? false
-    if !take, returned?.offer == request.offer, let lookedAt, now >= lookedAt,
-       now.timeIntervalSince(lookedAt) < Self.lookupPause {
-      lock.unlock()
-      return
-    }
+    let take = request.choice.map { $0.look == key && $0.generation == shown?.generation } ?? false
+    if !take, request.second == nil, returned?.offer == request.offer, let lookedAt, now >= lookedAt,
+       now.timeIntervalSince(lookedAt) < Self.lookupPause { return }
     returning = true
     lookedAt = now
-    let key = look
-    lock.unlock()
-    work.async { self.resolve(request, take: take, registration: registration, live: live, look: key) }
+    work.async { self.resolve(request, take: take, registration: registration, look: key) }
   }
 
-  private func resolve(_ request: CacheReturnRequest, take: Bool, registration: String, live: Live, look key: UUID) {
+  private func answer(_ choice: PhoneCacheSecondChoice, _ request: CacheReturnRequest,
+                      _ registration: String, _ key: UUID, approve: Bool) {
+    guard let io = tools.second, returnLive(key) != nil, let record = try? tools.ledger.read(),
+          let source = PhoneCacheOffer.returnSource(in: record, id: request.offer, target: request.target,
+                                                    revision: request.revision, registration: registration),
+          tools.confirm(source.scope.root), returnLive(key)?.scope(source.scope.root) == source.scope else { return }
+    _ = choice.decide(id: choice.id, registration: registration, approve: approve, measure: { action, phase in
+      let sample = io.measure(action, phase)
+      // The project may have been detached during sampling. Refuse before ready() rechecks the item.
+      if phase == .before {
+        guard self.returnLive(key) != nil, self.tools.confirm(source.scope.root),
+              self.returnLive(key)?.scope(source.scope.root) == source.scope else { return nil }
+      }
+      return sample
+    }, perform: { action in
+      guard self.returnLive(key) != nil else { return nil }
+      return io.perform(action)
+    })
+  }
+
+  private func resolve(_ request: CacheReturnRequest, take: Bool, registration: String, look key: UUID,
+                       answered: Bool = false) {
     let back = PhoneCacheReturn(offer: request.offer, target: request.target, revision: request.revision)
     var choice: PhoneCacheReturn.Choice?
     var refused = false
@@ -270,12 +420,25 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       }
     }
     // Every check reads the live choice now, not the one the request came with.
-    let snapshot = back.resolve(registration: registration, current: { self.lockedLive(key) }, ledger: tools.ledger,
+    let snapshot = back.resolve(registration: registration, current: { self.returnLive(key) }, ledger: tools.ledger,
                                 io: tools.restoreIO, choice: choice)
     let view: CacheReturnView
     if let snapshot, !refused {
+      var result: CacheSecondResult?
+      if let id = request.second?.key, id.offer == request.offer, id.generation >= 0,
+         id.generation < snapshot.generation, snapshot.folders.indices.contains(id.index),
+         let saved = snapshot.secondChoices[id.decision],
+         let state = CacheSecondResult.State(rawValue: saved.state.rawValue),
+         let record = try? tools.ledger.read(),
+         let source = PhoneCacheOffer.returnSource(in: record, id: request.offer, target: request.target,
+                                                   revision: request.revision, registration: registration),
+         let row = source.receipt.measurement(offer: id.offer, index: id.index),
+         row.after.volume.uuidString == saved.volume, tools.confirm(source.scope.root) {
+        result = CacheSecondResult(matching: id, decision: saved.decision, offer: saved.offer,
+                                   index: saved.index, state: state, verifiedDeltaBytes: saved.deltaBytes)
+      }
       view = CacheReturnView(offer: request.offer, look: key, generation: snapshot.generation,
-                             inFlight: snapshot.inFlight, folders: snapshot.folders)
+                             inFlight: snapshot.inFlight, folders: snapshot.folders, secondResult: result)
     } else {
       view = CacheReturnView(offer: request.offer, look: key, generation: snapshot?.generation ?? 0,
                              inFlight: snapshot?.inFlight ?? false, folders: nil,
@@ -283,13 +446,14 @@ public final class PhoneCacheDesk: @unchecked Sendable {
                                              : "Your Mac can’t show these folders now. Nothing is put back.")
     }
     lock.lock(); defer { lock.unlock() }
-    returning = false
+    if answered { answeringSecond = nil } else { returning = false }
     // Shown only for the look it was made on; a look older than the one shown never replaces it.
-    guard self.live?.registration == registration, look == key else { return }
+    guard self.live?.registration == registration, returnLook == key else { return }
     if let old = returned, old.offer == view.offer, old.folders != nil, view.folders != nil,
        view.generation < old.generation || (view.generation == old.generation && view.inFlight && !old.inFlight) {
       return
     }
+    if let pending, pending.gate.question(current: view, now: tools.now()) == nil { self.pending = nil }
     returned = view
   }
 
@@ -320,7 +484,8 @@ public final class PhoneCacheDesk: @unchecked Sendable {
                                revision: answer.revision, approve: answer.approve,
                                current: { self.lockedCurrent(offer.scope, look: key) }, now: tools.now,
                                activity: tools.activity, ledger: tools.ledger, spent: tools.spent, free: tools.free,
-                               restoreIO: tools.restoreIO, recovery: { rows = $0 }, mover: { url in
+                               readVolume: tools.second?.readVolume, restoreIO: tools.restoreIO,
+                               recovery: { rows = $0 }, mover: { url in
       // The final eligibility callback also runs outside the lock.
       guard self.lockedCurrent(offer.scope, look: key) != nil else { throw ResultCleanup.Held.changed }
       calls += 1
