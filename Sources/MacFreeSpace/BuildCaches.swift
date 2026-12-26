@@ -200,11 +200,30 @@ public struct CacheRecord: Codable, Equatable, Sendable {
     var hostStamps: [String: CacheHostTimes]?
     public init() {}
 
-    /// The next number in this Mac's own order of what it did. Only taken inside a ledger update.
-    mutating func nextSequence() -> Int {
-        let next = (hostSequence ?? 0) + 1
-        hostSequence = next
-        return next
+    /// Only allocate inside a ledger update. Missing order must not undo an effect or reset a counter.
+    mutating func nextStamp(at time: Date) -> CacheHostStamp? {
+        let last = hostSequence ?? 0
+        guard time.timeIntervalSince1970.isFinite, last < Int.max,
+              hostSequence == nil || last > 0 else { return nil }
+        // v1 may have no counter at all. Never start over behind stamps we can still see.
+        if let history = hostStamps {
+            for times in history.values {
+                if let p = times.proposed, p.sequence > last { return nil }
+                if let m = times.moved, m.sequence > last { return nil }
+                if times.restored?.values.contains(where: { $0.sequence > last }) == true { return nil }
+            }
+        }
+        hostSequence = last + 1
+        return CacheHostStamp(at: time, sequence: last + 1)
+    }
+
+    /// Called only in the transaction inserting the original, unique move receipt.
+    mutating func recordMoveTime(offer: UUID, proposed: CacheHostStamp?, finished: Date) {
+        // Include the committed proposal in the check even if the counter disappeared since presentation.
+        if hostStamps == nil { hostStamps = [:] }
+        hostStamps?[offer.uuidString] = CacheHostTimes(proposed: proposed)
+        let moved = nextStamp(at: finished)
+        hostStamps?[offer.uuidString]?.moved = moved
     }
 
     /// When this Mac made the offer, finished the move and put each folder back, as it saw each one happen.
@@ -246,7 +265,29 @@ public struct CacheHostTimes: Codable, Equatable, Sendable {
     }
 }
 
-public struct CacheLedger: Sendable {
+/// A transaction succeeds only after the mutated record has been stored.
+protocol CacheRecordUpdating {
+    func update(_ body: (inout CacheRecord) throws -> Void) throws
+}
+
+extension CacheRecordUpdating {
+    /// A stamp for an offer this Mac is making now. nil when the ledger cannot be written: then the offer's time is
+    /// unknown, never guessed later.
+    func stampProposal(at time: Date) -> CacheHostStamp? {
+        var stamp: CacheHostStamp?
+        do {
+            try update {
+                stamp = $0.nextStamp(at: time)
+                guard stamp != nil else { throw CacheLedger.Unreadable() }
+            }
+            return stamp
+        } catch {
+            return nil
+        }
+    }
+}
+
+public struct CacheLedger: Sendable, CacheRecordUpdating {
     public let url: URL
     public init(url: URL) { self.url = url }
 
@@ -268,14 +309,6 @@ public struct CacheLedger: Sendable {
             throw Unreadable()
         }
         return r
-    }
-
-    /// A stamp for an offer this Mac is making now. nil when the ledger cannot be written: then the offer's time is
-    /// unknown, never guessed later.
-    func stampProposal(at time: Date) -> CacheHostStamp? {
-        var stamp: CacheHostStamp?
-        try? update { stamp = CacheHostStamp(at: time, sequence: $0.nextSequence()) }
-        return stamp
     }
 
     public func update(_ body: (inout CacheRecord) throws -> Void) throws {
@@ -878,9 +911,7 @@ public enum CacheCleanup {
             try ledger.update { r in
                 if case let .phone(offer, _) = claim {
                     try offer.saveMove(receipt, in: &r)
-                    let moved = CacheHostStamp(at: finished, sequence: r.nextSequence())
-                    if r.hostStamps == nil { r.hostStamps = [:] }
-                    r.hostStamps?[offer.id.uuidString] = CacheHostTimes(proposed: offer.proposed, moved: moved)
+                    r.recordMoveTime(offer: offer.id, proposed: offer.proposed, finished: finished)
                 }
                 r.cleaned += zip(cache.folders, cache.items).map { .init(folder: $0, allocated: $1.allocated, at: now) }
             }

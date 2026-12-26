@@ -142,7 +142,7 @@ public struct PhoneCacheReturn: Sendable {
     }
 }
 
-extension CacheLedger {
+extension CacheRecordUpdating {
     /// D2 and D3 compete for the same generation under the original receipt lock.
     func commitChoice(offer: UUID, target: String, source: PhoneCacheOffer.ReturnSource,
                       replacing old: CacheRecord.ReturnProgress, with next: CacheRecord.ReturnProgress,
@@ -159,9 +159,9 @@ extension CacheLedger {
             guard !restored.isEmpty else { return }
             var times = record.hostStamps?[key] ?? CacheHostTimes()
             for (index, at) in restored.sorted(by: { $0.key < $1.key }) where next.finished.contains(index) {
-                guard times.restored?[index] == nil else { continue }
+                guard times.restored?[index] == nil, let stamp = record.nextStamp(at: at) else { continue }
                 if times.restored == nil { times.restored = [:] }
-                times.restored?[index] = CacheHostStamp(at: at, sequence: record.nextSequence())
+                times.restored?[index] = stamp
             }
             if record.hostStamps == nil { record.hostStamps = [:] }
             record.hostStamps?[key] = times
