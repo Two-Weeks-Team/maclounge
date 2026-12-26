@@ -87,7 +87,8 @@ final class KnowingYou: ObservableObject {
   @Published private(set) var reading: [ReadableProject] = []
   private var projects: ProjectReadingKeeper
   private var memory: UserMemoryKeeper
-  private var folders: [String: String] = [:]
+  private var catalog: [ProjectCatalog.Entry] = []
+  private var folders: [String: String] { Dictionary(uniqueKeysWithValues: catalog.map { ($0.project.id, $0.folder) }) }
   private var registered = false
   private var refreshed: Date?
   /// The read in progress, cancelled when what may be read changes.
@@ -105,6 +106,7 @@ final class KnowingYou: ObservableObject {
 
   func use(registration: String?) {
     registered = registration != nil
+    catalog = []
     collecting?.cancel()
     projects.use(registration: registration)
     memory.use(registration: registration)
@@ -117,7 +119,7 @@ final class KnowingYou: ObservableObject {
     collecting?.cancel()
     projects.forget()
     memory.forget()
-    folders = [:]
+    catalog = []
     publish()
   }
 
@@ -126,12 +128,13 @@ final class KnowingYou: ObservableObject {
     guard registered else { return }
     refreshed = Date()
     let runner = SystemReadRunner(orca: Self.orca)
+    let generation = projects.generation
     Task.detached(priority: .utility) {
       let entries = runner.catalog().map(ProjectCatalog.parse) ?? []
       await MainActor.run {
-        guard self.registered else { return }
-        self.folders = Dictionary(entries.map { ($0.project.id, $0.folder) }, uniquingKeysWith: { a, _ in a })
-        _ = self.projects.update(projects: entries.map(\.project))
+        guard self.registered, self.projects.accepts(generation) else { return }
+        self.catalog = entries
+        self.projects.update(catalog: entries)
         self.publish()
         self.collect()
       }
@@ -193,20 +196,18 @@ final class KnowingYou: ObservableObject {
   private func collect() {
     collecting?.cancel()
     let generation = projects.generation
-    let allowed = folders.filter { projects.reading.contains($0.key) }
+    let allowed = catalog.filter { projects.reading.contains($0.project.id) }
     guard !allowed.isEmpty else { return }
     let names = Dictionary(uniqueKeysWithValues: projects.projects.map { ($0.id, $0.name) })
     collecting = Task.detached(priority: .utility) {
       let now = Date()
       // Each read asks first whether its project may still be read now.
-      // No Orca binding is passed: nothing on this Mac yet says which Orca repository and project a chosen project
-      // is, so Orca's workspace list is never asked; a name, path or branch is not enough.
-      let gathered = await ActivityCollector.collect(allowed: allowed, bindings: [:], until: now,
-                                                     runner: SystemReadRunner()) { id in
+      let gathered = await ActivityCollector.collectRegistered(allowed, until: now,
+                                                               runner: SystemReadRunner(orca: Self.orca)) { id in
         await MainActor.run { self.projects.accepts(generation) && self.projects.reading.contains(id) }
       }
       await MainActor.run {
-        guard self.projects.accepts(generation) else { return }
+        guard !Task.isCancelled, self.projects.accepts(generation) else { return }
         for (id, summary) in gathered where self.projects.reading.contains(id) {
           guard let text = summary.line(project: names[id] ?? id) else { continue }
           self.memory.observe(.activity(project: id), text: text, evidence: summary.evidence, project: id, at: now)

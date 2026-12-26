@@ -79,6 +79,10 @@ public protocol ReadRunner: Sendable {
   func run(_ command: ReadCommand) -> Data?
 }
 
+public protocol ProjectRegistrationReader: ReadRunner {
+  func registration(_ request: OrcaWorkspaces.RegistrationQuery) -> Data?
+}
+
 /// The only way a read reaches a runner: the command must be one of the read forms, for a project the user chose,
 /// in that project's own folder. Anything else is refused before it runs.
 public struct ReadGate: Sendable {
@@ -126,7 +130,7 @@ public struct ReadGate: Sendable {
 /// Runs the read commands on this Mac: git without locks, hooks, the file system monitor or the user's git settings,
 #if os(macOS)
 /// with no terminal and a time limit.
-public struct SystemReadRunner: ReadRunner {
+public struct SystemReadRunner: ProjectRegistrationReader {
   /// Where the Orca command line is, nil when it can't be found; Orca is then not read.
   public let orca: String?
   public let timeout: TimeInterval
@@ -139,7 +143,12 @@ public struct SystemReadRunner: ReadRunner {
   /// The project list for the question, or nil without Orca.
   public func catalog() -> Data? {
     guard let orca else { return nil }
-    return launch(orca, ProjectCatalog.arguments)
+    return launch(orca, ProjectCatalog.arguments + ["--environment", "local"])
+  }
+
+  public func registration(_ request: OrcaWorkspaces.RegistrationQuery) -> Data? {
+    guard let orca else { return nil }
+    return launch(orca, request.arguments)
   }
 
   public func run(_ command: ReadCommand) -> Data? {
@@ -147,7 +156,7 @@ public struct SystemReadRunner: ReadRunner {
     switch command {
     case .orcaWorkspaces:
       guard let orca else { return nil }
-      path = orca
+      return launch(orca, command.arguments + ["--environment", "local"])
     case .gitLog:
       path = command.executable
     }
