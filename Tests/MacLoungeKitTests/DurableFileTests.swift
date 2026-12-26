@@ -30,13 +30,22 @@ final class DurableFileTests: XCTestCase {
     XCTAssertEqual(left, ["choice.json"], "No draft is left.")
   }
 
-  /// Without a mode the file keeps the default for new files, as every other user of the file expects.
+  /// Without a mode the new bytes get the mode any new file gets here, as before: a mode set by an earlier write is not
+  /// carried over. The default depends on the umask (owner-only under 077), so it is read from a new file first.
   func testWithoutAModeTheDefaultStays() throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let reference = folder.appendingPathComponent("reference")
+    try Data("x".utf8).write(to: reference)
+    let fresh = try XCTUnwrap(try mode(reference))
+    try FileManager.default.removeItem(at: reference)
+    let earlier = 0o640
+    try XCTSkipIf(fresh == earlier, "A new file here already has the earlier mode, so the two cannot be told apart.")
+
     let file = DurableFile(url: folder.appendingPathComponent("visit.json"))
-    try file.write(Data("one".utf8))
-    let first = try mode(file.url)
+    try file.write(Data("one".utf8), permissions: earlier)
+    XCTAssertEqual(try mode(file.url), earlier)
     try file.write(Data("two".utf8))
-    XCTAssertEqual(try mode(file.url), first)
-    XCTAssertNotEqual(first, 0o600, "The default here is not owner-only, so the test tells the two apart.")
+    XCTAssertEqual(try mode(file.url), fresh)
+    XCTAssertEqual(try file.read(), Data("two".utf8))
   }
 }
