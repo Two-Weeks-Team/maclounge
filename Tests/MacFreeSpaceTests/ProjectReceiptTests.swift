@@ -19,7 +19,8 @@ final class ProjectReceiptTests: XCTestCase {
 
         init() throws {
             let tmp = try XCTUnwrap(ProcessInfo.processInfo.environment["TMPDIR"])
-            let parent = try XCTUnwrap(BuildCaches.realRoot(URL(fileURLWithPath: tmp)))
+            // Orca names a project folder by its standard path; under /private/var that is the /var form.
+            let parent = try XCTUnwrap(BuildCaches.realRoot(URL(fileURLWithPath: tmp))).standardizedFileURL
                 .appendingPathComponent(UUID().uuidString)
             root = parent.appendingPathComponent("Example", isDirectory: true)
             store = ProjectReadingStore(folder: parent)
@@ -32,7 +33,8 @@ final class ProjectReceiptTests: XCTestCase {
             try Data([1]).write(to: item.appendingPathComponent("part"))
             try Data("{}".utf8).write(to: home.appendingPathComponent("workspace-state.json"))
             try Data("{}".utf8).write(to: config.appendingPathComponent("description.json"))
-            entries[item.path] = ResultBundles.describe(item).fingerprint
+            // The Mac finds and moves folders by their real path.
+            entries[try XCTUnwrap(BuildCaches.realRoot(item)).path] = ResultBundles.describe(item).fingerprint
             try register()
         }
 
