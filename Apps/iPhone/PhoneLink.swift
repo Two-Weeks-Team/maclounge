@@ -102,8 +102,8 @@ final class PhoneLink: ObservableObject {
     }
 
     /// Records which projects the user lets the Mac read, for the Mac's question as shown.
-    func chooseProjects(_ reading: [String]) {
-        guard isPaired, let question = macProjects else { return }
+    func chooseProjects(_ reading: [String], for id: UUID) {
+        guard isPaired, let question = macProjects, question.id == id else { return }
         let known = Set(question.projects.map(\.id))
         projectAnswer = ProjectAnswer(question: question.id, reading: reading.filter(known.contains))
         projectsUnsaved = false

@@ -27,12 +27,15 @@ public struct ProjectQuestion: Codable, Equatable, Sendable {
   public let reading: [String]
   /// Projects added since the user last chose, or all of them before the first choice.
   public let asking: [String]
+  /// The list is effective now but may change on restart. Older Macs omit this field.
+  public let unsaved: Bool?
 
-  public init(id: UUID, projects: [ReadableProject], reading: [String], asking: [String]) {
+  public init(id: UUID, projects: [ReadableProject], reading: [String], asking: [String], unsaved: Bool? = nil) {
     self.id = id
     self.projects = projects
     self.reading = reading
     self.asking = asking
+    self.unsaved = unsaved
   }
 }
 
@@ -76,12 +79,17 @@ public struct ProjectReadingStore: Sendable {
     public var raised: [String]
     /// The last iPhone answers taken, so a copy is never taken again, also after a restart.
     public var taken: [UUID]
-    /// Questions the Mac replaced by changing the choice itself: an answer to one is stale.
+    /// Questions replaced after a change of scope. An answer to one is stale.
     public var retired: [UUID]? = nil
     /// Local catalog identity. Never sent to the phone or used as a memory-line key.
     public var repositories: [String: String]? = nil
     /// What each chosen project resolved to in Orca the first time it was read after the choice. Local only.
     public var registrations: [String: String]? = nil
+
+    fileprivate mutating func replaceQuestion() {
+      retired = Array(((retired ?? []) + [question]).suffix(8))
+      question = UUID()
+    }
   }
 
   /// What was saved for this registration, nil when nothing is or the file belongs to another registration. Throws
@@ -116,9 +124,13 @@ public struct ProjectReadingKeeper {
   private let store: ProjectReadingStore
   private var saved: ProjectReadingStore.Saved?
   private var registration: String?
+  // A temporary loss of the live registration must not discard an unsaved stop.
+  private var suspended: (choice: ProjectReadingStore.Saved, receipt: SharingReceipt?)?
   // A stored choice alone does not prove the current setup after a restart.
   private var verified = Set<String>()
-  /// The file could not be read or written: nothing is read until it can be.
+  /// A failed explicit choice can narrow the running selection, never widen it.
+  public private(set) var choiceUnsaved = false
+  /// The stored catalog could not be verified. Nothing is read until it can be.
   public private(set) var failed = false
   public private(set) var projects: [ReadableProject] = []
   public private(set) var generation = 0
@@ -130,12 +142,22 @@ public struct ProjectReadingKeeper {
 
   /// The registration in use, or nil when none.
   public mutating func use(registration: String?) {
-    self.registration = registration
     verified = []
     generation += 1
+    if choiceUnsaved, let saved { suspended = (saved, receipt) }
+    choiceUnsaved = false
+    self.registration = registration
     receipt = nil
     projects = []
     guard let registration else { saved = nil; failed = false; return }
+    if let suspended, suspended.choice.registration == registration {
+      saved = suspended.choice
+      receipt = suspended.receipt
+      self.suspended = nil
+      choiceUnsaved = true
+      failed = false
+      return
+    }
     do {
       saved = try store.saved(for: registration)
       failed = false
@@ -150,6 +172,7 @@ public struct ProjectReadingKeeper {
   public mutating func forget() {
     try? store.forget()
     use(registration: nil)
+    suspended = nil
   }
 
   /// Keep the memory/deletion key stable, but never pass an old choice to a replacement at the same path.
@@ -178,8 +201,7 @@ public struct ProjectReadingKeeper {
       let seen = Set(current.raised + current.answered + current.reading)
       let replaced = Set(repositories.keys.filter { seen.contains($0) && current.repositories?[$0] != repositories[$0] })
       if !replaced.isEmpty {
-        current.retired = Array(((current.retired ?? []) + [current.question]).suffix(8))
-        current.question = UUID()
+        current.replaceQuestion()
         current.reading.removeAll(where: replaced.contains)
         // Keep an explicit refusal on upgrade. An old grant that did not record the remote needs a fresh choice.
         let declined = Set(current.answered).subtracting(saved?.reading ?? [])
@@ -196,6 +218,11 @@ public struct ProjectReadingKeeper {
     let fresh = projects.map(\.id).filter { !current.answered.contains($0) && !current.raised.contains($0) }
     guard !fresh.isEmpty || current != saved else { return false }
     current.raised += fresh
+    if choiceUnsaved {
+      // Refresh catalog identities without committing a partial choice in the background.
+      apply(current)
+      return false
+    }
     guard write(current) else { failed = true; return false }
     return !fresh.isEmpty
   }
@@ -220,7 +247,7 @@ public struct ProjectReadingKeeper {
   public var question: ProjectQuestion? {
     guard registration != nil, !failed, let saved else { return nil }
     return ProjectQuestion(id: saved.question, projects: projects, reading: projects.map(\.id).filter(reading.contains),
-                           asking: asking)
+                           asking: asking, unsaved: choiceUnsaved)
   }
 
   /// What a chosen project resolved to in Orca, just before anything is read there. The first one after the choice
@@ -235,14 +262,15 @@ public struct ProjectReadingKeeper {
         return true
       }
       verified.remove(id)
-      current.retired = Array(((current.retired ?? []) + [current.question]).suffix(8))
-      current.question = UUID()
+      current.replaceQuestion()
       current.reading.removeAll { $0 == id }
       current.answered.removeAll { $0 == id }
       current.raised.removeAll { $0 == id }
-      if !write(current) { failed = true }
+      if choiceUnsaved { apply(current) }
+      else if !write(current) { failed = true }
       return false
     }
+    guard !choiceUnsaved else { return false }
     var registrations = current.registrations ?? [:]
     registrations[id] = key
     current.registrations = registrations
@@ -265,34 +293,57 @@ public struct ProjectReadingKeeper {
   @discardableResult
   public mutating func choose(reading: [String]) -> Bool {
     guard var current = saved else { return false }
-    // A new question, so an iPhone answer still on its way to the old one can't undo this change.
-    current.retired = Array(((current.retired ?? []) + [current.question]).suffix(8))
-    current.question = UUID()
+    current.replaceQuestion()
     current.reading = reading.filter { id in projects.contains { $0.id == id } }
     current.answered = Array(Set(current.answered).union(projects.map(\.id))).sorted()
-    return write(current)
+    receipt = nil
+    return saveChoice(current)
   }
 
   /// An answer from the registered iPhone's authenticated status.
   @discardableResult
   public mutating func receive(_ answer: ProjectAnswer) -> Outcome {
     guard var current = saved else { return .ignored }
+    if receipt == SharingReceipt(id: answer.id, saved: false) { return .notSaved }
     if current.retired?.contains(answer.question) == true { return .stale }
     guard answer.question == current.question else { return .wrongRegistration }
     if current.taken.contains(answer.id) {
       receipt = SharingReceipt(id: answer.id, saved: true)
       return .stale
     }
-    if receipt == SharingReceipt(id: answer.id, saved: false) { return .notSaved }
     current.reading = answer.reading.filter { id in projects.contains { $0.id == id } }
     current.answered = Array(Set(current.answered).union(projects.map(\.id))).sorted()
     current.taken = Array((current.taken + [answer.id]).suffix(32))
-    guard write(current) else {
+    if choiceUnsaved || !Set(saved?.reading ?? []).isSubset(of: current.reading) {
+      current.replaceQuestion()
+    }
+    guard saveChoice(current) else {
       receipt = SharingReceipt(id: answer.id, saved: false)
       return .notSaved
     }
     receipt = SharingReceipt(id: answer.id, saved: true)
     return .saved
+  }
+
+  private mutating func saveChoice(_ proposed: ProjectReadingStore.Saved) -> Bool {
+    if write(proposed) {
+      choiceUnsaved = false
+      return true
+    }
+    // Do not acknowledge the failed answer or accept a delayed grant to its question.
+    guard var limited = saved else { return false }
+    limited.reading.removeAll { !proposed.reading.contains($0) }
+    limited.replaceQuestion()
+    choiceUnsaved = true
+    apply(limited)
+    return false
+  }
+
+  private mutating func apply(_ next: ProjectReadingStore.Saved) {
+    let before = Set(saved?.reading ?? [])
+    saved = next
+    verified.formIntersection(reading)
+    if Set(next.reading) != before { generation += 1 }
   }
 
   private mutating func write(_ proposed: ProjectReadingStore.Saved) -> Bool {
@@ -302,12 +353,9 @@ public struct ProjectReadingKeeper {
       let left = kept.filter { next.reading.contains($0.key) }
       next.registrations = left.isEmpty ? nil : left
     }
-    let before = Set(saved?.reading ?? [])
     do {
       try store.save(next)
-      saved = next
-      verified.formIntersection(reading)
-      if Set(next.reading) != before { generation += 1 }
+      apply(next)
       return true
     } catch {
       return false

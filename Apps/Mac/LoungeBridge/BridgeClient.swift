@@ -109,6 +109,7 @@ final class KnowingYou: ObservableObject {
     .first { FileManager.default.isExecutableFile(atPath: $0) }
 
   @Published private(set) var reading: [ReadableProject] = []
+  @Published private(set) var projectChoiceUnsaved = false
   private var projects: ProjectReadingKeeper
   private var memory: UserMemoryKeeper
   private var catalog: [ProjectCatalog.Entry] = []
@@ -256,6 +257,7 @@ final class KnowingYou: ObservableObject {
   private func publish() {
     let now = projects.projects.filter { projects.reading.contains($0.id) }
     if reading != now { reading = now }
+    if projectChoiceUnsaved != projects.choiceUnsaved { projectChoiceUnsaved = projects.choiceUnsaved }
     // The Disk Space window asks off the main thread, so it gets a copy of what holds now.
     let window = ActivityWindow.last14Days(until: Date())
     let usable = self.usable

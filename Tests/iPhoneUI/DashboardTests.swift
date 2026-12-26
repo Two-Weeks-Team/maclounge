@@ -1152,6 +1152,38 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(stopped, key: key).projectAnswer)
     }
 
+    /// The Mac could not save a choice. Settings says what is read now and that it is not saved, and the user chooses
+    /// again for the Mac's new question.
+    func testAnUnsavedProjectChoiceIsShownAndCanBeChosenAgain() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let retry = UUID(uuidString: "4F2D0C1A-0000-4000-8000-00000000C3B2")!
+        let unsaved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                              projectQuestion: ProjectQuestion(id: retry, projects: [atlas, birch], reading: [],
+                                                               asking: [], unsaved: true))
+        try withDashboardUpdates(unsaved, key: key, rejectLoungeReplies: true) {
+            openManagementPage("Settings", in: app)
+            let summary = app.staticTexts["projects-summary"]
+            XCTAssertTrue(summary.waitForExistence(timeout: 5))
+            XCTAssertEqual(summary.label, "MacLounge reads no projects.")
+            let warning = app.staticTexts["projects-unsaved"]
+            XCTAssertTrue(warning.waitForExistence(timeout: 5), "The Mac's unsaved state is shown without a receipt.")
+            XCTAssertTrue(warning.label.contains("your previous choice may return"))
+            saveScreenshot(app, named: "Project choice not saved")
+            app.buttons["projects-choose"].tap()
+            let toggles = app.switches.matching(identifier: "project-toggle")
+            XCTAssertTrue(toggles.element(boundBy: 1).waitForExistence(timeout: 5))
+            XCTAssertEqual(toggles.element(boundBy: 1).value as? String, "0")
+            toggles.element(boundBy: 1).switches.firstMatch.tap()
+            app.buttons["projects-read"].tap()
+        }
+        let sent = try XCTUnwrap(try poll(unsaved, key: key).projectAnswer)
+        XCTAssertEqual(sent.question, retry, "The new choice answers the Mac's new question.")
+        XCTAssertEqual(sent.reading, [birch.id])
+    }
+
     /// Closing the question sends nothing; the wand opens it again and the bubble does not come back on its own.
     func testClosingTheProjectQuestionChoosesNothing() throws {
         let app = XCUIApplication()

@@ -249,9 +249,15 @@ private struct MacView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Stop Reading Projects") { knowing.stopReading() }
-                        .disabled(knowing.reading.isEmpty)
-                        .help("Choose again on your iPhone in Settings. Code, changes, messages and conversations are never read.")
+                    Button(knowing.projectChoiceUnsaved && knowing.reading.isEmpty ? "Save “Read None”" : "Stop Reading Projects") {
+                        knowing.stopReading()
+                    }
+                    .disabled(knowing.reading.isEmpty && !knowing.projectChoiceUnsaved)
+                    .help("Choose again on your iPhone in Settings. Code, changes, messages and conversations are never read.")
+                }
+                if knowing.projectChoiceUnsaved {
+                    Text("Project choice not saved. Your previous choice may return when MacLounge restarts. Stop reading here or choose again on your iPhone.")
+                        .font(.callout)
                 }
             }
             if let free = link.metrics?.diskFree {

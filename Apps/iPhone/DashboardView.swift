@@ -111,8 +111,9 @@ struct DashboardView: View {
             }
         }) {
             if let question = link.macProjects {
-                ProjectReadingSheet(question: question, choose: { link.chooseProjects($0); reviewingProjects = false },
+                ProjectReadingSheet(question: question, choose: { link.chooseProjects($0, for: question.id); reviewingProjects = false },
                                     close: { reviewingProjects = false })
+                    .id(question.id)
             }
         }
         .sheet(item: $reviewingMemory, onDismiss: {
@@ -708,8 +709,9 @@ private struct MacSettingsView: View {
                         .accessibilityIdentifier("projects-choose")
                     if link.projectAnswer != nil {
                         Text("Sending your choice to your Mac.").foregroundStyle(.secondary)
-                    } else if link.projectsUnsaved {
-                        Text("Your Mac couldn’t save this choice, so it kept the earlier one.").foregroundStyle(.secondary)
+                    } else if question.unsaved ?? link.projectsUnsaved {
+                        Text("Your Mac couldn’t save this choice. No new projects were added. Choose again before MacLounge restarts or your previous choice may return.")
+                            .accessibilityIdentifier("projects-unsaved")
                     }
                 }
             }
@@ -748,8 +750,9 @@ private struct MacSettingsView: View {
         }
         .sheet(isPresented: $choosingProjects) {
             if let question = link.macProjects {
-                ProjectReadingSheet(question: question, choose: { link.chooseProjects($0); choosingProjects = false },
+                ProjectReadingSheet(question: question, choose: { link.chooseProjects($0, for: question.id); choosingProjects = false },
                                     close: { choosingProjects = false })
+                    .id(question.id)
             }
         }
         .alert("Remove this Mac?", isPresented: $confirmReset) {
