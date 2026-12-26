@@ -16,6 +16,8 @@ public struct PhoneCacheReturn: Sendable {
     public struct Snapshot: Equatable, Sendable {
         public let generation: Int
         public let inFlight: Bool
+        /// D3 history keyed by the separate decision, never inferred from a missing folder.
+        public let secondChoices: [UUID: PhoneCacheSecondChoice.Outcome]
         /// Only .moved rows of a settled snapshot may be offered for another explicit choice.
         public let folders: [CacheOutcome.Folder]
     }
@@ -52,22 +54,18 @@ public struct PhoneCacheReturn: Sendable {
         var progress = record.phoneReturns?[key] ?? .init()
         var failures: [Int: Unrestored.Why] = [:]
 
-        // Compare-and-set under the same lock as the move. Never hold it while probing or restoring.
         func save(_ next: CacheRecord.ReturnProgress) throws {
-            try ledger.update { latest in
-                guard (latest.phoneReturns?[key] ?? .init()) == progress,
-                      let source = PhoneCacheOffer.returnSource(in: latest, id: offer, target: target,
-                                                               revision: revision, registration: registration),
-                      source.scope == scope, source.root == root, source.receipt == receipt else { throw CacheLedger.Unreadable() }
-                if latest.phoneReturns == nil { latest.phoneReturns = [:] }
-                latest.phoneReturns?[key] = next
-            }
+            try ledger.commitChoice(offer: offer, target: target, source: (scope, root, receipt),
+                                    replacing: progress, with: next)
             progress = next
         }
 
         func state(_ index: Int) -> PhoneCacheOffer.Recovery.State {
             let item = items[index]
             guard !progress.inFlight.contains(index), allowed(item.original) else { return .unknown(nil) }
+            if progress.secondChoices?.values.contains(where: { $0.index == index && $0.attempted }) == true {
+                return .unknown(nil)
+            }
             let away = io.probe(item.trashed, item.fingerprint)
             guard allowed(item.original) else { return .unknown(nil) }
             switch away {
@@ -118,7 +116,8 @@ public struct PhoneCacheReturn: Sendable {
                                   root: scope.root)
         }
         guard authorized() else { return nil }
-        return Snapshot(generation: progress.generation, inFlight: !progress.inFlight.isEmpty, folders: folders)
+        return Snapshot(generation: progress.generation, inFlight: !progress.inFlight.isEmpty,
+                        secondChoices: progress.secondChoices ?? [:], folders: folders)
     }
 
     // A positive writer result consumes this item even if the post-check fails. Only observing the
@@ -136,5 +135,21 @@ public struct PhoneCacheReturn: Sendable {
         let alreadyHome = !wrote && allowed(item.original) && io.probe(item.trashed, nil) == .absent && allowed(item.original)
             && io.probe(item.original, item.fingerprint) == .matching
         return (left.first?.why, wrote || alreadyHome)
+    }
+}
+
+extension CacheLedger {
+    /// D2 and D3 compete for the same generation under the original receipt lock.
+    func commitChoice(offer: UUID, target: String, source: PhoneCacheOffer.ReturnSource,
+                      replacing old: CacheRecord.ReturnProgress, with next: CacheRecord.ReturnProgress) throws {
+        try update { record in
+            let key = offer.uuidString
+            guard (record.phoneReturns?[key] ?? .init()) == old,
+                  let saved = PhoneCacheOffer.returnSource(in: record, id: offer, target: target,
+                      revision: source.scope.revision, registration: source.scope.registration),
+                  saved == source else { throw CacheLedger.Unreadable() }
+            if record.phoneReturns == nil { record.phoneReturns = [:] }
+            record.phoneReturns?[key] = next
+        }
     }
 }
