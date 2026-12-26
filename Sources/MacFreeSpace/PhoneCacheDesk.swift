@@ -19,7 +19,20 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     /// Changes with every change of that choice, and stays the same for the same choice after a restart.
     public let revision: Int
 
-    public init(registration: String, folders: [String: String]) {
+    private let bindings: [String: String]
+
+    /// Require the current keeper's proof in the app. The phone revision still describes folders only.
+    public init(registration: String, folders: ProjectReadingKeeper.CacheFolders) {
+      let matches = !registration.isEmpty && registration == folders.registration
+      self.registration = registration
+      self.folders = matches ? folders.paths : [:]
+      bindings = matches ? folders.bindings : [:]
+      revision = Self.revision(of: self.folders)
+    }
+
+    // Unbound fixtures and legacy receipts cannot stand in for an authenticated choice.
+    init(registration: String, folders: [String: String]) {
+      bindings = [:]
       self.registration = registration
       self.folders = folders
       revision = Self.revision(of: folders)
@@ -35,10 +48,10 @@ public final class PhoneCacheDesk: @unchecked Sendable {
 
     func scope(_ root: URL) -> PhoneCacheOffer.Scope? {
       let path = root.standardizedFileURL.path
-      guard folders.values.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == path }) else {
-        return nil
-      }
-      return PhoneCacheOffer.Scope(registration: registration, root: root, revision: revision)
+      let matches = folders.filter { URL(fileURLWithPath: $0.value).standardizedFileURL.path.utf8.elementsEqual(path.utf8) }
+      guard matches.count == 1, let id = matches.first?.key else { return nil }
+      return PhoneCacheOffer.Scope(registration: registration, root: root, revision: revision,
+                                   projectBinding: bindings[id])
     }
   }
 

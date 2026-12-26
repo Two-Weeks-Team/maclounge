@@ -366,8 +366,12 @@ public struct CacheDecision: Equatable, Sendable {
   private var deadline: TimeInterval?
   /// Sent with every status until the Mac's final outcome names its offer.
   public private(set) var answer: CacheAnswer?
-  /// The Mac's latest outcome for the answer this iPhone sent.
-  public private(set) var outcome: CacheOutcome?
+  // The receipt survives a relaunch or a change of project. Its visibility does not.
+  private var recorded: CacheOutcome?
+  private var visibleMove: UUID?
+  public var outcome: CacheOutcome? {
+    recorded?.state == .moved && recorded?.offer != visibleMove ? nil : recorded
+  }
 
   /// The moved cache whose folders are looked up, and the put back still on its way.
   public private(set) var returning: Returning?
@@ -376,11 +380,11 @@ public struct CacheDecision: Equatable, Sendable {
 
   public init(restoring saved: Saved = Saved()) {
     answer = saved.answer
-    outcome = saved.outcome
+    recorded = saved.outcome
     returning = saved.returning
   }
 
-  public var saved: Saved { Saved(answer: answer, outcome: outcome, returning: returning) }
+  public var saved: Saved { Saved(answer: answer, outcome: recorded, returning: returning) }
 
   /// Sent with every status while a moved cache's folders are shown or a put back is on its way.
   public var returnRequest: CacheReturnRequest? {
@@ -457,7 +461,8 @@ public struct CacheDecision: Equatable, Sendable {
   }
 
   private func canChooseRow(_ index: Int) -> Bool {
-    guard let returning, returning.choice == nil, let view = returned, view.offer == returning.offer, !view.inFlight,
+    guard recorded?.state != .moved || visibleMove == recorded?.offer,
+          let returning, returning.choice == nil, let view = returned, view.offer == returning.offer, !view.inFlight,
           let folders = view.folders, folders.indices.contains(index), folders[index].state == .moved else { return false }
     guard let result = secondResult else { return true }
     return result.state != .unknown && view.generation > result.key.generation
@@ -488,6 +493,8 @@ public struct CacheDecision: Equatable, Sendable {
     }
     self.offer = offer
     secondShared = shared == true
+    let activeMove = answer?.offer ?? visibleMove
+    visibleMove = nil
     if !secondShared || view == nil || view?.offer != returning?.offer { dismissSecond() }
     if shared == false {
       // Sharing stopped: nothing chosen before goes on to the Mac, now or when it comes back, and nothing is guessed.
@@ -495,8 +502,8 @@ public struct CacheDecision: Equatable, Sendable {
         if answer.approve {
           returning = Returning(offer: answer.offer, target: answer.target, revision: answer.revision, choice: nil)
         }
-        self.outcome = CacheOutcome(offer: answer.offer, state: .unknown,
-                                    reason: "Sharing stopped before your Mac said what happened. Nothing more is sent for this answer.")
+        recorded = CacheOutcome(offer: answer.offer, state: .unknown,
+                                reason: "Sharing stopped before your Mac said what happened. Nothing more is sent for this answer.")
         self.answer = nil
       }
       returning?.choice = nil
@@ -506,15 +513,32 @@ public struct CacheDecision: Equatable, Sendable {
     if let outcome {
       // Only the outcome of what this iPhone answered counts; a newer one for the same answer replaces it.
       if let answer, outcome.offer == answer.offer {
-        self.outcome = outcome
+        recorded = outcome
         if outcome.isFinal {
           if outcome.state == .moved, answer.approve {
             returning = Returning(offer: answer.offer, target: answer.target, revision: answer.revision, choice: nil)
           }
           self.answer = nil
         }
-      } else if answer == nil, self.outcome?.offer == outcome.offer {
-        self.outcome = outcome
+      } else if answer == nil, recorded?.offer == outcome.offer, recorded?.state != .moved {
+        recorded = outcome
+      }
+    }
+    // A saved move can be shown on its original response or on a matching, current lookup.
+    // Never fall back to its old rows when the Mac cannot confirm this project.
+    if let saved = recorded, saved.state == .moved {
+      if let view, view.offer == saved.offer {
+        guard let rows = view.folders, !rows.isEmpty, view.reason == nil,
+              saved.folders == nil || rows.map(\.name) == saved.folders?.map(\.name) else {
+          dismissSecond()
+          returned = nil
+          returning?.choice = nil
+          return
+        }
+        visibleMove = saved.offer
+      } else if activeMove == saved.offer, outcome?.offer == saved.offer, outcome?.state == .moved,
+                outcome?.folders?.map(\.name) == saved.folders?.map(\.name) {
+        visibleMove = saved.offer
       }
     }
     guard let view, let current = returning, view.offer == current.offer else { return }
@@ -536,7 +560,7 @@ public struct CacheDecision: Equatable, Sendable {
       returning?.choice = nil
     }
     // A result already read ends the lookup once nothing more is on its way.
-    if self.outcome == nil, answer == nil, returning?.choice == nil, secondResult?.state != .unknown {
+    if recorded == nil, answer == nil, returning?.choice == nil, secondResult?.state != .unknown {
       returning = nil
       returned = nil
     }
@@ -556,7 +580,7 @@ public struct CacheDecision: Equatable, Sendable {
   public mutating func forgetOutcome() {
     guard answer == nil, secondResult?.state != .unknown else { return }
     dismissSecond()
-    outcome = nil
+    recorded = nil
     if returning?.choice == nil {
       returning = nil
       returned = nil
@@ -569,7 +593,7 @@ public struct CacheDecision: Equatable, Sendable {
     guard canAnswer(offer, now: now) else { return nil }
     let answer = CacheAnswer(offer: offer.id, target: offer.target, revision: offer.revision, approve: approve)
     self.answer = answer
-    outcome = nil
+    recorded = nil
     return answer
   }
 }

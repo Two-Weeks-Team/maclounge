@@ -298,6 +298,26 @@ public struct ProjectReadingKeeper {
     return Dictionary(grouping: rows, by: \.project.id).compactMapValues { $0.count == 1 ? $0[0].folder : nil }
   }
 
+  /// Local proof only. A saved folder list cannot establish a current Orca setup.
+  public struct CacheFolders: Sendable {
+    public let registration: String?
+    public let paths: [String: String]
+    public let bindings: [String: String]
+  }
+
+  public func cacheFolders(in catalog: [ProjectCatalog.Entry]) -> CacheFolders {
+    let chosen = chosenFolders(in: catalog)
+    let byID = Dictionary(grouping: catalog, by: \.project.id)
+    var bindings = [String: String]()
+    for (id, path) in chosen {
+      guard byID[id]?.count == 1, ReadableProject.id(path: path) == id,
+            let scope = activityScope(for: id, registration: registration) else { continue }
+      bindings[id] = RoomSync.sha256("maclounge.cache:" + scope)
+    }
+    return CacheFolders(registration: registration, paths: chosen.filter { bindings[$0.key] != nil },
+                        bindings: bindings)
+  }
+
   /// The project IDs that may be read now: chosen by the user and still in Orca.
   public var reading: Set<String> {
     guard !failed, let saved else { return [] }

@@ -486,7 +486,15 @@ public struct PhoneCacheOffer: Sendable {
         public let root: URL
         public let revision: Int
 
+        // Absent in older receipts. Never infer it from a current folder or phone answer.
+        let projectBinding: String?
+
         public init(registration: String, root: URL, revision: Int) {
+            self.init(registration: registration, root: root, revision: revision, projectBinding: nil)
+        }
+
+        init(registration: String, root: URL, revision: Int, projectBinding: String?) {
+            self.projectBinding = projectBinding
             self.registration = registration
             self.root = root
             self.revision = revision
