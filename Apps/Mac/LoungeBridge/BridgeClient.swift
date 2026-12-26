@@ -199,7 +199,10 @@ final class KnowingYou: ObservableObject {
     collecting = Task.detached(priority: .utility) {
       let now = Date()
       // Each read asks first whether its project may still be read now.
-      let gathered = await ActivityCollector.collect(allowed: allowed, until: now, runner: SystemReadRunner()) { id in
+      // No Orca binding is passed: nothing on this Mac yet says which Orca repository and project a chosen project
+      // is, so Orca's workspace list is never asked; a name, path or branch is not enough.
+      let gathered = await ActivityCollector.collect(allowed: allowed, bindings: [:], until: now,
+                                                     runner: SystemReadRunner()) { id in
         await MainActor.run { self.projects.accepts(generation) && self.projects.reading.contains(id) }
       }
       await MainActor.run {

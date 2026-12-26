@@ -48,6 +48,9 @@ final class KnowingYouTests: XCTestCase {
   }
 
   private func folderFor(_ project: String) -> String { "/private/var/empty/knowing/" + project }
+  private func bound(_ project: String) -> OrcaWorkspaces.Binding {
+    OrcaWorkspaces.Binding(repoId: "repo-" + project, projectId: "proj-" + project)
+  }
 
   // MARK: P01–P19, F1–F7
 
@@ -102,13 +105,15 @@ final class KnowingYouTests: XCTestCase {
 
       // Each project gets one chance to be read from each source.
       let runner = Runner()
+      // Every catalog project has a known Orca binding here, so only the choice decides what is read.
       let gate = ReadGate(allowed: Dictionary(uniqueKeysWithValues: keeper.reading.map { ($0, folderFor($0)) }),
+                          bindings: Dictionary(uniqueKeysWithValues: keeper.reading.map { ($0, bound($0)) }),
                           runner: runner)
       for project in catalog.map(\.id) {
-        _ = gate.run(.orcaWorkspaces(repo: folderFor(project)), for: project)
+        _ = gate.run(.orcaWorkspaces(repo: "repo-" + project), for: project)
         _ = gate.run(.gitLog(path: folderFor(project), since: 0, until: 1), for: project)
       }
-      let orca = runner.calls.filter { $0.source == .orca }.map { URL(fileURLWithPath: $0.scope).lastPathComponent }
+      let orca = runner.calls.filter { $0.source == .orca }.map { String($0.scope.dropFirst("repo-".count)) }
       let git = runner.calls.filter { $0.source == .git }.map { URL(fileURLWithPath: $0.scope).lastPathComponent }
       XCTAssertEqual(orca, strings(step["expectOrca"]), "\(id) Orca reads")
       XCTAssertEqual(git, strings(step["expectGit"]), "\(id) git reads")
@@ -148,8 +153,14 @@ final class KnowingYouTests: XCTestCase {
       "F5 blob": git(["-C", folderFor("A"), "show", "HEAD:.env"]),
       "F6 git": git(log + ["--exec=/bin/sh"]),
       "F6 hooks": git(["-c", "core.hooksPath=/tmp/hooks"] + log),
-      "F6 orca": gate.run(executable: "orca", arguments: ["worktree", "list", "--repo", folderFor("A"), "--json",
+      "F6 orca": gate.run(executable: "orca", arguments: ["worktree", "list", "--repo", "id:repo-A", "--json",
                                                           "--limit", "1"], for: "A"),
+      "F6 orca path": gate.run(executable: "orca", arguments: ["worktree", "list", "--repo", folderFor("A"), "--json"],
+                               for: "A"),
+      "F6 orca name": gate.run(executable: "orca", arguments: ["worktree", "list", "--repo", "name:A", "--json"],
+                               for: "A"),
+      "F6 orca all": gate.run(executable: "orca", arguments: ["worktree", "list", "--json"], for: "A"),
+      "F6 orca unbound": gate.run(.orcaWorkspaces(repo: "repo-A"), for: "A"),
       "F7 up": gate.run(.gitLog(path: folderFor("A") + "/../B", since: 0, until: 1), for: "A"),
       "F7 other": gate.run(.gitLog(path: "/private/var/empty/other", since: 0, until: 1), for: "A"),
     ]
@@ -162,6 +173,7 @@ final class KnowingYouTests: XCTestCase {
     XCTAssertEqual(refused["F1"], .failure(.projectNotChosen))
     XCTAssertEqual(refused["F7 up"], .failure(.outsideProject))
     XCTAssertEqual(refused["F7 other"], .failure(.outsideProject))
+    XCTAssertEqual(refused["F6 orca unbound"], .failure(.notBound))
     XCTAssertTrue(runner.calls.isEmpty, "Nothing reached the runner: \(runner.calls)")
     // The one allowed form still runs.
     if case .failure(let why) = git(log) { XCTFail("the read form was refused: \(why)") }

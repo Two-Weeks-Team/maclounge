@@ -1,0 +1,203 @@
+import Foundation
+import XCTest
+
+@testable import MacLoungeKit
+
+/// The Orca workspace list read against made-up answers only (lounge/fixtures/orca-workspaces-missing.json): the
+/// shape follows the fields an installed Orca printed, every ID and value here is invented.
+final class OrcaWorkspacesTests: XCTestCase {
+  private final class Answering: ReadRunner, @unchecked Sendable {
+    var calls: [ReadCommand] = []
+    var answer: Data?
+    init(_ answer: Data?) { self.answer = answer }
+    func run(_ command: ReadCommand) -> Data? {
+      calls.append(command)
+      return command.source == .orca ? answer : Data()
+    }
+  }
+
+  private let binding = OrcaWorkspaces.Binding(repoId: "repo-a", projectId: "proj-a")
+  private let folder = "/private/var/empty/orca-workspaces/A"
+  /// Words that must never be kept from an answer: everything outside the IDs the scope check needs.
+  private let outside = ["SYNTH-COMMENT", "SYNTH-PATH", "SYNTH-NAME", "SYNTH-BRANCH", "SYNTH-TITLE", "SYNTH-URL",
+                         "SYNTH-HEAD"]
+
+  private func row(_ n: Int) -> [String: Any] {
+    ["id": "wt-\(n)", "projectId": "proj-a", "repoId": "repo-a", "projectHostSetupId": "setup-1", "hostId": "host-1",
+     "instanceId": "inst-\(n)",
+     "identity": ["key": "key-\(n)", "executionHostId": "host-1", "instanceId": "inst-\(n)"],
+     "createdAt": 1_700_000_000_000, "lastActivityAt": 1_700_000_100_000, "workspaceStatus": "active",
+     "linkedPR": NSNull(),
+     "linkedItems": [["number": 7, "provider": "github", "type": "issue", "title": "SYNTH-TITLE", "url": "SYNTH-URL"]],
+     "comment": "SYNTH-COMMENT", "git": ["head": "SYNTH-HEAD"], "path": "/SYNTH-PATH/\(n)",
+     "displayName": "SYNTH-NAME", "branch": "SYNTH-BRANCH"]
+  }
+
+  private func answer(rows: [[String: Any]]? = nil, truncated: Any = false, total: Any? = nil,
+                      hosts: [String]? = ["host-1"], ok: Bool = true) -> [String: Any] {
+    let rows = rows ?? [row(1), row(2)]
+    var result: [String: Any] = ["worktrees": rows, "truncated": truncated, "totalCount": total ?? rows.count]
+    if let hosts { result["hostScope"] = ["hostIds": hosts] }
+    return ["ok": ok, "result": result]
+  }
+
+  private func data(_ value: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: value) }
+
+  /// Sets a dotted path in the first row; "missing" removes it, "null" makes it null, "mismatch" changes it.
+  private func override(_ value: inout [String: Any], _ path: String, _ how: String) {
+    var result = value["result"] as! [String: Any]
+    if path == "truncated" {
+      result["truncated"] = how == "true"
+      value["result"] = result
+      return
+    }
+    var rows = result["worktrees"] as! [[String: Any]]
+    var first = rows[0]
+    let keys = path.split(separator: ".").map(String.init)
+    func change(_ object: inout [String: Any], _ key: String) {
+      switch how {
+      case "missing": object.removeValue(forKey: key)
+      case "null": object[key] = NSNull()
+      default: object[key] = "other-\(key)"
+      }
+    }
+    if keys.count == 2 {
+      var inner = first[keys[0]] as! [String: Any]
+      change(&inner, keys[1])
+      first[keys[0]] = inner
+    } else {
+      change(&first, keys[0])
+    }
+    rows[0] = first
+    result["worktrees"] = rows
+    value["result"] = result
+  }
+
+  private static let table: [[Any]] = {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().appending(path: "lounge/fixtures/orca-workspaces-missing.json")
+    let json = try! JSONSerialization.jsonObject(with: Data(contentsOf: path)) as! [String: Any]
+    XCTAssertEqual(json["syntheticOnly"] as? Bool, true)
+    XCTAssertEqual(json["columns"] as? [String],
+                   ["case", "conditionOverride", "scopeHandling", "activityInPastWindow", "agentIdleAtCommit"])
+    return json["cases"] as! [[Any]]
+  }()
+
+  /// Every case of the table: an unbound project is not asked at all; a missing or foreign link throws the whole
+  /// answer away; time and state never decide anything; a truncated list is partial. Activity in the window and an
+  /// idle agent stay unknown in every case, and nothing outside the IDs is kept.
+  func testEveryAnswerCaseIsHandledWithoutGuessingTime() throws {
+    XCTAssertEqual(Self.table.count, 9)
+    for c in Self.table {
+      let name = c[0] as! String
+      let overrides = c[1] as! [String: String]
+      var value = answer()
+      for (path, how) in overrides where path != "binding" { override(&value, path, how) }
+      let runner = Answering(data(value))
+      let bindings = overrides["binding"] == "missing" ? [:] : ["A": binding]
+      let gate = ReadGate(allowed: ["A": folder], bindings: bindings, runner: runner)
+      let reading = OrcaWorkspaces.read(project: "A", gate: gate)
+      XCTAssertEqual(reading.handling.rawValue, c[2] as? String, name)
+      XCTAssertEqual(runner.calls.count, reading.handling == .block ? 0 : 1, name)
+      if reading.handling != .block {
+        XCTAssertEqual(runner.calls.first?.arguments, ["worktree", "list", "--repo", "id:repo-a", "--json"], name)
+      }
+      XCTAssertEqual(c[3] as? String, "unknown", name)
+      XCTAssertEqual(c[4] as? String, "unknown", name)
+      XCTAssertNil(reading.activityInPastWindow, name)
+      XCTAssertEqual(reading.agentAtCommit, .unknown, name)
+      XCTAssertTrue(reading.evidence.allSatisfy { $0.at == nil && $0.source == .orca }, name)
+      switch reading.handling {
+      case .block, .discard: XCTAssertTrue(reading.evidence.isEmpty, name)
+      case .retainScope, .partial: XCTAssertEqual(reading.workspaces.map(\.id), ["wt-1", "wt-2"], name)
+      }
+      let kept = String(describing: reading)
+      for word in outside { XCTAssertFalse(kept.contains(word), "\(name) kept \(word)") }
+    }
+  }
+
+  /// More answers that must not be trusted: a failed or unreadable answer, a row of another host or an instance not
+  /// bound, a row that is not an object, and a list that may be missing rows.
+  func testUntrustedAnswersAreThrownAwayOrPartial() {
+    func handling(_ data: Data?, _ binding: OrcaWorkspaces.Binding? = nil) -> OrcaWorkspaces.Handling {
+      OrcaWorkspaces.interpret(data, binding: binding ?? self.binding).handling
+    }
+    XCTAssertEqual(handling(nil), .discard)
+    XCTAssertEqual(handling(Data("not json".utf8)), .discard)
+    XCTAssertEqual(handling(data(answer(ok: false))), .discard)
+    var otherHost = row(2)
+    otherHost["hostId"] = "host-9"
+    XCTAssertEqual(handling(data(answer(rows: [row(1), otherHost]))), .discard)
+    var split = row(1)
+    split["identity"] = ["key": "key-1", "instanceId": "inst-other"]
+    XCTAssertEqual(handling(data(answer(rows: [split]))), .discard)
+    let only = OrcaWorkspaces.Binding(repoId: "repo-a", projectId: "proj-a", instanceIds: ["inst-1"])
+    XCTAssertEqual(handling(data(answer(rows: [row(1), row(2)])), only), .discard)
+    XCTAssertEqual(handling(data(answer(rows: [row(1)])), only), .retainScope)
+    var mixed = answer()
+    var result = mixed["result"] as! [String: Any]
+    result["worktrees"] = [row(1), "wt-2"]
+    mixed["result"] = result
+    XCTAssertEqual(handling(data(mixed)), .discard)
+    XCTAssertEqual(handling(data(answer(total: 5))), .partial)
+    XCTAssertEqual(handling(data(answer(hosts: nil))), .partial)
+    var noFlag = answer()
+    var r2 = noFlag["result"] as! [String: Any]
+    r2.removeValue(forKey: "truncated")
+    noFlag["result"] = r2
+    XCTAssertEqual(handling(data(noFlag)), .partial)
+    // An empty but complete list is in scope; it still says nothing about past activity.
+    let empty = OrcaWorkspaces.interpret(data(answer(rows: [])), binding: binding)
+    XCTAssertEqual(empty.handling, .retainScope)
+    XCTAssertNil(empty.activityInPastWindow)
+  }
+
+  /// The selector is always the bound repository's ID; a path, a name, another form or an ID with other characters
+  /// is refused before it runs.
+  func testTheOnlyOrcaFormIsTheBoundRepositoryID() {
+    XCTAssertEqual(ReadCommand.parse(executable: "orca", arguments: ["worktree", "list", "--repo", "id:repo-a", "--json"]),
+                   .orcaWorkspaces(repo: "repo-a"))
+    for selector in ["repo-a", "id:", "id:repo a", "id:../a", "path:/a", "id:a;b", "id:" + String(repeating: "a", count: 129)] {
+      XCTAssertNil(ReadCommand.parse(executable: "orca", arguments: ["worktree", "list", "--repo", selector, "--json"]),
+                   selector)
+    }
+    let runner = Answering(Data())
+    let gate = ReadGate(allowed: ["A": folder], bindings: ["A": binding], runner: runner)
+    XCTAssertEqual(gate.run(.orcaWorkspaces(repo: "repo-b"), for: "A"), .failure(.outsideProject))
+    XCTAssertEqual(gate.run(.orcaWorkspaces(repo: "repo-a"), for: "B"), .failure(.projectNotChosen))
+    let unchosen = ReadGate(allowed: [:], bindings: ["A": binding], runner: runner)
+    XCTAssertEqual(OrcaWorkspaces.read(project: "A", gate: unchosen).handling, .block)
+    XCTAssertTrue(runner.calls.isEmpty)
+  }
+
+  /// In a collection the Orca list is asked only for a bound project, and a stop while it answered throws the
+  /// answer away and reads nothing more; an unbound project is read from git alone.
+  func testACollectionAsksOrcaOnlyForABoundProjectAndDropsItAfterAStop() async throws {
+    let runner = Answering(data(answer()))
+    let allowed = ["A": folder, "B": "/private/var/empty/orca-workspaces/B"]
+    let found = await ActivityCollector.collect(allowed: allowed, bindings: ["A": binding], until: Date(), runner: runner) { _ in true }
+    XCTAssertEqual(runner.calls.map(\.source), [.orca, .git, .git])
+    let a = try XCTUnwrap(found.first { $0.0 == "A" }?.1)
+    let b = try XCTUnwrap(found.first { $0.0 == "B" }?.1)
+    // Workspaces of unknown time make recent activity unknown, not yes or no, and are never shown as inside the
+    // window; without them (B, no commits either) it is no.
+    XCTAssertNil(a.recent)
+    XCTAssertEqual(a.evidence, [])
+    XCTAssertNil(a.line(project: "Atlas"))
+    XCTAssertEqual(b.recent, false)
+
+    let stopped = Answering(data(answer()))
+    let asked = Counter()
+    let none = await ActivityCollector.collect(allowed: ["A": folder], bindings: ["A": binding], until: Date(), runner: stopped) { _ in
+      asked.add() == 1
+    }
+    XCTAssertEqual(stopped.calls.map(\.source), [.orca])
+    XCTAssertTrue(none.isEmpty)
+  }
+
+  private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    func add() -> Int { lock.lock(); defer { lock.unlock() }; n += 1; return n }
+  }
+}
