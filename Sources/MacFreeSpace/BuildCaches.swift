@@ -192,6 +192,7 @@ public struct CacheRecord: Codable, Equatable, Sendable {
         var generation = 0
         var inFlight: Set<Int> = []
         var finished: Set<Int> = []
+        var secondChoices: [UUID: PhoneCacheSecondChoice.Outcome]?
     }
     var phoneReturns: [String: ReturnProgress]?
     public init() {}
@@ -559,9 +560,11 @@ public struct PhoneCacheOffer: Sendable {
         let recovery: [Recovery]?
     }
 
+    typealias ReturnSource = (scope: Scope, root: Root, receipt: CacheReceipt)
+
     /// Only a successful move can be the source of a later user-requested return.
     static func returnSource(in record: CacheRecord, id: UUID, target: String, revision: Int,
-                             registration: String) -> (scope: Scope, root: Root, receipt: CacheReceipt)? {
+                             registration: String) -> ReturnSource? {
         guard let bytes = record.phoneResults?[id.uuidString],
               let saved = try? JSONDecoder().decode(Saved.self, from: bytes),
               saved.id == id, saved.target == target, saved.approve, saved.recovery == nil,
