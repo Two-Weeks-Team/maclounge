@@ -37,6 +37,16 @@ public struct MemoryLine: Codable, Equatable, Sendable {
   /// The sentence shown: the user's correction when there is one.
   public var shown: String { corrected ?? text }
 
+  /// Keep the key and answer history that prevent a deleted line from coming back.
+  fileprivate var withoutDeletedContent: Self {
+    guard state == .deleted else { return self }
+    var mark = self
+    mark.text = ""
+    mark.corrected = nil
+    mark.evidence = []
+    return mark
+  }
+
   public init(id: UUID, key: MemoryKey, project: String?, text: String, evidence: [Evidence], state: State,
               corrected: String?, decidedAt: Date?, suggestAgain: Bool, revision: Int) {
     self.id = id
@@ -64,6 +74,7 @@ public struct MemoryEntry: Codable, Equatable, Sendable {
   public let suggestAgain: Bool
 
   public init(_ line: MemoryLine) {
+    let line = line.withoutDeletedContent
     id = line.id
     revision = line.revision
     text = line.shown
@@ -135,8 +146,15 @@ public struct UserMemoryStore: Sendable {
     guard let data = try file.read() else { return nil }
     let decoder = JSONDecoder()
     decoder.dateDecodingStrategy = .iso8601
-    let saved = try decoder.decode(Saved.self, from: data)
-    return saved.registration == registration ? saved : nil
+    var saved = try decoder.decode(Saved.self, from: data)
+    guard saved.registration == registration else { return nil }
+    // Older versions left the original sentence on deleted lines. Persist the cleanup before publishing.
+    let cleaned = saved.lines.map(\.withoutDeletedContent)
+    if cleaned != saved.lines {
+      saved.lines = cleaned
+      try save(saved)
+    }
+    return saved
   }
 
   public func save(_ saved: Saved) throws {
@@ -244,7 +262,7 @@ public struct UserMemoryKeeper {
   }
 
   private mutating func take(_ answer: MemoryAnswer, at now: Date) -> Outcome {
-    guard var current = saved else { return .ignored }
+    guard var current = saved else { return failed ? .notSaved : .ignored }
     if current.taken.contains(answer.id) { return .stale }
     guard let i = current.lines.firstIndex(where: { $0.id == answer.line }), current.lines[i].revision == answer.revision
     else { return .ignored }
@@ -258,10 +276,8 @@ public struct UserMemoryKeeper {
       line.state = .corrected
       line.corrected = text
     case (.delete, .proposed), (.delete, .confirmed), (.delete, .corrected):
-      // The mark stays so the line is not made again; its evidence and the user's sentence go.
       line.state = .deleted
-      line.evidence = []
-      line.corrected = nil
+      line = line.withoutDeletedContent
       line.suggestAgain = false
     case (.suggestAgain, .deleted):
       line.suggestAgain = true
