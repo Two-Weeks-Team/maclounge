@@ -51,11 +51,15 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     public var free: (URL) -> Int64?
     public var restoreIO: ResultCleanup.RestoreIO
     public var mover: ResultCleanup.Mover
+    /// Asked just before anything moves out of or back into a chosen folder: whether it is still the project the user
+    /// chose, as Orca names it now. Without an answer nothing changes there.
+    public var confirm: @Sendable (URL) -> Bool
 
     public init(now: @escaping @Sendable () -> Date = Date.init, activity: CacheActivity = .system,
                 ledger: CacheLedger = .standard, spent: SpentApprovals = CacheCleanup.spentStandard,
                 free: @escaping (URL) -> Int64? = SimulatorCleanup.freeBytes,
-                restoreIO: ResultCleanup.RestoreIO = .exclusive, mover: @escaping ResultCleanup.Mover = ResultCleanup.trash) {
+                restoreIO: ResultCleanup.RestoreIO = .exclusive, mover: @escaping ResultCleanup.Mover = ResultCleanup.trash,
+                confirm: @escaping @Sendable (URL) -> Bool = { _ in false }) {
       self.now = now
       self.activity = activity
       self.ledger = ledger
@@ -63,6 +67,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       self.free = free
       self.restoreIO = restoreIO
       self.mover = mover
+      self.confirm = confirm
     }
   }
 
@@ -79,6 +84,11 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   private var busy: Set<UUID> = []
   private var searching = false
   private var searchedAt: Date?
+  /// The latest look at a moved cache's folders, and its key: new whenever what may be shown changes.
+  private var returned: CacheReturnView?
+  private var look = UUID()
+  private var returning = false
+  private var lookedAt: Date?
 
   public init(tools: Tools = Tools(), eligible: @escaping @Sendable (BuildCache) -> Bool = PhoneCacheDesk.eligible) {
     self.tools = tools
@@ -103,6 +113,10 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     if live != self.live {
       if live?.registration != self.live?.registration { outcome = nil }
       self.live = live
+      // A choice made on an earlier look, such as before sharing stopped, puts nothing back.
+      look = UUID()
+      returned = nil
+      lookedAt = nil
     }
     if let offer, current(offer.scope) == nil { self.offer = nil }
   }
@@ -177,12 +191,97 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     }
     lock.unlock()
     work.async {
-      let result = shown.map { self.respond($0, answer) } ?? self.replay(answer, live: live)
+      let result: CacheOutcome
+      if let shown {
+        // Orca is asked again just before anything moves; a keep changes nothing and asks nothing.
+        result = !answer.approve || self.tools.confirm(shown.scope.root) ? self.respond(shown, answer)
+          : CacheOutcome(offer: answer.offer, state: .notMoved,
+                         reason: "Your Mac could not confirm this is still the project you chose, so nothing moved.")
+      } else {
+        result = self.replay(answer, live: live)
+      }
       self.lock.lock(); defer { self.lock.unlock() }
       self.busy.remove(answer.offer)
       // Shown only to the registration it was answered from.
       if self.live?.registration == registration { self.outcome = result }
     }
+  }
+
+  /// A look at the folders of a moved cache is repeated at most this often; a choice on the latest look is taken at once.
+  public static let lookupPause: TimeInterval = 5
+
+  /// Where the folders of the phone's moved cache are now, for the registration that asked.
+  public var cacheReturn: CacheReturnView? {
+    lock.lock(); defer { lock.unlock() }
+    return live == nil ? nil : returned
+  }
+
+  /// The phone's request to look up a moved cache, and to put chosen folders back. Only a choice made on the look
+  /// shown now, for its number, is taken, and only once; anything else only reads, in the background.
+  public func receive(_ request: CacheReturnRequest?, registration: String) {
+    guard let request, request.choice.map({ $0.indices.count <= 64 }) ?? true else { return }
+    lock.lock()
+    let now = tools.now()
+    guard let live, live.registration == registration, !returning, !busy.contains(request.offer) else {
+      lock.unlock()
+      return
+    }
+    let shown = returned.flatMap { $0.offer == request.offer && $0.folders != nil && !$0.inFlight ? $0 : nil }
+    let take = request.choice.map { $0.look == look && $0.generation == shown?.generation } ?? false
+    if !take, returned?.offer == request.offer, let lookedAt, now >= lookedAt,
+       now.timeIntervalSince(lookedAt) < Self.lookupPause {
+      lock.unlock()
+      return
+    }
+    returning = true
+    lookedAt = now
+    let key = look
+    lock.unlock()
+    work.async { self.resolve(request, take: take, registration: registration, live: live, look: key) }
+  }
+
+  private func resolve(_ request: CacheReturnRequest, take: Bool, registration: String, live: Live, look key: UUID) {
+    let back = PhoneCacheReturn(offer: request.offer, target: request.target, revision: request.revision)
+    var choice: PhoneCacheReturn.Choice?
+    var refused = false
+    if take, let chosen = request.choice {
+      // The same check as before a move: the receipt's folder must still be the project the user chose.
+      if let record = try? tools.ledger.read(),
+         let source = PhoneCacheOffer.returnSource(in: record, id: request.offer, target: request.target,
+                                                   revision: request.revision, registration: registration),
+         tools.confirm(source.scope.root) {
+        choice = .init(generation: chosen.generation, indices: chosen.indices)
+      } else {
+        refused = true
+      }
+    }
+    // Every check reads the live choice now, not the one the request came with.
+    let snapshot = back.resolve(registration: registration, current: { self.lockedLive(key) }, ledger: tools.ledger,
+                                io: tools.restoreIO, choice: choice)
+    let view: CacheReturnView
+    if let snapshot, !refused {
+      view = CacheReturnView(offer: request.offer, look: key, generation: snapshot.generation,
+                             inFlight: snapshot.inFlight, folders: snapshot.folders)
+    } else {
+      view = CacheReturnView(offer: request.offer, look: key, generation: snapshot?.generation ?? 0,
+                             inFlight: snapshot?.inFlight ?? false, folders: nil,
+                             reason: refused ? "Your Mac could not confirm this is still the project you chose, so nothing was put back."
+                                             : "Your Mac can’t show these folders now. Nothing is put back.")
+    }
+    lock.lock(); defer { lock.unlock() }
+    returning = false
+    // Shown only for the look it was made on; a look older than the one shown never replaces it.
+    guard self.live?.registration == registration, look == key else { return }
+    if let old = returned, old.offer == view.offer, old.folders != nil, view.folders != nil,
+       view.generation < old.generation || (view.generation == old.generation && view.inFlight && !old.inFlight) {
+      return
+    }
+    returned = view
+  }
+
+  private func lockedLive(_ key: UUID) -> Live? {
+    lock.lock(); defer { lock.unlock() }
+    return look == key ? live : nil
   }
 
   /// Waits for the background look and answers in progress. For tests.
