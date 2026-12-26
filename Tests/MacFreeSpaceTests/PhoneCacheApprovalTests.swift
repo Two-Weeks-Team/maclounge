@@ -387,4 +387,141 @@ final class PhoneCacheApprovalTests: XCTestCase {
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(try ledger.read().cleaned.count, 1)
     }
+
+    private enum Fault: String {
+        case occupied, rollback, race, missing, replaced, unreadable, failed, falseSuccess, throwAfter, saveFailed, lostOnSave
+    }
+
+    private func recoveryCase(_ fault: Fault, _ states: [Offer.Recovery.State],
+                              _ effects: [Int], file: StaticString = #filePath, line: UInt = #line) throws {
+        let home = root.appendingPathComponent("S/.build")
+        let config = home.appendingPathComponent("arm64/debug")
+        for part in ["U.build", "V.build"] {
+            try folder(config.appendingPathComponent(part), bytes: 65536)
+        }
+        try Data("{}".utf8).write(to: home.appendingPathComponent("workspace-state.json"))
+        try Data("{}".utf8).write(to: config.appendingPathComponent("description.json"))
+        let card = try offer()
+        let paths = card.cache.folders
+        XCTAssertEqual(paths.count, 2)
+        let u = paths[0], v = paths[1]
+        func away(_ path: String) -> String { path + ".away" }
+        let original = Dictionary(uniqueKeysWithValues: zip(paths, card.cache.items.map(\.fingerprint)))
+        var locations = original
+        var moved = 0, writes = 0, restored = 0
+        var failing = false
+        let io = ResultCleanup.RestoreIO(probe: { path, fingerprint in
+            if failing && fault == .unreadable && path == away(u) { return .unknown }
+            guard let actual = locations[path] else { return .absent }
+            return actual == fingerprint ? .matching : .different
+        }, putBack: { item in
+            writes += 1
+            if fault == .race { locations[u] = "G" }
+            guard locations[item.original] == nil else { return false }
+            if fault == .failed { return false }
+            if fault == .falseSuccess { return true }
+            locations[item.original] = locations.removeValue(forKey: item.trashed)
+            restored += 1
+            return true
+        })
+        let lock = ledger.url.path + ".lock"
+        let breakSave = fault == .saveFailed || fault == .lostOnSave
+        var rows: [Offer.Recovery] = []
+        let first = card.respond(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+            current: { self.scope }, now: { self.clock }, activity: idle, ledger: ledger, spent: spent,
+            free: { _ in 100 }, restoreIO: io, recovery: { rows = $0 }, mover: { url in
+                self.calls.append(url.path)
+                if url.path == v && !breakSave {
+                    failing = true
+                    switch fault {
+                    case .occupied: locations[u] = "G"
+                    case .missing: locations[away(u)] = nil
+                    case .replaced: locations[away(u)] = "other"
+                    case .throwAfter:
+                        locations[away(v)] = locations.removeValue(forKey: v)
+                        moved += 1
+                    default: break
+                    }
+                    throw CacheLedger.Unreadable()
+                }
+                locations[away(url.path)] = locations.removeValue(forKey: url.path)
+                moved += 1
+                if breakSave && url.path == v {
+                    try FileManager.default.removeItem(atPath: lock)
+                    try FileManager.default.createDirectory(atPath: lock, withIntermediateDirectories: false)
+                    if fault == .lostOnSave { locations[u] = "G" }
+                }
+                return URL(fileURLWithPath: away(url.path))
+            })
+        if breakSave { try FileManager.default.removeItem(atPath: lock) }
+        guard case .failure(let held) = first else { return XCTFail("reported success", file: file, line: line) }
+        XCTAssertEqual(rows.map(\.original), paths, file: file, line: line)
+        XCTAssertEqual(rows.map(\.state), states, file: file, line: line)
+        XCTAssertEqual(rows.compactMap { $0.move?.original }, breakSave ? paths : [u])
+        XCTAssertEqual(rows.first?.move?.fingerprint, original[u])
+        if fault == .rollback || fault == .throwAfter { XCTAssertEqual(held, .moveFailed) }
+        if fault == .saveFailed { XCTAssertEqual(held, .unreadable) }
+        if fault == .occupied || fault == .race || fault == .lostOnSave {
+            XCTAssertEqual(locations[u], "G")
+            XCTAssertEqual(locations[away(u)], original[u])
+            guard case .incomplete(let cause, let left) = held else { return XCTFail("missing conflict") }
+            XCTAssertEqual(cause, breakSave ? .unreadable : .moveFailed)
+            XCTAssertEqual(left.map(\.why), [.occupied])
+            XCTAssertEqual(left.map(\.item.original), [u])
+        }
+        if fault != .throwAfter { XCTAssertEqual(locations[v], original[v]) }
+        if fault == .rollback || fault == .saveFailed { XCTAssertEqual(locations, original) }
+        if fault == .throwAfter { XCTAssertEqual(locations[away(v)], original[v]) }
+        if fault == .replaced { XCTAssertEqual(locations[away(u)], "other") }
+        let before = locations
+        let bytes = try Data(contentsOf: ledger.url)
+        var seen: [[Offer.Recovery]] = []
+        let replay = Offer.replay(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+            current: { self.scope }, ledger: CacheLedger(url: ledger.url), recovery: { seen.append($0) })
+        let again = card.respond(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+            current: { self.scope }, now: { self.clock }, activity: idle, ledger: ledger, spent: spent,
+            free: { _ in XCTFail("remeasure"); return nil }, restoreIO: io, recovery: { seen.append($0) }, mover: count)
+        XCTAssertEqual(replay, breakSave ? nil : first)
+        XCTAssertEqual(again, breakSave ? .failure(.alreadyUsed) : first)
+        XCTAssertEqual(Offer.replay(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+            current: { nil }, ledger: ledger, recovery: { seen.append($0) }), breakSave ? nil : .failure(.changed))
+        XCTAssertEqual(seen, breakSave ? [] : [rows, rows])
+        XCTAssertEqual(try Data(contentsOf: ledger.url), bytes)
+        XCTAssertEqual(locations, before)
+        let actual = [calls.count, moved, writes, restored, try ledger.read().cleaned.count]
+        print("R8", fault.rawValue, actual, rows.map(\.state))
+        XCTAssertEqual(actual, effects, file: file, line: line)
+        XCTAssertEqual(calls, paths)
+    }
+
+    func testPartial() throws { try recoveryCase(.occupied, [.pending(.occupied), .notMoved], [2,1,0,0,0]) }
+    func testRollback() throws { try recoveryCase(.rollback, [.restored, .notMoved], [2,1,1,1,0]) }
+    func testLateOccupant() throws { try recoveryCase(.race, [.pending(.occupied), .notMoved], [2,1,1,0,0]) }
+    func testMissing() throws { try recoveryCase(.missing, [.unknown(.missing), .notMoved], [2,1,0,0,0]) }
+    func testReplaced() throws { try recoveryCase(.replaced, [.unknown(.replaced), .notMoved], [2,1,0,0,0]) }
+    func testUnreadableLocation() throws { try recoveryCase(.unreadable, [.unknown(.failed), .notMoved], [2,1,0,0,0]) }
+    func testRestoreFailed() throws { try recoveryCase(.failed, [.pending(.failed), .notMoved], [2,1,1,0,0]) }
+    func testRestoreMustBeVerified() throws { try recoveryCase(.falseSuccess, [.pending(.failed), .notMoved], [2,1,1,0,0]) }
+    func testThrowAfter() throws { try recoveryCase(.throwAfter, [.moved, .unknown(nil)], [2,2,0,0,0]) }
+    func testSaveRollback() throws { try recoveryCase(.saveFailed, [.restored, .restored], [2,2,2,2,0]) }
+    func testSaveConflict() throws { try recoveryCase(.lostOnSave, [.pending(.occupied), .restored], [2,2,1,1,0]) }
+
+    func testCorruptConsumptionRecordStopsBeforeMovement() throws {
+        let card = try offer()
+        try FileManager.default.createDirectory(at: spent.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let damaged = Data("invalid".utf8)
+        try damaged.write(to: spent.url)
+        let io = ResultCleanup.RestoreIO(probe: { _, _ in XCTFail("unexpected probe"); return .unknown },
+                                         putBack: { _ in XCTFail("unexpected write"); return false })
+        for _ in 0..<2 {
+            let result = card.respond(id: card.id, target: card.target, registration: "P", revision: 1, approve: true,
+                current: { self.scope }, now: { self.clock }, activity: idle, ledger: ledger, spent: spent,
+                free: { _ in XCTFail("unexpected measurement"); return nil }, restoreIO: io,
+                recovery: { _ in XCTFail("invented outcome") }, mover: count)
+            XCTAssertEqual(result, .failure(.alreadyUsed))
+        }
+        XCTAssertEqual(try Data(contentsOf: spent.url), damaged)
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertTrue(try ledger.read().cleaned.isEmpty)
+    }
 }
