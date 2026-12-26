@@ -466,6 +466,81 @@ public struct CacheReceipt: Codable, Equatable, Sendable {
     }
 }
 
+/// Retain on the Mac from presentation through reply. Never reconstruct it from a phone payload.
+public struct PhoneCacheOffer: Sendable {
+    public struct Scope: Equatable, Sendable {
+        public let registration: String
+        public let root: URL
+        public let revision: Int
+
+        public init(registration: String, root: URL, revision: Int) {
+            self.registration = registration
+            self.root = root
+            self.revision = revision
+        }
+    }
+
+    private struct Root: Equatable, Sendable {
+        let path: String
+        let device: dev_t
+        let inode: ino_t
+
+        init?(_ url: URL) {
+            var s = stat()
+            guard url.isFileURL, let real = BuildCaches.realRoot(url),
+                  lstat(real.path, &s) == 0, s.st_mode & S_IFMT == S_IFDIR else { return nil }
+            path = real.path
+            device = s.st_dev
+            inode = s.st_ino
+        }
+    }
+
+    public let scope: Scope
+    public let cache: BuildCache
+    public var id: UUID { approval.id }
+    public var expires: Date { approval.expires }
+    private let approval: CacheApproval
+    private let root: Root
+    private let eligible: @Sendable (BuildCache) -> Bool
+
+    /// The host supplies the selected project and a live exclusion check for protected projects and CI.
+    public init?(scope: Scope, now: Date, activity: CacheActivity = .system, ledger: CacheLedger = .standard,
+                 eligible: @escaping @Sendable (BuildCache) -> Bool) {
+        guard !scope.registration.isEmpty, let root = Root(scope.root), let record = try? ledger.read() else { return nil }
+        let rows = CacheReview.candidates(in: scope.root, now: now, activity: activity, record: record, eligible: eligible)
+        guard let best = rows.filter({ $0.status == .ready }).max(by: { $0.cache.allocated < $1.cache.allocated }),
+              Root(scope.root) == root else { return nil }
+        self.scope = scope
+        self.root = root
+        self.eligible = eligible
+        cache = best.cache
+        approval = CacheApproval(best.cache, now: now)
+    }
+
+    /// registration comes from the authenticated connection. current must read live Mac state for this
+    /// card (nil on withdrawal). Both policy callbacks should read synchronized snapshots.
+    /// A matching answer consumes the offer even on keep or a failed recheck. Only keep returns success(nil).
+    public func respond(id: UUID, registration: String, revision: Int, approve: Bool,
+                        current: () -> Scope?, now: () -> Date = Date.init, activity: CacheActivity = .system,
+                        ledger: CacheLedger = .standard, spent: SpentApprovals = CacheCleanup.spentStandard,
+                        free: (URL) -> Int64? = SimulatorCleanup.freeBytes,
+                        mover: ResultCleanup.Mover = ResultCleanup.trash) -> Result<CacheReceipt?, ResultCleanup.Held> {
+        guard id == self.id, registration == scope.registration, revision == scope.revision else { return .failure(.changed) }
+        guard spent.spend(id) else { return .failure(.alreadyUsed) }
+        func check() -> ResultCleanup.Held? {
+            guard current() == scope, Root(scope.root) == root, eligible(cache) else { return .changed }
+            return approval.valid(at: now()) ? nil : .expired
+        }
+        if let held = check() { return .failure(held) }
+        guard approve else { return .success(nil) }
+        guard BuildCaches.inside(cache.home, root: root.path) else { return .failure(.changed) }
+        // Measure before the final discovery so changes during measurement cannot pass on stale facts.
+        let before = free(URL(fileURLWithPath: cache.home))
+        return CacheCleanup.perform(approval, root: scope.root, now: now(), activity: activity, ledger: ledger,
+                                    claim: .phone(cache, before), free: free, mover: mover, check: check).map(Optional.some)
+    }
+}
+
 public enum CacheCleanup {
     public static var spentStandard: SpentApprovals {
         if let path = ProcessInfo.processInfo.environment["MACLOUNGE_CACHE_APPROVALS"], !path.isEmpty {
@@ -481,17 +556,51 @@ public enum CacheCleanup {
                            ledger: CacheLedger = .standard, spent: SpentApprovals = spentStandard,
                            free: (URL) -> Int64? = SimulatorCleanup.freeBytes,
                            mover: ResultCleanup.Mover = ResultCleanup.trash) -> Result<CacheReceipt, ResultCleanup.Held> {
+        perform(approval, root: root, now: now, activity: activity, ledger: ledger, claim: .local(spent),
+                free: free, mover: mover, check: { nil })
+    }
+
+    fileprivate enum Claim {
+        case local(SpentApprovals)
+        case phone(BuildCache, Int64?) // Already consumed and measured before revalidation.
+    }
+
+    fileprivate static func perform(_ approval: CacheApproval, root: URL, now: Date, activity: CacheActivity,
+                                    ledger: CacheLedger, claim: Claim, free: (URL) -> Int64?,
+                                    mover: ResultCleanup.Mover, check: () -> ResultCleanup.Held?) -> Result<CacheReceipt, ResultCleanup.Held> {
         guard approval.valid(at: now) else { return .failure(.expired) }
         guard let record = try? ledger.read() else { return .failure(.unreadable) }
         // A record that cannot be written stops the run before anything moves.
         guard (try? ledger.update { _ in }) != nil else { return .failure(.unreadable) }
         guard let realRoot = BuildCaches.realRoot(root) else { return .failure(.gone) }
-        guard let cache = BuildCaches.discover(in: root).first(where: { $0.id == approval.cache }) else { return .failure(.gone) }
+        let cache: BuildCache
+        switch claim {
+        case .local:
+            guard let found = BuildCaches.discover(in: root).first(where: { $0.id == approval.cache }) else { return .failure(.gone) }
+            cache = found
+        case let .phone(shown, _):
+            if let held = check() { return .failure(held) }
+            // A multi-folder cache ID includes the count, not every path. Match the entire offer.
+            guard BuildCaches.inside(shown.home, root: realRoot.path),
+                  shown.folders.allSatisfy({ BuildCaches.inside($0, root: realRoot.path) }),
+                  BuildCaches.marks(shown).allSatisfy({
+                      BuildCaches.inside($0, root: realRoot.path, last: false) && BuildCaches.regularFile($0)
+                  }),
+                  BuildCaches.discover(in: URL(fileURLWithPath: shown.home), depth: 0).contains(shown)
+            else { return .failure(.changed) }
+            cache = shown
+        }
         guard Set(cache.folders) == Set(approval.files.keys) else { return .failure(.changed) }
         let candidate = BuildCaches.classify([cache], now: now, activity: activity, record: record)[0]
         if case let .keep(why) = candidate.status { return .failure(.notReady(why.map(\.asResultReason))) }
-        guard spent.spend(approval.id) else { return .failure(.alreadyUsed) }
-        let before = free(URL(fileURLWithPath: cache.home))
+        let before: Int64?
+        switch claim {
+        case let .local(spent):
+            guard spent.spend(approval.id) else { return .failure(.alreadyUsed) }
+            before = free(URL(fileURLWithPath: cache.home))
+        case let .phone(_, measured):
+            before = measured
+        }
         var moved: [ResultReceipt.Moved] = []
         func undo(_ held: ResultCleanup.Held) -> Result<CacheReceipt, ResultCleanup.Held> {
             let left = ResultCleanup.restore(moved)
@@ -502,6 +611,7 @@ public enum CacheCleanup {
             // Again just before it moves: still inside the chosen folder with no link on the way.
             guard BuildCaches.inside(folder, root: realRoot.path) else { return undo(.changed) }
             guard let expected = approval.files[folder], ResultBundles.describe(url).fingerprint == expected else { return undo(.changed) }
+            if let held = check() { return undo(held) }
             guard let to = try? mover(url) else { return undo(.moveFailed) }
             moved.append(.init(original: folder, trashed: to.path, fingerprint: expected))
             guard ResultBundles.describe(to).fingerprint == expected else { return undo(.changed) }

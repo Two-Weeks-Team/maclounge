@@ -87,12 +87,17 @@ struct CacheReview: View {
         refresh()
     }
 
+    nonisolated static func candidates(in folder: URL, now: Date, activity: CacheActivity = .system,
+                                       record: CacheRecord, eligible: (BuildCache) -> Bool = { _ in true }) -> [CacheCandidate] {
+        BuildCaches.classify(BuildCaches.discover(in: folder).filter(eligible), now: now, activity: activity, record: record)
+    }
+
     private func refresh() {
         guard let folder else { return }
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             let record = (try? CacheLedger.standard.read())
-            let rows = BuildCaches.classify(BuildCaches.discover(in: folder), now: Date(), record: record ?? CacheRecord())
+            let rows = Self.candidates(in: folder, now: Date(), record: record ?? CacheRecord())
             DispatchQueue.main.async {
                 candidates = rows
                 counted = record?.countedOnce
