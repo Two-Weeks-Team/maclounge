@@ -81,6 +81,8 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   private var live: Live?
   private var offer: PhoneCacheOffer?
   private var outcome: CacheOutcome?
+  /// The answer on this screen outranks historical lookups. A lookup itself never owns the screen.
+  private var answeredHere = false
   private var busy: Set<UUID> = []
   private var searching = false
   private var searchedAt: Date?
@@ -111,14 +113,16 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   public func update(_ live: Live?) {
     lock.lock(); defer { lock.unlock() }
     if live != self.live {
-      if live?.registration != self.live?.registration { outcome = nil }
       self.live = live
-      // A choice made on an earlier look, such as before sharing stopped, puts nothing back.
+      // Equal settings after a pause are a new look. Only the saved receipts survive it.
       look = UUID()
+      offer = nil
+      outcome = nil
+      answeredHere = false
+      searchedAt = nil
       returned = nil
       lookedAt = nil
     }
-    if let offer, current(offer.scope) == nil { self.offer = nil }
   }
 
   /// The offer to show on the iPhone now, while it can still be answered.
@@ -150,14 +154,16 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     }
     searching = true
     searchedAt = now
+    let key = look
     lock.unlock()
-    work.async { self.search(live) }
+    work.async { self.search(live, look: key) }
   }
 
-  private func search(_ live: Live) {
+  private func search(_ live: Live, look key: UUID) {
     let now = tools.now()
     var best: PhoneCacheOffer?
     for folder in live.folders.values.sorted() {
+      guard lockedLive(key) != nil else { break }
       let root = URL(fileURLWithPath: folder)
       guard let scope = live.scope(root),
             let found = PhoneCacheOffer(scope: scope, now: now, activity: tools.activity, ledger: tools.ledger,
@@ -167,9 +173,10 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     lock.lock(); defer { lock.unlock() }
     searching = false
     // A choice that changed while the folders were read takes the offer back before it is shown.
-    guard let best, self.live == live, offer == nil, busy.isEmpty else { return }
+    guard let best, look == key, self.live == live, offer == nil, busy.isEmpty else { return }
     offer = best
     outcome = nil
+    answeredHere = false
   }
 
   /// The user's answer from the registered iPhone. The answer to the offer shown starts the Mac's own check and move
@@ -183,27 +190,34 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       return
     }
     busy.insert(answer.offer)
+    let key = look
     let shown = offer?.id == answer.offer ? offer : nil
     if shown != nil {
       // Never offered again, whatever the answer does.
       offer = nil
+      answeredHere = true
       outcome = CacheOutcome(offer: answer.offer, state: .working)
     }
     lock.unlock()
     work.async {
-      let result: CacheOutcome
+      var result: CacheOutcome?
+      defer {
+        self.lock.lock(); defer { self.lock.unlock() }
+        self.busy.remove(answer.offer)
+        // A delayed answer cannot replace a newer decision or publish across a change of sharing.
+        if self.look == key, let result, shown != nil || !self.answeredHere { self.outcome = result }
+      }
+      guard self.lockedLive(key) != nil else { return }
       if let shown {
-        // Orca is asked again just before anything moves; a keep changes nothing and asks nothing.
-        result = !answer.approve || self.tools.confirm(shown.scope.root) ? self.respond(shown, answer)
+        // A keep asks nothing. Confirmation may take long enough for sharing to stop and resume.
+        let confirmed = !answer.approve || self.tools.confirm(shown.scope.root)
+        guard self.lockedLive(key) != nil else { return }
+        result = confirmed ? self.respond(shown, answer, look: key)
           : CacheOutcome(offer: answer.offer, state: .notMoved,
                          reason: "Your Mac could not confirm this is still the project you chose, so nothing moved.")
       } else {
-        result = self.replay(answer, live: live)
+        result = self.replay(answer, live: live, look: key)
       }
-      self.lock.lock(); defer { self.lock.unlock() }
-      self.busy.remove(answer.offer)
-      // Shown only to the registration it was answered from.
-      if self.live?.registration == registration { self.outcome = result }
     }
   }
 
@@ -293,25 +307,30 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     return now
   }
 
-  private func lockedCurrent(_ scope: PhoneCacheOffer.Scope) -> PhoneCacheOffer.Scope? {
+  private func lockedCurrent(_ scope: PhoneCacheOffer.Scope, look key: UUID) -> PhoneCacheOffer.Scope? {
     lock.lock(); defer { lock.unlock() }
-    return current(scope)
+    return look == key ? current(scope) : nil
   }
 
-  private func respond(_ offer: PhoneCacheOffer, _ answer: CacheAnswer) -> CacheOutcome {
+  private func respond(_ offer: PhoneCacheOffer, _ answer: CacheAnswer, look key: UUID) -> CacheOutcome {
     var rows: [PhoneCacheOffer.Recovery]?
     var calls = 0
     let mover = tools.mover
     let result = offer.respond(id: answer.offer, target: answer.target, registration: offer.scope.registration,
                                revision: answer.revision, approve: answer.approve,
-                               current: { self.lockedCurrent(offer.scope) }, now: tools.now, activity: tools.activity,
-                               ledger: tools.ledger, spent: tools.spent, free: tools.free, restoreIO: tools.restoreIO,
-                               recovery: { rows = $0 }, mover: { calls += 1; return try mover($0) })
+                               current: { self.lockedCurrent(offer.scope, look: key) }, now: tools.now,
+                               activity: tools.activity, ledger: tools.ledger, spent: tools.spent, free: tools.free,
+                               restoreIO: tools.restoreIO, recovery: { rows = $0 }, mover: { url in
+      // The final eligibility callback also runs outside the lock.
+      guard self.lockedCurrent(offer.scope, look: key) != nil else { throw ResultCleanup.Held.changed }
+      calls += 1
+      return try mover(url)
+    })
     return Self.outcome(answer.offer, result, rows: rows, root: offer.scope.root, moverCalled: calls > 0)
   }
 
   /// An answer to an offer this Mac no longer holds, such as one sent again after a restart: only its saved result.
-  private func replay(_ answer: CacheAnswer, live: Live) -> CacheOutcome {
+  private func replay(_ answer: CacheAnswer, live: Live, look key: UUID) -> CacheOutcome {
     var changed = false
     for folder in live.folders.values.sorted() {
       let root = URL(fileURLWithPath: folder)
@@ -319,7 +338,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       var rows: [PhoneCacheOffer.Recovery]?
       let found = PhoneCacheOffer.replay(id: answer.offer, target: answer.target, registration: live.registration,
                                          revision: answer.revision, approve: answer.approve,
-                                         current: { self.lockedCurrent(scope) }, ledger: tools.ledger,
+                                         current: { self.lockedCurrent(scope, look: key) }, ledger: tools.ledger,
                                          recovery: { rows = $0 })
       switch found {
       case nil: return Self.unknown(answer.offer, "Your Mac has no result for this answer. Nothing more moves for it.")
