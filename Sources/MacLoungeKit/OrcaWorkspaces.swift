@@ -60,6 +60,16 @@ public enum OrcaWorkspaces {
     return Binding(repoId: setup.repoId, projectId: setup.projectId, setupId: setup.id)
   }
 
+  /// Just before a change in a chosen project's folder.
+  /// Orca must name the same registration the first read of this project named, from the same remote. Nothing read
+  /// yet, a row without a remote or any other answer allows nothing. Reads no workspace and no commit.
+  public static func confirmsAction(_ entry: ProjectCatalog.Entry, pinned: String?,
+                                    runner: ProjectRegistrationReader) async -> Bool {
+    guard let pinned, entry.remote != nil,
+          let binding = await binding(for: entry, runner: runner, stillReads: { _ in true }) else { return false }
+    return binding.registrationKey == pinned
+  }
+
   /// What a chosen project is bound to in Orca before anything is asked. Without it Orca is not called.
   public struct Binding: Equatable, Sendable {
     public let repoId: String
