@@ -620,4 +620,118 @@ final class OrcaWorkspacesTests: XCTestCase {
     let sent = String(decoding: try JSONEncoder().encode(try XCTUnwrap(keeper.question)), as: UTF8.self).lowercased()
     for secret in ["github.com", "example/atlas", "/synthetic", "repo-a"] { XCTAssertFalse(sent.contains(secret), secret) }
   }
+
+  private func listed(_ rows: [(String, String, String?)], name: String = "Atlas") -> [ProjectCatalog.Entry] {
+    ProjectCatalog.parse(data(["ok": true, "result": ["repos": rows.map { id, path, remote -> [String: Any] in
+      var row: [String: Any] = ["id": id, "kind": "git", "path": path, "displayName": name]
+      if let remote { row["gitRemoteIdentity"] = ["canonicalKey": remote] }
+      return row
+    }]]))
+  }
+
+  private func granted(_ entries: [ProjectCatalog.Entry], _ ids: [String], store: ProjectReadingStore) throws -> Keeper {
+    let keeper = Keeper(ProjectReadingKeeper(store: store))
+    keeper.value.use(registration: "phone")
+    keeper.value.update(catalog: entries)
+    let shown = try XCTUnwrap(keeper.value.question)
+    XCTAssertEqual(keeper.value.receive(ProjectAnswer(question: shown.id, reading: ids)), .saved)
+    return keeper
+  }
+
+  private func registered() -> Registration {
+    let runner = Registration()
+    runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+    return runner
+  }
+
+  /// A change is offered only in a folder chosen as this repository and remote, once its first read named it in Orca,
+  /// and again after a restart. Another remote, no remote or a stopped choice offers nothing.
+  func testOnlyAFolderReadAsChosenMayBeOfferedAChange() async throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let store = ProjectReadingStore(folder: scratch)
+    let a = catalog(["repo-a"])
+    let id = try XCTUnwrap(a.first).project.id
+    let keeper = try granted(a, [id], store: store)
+    XCTAssertEqual(keeper.value.chosenFolders(in: a), [:], "chosen but not read yet")
+    await read(a, keeper, registered())
+    XCTAssertEqual(keeper.value.chosenFolders(in: a), [id: "/synthetic/A"])
+    var again = ProjectReadingKeeper(store: store)
+    again.use(registration: "phone")
+    again.update(catalog: a)
+    XCTAssertEqual(again.chosenFolders(in: a), [id: "/synthetic/A"], "restart")
+    XCTAssertEqual(keeper.value.chosenFolders(in: catalog(["repo-a"], remote: nil)), [:], "no remote")
+    XCTAssertEqual(keeper.value.chosenFolders(in: catalog(["repo-a"], remote: "github.com/Example/Other")), [:],
+                   "replaced before the list was asked again")
+    let next = try XCTUnwrap(keeper.value.question)
+    XCTAssertEqual(keeper.value.receive(ProjectAnswer(question: next.id, reading: [])), .saved)
+    XCTAssertEqual(keeper.value.chosenFolders(in: a), [:], "stopped")
+  }
+
+  /// Two projects with one name: only the folder of the one chosen, and only after it was read.
+  func testOfTwoProjectsWithOneNameOnlyTheChosenFolderMayBeOfferedAChange() async throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let list = listed([("repo-a", "/synthetic/A", "github.com/Example/Atlas"),
+                       ("repo-b", "/synthetic/B", "github.com/Example/Atlas-copy")])
+    let id = list[0].project.id
+    XCTAssertEqual(list.map(\.repoId), ["repo-a", "repo-b"])
+    XCTAssertEqual(Set(list.map(\.project.name)).count, 1)
+    let keeper = try granted(list, [id], store: ProjectReadingStore(folder: scratch))
+    XCTAssertEqual(keeper.value.chosenFolders(in: list), [:])
+    await read(list, keeper, registered())
+    XCTAssertEqual(keeper.value.chosenFolders(in: list), [id: "/synthetic/A"])
+  }
+
+  /// An answer to a question shown before the list changed chooses nothing, so nothing is offered.
+  func testALateAnswerAfterTheListChangedOffersNoFolder() throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    var keeper = ProjectReadingKeeper(store: ProjectReadingStore(folder: scratch))
+    keeper.use(registration: "phone")
+    keeper.update(catalog: catalog(["repo-a"]))
+    let shown = try XCTUnwrap(keeper.question)
+    let b = catalog(["repo-a"], remote: "github.com/Example/Other")
+    keeper.update(catalog: b)
+    XCTAssertEqual(keeper.receive(ProjectAnswer(question: shown.id, reading: b.map(\.project.id))), .stale)
+    XCTAssertEqual(keeper.chosenFolders(in: b), [:])
+  }
+
+  /// Just before a change Orca is asked again: only the registration the first read named allows it. Nothing read
+  /// yet, a replacement the list has not caught up with, another setup or no answer allows nothing, and the
+  /// question reads no workspace or commit.
+  func testAChangeAsksOrcaAgainAndNeedsTheRegistrationOfTheFirstRead() async throws {
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let a = catalog(["repo-a"])
+    let entry = try XCTUnwrap(a.first)
+    let keeper = try granted(a, [entry.project.id], store: ProjectReadingStore(folder: scratch))
+    await read(a, keeper, registered())
+    let pinned = try XCTUnwrap(keeper.value.registration(of: entry.project.id))
+    let same = Registration()
+    let allowed = await OrcaWorkspaces.confirmsAction(entry, pinned: pinned, runner: same)
+    XCTAssertTrue(allowed)
+    XCTAssertEqual(same.requests.count, 2)
+    XCTAssertTrue(same.activity.isEmpty)
+    let unread = await OrcaWorkspaces.confirmsAction(entry, pinned: nil, runner: Registration())
+    XCTAssertFalse(unread, "not read yet")
+    let moved = Registration()
+    moved.repo["gitRemoteIdentity"] = ["canonicalKey": "github.com/Example/Other"]
+    let replaced = await OrcaWorkspaces.confirmsAction(entry, pinned: pinned, runner: moved)
+    XCTAssertFalse(replaced, "replaced before the list was asked again")
+    let other = Registration()
+    other.setup["id"] = "setup-2"
+    let otherSetup = await OrcaWorkspaces.confirmsAction(entry, pinned: pinned, runner: other)
+    XCTAssertFalse(otherSetup, "another setup")
+    let failing = Registration()
+    failing.ok = false
+    let noAnswer = await OrcaWorkspaces.confirmsAction(entry, pinned: pinned, runner: failing)
+    XCTAssertFalse(noAnswer, "no answer")
+    let bare = Registration()
+    let noRemote = await OrcaWorkspaces.confirmsAction(try XCTUnwrap(catalog(["repo-a"], remote: nil).first),
+                                                       pinned: pinned, runner: bare)
+    XCTAssertFalse(noRemote, "no remote")
+    XCTAssertTrue(bare.requests.isEmpty)
+    for runner in [moved, other, failing] { XCTAssertTrue(runner.activity.isEmpty) }
+  }
 }
