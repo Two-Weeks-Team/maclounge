@@ -128,6 +128,16 @@ public enum OrcaWorkspaces {
     }
   }
 
+  /// A response may identify a worktree by repo::absolute-path. Compare the original bytes in memory only.
+  /// Use its checked instance for evidence, with a prefix that cannot collide with a simple workspace ID.
+  private static func workspaceID(_ row: [String: Any], repo: String, instance: String) -> String? {
+    guard let id = row["id"] as? String else { return nil }
+    if isID(id) { return id }
+    guard isID(repo), let path = row["path"] as? String, path.hasPrefix("/"), !path.utf8.contains(0),
+          id.utf8.elementsEqual((repo + "::" + path).utf8) else { return nil }
+    return "instance:" + instance
+  }
+
   /// The answer of `orca worktree list --repo id:<repo> --json` checked against the binding.
   public static func interpret(_ data: Data?, binding: Binding) -> Reading {
     guard let data, let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -137,10 +147,9 @@ public enum OrcaWorkspaces {
     let hosts = ((result["hostScope"] as? [String: Any])?["hostIds"] as? [Any])?.compactMap { $0 as? String }
     var found: [Workspace] = []
     for case let row as [String: Any] in rows {
-      guard let id = row["id"] as? String, isID(id),
-            row["repoId"] as? String == binding.repoId,
+      guard row["repoId"] as? String == binding.repoId,
             row["projectId"] as? String == binding.projectId,
-            let instance = row["instanceId"] as? String, !instance.isEmpty,
+            let instance = row["instanceId"] as? String, !instance.isEmpty, !instance.unicodeScalars.contains("/"),
             (row["identity"] as? [String: Any])?["instanceId"] as? String == instance,
             binding.instanceIds.isEmpty || binding.instanceIds.contains(instance),
             let host = row["hostId"] as? String, hosts.map({ $0.contains(host) }) ?? true
@@ -150,6 +159,7 @@ public enum OrcaWorkspaces {
               (row["identity"] as? [String: Any])?["executionHostId"] as? String == host
         else { return .nothing(.discard) }
       }
+      guard let id = workspaceID(row, repo: binding.repoId, instance: instance) else { return .nothing(.discard) }
       found.append(Workspace(id: id, instanceId: instance))
     }
     // A row that is not an object is a malformed answer, not a workspace to skip.

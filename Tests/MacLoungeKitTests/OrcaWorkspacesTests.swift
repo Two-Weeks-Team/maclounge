@@ -243,6 +243,141 @@ final class OrcaWorkspacesTests: XCTestCase {
     return value
   }
 
+  func testWorkspaceIDsKeepOnlyIndependentCommitEvidence() async throws {
+    let selected = catalog(["repo-a"])
+    let project = try XCTUnwrap(selected.first?.project.id)
+    let binding = OrcaWorkspaces.Binding(repoId: "repo-a", projectId: "github:example/atlas",
+                                         instanceIds: ["inst-1"], setupId: "setup-1")
+    let now = Date(timeIntervalSince1970: 1700000100)
+    let expected = Evidence(id: "abc1234", source: .git, at: now.addingTimeInterval(-100), actor: .unknown)
+    for id in ["wt-1", "repo-a::/SYNTH-PATH/1"] {
+      var value = registeredRow()
+      value["id"] = id
+      let runner = Registration()
+      runner.workspaces = data(answer(rows: [value], hosts: ["local"]))
+      runner.commits = Data(["abc1234", "1700000000", "x", "x", "", ""].joined(separator: "\u{1f}").utf8)
+      let scope = OrcaWorkspaces.interpret(runner.workspaces, binding: binding)
+      XCTAssertEqual(scope.handling, .retainScope)
+      XCTAssertEqual(scope.workspaces.map(\.instanceId), ["inst-1"])
+      XCTAssertNil(scope.activityInPastWindow)
+      XCTAssertEqual(scope.agentAtCommit, .unknown)
+      let key = id == "wt-1" ? "orca:wt-1" : "orca:instance:inst-1"
+      XCTAssertEqual(scope.evidence, [Evidence(id: key, source: .orca, at: nil)])
+      XCTAssertFalse(String(describing: scope).contains("SYNTH-PATH"))
+      XCTAssertFalse(scope.evidence.contains { $0.id.contains("/") })
+
+      let scratch = temporaryStore()
+      defer { try? FileManager.default.removeItem(at: scratch) }
+      let store = UserMemoryStore(folder: scratch)
+      for attempt in 0...1 {
+        runner.activity = []
+        let found = await ActivityCollector.collectRegistered(selected, until: now, runner: runner,
+          confirm: { $0 == project && $1 == binding.registrationKey }, stillReads: { $0 == project })
+        XCTAssertEqual(runner.activity.map(\.source), [.orca, .git])
+        XCTAssertEqual(runner.activity.map(\.scope), ["repo-a", "/synthetic/A"])
+        XCTAssertEqual(found.map { $0.0 }, [project])
+        let summary = try XCTUnwrap(found.first?.1)
+        XCTAssertEqual(summary.evidence, [expected])
+        XCTAssertEqual(summary.people, 0)
+        XCTAssertEqual(summary.unknown, 1)
+        var memory = UserMemoryKeeper(store: store)
+        memory.use(registration: "phone")
+        let line = try XCTUnwrap(summary.line(project: "Atlas"))
+        XCTAssertEqual(memory.observe(.activity(project: project), text: line, evidence: summary.evidence,
+                                      project: project, at: now), attempt == 0 ? 1 : 0)
+        let saved = try XCTUnwrap(store.saved(for: "phone"))
+        XCTAssertEqual(saved.lines.count, 1)
+        XCTAssertEqual(saved.lines.first?.evidence, [expected])
+        let poll = MacPoll(metrics: Metrics(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+                           receipt: nil, memory: memory.view)
+        XCTAssertEqual(poll.memory?.card?.sources, [.git])
+        XCTAssertEqual(poll.memory?.card?.evidenceCount, 1)
+        let stored = try Data(contentsOf: scratch.appendingPathComponent(UserMemoryStore.fileName))
+        for bytes in [stored, try JSONEncoder().encode(poll)] {
+          XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("SYNTH-PATH"))
+        }
+      }
+    }
+  }
+
+  /// The installed CLI answered one registration with 14 rows, every ID repo::absolute-path. Simple and composite
+  /// answers of 1 and 14 rows lead to the one git read of the chosen folder, and no path reaches the evidence.
+  func testFourteenCompositeRowsReadGitOnceLikeSimpleOnes() async throws {
+    let selected = catalog(["repo-a"])
+    let project = try XCTUnwrap(selected.first?.project.id)
+    for count in [1, 14] {
+      for composite in [false, true] {
+        let rows = (1...count).map { n -> [String: Any] in
+          var value = registeredRow()
+          value["instanceId"] = "inst-\(n)"
+          value["identity"] = ["executionHostId": "local", "instanceId": "inst-\(n)"]
+          value["path"] = "/SYNTH-PATH/\(n)"
+          value["id"] = composite ? "repo-a::/SYNTH-PATH/\(n)" : "wt-\(n)"
+          return value
+        }
+        let runner = Registration()
+        runner.workspaces = data(answer(rows: rows, hosts: ["local"]))
+        runner.commits = Data(["abc1234", "1700000000", "x", "x", "", ""].joined(separator: "\u{1f}").utf8)
+        let found = await ActivityCollector.collectRegistered(selected, until: Date(timeIntervalSince1970: 1700000100),
+                                                               runner: runner, confirm: { _, _ in true }) { _ in true }
+        XCTAssertEqual(runner.activity.map(\.source), [.orca, .git], "\(count) composite \(composite)")
+        XCTAssertEqual(runner.activity.filter { $0.source == .git }.map(\.scope), ["/synthetic/A"])
+        XCTAssertEqual(found.map { $0.0 }, [project])
+        guard let summary = found.first?.1 else { XCTFail("no summary: \(count) composite \(composite)"); continue }
+        XCTAssertEqual(summary.evidence.map(\.id), ["abc1234"])
+        XCTAssertEqual(summary.people, 0)
+        XCTAssertEqual(summary.unknown, 1)
+        XCTAssertFalse(String(describing: found).contains("SYNTH-PATH"))
+      }
+    }
+  }
+
+  func testCompositeIDMustMatchItsOwnBoundRow() async {
+    var valid = registeredRow()
+    valid["id"] = "repo-a::/SYNTH-PATH/1"
+    let other = OrcaWorkspaces.Binding(repoId: "repo-a", projectId: "github:example/atlas",
+                                       instanceIds: ["inst-2"], setupId: "setup-1")
+    XCTAssertEqual(OrcaWorkspaces.interpret(data(answer(rows: [valid], hosts: ["local"])),
+                                            binding: other).handling, .discard)
+    XCTAssertFalse(OrcaWorkspaces.isID("repo-a::/SYNTH-PATH/1"))
+    let bad: [[String: Any]] = [
+      ["id": "repo-b::/SYNTH-PATH/1"], ["path": "/SYNTH-PATH/2"], ["path": NSNull()],
+      ["path": "relative", "id": "repo-a::relative"],
+      ["instanceId": "/SYNTH-PATH/1", "identity": ["instanceId": "/SYNTH-PATH/1", "executionHostId": "local"]],
+      ["path": "/é", "id": "repo-a::/e\u{301}"],
+      ["projectId": "other"], ["repoId": "other"], ["projectHostSetupId": "other"],
+      ["instanceId": "inst-2"], ["identity": ["instanceId": "inst-1", "executionHostId": "other"]]
+    ]
+    for change in bad {
+      let runner = Registration()
+      let invalid = valid.merging(change) { _, new in new }
+      runner.workspaces = data(answer(rows: [registeredRow(), invalid], hosts: ["local"]))
+      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner,
+                                                              confirm: { _, _ in true }) { _ in true }
+      XCTAssertTrue(result.isEmpty)
+      XCTAssertEqual(runner.activity.map(\.source), [.orca])
+    }
+  }
+
+  func testCompositeIDDoesNotSurviveRevocation() async throws {
+    let runner = Registration()
+    var value = registeredRow()
+    value["id"] = "repo-a::/SYNTH-PATH/1"
+    runner.workspaces = data(answer(rows: [value], hosts: ["local"]))
+    let selected = catalog(["repo-a"])
+    let unknown = await ActivityCollector.collectRegistered(selected, until: Date(), runner: runner,
+                                                             confirm: { _, _ in true }) { _ in true }
+    let summary = try XCTUnwrap(unknown.first?.1)
+    XCTAssertNil(summary.recent)
+    XCTAssertTrue(summary.evidence.isEmpty)
+    runner.activity = []
+    let ticks = Counter()
+    let stopped = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner,
+                                                            confirm: { _, _ in true }) { _ in ticks.add() <= 3 }
+    XCTAssertTrue(stopped.isEmpty)
+    XCTAssertEqual(runner.activity.map(\.source), [.orca])
+  }
+
   func testRegisteredCollectionRequiresAnExactSetupAndNeverInfersIdle() async throws {
     let runner = Registration()
     runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
