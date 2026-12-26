@@ -944,8 +944,8 @@ final class DashboardTests: XCTestCase {
                         reading: reading, asking: asking ?? [atlas.id, birch.id])
     }
 
-    private func cacheOffer(secondsLeft: Double = 600) -> CacheOffer {
-        CacheOffer(id: UUID(), target: "digest-of-what-was-shown", revision: 4_503_599_627_370_000, project: "Atlas",
+    private func cacheOffer(secondsLeft: Double = 600, id: UUID = UUID()) -> CacheOffer {
+        CacheOffer(id: id, target: "digest-of-what-was-shown", revision: 4_503_599_627_370_000, project: "Atlas",
                    kind: "Cargo · incremental build data", allocated: 734_003_200,
                    lastChanged: Date(timeIntervalSinceNow: -86_400), expires: Date(timeIntervalSinceNow: secondsLeft),
                    secondsLeft: secondsLeft)
@@ -980,10 +980,17 @@ final class DashboardTests: XCTestCase {
             }
             XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "frees no space until the Trash is emptied")).firstMatch.exists)
             saveScreenshot(app, named: "Build files offered")
+        }
+        // The Mac counts the time left again with every poll: the board opened on the first card keeps its buttons.
+        let later = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                            cacheOffer: cacheOffer(secondsLeft: 590, id: offer.id))
+        try withDashboardUpdates(later, key: key, rejectLoungeReplies: true) {
+            sleep(2)
+            XCTAssertTrue(app.buttons["cache-approve"].exists)
             app.buttons["cache-approve"].tap()
             XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
         }
-        let sent = try XCTUnwrap(try poll(offering, key: key).cacheAnswer)
+        let sent = try XCTUnwrap(try poll(later, key: key).cacheAnswer)
         XCTAssertEqual(sent, CacheAnswer(offer: offer.id, target: offer.target, revision: offer.revision, approve: true))
 
         // The Mac took the offer back and is working on it: the answer goes on until its final outcome, also after a

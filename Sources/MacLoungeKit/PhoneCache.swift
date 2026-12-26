@@ -164,7 +164,9 @@ public struct CacheDecision: Equatable, Sendable {
   }
 
   public private(set) var offer: CacheOffer?
-  private var arrived: TimeInterval?
+  /// When the time to answer the shown offer ends on this iPhone's clock: when its first card arrived plus the time it
+  /// gave, moved earlier by a later card that gives less, never later.
+  private var deadline: TimeInterval?
   /// Sent with every status until the Mac's final outcome names its offer.
   public private(set) var answer: CacheAnswer?
   /// The Mac's latest outcome for the answer this iPhone sent.
@@ -178,8 +180,11 @@ public struct CacheDecision: Equatable, Sendable {
   public var saved: Saved { Saved(answer: answer, outcome: outcome) }
 
   public mutating func receive(offer: CacheOffer?, outcome: CacheOutcome?, now: TimeInterval) {
-    if offer?.id != self.offer?.id {
-      arrived = offer == nil ? nil : now
+    if let offer {
+      let end = now + offer.secondsLeft
+      deadline = offer.id == self.offer?.id ? min(deadline ?? end, end) : end
+    } else {
+      deadline = nil
     }
     self.offer = offer
     guard let outcome else { return }
@@ -192,12 +197,13 @@ public struct CacheDecision: Equatable, Sendable {
     }
   }
 
-  /// Whether the user can still answer this offer: it is the one the Mac shows now, it was not answered, and its time
-  /// has not run out since it arrived.
+  /// Whether the user can still answer this offer: it is the one the Mac shows now, for the same cache and choice of
+  /// folders, it was not answered, and its time has not run out. The time left changes with every card, so only what
+  /// was decided on is compared.
   public func canAnswer(_ offer: CacheOffer, now: TimeInterval) -> Bool {
-    guard let current = self.offer, current == offer, let arrived, answer == nil,
-          outcome?.offer != offer.id else { return false }
-    return now - arrived < offer.secondsLeft
+    guard let current = self.offer, current.id == offer.id, current.target == offer.target,
+          current.revision == offer.revision, let deadline, answer == nil, outcome?.offer != offer.id else { return false }
+    return now < deadline
   }
 
   /// Records the user's choice on the offer as shown. Nil when it can no longer be answered.
