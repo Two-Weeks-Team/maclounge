@@ -369,8 +369,26 @@ public struct CacheDecision: Equatable, Sendable {
   // The receipt survives a relaunch or a change of project. Its visibility does not.
   private var recorded: CacheOutcome?
   private var visibleMove: UUID?
+  // Incomplete moves have no D2 receipt to revalidate. Only the uninterrupted
+  // answer and its current Mac result can show these names. Never persist this.
+  private var recoveryAnswer: CacheAnswer?
+  private var hasRecovery: Bool {
+    recorded?.state == .partial || (recorded?.state == .notMoved && recorded?.folders != nil)
+  }
+
   public var outcome: CacheOutcome? {
-    recorded?.state == .moved && recorded?.offer != visibleMove ? nil : recorded
+    guard let saved = recorded else { return nil }
+    if saved.state == .moved && saved.offer != visibleMove { return nil }
+    guard hasRecovery, saved.offer != recoveryAnswer?.offer else { return saved }
+    let reason: String
+    if saved.state == .partial {
+      reason = "Moving stopped part way. Check the original folder and the Trash on your Mac."
+    } else if saved.folders?.contains(where: { $0.state == .putBack }) == true {
+      reason = "Moving failed, and what had moved was put back."
+    } else {
+      reason = "Moving failed. Check the original folder on your Mac."
+    }
+    return CacheOutcome(offer: saved.offer, state: saved.state, reason: reason)
   }
 
   /// The moved cache whose folders are looked up, and the put back still on its way.
@@ -381,7 +399,7 @@ public struct CacheDecision: Equatable, Sendable {
   public init(restoring saved: Saved = Saved()) {
     answer = saved.answer
     recorded = saved.outcome
-    returning = saved.returning
+    if !hasRecovery { returning = saved.returning }
   }
 
   public var saved: Saved { Saved(answer: answer, outcome: recorded, returning: returning) }
@@ -493,6 +511,11 @@ public struct CacheDecision: Equatable, Sendable {
     }
     self.offer = offer
     secondShared = shared == true
+    if !secondShared { recoveryAnswer = nil }
+    if let offer, let current = recoveryAnswer,
+       offer.id != current.offer || offer.target != current.target || offer.revision != current.revision {
+      recoveryAnswer = nil
+    }
     let activeMove = answer?.offer ?? visibleMove
     visibleMove = nil
     if !secondShared || view == nil || view?.offer != returning?.offer { dismissSecond() }
@@ -520,10 +543,20 @@ public struct CacheDecision: Equatable, Sendable {
           }
           self.answer = nil
         }
-      } else if answer == nil, recorded?.offer == outcome.offer, recorded?.state != .moved {
+      } else if answer == nil, recorded?.offer == outcome.offer, recorded?.state != .moved, !hasRecovery {
         recorded = outcome
       }
     }
+    if hasRecovery {
+      if outcome != recorded { recoveryAnswer = nil }
+      // A look or queued choice for an earlier success cannot describe these rows.
+      dismissSecond()
+      returned = nil
+      returning = nil
+      return
+    }
+    // A late report after an unknown final answer can refine the summary, not reopen its rows.
+    if answer == nil { recoveryAnswer = nil }
     // A saved move can be shown on its original response or on a matching, current lookup.
     // Never fall back to its old rows when the Mac cannot confirm this project.
     if let saved = recorded, saved.state == .moved {
@@ -593,6 +626,7 @@ public struct CacheDecision: Equatable, Sendable {
     guard canAnswer(offer, now: now) else { return nil }
     let answer = CacheAnswer(offer: offer.id, target: offer.target, revision: offer.revision, approve: approve)
     self.answer = answer
+    recoveryAnswer = approve ? answer : nil
     recorded = nil
     return answer
   }
