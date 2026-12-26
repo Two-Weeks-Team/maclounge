@@ -52,6 +52,26 @@ final class PhoneSharingChoice: ObservableObject {
   }
 }
 
+/// The project folders a confirmed activity line holds now, as a copy the Disk Space window can read off the main
+/// thread.
+final class HeldProjects: @unchecked Sendable {
+  static let shared = HeldProjects()
+  private let lock = NSLock()
+  private var folders: [String: String] = [:]
+  private var held: Set<String> = []
+
+  func set(folders: [String: String], held: Set<String>) {
+    lock.lock(); defer { lock.unlock() }
+    self.folders = folders
+    self.held = held
+  }
+
+  func holds(_ project: URL) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    return ActivityHold.holds(projectFolder: project.path, folders: folders, held: held)
+  }
+}
+
 /// What MacLounge may read about the user's projects and what it understood from it, chosen on the registered iPhone
 /// and kept per registration. Nothing in a project is read before the user chose it there; only commit heads are read
 /// then, in the background, and a read started before a change is thrown away.
@@ -129,6 +149,7 @@ final class KnowingYou: ObservableObject {
 
   func receive(_ answer: MemoryAnswer) {
     memory.receive(answer, at: Date())
+    publish()
     objectWillChange.send()
   }
 
@@ -182,12 +203,14 @@ final class KnowingYou: ObservableObject {
         let evidence = CommitHead.parse(data).map { Evidence.commit($0, confirmedAuthors: [], agentAtTime: .unknown) }
         found.append((id, ActivitySummary(evidence, window: window)))
       }
+      let gathered = found
       await MainActor.run {
         guard self.projects.accepts(generation) else { return }
-        for (id, summary) in found where self.projects.reading.contains(id) {
+        for (id, summary) in gathered where self.projects.reading.contains(id) {
           guard let text = summary.line(project: names[id] ?? id) else { continue }
           self.memory.observe(.activity(project: id), text: text, evidence: summary.evidence, project: id, at: now)
         }
+        self.publish()
         self.objectWillChange.send()
       }
     }
@@ -196,6 +219,13 @@ final class KnowingYou: ObservableObject {
   private func publish() {
     let now = projects.projects.filter { projects.reading.contains($0.id) }
     if reading != now { reading = now }
+    // The Disk Space window asks off the main thread, so it gets a copy of what holds now.
+    let window = ActivityWindow.last14Days(until: Date())
+    let usable = self.usable
+    let held = Set(projects.reading.filter {
+      ActivityHold.evaluate(project: $0, name: $0, usable: usable, window: window).held
+    })
+    HeldProjects.shared.set(folders: folders, held: held)
   }
 }
 
