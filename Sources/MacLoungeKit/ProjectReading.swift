@@ -78,6 +78,8 @@ public struct ProjectReadingStore: Sendable {
     public var taken: [UUID]
     /// Questions the Mac replaced by changing the choice itself: an answer to one is stale.
     public var retired: [UUID]? = nil
+    /// Local catalog identity. Never sent to the phone or used as a memory-line key.
+    public var repositories: [String: String]? = nil
   }
 
   /// What was saved for this registration, nil when nothing is or the file belongs to another registration. Throws
@@ -145,18 +147,45 @@ public struct ProjectReadingKeeper {
     use(registration: nil)
   }
 
+  /// Keep the memory/deletion key stable, but never pass an old choice to a replacement at the same path.
+  @discardableResult
+  public mutating func update(catalog: [ProjectCatalog.Entry]) -> Bool {
+    let byProject = Dictionary(grouping: catalog, by: { $0.project.id })
+    let valid = catalog.filter { $0.repoId != nil && byProject[$0.project.id]?.count == 1 }
+    let ids = Dictionary(uniqueKeysWithValues: valid.compactMap { row in row.repoId.map { (row.project.id, $0) } })
+    return update(projects: valid.map(\.project), repositories: ids)
+  }
+
   /// The projects Orca has now. Returns whether the cat should ask: once for every project the user has not seen in
   /// a choice yet.
   @discardableResult
   public mutating func update(projects: [ReadableProject]) -> Bool {
+    update(projects: projects, repositories: nil)
+  }
+
+  private mutating func update(projects: [ReadableProject], repositories: [String: String]?) -> Bool {
     self.projects = projects
     guard let registration, !failed else { return false }
     var current = saved ?? .init(registration: registration, question: UUID(), reading: [], answered: [], raised: [],
                                  taken: [])
-    let fresh = asking.filter { !current.raised.contains($0) }
-    guard !fresh.isEmpty || saved == nil else { return false }
+    if let repositories {
+      let seen = Set(current.raised + current.answered + current.reading)
+      let replaced = Set(repositories.keys.filter { seen.contains($0) && current.repositories?[$0] != repositories[$0] })
+      if !replaced.isEmpty {
+        current.retired = Array(((current.retired ?? []) + [current.question]).suffix(8))
+        current.question = UUID()
+        current.reading.removeAll(where: replaced.contains)
+        // Keep an explicit refusal on upgrade. An old, path-only grant needs a fresh choice.
+        let declined = Set(current.answered).subtracting(saved?.reading ?? [])
+        current.answered.removeAll { replaced.contains($0) && !(declined.contains($0) && current.repositories?[$0] == nil) }
+        current.raised.removeAll(where: replaced.contains)
+      }
+      current.repositories = (current.repositories ?? [:]).merging(repositories) { _, new in new }
+    }
+    let fresh = projects.map(\.id).filter { !current.answered.contains($0) && !current.raised.contains($0) }
+    guard !fresh.isEmpty || current != saved else { return false }
     current.raised += fresh
-    guard write(current) else { return false }
+    guard write(current) else { failed = true; return false }
     return !fresh.isEmpty
   }
 
@@ -236,6 +265,7 @@ public enum ProjectCatalog {
   public struct Entry: Equatable, Sendable {
     public let project: ReadableProject
     public let folder: String
+    public let repoId: String?
   }
 
   public static let arguments = ["repo", "list", "--json"]
@@ -244,6 +274,13 @@ public enum ProjectCatalog {
     guard let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let repos = ((value["result"] as? [String: Any])?["repos"] ?? value["repos"]) as? [[String: Any]]
     else { return [] }
+    let ok = (value["ok"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
+    let paths = repos.compactMap { repo -> String? in
+      guard let path = repo["path"] as? String, path.hasPrefix("/") else { return nil }
+      return URL(fileURLWithPath: path).standardizedFileURL.path
+    }
+    let byFolder = Dictionary(grouping: paths, by: { $0 })
+    let byID = Dictionary(grouping: repos.compactMap { $0["id"] as? String }, by: { $0 })
     var seen = Set<String>()
     return repos.compactMap { repo in
       guard repo["kind"] as? String == "git", let path = repo["path"] as? String, path.hasPrefix("/"),
@@ -252,7 +289,11 @@ public enum ProjectCatalog {
       let folder = URL(fileURLWithPath: path).standardizedFileURL.path
       let id = ReadableProject.id(path: folder)
       guard seen.insert(id).inserted else { return nil }
-      return Entry(project: ReadableProject(id: id, name: String(name.prefix(80))), folder: folder)
+      let repoId = (repo["id"] as? String).flatMap { candidate in
+        ok && path.utf8.elementsEqual(folder.utf8) && OrcaWorkspaces.isID(candidate) && byID[candidate]?.count == 1
+          && byFolder[folder]?.count == 1 ? candidate : nil
+      }
+      return Entry(project: ReadableProject(id: id, name: String(name.prefix(80))), folder: folder, repoId: repoId)
     }
   }
 }

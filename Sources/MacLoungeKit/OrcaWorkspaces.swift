@@ -7,14 +7,66 @@ import Foundation
 /// window, and never that an agent was idle when a commit was made. Names, paths, branches, comments, linked items and
 /// commit heads in the list are not kept.
 public enum OrcaWorkspaces {
+  /// Only the vetted selectors below can become registration queries. Neither reads workspaces.
+  public struct RegistrationQuery: Sendable {
+    public let arguments: [String]
+    fileprivate init(_ arguments: [String]) {
+      self.arguments = arguments + ["--environment", "local", "--json"]
+    }
+  }
+
+  private struct Envelope<Value: Decodable>: Decodable {
+    let ok: Bool
+    let result: Value
+  }
+  private struct Show: Decodable {
+    struct Repo: Decodable {
+      struct Identity: Decodable { let canonicalKey: String }
+      let id, path, kind: String
+      let gitRemoteIdentity: Identity
+    }
+    let repo: Repo
+  }
+  private struct Setups: Decodable {
+    struct Setup: Decodable {
+      let id, repoId, projectId, hostId, path, kind, setupState: String
+    }
+    let setups: [Setup]
+  }
+
+  static func binding(for entry: ProjectCatalog.Entry, runner: ProjectRegistrationReader,
+                      stillReads: @Sendable (String) async -> Bool) async -> Binding? {
+    guard let repoId = entry.repoId, isID(repoId), await stillReads(entry.project.id), !Task.isCancelled,
+          let data = runner.registration(.init(["repo", "show", "--repo", "id:" + repoId])),
+          let shown = try? JSONDecoder().decode(Envelope<Show>.self, from: data), shown.ok else { return nil }
+    let repo = shown.result.repo
+    guard repo.kind == "git", repo.id == repoId, repo.path.utf8.elementsEqual(entry.folder.utf8) else { return nil }
+
+    // The remote key is only a lookup hint. Only a unique ready setup can supply the binding.
+    let parts = repo.gitRemoteIdentity.canonicalKey.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count == 3, parts[0] == "github.com",
+          parts.dropFirst().allSatisfy({ isID(String($0)) && $0 != "." && $0 != ".." }) else { return nil }
+    let selector = "github:" + parts.dropFirst().joined(separator: "/").lowercased()
+    guard await stillReads(entry.project.id), !Task.isCancelled,
+          let data = runner.registration(.init(["project", "setups", "--project", selector, "--host", "local"])),
+          let result = try? JSONDecoder().decode(Envelope<Setups>.self, from: data), result.ok,
+          result.result.setups.count == 1, let setup = result.result.setups.first,
+          setup.hostId == "local", setup.kind == "git", setup.setupState == "ready", !setup.id.isEmpty,
+          setup.repoId == repo.id, setup.projectId == selector, setup.path.utf8.elementsEqual(repo.path.utf8)
+    else { return nil }
+    return Binding(repoId: setup.repoId, projectId: setup.projectId, setupId: setup.id)
+  }
+
   /// What a chosen project is bound to in Orca before anything is asked. Without it Orca is not called.
   public struct Binding: Equatable, Sendable {
     public let repoId: String
     public let projectId: String
+    let setupId: String?
     /// The workspace instances known to belong to the project; empty when every workspace of the repository does.
     public let instanceIds: Set<String>
 
-    public init(repoId: String, projectId: String, instanceIds: Set<String> = []) {
+    public init(repoId: String, projectId: String, instanceIds: Set<String> = [], setupId: String? = nil) {
+      self.setupId = setupId
       self.repoId = repoId
       self.projectId = projectId
       self.instanceIds = instanceIds
@@ -87,6 +139,11 @@ public enum OrcaWorkspaces {
             binding.instanceIds.isEmpty || binding.instanceIds.contains(instance),
             let host = row["hostId"] as? String, hosts.map({ $0.contains(host) }) ?? true
       else { return .nothing(.discard) }
+      if let setup = binding.setupId {
+        guard host == "local", row["projectHostSetupId"] as? String == setup,
+              (row["identity"] as? [String: Any])?["executionHostId"] as? String == host
+        else { return .nothing(.discard) }
+      }
       found.append(Workspace(id: id, instanceId: instance))
     }
     // A row that is not an object is a malformed answer, not a workspace to skip.

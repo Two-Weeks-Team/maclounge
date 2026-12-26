@@ -80,7 +80,7 @@ public struct Evidence: Codable, Equatable, Sendable {
 /// "There was activity in this project in the last 14 days": who did it is not asked. The counts of commits by
 /// people, agents and not known are shown beside it; many unknowns do not make the line less true.
 public struct ActivitySummary: Equatable, Sendable {
-  /// true when something happened inside the window, false when nothing did, nil when the only records have no time.
+  /// true when something happened inside the window, false when nothing did, nil when the available records cannot establish inactivity.
   public let recent: Bool?
   public let people: Int
   public let agents: Int
@@ -88,12 +88,12 @@ public struct ActivitySummary: Equatable, Sendable {
   /// The evidence inside the window, in the order it is shown.
   public let evidence: [Evidence]
 
-  public init(_ all: [Evidence], window: ActivityWindow) {
+  public init(_ all: [Evidence], window: ActivityWindow, unknownActivity: Bool = false) {
     let ordered = Evidence.ordered(all)
     let inside = ordered.filter { window.contains($0.at) }
     evidence = inside
     if !inside.isEmpty { recent = true }
-    else if ordered.contains(where: { $0.at == nil }) { recent = nil }
+    else if unknownActivity || ordered.contains(where: { $0.at == nil }) { recent = nil }
     else { recent = false }
     let commits = inside.filter { $0.source == .git }
     people = commits.filter { $0.actor == .human }.count
@@ -171,6 +171,21 @@ public struct DirectSummary: Equatable, Sendable {
 /// Reads commit heads of the allowed projects one at a time. Each read first asks whether that project may still be
 /// read, so stopping or changing the choice reaches every read not started yet, and a cancelled collection starts none.
 public enum ActivityCollector {
+  /// Verify just the selected registration immediately before reading it. No git fallback for an unverified entry.
+  public static func collectRegistered(_ entries: [ProjectCatalog.Entry], until now: Date,
+                                       runner: ProjectRegistrationReader,
+                                       stillReads: @Sendable (String) async -> Bool) async -> [(String, ActivitySummary)] {
+    var result: [(String, ActivitySummary)] = []
+    for entry in entries {
+      guard !Task.isCancelled else { break }
+      let id = entry.project.id
+      guard let binding = await OrcaWorkspaces.binding(for: entry, runner: runner, stillReads: stillReads) else { continue }
+      result += await collect(allowed: [id: entry.folder], bindings: [id: binding], until: now,
+                              runner: runner, stillReads: stillReads)
+    }
+    return result
+  }
+
   public static func collect(allowed: [String: String], bindings: [String: OrcaWorkspaces.Binding] = [:],
                              until now: Date, runner: ReadRunner,
                              stillReads: @Sendable (String) async -> Bool) async -> [(String, ActivitySummary)] {
@@ -178,20 +193,26 @@ public enum ActivityCollector {
     var found: [(String, ActivitySummary)] = []
     for (id, folder) in allowed.sorted(by: { $0.key < $1.key }) {
       guard !Task.isCancelled else { break }
-      guard await stillReads(id) else { continue }
+      guard await stillReads(id), !Task.isCancelled else { continue }
       let gate = ReadGate(allowed: [id: folder], bindings: bindings[id].map { [id: $0] } ?? [:], runner: runner)
       // Orca only for a bound project; its list says a workspace exists, never when anyone worked.
-      var evidence = OrcaWorkspaces.read(project: id, gate: gate).evidence
+      let workspaces = OrcaWorkspaces.read(project: id, gate: gate)
+      let registered = gate.bindings[id]?.setupId != nil
+      if registered && (workspaces.handling == .discard || workspaces.handling == .block) { continue }
+      var evidence = workspaces.evidence
       // A stop or change while Orca answered throws the answer away and reads nothing more for this project.
       if gate.bindings[id] != nil {
-        guard !Task.isCancelled, await stillReads(id) else { continue }
+        guard !Task.isCancelled, await stillReads(id), !Task.isCancelled else { continue }
       }
       let command = ReadCommand.gitLog(path: folder, since: Int64(window.start.timeIntervalSince1970),
                                        until: Int64(now.timeIntervalSince1970))
       guard case .success(let data?) = gate.run(command, for: id) else { continue }
       // No record here says when no agent worked, so no commit is counted as a person's.
       evidence += CommitHead.parse(data).map { Evidence.commit($0, confirmedAuthors: [], agentAtTime: .unknown) }
-      found.append((id, ActivitySummary(evidence, window: window)))
+      if registered {
+        guard await stillReads(id), !Task.isCancelled else { continue }
+      }
+      found.append((id, ActivitySummary(evidence, window: window, unknownActivity: registered)))
     }
     return found
   }

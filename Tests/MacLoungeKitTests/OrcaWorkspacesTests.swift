@@ -200,4 +200,205 @@ final class OrcaWorkspacesTests: XCTestCase {
     private var n = 0
     func add() -> Int { lock.lock(); defer { lock.unlock() }; n += 1; return n }
   }
+
+  private final class Registration: ProjectRegistrationReader, @unchecked Sendable {
+    var requests: [[String]] = []
+    var activity: [ReadCommand] = []
+    var repo: [String: Any] = ["id": "repo-a", "path": "/synthetic/A", "kind": "git",
+                             "gitRemoteIdentity": ["canonicalKey": "github.com/Example/Atlas"]]
+    var setup: [String: Any] = ["id": "setup-1", "repoId": "repo-a", "path": "/synthetic/A", "kind": "git",
+                              "projectId": "github:example/atlas", "hostId": "local", "setupState": "ready"]
+    var count = 1
+    var ok = true
+    var workspaces: Data?
+    var commits = Data()
+    func registration(_ request: OrcaWorkspaces.RegistrationQuery) -> Data? {
+      requests.append(request.arguments)
+      let result: [String: Any] = request.arguments.first == "repo"
+        ? ["repo": repo] : ["setups": Array(repeating: setup, count: count)]
+      return try? JSONSerialization.data(withJSONObject: ["ok": ok, "result": result])
+    }
+    func run(_ command: ReadCommand) -> Data? {
+      activity.append(command)
+      return command.source == .orca ? workspaces : commits
+    }
+  }
+
+  private func catalog(_ ids: [String]) -> [ProjectCatalog.Entry] {
+    let rows = ids.map { ["id": $0, "kind": "git", "path": "/synthetic/A", "displayName": "Atlas"] }
+    return ProjectCatalog.parse(data(["ok": true, "result": ["repos": rows]]))
+  }
+
+  private func registeredRow() -> [String: Any] {
+    var value = row(1)
+    value["projectId"] = "github:example/atlas"
+    value["hostId"] = "local"
+    value["identity"] = ["executionHostId": "local", "instanceId": "inst-1"]
+    value["workspaceStatus"] = "idle"
+    return value
+  }
+
+  func testRegisteredCollectionRequiresAnExactSetupAndNeverInfersIdle() async throws {
+    let runner = Registration()
+    runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+    let entries = catalog(["repo-a"])
+    let found = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner) { _ in true }
+    XCTAssertEqual(runner.requests, [
+      ["repo", "show", "--repo", "id:repo-a", "--environment", "local", "--json"],
+      ["project", "setups", "--project", "github:example/atlas", "--host", "local", "--environment", "local", "--json"]
+    ])
+    XCTAssertEqual(runner.activity.map(\.source), [.orca, .git])
+    XCTAssertEqual(runner.activity.first, .orcaWorkspaces(repo: "repo-a"))
+    let summary = try XCTUnwrap(found.first?.1)
+    XCTAssertNil(summary.recent)
+    XCTAssertEqual(summary.people, 0)
+    XCTAssertTrue(summary.evidence.isEmpty)
+    XCTAssertNil(summary.line(project: "Atlas"))
+    let empty = Registration()
+    empty.workspaces = data(answer(rows: [], hosts: ["local"]))
+    let second = await ActivityCollector.collectRegistered(entries, until: Date(), runner: empty) { _ in true }
+    XCTAssertEqual(second.count, 1)
+    XCTAssertNil(second.first?.1.recent)
+  }
+
+  func testNoActivityBeforeBothRegistrationsMatch() async {
+    let cases: [(Registration) -> Void] = [
+      { $0.ok = false }, { $0.repo["id"] = "other" }, { $0.repo["path"] = "/synthetic/A-copy" },
+      { $0.repo["kind"] = "folder" }, { $0.repo["gitRemoteIdentity"] = nil },
+      { $0.repo["gitRemoteIdentity"] = ["canonicalKey": "github.com.evil/Example/Atlas"] },
+      { $0.count = 0 }, { $0.count = 2 }, { $0.setup["repoId"] = "other" },
+      { $0.setup["projectId"] = "repo-a" }, { $0.setup["projectId"] = nil },
+      { $0.setup["path"] = "/synthetic/A-copy" }, { $0.setup["hostId"] = "elsewhere" },
+      { $0.setup["setupState"] = "setting-up" }, { $0.setup["id"] = "" }, { $0.setup["kind"] = "folder" }
+    ]
+    for (index, mutate) in cases.enumerated() {
+      let runner = Registration()
+      mutate(runner)
+      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner) { _ in true }
+      XCTAssertTrue(result.isEmpty && runner.activity.isEmpty, "case \(index)")
+    }
+    for ids in [[""], ["../r"], ["repo-a", "repo-b"]] {
+      let runner = Registration()
+      _ = await ActivityCollector.collectRegistered(catalog(ids), until: Date(), runner: runner) { _ in true }
+      XCTAssertTrue(runner.requests.isEmpty && runner.activity.isEmpty)
+    }
+  }
+
+  func testRevocationBetweenMetadataReadsStopsNextCommand() async {
+    for limit in 0...4 {
+      let runner = Registration()
+      runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+      let ticks = Counter()
+      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner) { _ in
+        ticks.add() <= limit
+      }
+      XCTAssertTrue(result.isEmpty)
+      XCTAssertEqual(runner.requests.count, min(limit, 2))
+      XCTAssertEqual(runner.activity.map(\.source), limit == 4 ? [.orca, .git] : limit == 3 ? [.orca] : [])
+    }
+  }
+
+  func testWrongWorkspaceSetupOrHostDiscardsAndStopsGit() async {
+    for field in ["projectHostSetupId", "hostId", "identity", "repoId", "projectId"] {
+      let runner = Registration()
+      var value = registeredRow()
+      value[field] = field == "identity" ? ["instanceId": "inst-1", "executionHostId": "other"] as Any : "other"
+      runner.workspaces = data(answer(rows: [value], hosts: ["local", "other"]))
+      let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(), runner: runner) { _ in true }
+      XCTAssertTrue(result.isEmpty)
+      XCTAssertEqual(runner.activity.map(\.source), [.orca])
+    }
+  }
+
+  private func temporaryStore() -> URL {
+    URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory())
+      .appendingPathComponent(UUID().uuidString)
+  }
+
+  func testUpgradeRequiresFreshPermissionButDoesNotRepeatARefusal() async throws {
+    for granted in [true, false] {
+      let scratch = temporaryStore()
+      defer { try? FileManager.default.removeItem(at: scratch) }
+      let store = ProjectReadingStore(folder: scratch)
+      let entries = catalog(["repo-a"])
+      let ids = entries.map(\.project.id)
+      var keeper = ProjectReadingKeeper(store: store)
+      keeper.use(registration: "phone")
+      keeper.update(projects: entries.map(\.project))
+      XCTAssertTrue(keeper.choose(reading: granted ? ids : []))
+      let old = try XCTUnwrap(keeper.question)
+      keeper = ProjectReadingKeeper(store: store)
+      keeper.use(registration: "phone")
+      keeper.update(catalog: entries)
+      XCTAssertEqual(keeper.asking, granted ? ids : [])
+      XCTAssertEqual(keeper.receive(ProjectAnswer(question: old.id, reading: ids)), .stale)
+      let reading = keeper.reading
+      XCTAssertTrue(reading.isEmpty)
+      let runner = Registration()
+      _ = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner) { reading.contains($0) }
+      XCTAssertTrue(runner.requests.isEmpty && runner.activity.isEmpty)
+    }
+  }
+
+  func testIndependentCommitTimeDoesNotTurnWorkspaceStatusIntoHumanEvidence() async throws {
+    let runner = Registration()
+    runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+    runner.commits = Data(["abc1234", "1700000000", "x", "x", "", ""].joined(separator: "\u{1f}").utf8)
+    let result = await ActivityCollector.collectRegistered(catalog(["repo-a"]), until: Date(timeIntervalSince1970: 1700000100),
+                                                           runner: runner) { _ in true }
+    let summary = try XCTUnwrap(result.first?.1)
+    XCTAssertEqual(summary.recent, true)
+    XCTAssertEqual(summary.evidence.map(\.source), [.git])
+    XCTAssertEqual(summary.people, 0)
+    XCTAssertEqual(summary.unknown, 1)
+  }
+
+  func testOnlyChosenRegistrationIsQueriedEvenWhenNamesMatch() async throws {
+    let rows = [
+      ["id": "repo-b", "kind": "git", "path": "/synthetic/B", "displayName": "Atlas"],
+      ["id": "repo-a", "kind": "git", "path": "/synthetic/A", "displayName": "Atlas"]
+    ]
+    let entries = ProjectCatalog.parse(data(["ok": true, "result": ["repos": rows]]))
+    XCTAssertEqual(entries.count, 2)
+    let scratch = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    var keeper = ProjectReadingKeeper(store: ProjectReadingStore(folder: scratch))
+    keeper.use(registration: "phone")
+    keeper.update(catalog: entries)
+    let chosen = try XCTUnwrap(entries.first { $0.repoId == "repo-a" }?.project.id)
+    let question = try XCTUnwrap(keeper.question)
+    XCTAssertEqual(keeper.receive(ProjectAnswer(question: question.id, reading: [chosen])), .saved)
+    let reading = keeper.reading
+    let runner = Registration()
+    runner.workspaces = data(answer(rows: [registeredRow()], hosts: ["local"]))
+    let found = await ActivityCollector.collectRegistered(entries, until: Date(), runner: runner) { reading.contains($0) }
+    XCTAssertEqual(found.map { $0.0 }, [chosen])
+    XCTAssertEqual(runner.requests.count, 2)
+    XCTAssertEqual(runner.activity.map(\.scope), ["repo-a", "/synthetic/A"])
+  }
+
+  func testSamePathDifferentRegistrationCannotInheritAChoice() throws {
+    let scratch = temporaryStore()
+    let store = ProjectReadingStore(folder: scratch)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    let a = catalog(["repo-a"]), b = catalog(["repo-b"])
+    var keeper = ProjectReadingKeeper(store: store)
+    keeper.use(registration: "phone")
+    keeper.update(catalog: a)
+    let question = try XCTUnwrap(keeper.question)
+    let answer = ProjectAnswer(question: question.id, reading: a.map(\.project.id))
+    XCTAssertEqual(keeper.receive(answer), .saved)
+    keeper = ProjectReadingKeeper(store: store)
+    keeper.use(registration: "phone")
+    keeper.update(catalog: a)
+    XCTAssertEqual(keeper.reading, Set(answer.reading))
+    keeper.update(catalog: b)
+    XCTAssertEqual(keeper.receive(answer), .stale)
+    XCTAssertTrue(keeper.reading.isEmpty)
+    XCTAssertEqual(keeper.asking, answer.reading)
+    XCTAssertEqual(keeper.receive(ProjectAnswer(question: try XCTUnwrap(keeper.question).id, reading: answer.reading)), .saved)
+    XCTAssertEqual(keeper.reading, Set(answer.reading))
+    keeper.use(registration: nil)
+    XCTAssertTrue(keeper.reading.isEmpty)
+  }
 }
