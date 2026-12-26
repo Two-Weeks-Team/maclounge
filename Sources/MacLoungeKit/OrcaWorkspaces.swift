@@ -65,6 +65,9 @@ public enum OrcaWorkspaces {
     /// The workspace instances known to belong to the project; empty when every workspace of the repository does.
     public let instanceIds: Set<String>
 
+    /// The repository, project and setup together: a change in any of them is a different project to read.
+    public var registrationKey: String { [repoId, projectId, setupId ?? ""].joined(separator: "\u{1f}") }
+
     public init(repoId: String, projectId: String, instanceIds: Set<String> = [], setupId: String? = nil) {
       self.setupId = setupId
       self.repoId = repoId
