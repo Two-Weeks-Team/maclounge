@@ -150,6 +150,103 @@ extension CacheOutcome.Folder.State {
   }
 }
 
+/// One position on one Mac look. The decision ID belongs to the separate, retained Mac question.
+/// Use the corresponding return folder's display label. No locations, volume IDs or registration data here.
+public struct CacheSecondKey: Codable, Equatable, Sendable {
+  public let decision: UUID
+  public let offer: UUID
+  public let look: UUID
+  public let generation: Int
+  public let index: Int
+
+  fileprivate func matches(_ view: CacheReturnView) -> Bool {
+    guard decision != offer, offer == view.offer, look == view.look, generation == view.generation,
+          generation >= 0, generation < Int.max, !view.inFlight, view.reason == nil,
+          let folders = view.folders, folders.indices.contains(index) else { return false }
+    return folders[index].state == .moved
+  }
+}
+
+public struct CacheSecondQuestion: Codable, Equatable, Sendable {
+  public let key: CacheSecondKey
+  public let secondsLeft: TimeInterval
+}
+
+public struct CacheSecondReply: Codable, Equatable, Sendable {
+  public enum Choice: String, Codable, Sendable { case status, decline, approvePermanently }
+  public let key: CacheSecondKey
+  public let choice: Choice
+}
+
+public struct CacheSecondResult: Codable, Equatable, Sendable {
+  public enum State: String, Codable, Sendable { case cancelled, expired, blocked, unknown, completed }
+  public let key: CacheSecondKey
+  public let state: State
+  private let change: Int64?
+  public var deltaBytes: Int64? { state == .completed ? change : nil }
+
+  /// Supply the original Mac outcome fields and its validated deltaBytes, never the move size.
+  public init?(matching key: CacheSecondKey, decision: UUID, offer: UUID, index: Int,
+               state: State, verifiedDeltaBytes: Int64?) {
+    guard key.decision == decision, key.offer == offer, key.index == index else { return nil }
+    self.init(key: key, state: state, verifiedDeltaBytes: verifiedDeltaBytes)
+  }
+
+  init(key: CacheSecondKey, state: State, verifiedDeltaBytes: Int64? = nil) {
+    self.key = key
+    self.state = state
+    change = state == .completed ? verifiedDeltaBytes : nil
+  }
+}
+
+/// Mac only. Retain alongside the verified PhoneCacheSecondChoice on the same serialized desk.
+/// Invalidate on disconnect, loss of scope or a competing choice. Never recreate from a reply.
+public final class CacheSecondGate {
+  private let key: CacheSecondKey
+  private let target: String
+  private let revision: Int
+  private let folder: CacheOutcome.Folder
+  private let start: Date
+  private let expires: Date
+  private var open = true
+
+  public init?(decision: UUID, request: CacheReturnRequest, view: CacheReturnView,
+               index: Int, now: Date, expires: Date) {
+    let key = CacheSecondKey(decision: decision, offer: request.offer, look: view.look,
+                             generation: view.generation, index: index)
+    guard request.choice == nil, request.second == nil, now < expires, key.matches(view),
+          let folders = view.folders else { return nil }
+    folder = folders[index]
+    self.key = key
+    target = request.target
+    revision = request.revision
+    start = now
+    self.expires = expires
+  }
+
+  public func invalidate() { open = false }
+
+  public func question(current: CacheReturnView?, now: Date) -> CacheSecondQuestion? {
+    guard open, let current, key.matches(current), current.folders?[key.index] == folder,
+          now >= start, now < expires,
+          expires.timeIntervalSince(now).isFinite else {
+      invalidate()
+      return nil
+    }
+    return CacheSecondQuestion(key: key, secondsLeft: expires.timeIntervalSince(now))
+  }
+
+  /// Route only an explicit answer to the retained Mac object. Its authorization and ledger checks still apply.
+  public func take(_ request: CacheReturnRequest, current: CacheReturnView?, now: Date) -> CacheSecondReply.Choice? {
+    guard question(current: current, now: now) != nil else { return nil }
+    guard request.offer == key.offer, request.target == target, request.revision == revision,
+          request.choice == nil else { invalidate(); return nil }
+    guard let reply = request.second, reply.key == key else { return nil }
+    invalidate()
+    return reply.choice == .status ? nil : reply.choice
+  }
+}
+
 /// The iPhone asks where each folder of one moved cache is now, and may ask to put chosen ones back. It names the
 /// answer that moved them and places in the Mac's receipt, never a path.
 public struct CacheReturnRequest: Codable, Equatable, Sendable {
@@ -172,14 +269,36 @@ public struct CacheReturnRequest: Codable, Equatable, Sendable {
   public let offer: UUID
   public let target: String
   public let revision: Int
-  /// Nil only asks where the folders are now.
+  /// When both choice and second are nil this only asks where the folders are now.
   public let choice: Choice?
+  public let second: CacheSecondReply?
 
   public init(offer: UUID, target: String, revision: Int, choice: Choice? = nil) {
     self.offer = offer
     self.target = target
     self.revision = revision
     self.choice = choice
+    second = nil
+  }
+
+  fileprivate init(_ current: CacheDecision.Returning, second: CacheSecondReply) {
+    offer = current.offer
+    target = current.target
+    revision = current.revision
+    choice = nil
+    self.second = second
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    offer = try c.decode(UUID.self, forKey: .offer)
+    target = try c.decode(String.self, forKey: .target)
+    revision = try c.decode(Int.self, forKey: .revision)
+    choice = try c.decodeIfPresent(Choice.self, forKey: .choice)
+    second = try c.decodeIfPresent(CacheSecondReply.self, forKey: .second)
+    guard choice == nil || second == nil else {
+      throw DecodingError.dataCorruptedError(forKey: .second, in: c, debugDescription: "Conflicting cache choices")
+    }
   }
 }
 
@@ -196,8 +315,14 @@ public struct CacheReturnView: Codable, Equatable, Sendable {
   public let folders: [CacheOutcome.Folder]?
   public let reason: String?
 
+  public let question: CacheSecondQuestion?
+  public let secondResult: CacheSecondResult?
+
   public init(offer: UUID, look: UUID, generation: Int, inFlight: Bool, folders: [CacheOutcome.Folder]?,
-              reason: String? = nil) {
+              reason: String? = nil, question: CacheSecondQuestion? = nil,
+              secondResult: CacheSecondResult? = nil) {
+    self.question = question
+    self.secondResult = secondResult
     self.offer = offer
     self.look = look
     self.generation = generation
@@ -228,6 +353,7 @@ public struct CacheDecision: Equatable, Sendable {
     public let target: String
     public let revision: Int
     public var choice: CacheReturnRequest.Choice?
+    public fileprivate(set) var secondResult: CacheSecondResult?
   }
 
   public private(set) var offer: CacheOffer?
@@ -254,20 +380,96 @@ public struct CacheDecision: Equatable, Sendable {
 
   /// Sent with every status while a moved cache's folders are shown or a put back is on its way.
   public var returnRequest: CacheReturnRequest? {
-    returning.map { CacheReturnRequest(offer: $0.offer, target: $0.target, revision: $0.revision, choice: $0.choice) }
+    guard let current = returning else { return nil }
+    if secondShared, let result = current.secondResult, result.state == .unknown {
+      return CacheReturnRequest(current, second: .init(key: result.key, choice: .status))
+    }
+    return CacheReturnRequest(offer: current.offer, target: current.target, revision: current.revision, choice: current.choice)
+  }
+
+  /// The deadline and unsent choice exist only for the uninterrupted authenticated exchange.
+  private var secondDeadline: TimeInterval?
+  private var queuedSecond: CacheSecondReply?
+  private var dismissedSecond: UUID?
+  private var secondShared = false
+  public var secondResult: CacheSecondResult? { returning?.secondResult }
+
+  /// Dismissal, postponement and transport interruption are not decisions.
+  public mutating func dismissSecond() {
+    if let id = returned?.question?.key.decision { dismissedSecond = id }
+    secondDeadline = nil
+    queuedSecond = nil
+  }
+
+  private func availableSecond(now: TimeInterval) -> CacheSecondKey? {
+    guard secondShared, let deadline = secondDeadline, now < deadline,
+          let view = returned, let key = view.question?.key, key.matches(view),
+          key.decision != dismissedSecond, key.decision != secondResult?.key.decision,
+          answer == nil, returning?.offer == key.offer, outcome?.offer == key.offer, outcome?.state == .moved,
+          canChooseRow(key.index) else { return nil }
+    return key
+  }
+
+  public func secondQuestion(now: TimeInterval) -> CacheSecondKey? {
+    queuedSecond == nil ? availableSecond(now: now) : nil
+  }
+
+  @discardableResult
+  public mutating func chooseSecond(_ key: CacheSecondKey, choice: CacheSecondReply.Choice,
+                                    now: TimeInterval) -> Bool {
+    guard choice != .status, secondQuestion(now: now) == key else { return false }
+    queuedSecond = CacheSecondReply(key: key, choice: choice)
+    return true
+  }
+
+  /// Use once when forming the next authenticated status, after receiving its poll.
+  /// A lost frame can only lead to a lookup, even if no operation was recorded.
+  public mutating func takeReturnRequest(now: TimeInterval) -> CacheReturnRequest? {
+    guard let reply = queuedSecond else { return returnRequest }
+    let valid = availableSecond(now: now) == reply.key
+    dismissSecond()
+    guard valid, let current = returning else { return returnRequest }
+    returning?.secondResult = CacheSecondResult(key: reply.key, state: .unknown)
+    return CacheReturnRequest(current, second: reply)
+  }
+
+  private mutating func receiveSecond(_ view: CacheReturnView, now: TimeInterval) {
+    if secondShared, let result = view.secondResult, let pending = secondResult,
+       pending.state == .unknown, pending.key == result.key, result.key.offer == view.offer,
+       view.generation > result.key.generation, !view.inFlight, view.reason == nil,
+       let folders = view.folders, folders.indices.contains(result.key.index),
+       result.state != .completed || folders[result.key.index].state == .unknown {
+      returning?.secondResult = result
+    }
+    guard secondShared, let question = view.question, view.secondResult == nil,
+          question.key.matches(view), question.secondsLeft.isFinite, question.secondsLeft > 0,
+          now.isFinite, (now + question.secondsLeft).isFinite else {
+      dismissSecond()
+      return
+    }
+    if returned?.question?.key != question.key || returned?.folders != view.folders { dismissSecond() }
+    let end = now + question.secondsLeft
+    secondDeadline = min(secondDeadline ?? end, end)
+  }
+
+  private func canChooseRow(_ index: Int) -> Bool {
+    guard let returning, returning.choice == nil, let view = returned, view.offer == returning.offer, !view.inFlight,
+          let folders = view.folders, folders.indices.contains(index), folders[index].state == .moved else { return false }
+    guard let result = secondResult else { return true }
+    return result.state != .unknown && view.generation > result.key.generation
+      && !(result.state == .completed && result.key.index == index)
   }
 
   /// Whether this folder can be put back now: the Mac's latest look shows it in the Trash and nothing is under way.
   public func canPutBack(_ index: Int) -> Bool {
-    guard let returning, returning.choice == nil, let view = returned, view.offer == returning.offer, !view.inFlight,
-          let folders = view.folders, folders.indices.contains(index) else { return false }
-    return folders[index].state == .moved
+    queuedSecond == nil && canChooseRow(index)
   }
 
   /// Records the choice to put one folder back, on the Mac's latest look. False when it can't be chosen now.
   @discardableResult
   public mutating func putBack(_ index: Int) -> Bool {
     guard canPutBack(index), let view = returned else { return false }
+    dismissSecond()
     returning?.choice = .init(look: view.look, generation: view.generation, indices: [index])
     return true
   }
@@ -281,6 +483,8 @@ public struct CacheDecision: Equatable, Sendable {
       deadline = nil
     }
     self.offer = offer
+    secondShared = shared == true
+    if !secondShared || view == nil || view?.offer != returning?.offer { dismissSecond() }
     if shared == false {
       // Sharing stopped: nothing chosen before goes on to the Mac, now or when it comes back, and nothing is guessed.
       if let answer {
@@ -315,14 +519,20 @@ public struct CacheDecision: Equatable, Sendable {
       old.offer == view.offer && old.look == view.look && old.folders != nil && view.folders != nil
         && (view.generation < old.generation || (view.generation == old.generation && view.inFlight && !old.inFlight))
     } ?? false
-    if !stale { returned = view }
+    if stale {
+      // D2 may keep showing its settled look, but never send a queued irreversible answer on it.
+      dismissSecond()
+    } else {
+      receiveSecond(view, now: now)
+      returned = view
+    }
     // The choice ends once a newer look shows it handled, or when its look is gone or shows nothing.
     if let choice = current.choice,
        view.look != choice.look || view.folders == nil || view.generation > choice.generation {
       returning?.choice = nil
     }
     // A result already read ends the lookup once nothing more is on its way.
-    if self.outcome == nil, answer == nil, returning?.choice == nil {
+    if self.outcome == nil, answer == nil, returning?.choice == nil, secondResult?.state != .unknown {
       returning = nil
       returned = nil
     }
@@ -332,14 +542,16 @@ public struct CacheDecision: Equatable, Sendable {
   /// folders, it was not answered, and its time has not run out. The time left changes with every card, so only what
   /// was decided on is compared.
   public func canAnswer(_ offer: CacheOffer, now: TimeInterval) -> Bool {
-    guard let current = self.offer, current.id == offer.id, current.target == offer.target,
+    guard queuedSecond == nil, secondResult?.state != .unknown,
+          let current = self.offer, current.id == offer.id, current.target == offer.target,
           current.revision == offer.revision, let deadline, answer == nil, outcome?.offer != offer.id else { return false }
     return now < deadline
   }
 
   /// The user read the final outcome: it is not told again. One still under way stays.
   public mutating func forgetOutcome() {
-    guard answer == nil else { return }
+    guard answer == nil, secondResult?.state != .unknown else { return }
+    dismissSecond()
     outcome = nil
     if returning?.choice == nil {
       returning = nil
