@@ -431,21 +431,58 @@ public enum ResultCleanup {
                                       freeAfter: free(folder), at: now))
     }
 
+    /// A nil fingerprint asks only about occupancy. Never treat a failed lookup as an empty path.
+    public struct RestoreIO {
+        enum Probe { case absent, matching, different, unknown }
+        var probe: (String, String?) -> Probe
+        var putBack: (ResultReceipt.Moved) -> Bool
+
+        public static var exclusive: Self {
+            Self(probe: { path, expected in
+                var s = stat()
+                guard lstat(path, &s) == 0 else { return errno == ENOENT ? .absent : .unknown }
+                guard let expected else { return .different }
+                let actual = ResultBundles.describe(URL(fileURLWithPath: path)).fingerprint
+                return actual == expected ? .matching : .different
+            }, putBack: { item in
+                renamex_np(item.trashed, item.original, UInt32(RENAME_EXCL)) == 0
+            })
+        }
+    }
+
     /// Puts each moved file back where it was, if it is still the file that moved and nothing has taken its place;
     /// returns the ones that could not go back, where they are and why.
     @discardableResult
     public static func restore(_ moved: [ResultReceipt.Moved]) -> [Unrestored] {
+        var io = RestoreIO.exclusive
+        io.putBack = { item in
+            (try? FileManager.default.moveItem(atPath: item.trashed, toPath: item.original)) != nil
+        }
+        return restore(moved, using: io, allowed: { _ in true })
+    }
+
+    static func restore(_ moved: [ResultReceipt.Moved], using io: RestoreIO,
+                        allowed: (String) -> Bool) -> [Unrestored] {
         moved.reversed().compactMap { item in
-            let fm = FileManager.default
-            var s = stat()
-            if lstat(item.original, &s) == 0 { return Unrestored(item: item, why: .occupied) }
-            guard lstat(item.trashed, &s) == 0 else { return Unrestored(item: item, why: .missing) }
-            guard ResultBundles.describe(URL(fileURLWithPath: item.trashed)).fingerprint == item.fingerprint else {
-                return Unrestored(item: item, why: .replaced)
+            func left(_ why: Unrestored.Why) -> Unrestored { Unrestored(item: item, why: why) }
+            guard allowed(item.original) else { return left(.failed) }
+            switch io.probe(item.original, nil) {
+            case .unknown: return left(.failed)
+            case .absent: break
+            default: return left(.occupied)
             }
-            guard (try? fm.moveItem(atPath: item.trashed, toPath: item.original)) != nil else {
-                return Unrestored(item: item, why: .failed)
+            switch io.probe(item.trashed, item.fingerprint) {
+            case .absent: return left(.missing)
+            case .different: return left(.replaced)
+            case .unknown: return left(.failed)
+            case .matching: break
             }
+            guard allowed(item.original) else { return left(.failed) }
+            guard io.putBack(item) else {
+                return left(io.probe(item.original, nil) == .different ? .occupied : .failed)
+            }
+            guard io.probe(item.original, item.fingerprint) == .matching,
+                  io.probe(item.trashed, nil) == .absent else { return left(.failed) }
             return nil
         }
     }

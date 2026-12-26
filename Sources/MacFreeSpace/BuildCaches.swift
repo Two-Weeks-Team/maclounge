@@ -523,6 +523,20 @@ public struct PhoneCacheOffer: Sendable {
         target = Data(SHA256.hash(data: Data(parts.joined(separator: "\0").utf8))).base64EncodedString()
     }
 
+    /// The frozen outcome of an interrupted cleanup, in the order offered. Not authority to retry.
+    public struct Recovery: Codable, Equatable, Sendable {
+        public enum State: Codable, Equatable, Sendable {
+            case notMoved, moved, restored, pending(Unrestored.Why), unknown(Unrestored.Why?)
+        }
+        public let original: String
+        public let move: ResultReceipt.Moved?
+        public let state: State
+    }
+
+    fileprivate func canRestore(_ path: String) -> Bool {
+        Root(scope.root) == root && BuildCaches.inside(path, root: root.path, last: false)
+    }
+
     private struct Saved: Codable {
         enum Outcome: Codable {
             case moved(CacheReceipt)
@@ -535,18 +549,21 @@ public struct PhoneCacheOffer: Sendable {
         let root: Root
         let approve: Bool
         let outcome: Outcome
+        let recovery: [Recovery]?
     }
 
     /// Read only. Missing results (including an interrupted claim) are unknown, never permission to execute.
     /// current must still authorize this exact card. Expiry limits moving, not reading its original receipt.
     public static func replay(id: UUID, target: String, registration: String, revision: Int, approve: Bool,
-                              current: () -> Scope?, ledger: CacheLedger = .standard) -> Result<CacheReceipt?, ResultCleanup.Held>? {
+                              current: () -> Scope?, ledger: CacheLedger = .standard,
+                              recovery: ([Recovery]) -> Void = { _ in }) -> Result<CacheReceipt?, ResultCleanup.Held>? {
         do {
             guard let bytes = try ledger.read().phoneResults?[id.uuidString] else { return nil }
             let saved = try JSONDecoder().decode(Saved.self, from: bytes)
             guard saved.id == id, saved.target == target, saved.approve == approve,
                   saved.scope.registration == registration, saved.scope.revision == revision,
                   current() == saved.scope, Root(saved.scope.root) == saved.root else { return .failure(.changed) }
+            if let rows = saved.recovery { recovery(rows) }
             switch saved.outcome {
             case .moved(let receipt): return .success(receipt)
             case .kept: return .success(nil)
@@ -555,9 +572,9 @@ public struct PhoneCacheOffer: Sendable {
         } catch { return .failure(.unreadable) }
     }
 
-    private func save(_ outcome: Saved.Outcome, approve: Bool, in record: inout CacheRecord) throws {
+    private func save(_ outcome: Saved.Outcome, approve: Bool, recovery: [Recovery]? = nil, in record: inout CacheRecord) throws {
         guard record.phoneResults?[id.uuidString] == nil else { throw CacheLedger.Unreadable() }
-        let saved = Saved(id: id, target: target, scope: scope, root: root, approve: approve, outcome: outcome)
+        let saved = Saved(id: id, target: target, scope: scope, root: root, approve: approve, outcome: outcome, recovery: recovery)
         // Preserve subsecond receipt times independently of the v1 ledger's whole-second ISO dates.
         let bytes = try JSONEncoder().encode(saved)
         if record.phoneResults == nil { record.phoneResults = [:] }
@@ -576,12 +593,14 @@ public struct PhoneCacheOffer: Sendable {
                         current: () -> Scope?, now: () -> Date = Date.init, activity: CacheActivity = .system,
                         ledger: CacheLedger = .standard, spent: SpentApprovals = CacheCleanup.spentStandard,
                         free: (URL) -> Int64? = SimulatorCleanup.freeBytes,
+                        restoreIO: ResultCleanup.RestoreIO = .exclusive,
+                        recovery: ([Recovery]) -> Void = { _ in },
                         mover: ResultCleanup.Mover = ResultCleanup.trash) -> Result<CacheReceipt?, ResultCleanup.Held> {
         guard id == self.id, target == self.target, registration == scope.registration, revision == scope.revision
         else { return .failure(.changed) }
         func previous() -> Result<CacheReceipt?, ResultCleanup.Held>? {
             Self.replay(id: id, target: target, registration: registration, revision: revision,
-                        approve: approve, current: current, ledger: ledger)
+                        approve: approve, current: current, ledger: ledger, recovery: recovery)
         }
         if let result = previous() { return result }
         // The winner can commit between the read and spend. Never run a second time if it has not.
@@ -590,6 +609,7 @@ public struct PhoneCacheOffer: Sendable {
             guard current() == scope, Root(scope.root) == root, eligible(cache) else { return .changed }
             return approval.valid(at: now()) ? nil : .expired
         }
+        var rows: [Recovery]?
         let result: Result<CacheReceipt?, ResultCleanup.Held>
         if let held = check() {
             result = .failure(held)
@@ -600,9 +620,11 @@ public struct PhoneCacheOffer: Sendable {
         } else {
             let before = free(URL(fileURLWithPath: cache.home))
             result = CacheCleanup.perform(approval, root: scope.root, now: now(), activity: activity, ledger: ledger,
-                                          claim: .phone(self, before), free: free, mover: mover, check: check).map(Optional.some)
+                                          claim: .phone(self, before), free: free, mover: mover, check: check,
+                                          restoreIO: restoreIO, report: { rows = $0 }).map(Optional.some)
         }
 
+        var reply = result
         do {
             switch result {
             case .success(.some), .failure(.unreadable), .failure(.incomplete(.unreadable, _)):
@@ -611,11 +633,12 @@ public struct PhoneCacheOffer: Sendable {
             case .success(nil):
                 try ledger.update { try save(.kept, approve: false, in: &$0) }
             case .failure(let held):
-                try ledger.update { try save(.held(held), approve: approve, in: &$0) }
+                try ledger.update { try save(.held(held), approve: approve, recovery: rows, in: &$0) }
             }
-        } catch { return .failure(.unreadable) }
+        } catch { reply = .failure(.unreadable) }
         guard current() == scope, Root(scope.root) == root else { return .failure(.changed) }
-        return result
+        if let rows { recovery(rows) }
+        return reply
     }
 }
 
@@ -645,7 +668,9 @@ public enum CacheCleanup {
 
     fileprivate static func perform(_ approval: CacheApproval, root: URL, now: Date, activity: CacheActivity,
                                     ledger: CacheLedger, claim: Claim, free: (URL) -> Int64?,
-                                    mover: ResultCleanup.Mover, check: () -> ResultCleanup.Held?) -> Result<CacheReceipt, ResultCleanup.Held> {
+                                    mover: ResultCleanup.Mover, check: () -> ResultCleanup.Held?,
+                                    restoreIO: ResultCleanup.RestoreIO = .exclusive,
+                                    report: ([PhoneCacheOffer.Recovery]) -> Void = { _ in }) -> Result<CacheReceipt, ResultCleanup.Held> {
         guard approval.valid(at: now) else { return .failure(.expired) }
         guard let record = try? ledger.read() else { return .failure(.unreadable) }
         // A record that cannot be written stops the run before anything moves.
@@ -681,8 +706,30 @@ public enum CacheCleanup {
             before = measured
         }
         var moved: [ResultReceipt.Moved] = []
-        func undo(_ held: ResultCleanup.Held) -> Result<CacheReceipt, ResultCleanup.Held> {
-            let left = ResultCleanup.restore(moved)
+        func undo(_ held: ResultCleanup.Held, uncertain: String? = nil) -> Result<CacheReceipt, ResultCleanup.Held> {
+            guard case let .phone(offer, _) = claim else {
+                let left = ResultCleanup.restore(moved)
+                return .failure(left.isEmpty ? held : .incomplete(held, left))
+            }
+            // If the mover lost its destination, stop writes until the unknown effect is reconciled.
+            let left = uncertain == nil ? ResultCleanup.restore(moved, using: restoreIO, allowed: offer.canRestore) : []
+            report(cache.folders.map { path in
+                guard let item = moved.first(where: { $0.original == path }) else {
+                    return .init(original: path, move: nil, state: path == uncertain ? .unknown(nil) : .notMoved)
+                }
+                let why = left.first(where: { $0.item == item })?.why
+                let state: PhoneCacheOffer.Recovery.State
+                if uncertain == nil && why == nil {
+                    state = .restored
+                } else if restoreIO.probe(item.trashed, item.fingerprint) != .matching {
+                    state = .unknown(why)
+                } else if let why {
+                    state = .pending(why)
+                } else {
+                    state = .moved
+                }
+                return .init(original: path, move: item, state: state)
+            })
             return .failure(left.isEmpty ? held : .incomplete(held, left))
         }
         for folder in cache.folders {
@@ -691,9 +738,15 @@ public enum CacheCleanup {
             guard BuildCaches.inside(folder, root: realRoot.path) else { return undo(.changed) }
             guard let expected = approval.files[folder], ResultBundles.describe(url).fingerprint == expected else { return undo(.changed) }
             if let held = check() { return undo(held) }
-            guard let to = try? mover(url) else { return undo(.moveFailed) }
+            guard let to = try? mover(url) else {
+                if case let .phone(offer, _) = claim,
+                   !offer.canRestore(folder) || restoreIO.probe(folder, expected) != .matching {
+                    return undo(.moveFailed, uncertain: folder)
+                }
+                return undo(.moveFailed)
+            }
             moved.append(.init(original: folder, trashed: to.path, fingerprint: expected))
-            guard ResultBundles.describe(to).fingerprint == expected else { return undo(.changed) }
+            guard restoreIO.probe(to.path, expected) == .matching else { return undo(.changed) }
         }
         let receipt = CacheReceipt(cache: cache.id, planned: cache.folders, moved: moved, allocated: cache.allocated,
                                    regenerated: candidate.regenerated, freeBefore: before,
