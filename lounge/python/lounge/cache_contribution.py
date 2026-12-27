@@ -10,6 +10,7 @@ Use opaque aliases for scope, session and source, never paths or credentials.
 
 from copy import deepcopy
 from datetime import datetime
+from uuid import UUID
 
 from cottage.core import canonical, scrub, sha
 from . import cache_assignment as assignment
@@ -114,20 +115,56 @@ def _matches(mark, p, ids):
     )
 
 
+def _binding(g):
+    """Only a trusted local executor may supply the pending offer's exact row."""
+    if not (
+        isinstance(g, dict)
+        and _plan(g.get("plan"))
+        and g.get("allowed") is True
+        and g.get("phase") == "closing"
+        and g.get("role") == "executor"
+        and all(obs._id(g.get(k)) for k in ("execution", "actor", "session"))
+    ):
+        return None
+    binding = dict(g["plan"], executor=g["actor"], session=sha(g["session"]))
+    if "phoneRow" in g:
+        row = g["phoneRow"]
+        if not (
+            isinstance(row, dict)
+            and set(row) == {"offer", "index", "selection"}
+            and obs._count(row["index"])
+            and obs._id(row["offer"])
+            and isinstance(row["selection"], str)
+            and len(row["selection"]) == 64
+            and all(ch in "0123456789abcdef" for ch in row["selection"])
+        ):
+            return None
+        try:
+            offer = UUID(row["offer"])
+        except ValueError:
+            return None
+        if not offer.int or str(offer) != row["offer"].lower():
+            return None
+        binding["phoneRow"] = dict(row, offer=str(offer))
+    return binding
+
+
+def _same(mark, p, binding, execution, ids):
+    return (
+        _matches(mark, p, ids)
+        and mark["ref_id"] == execution
+        and mark["detail"] == dict(binding, closedAt=mark["detail"]["closedAt"])
+    )
+
+
 def close_plan(c, *, current, now):
     """Freeze the exact contributors before the host starts an execution.
     The returned signal ID acknowledges a ledger write only, never permission to act.
     """
     with c.tx():
         g = deepcopy(current())
-        if not (
-            isinstance(g, dict)
-            and _plan(g.get("plan"))
-            and g.get("allowed") is True
-            and g.get("phase") == "closing"
-            and g.get("role") == "executor"
-            and all(obs._id(g.get(k)) for k in ("execution", "actor", "session"))
-        ):
+        binding = _binding(g)
+        if binding is None:
             return None
         p, execution = g["plan"], g["execution"]
         at = now()
@@ -138,18 +175,20 @@ def close_plan(c, *, current, now):
         ids = _proofs(c, p, rows)
         if ids is None or not c.q("SELECT 1 FROM events WHERE id=?", p["event"]):
             return None
-        binding = dict(p, executor=g["actor"], session=sha(g["session"]))
         existing = _rows(c, p, CLOSED, execution)
         if existing:
             prior = existing[0]
-            if (
-                len(existing) == 1
-                and _matches(prior, p, ids)
-                and prior["ref_id"] == execution
-                and prior["detail"]["executor"] == binding["executor"]
-                and prior["detail"]["session"] == binding["session"]
-            ):
+            if len(existing) == 1 and _same(prior, p, binding, execution, ids):
                 return prior["id"]
+            return None
+        # Serialize uniqueness with the close itself. A retry cannot add a
+        # phone row to an older generic close or transfer an offer to another event.
+        if "phoneRow" in binding and c.q(
+            "SELECT 1 FROM signals WHERE json_extract(data,'$.kind')=? "
+            "AND json_extract(data,'$.detail.phoneRow.offer')=?",
+            CLOSED,
+            binding["phoneRow"]["offer"],
+        ):
             return None
         if (
             not obs._count(at)
@@ -176,9 +215,17 @@ def _closed_move(c, p, r):
     if len(rows) != 1:
         return False
     mark = rows[0]
+    if not _matches(mark, p, _proofs(c, p, _rows(c, p))):
+        return False
+    if "phoneRow" in mark["detail"]:
+        phone = mark["detail"]["phoneRow"]
+        if (
+            not isinstance(phone, dict)
+            or r["receipt"] != f"{phone.get('offer')}:{phone.get('index')}"
+        ):
+            return False
     return (
-        _matches(mark, p, _proofs(c, p, _rows(c, p)))
-        and mark["ref_id"] == r["execution"]
+        mark["ref_id"] == r["execution"]
         and mark["detail"]["executor"] == r["actor"]
         and mark["detail"]["closedAt"] <= r["finishedAt"]
     )

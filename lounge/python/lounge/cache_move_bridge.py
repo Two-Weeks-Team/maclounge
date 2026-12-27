@@ -26,6 +26,34 @@ def _alias(value):
     )
 
 
+def committed_row(c, *, current):
+    """Read a committed close for a still-pending offer. Never write or authorize.
+    Use the same trusted closing snapshot as close_plan. Return None on withdrawal.
+    """
+    with c.tx():
+        if c.depth != 1:  # A nested close may still roll back.
+            return None
+        g = deepcopy(current())
+        binding = cc._binding(g)
+        if not binding or "phoneRow" not in binding:
+            return None
+        p = g["plan"]
+        marks = cc._rows(c, p, cc.CLOSED, g["execution"])
+        if (
+            len(marks) != 1
+            or not cc._same(
+                marks[0], p, binding, g["execution"], cc._proofs(c, p, cc._rows(c, p))
+            )
+            or c.q(
+                "SELECT 1 FROM evidence WHERE event=? AND json_extract(data,'$.source_ref')='cache-move'",
+                p["event"],
+            )
+            or current() != g
+        ):
+            return None
+        return dict(binding["phoneRow"], closeID=marks[0]["id"])
+
+
 def move_grant(c, *, current):
     """Use as record_move's live callback. Recheck separately for read_back."""
     h = deepcopy(current())
@@ -39,7 +67,7 @@ def move_grant(c, *, current):
     p, row = h["plan"], h.get("row")
     if (
         not isinstance(row, dict)
-        or set(row) != {"closeID", "offer", "index", *_COUNTS}
+        or set(row) != {"closeID", "offer", "index", "selection", *_COUNTS}
         or not all(obs._count(row[k]) for k in ("index", *_COUNTS))
         or not all(
             obs._count(h.get(k)) for k in ("index", "seq", "through", "finishedAt")
@@ -47,7 +75,8 @@ def move_grant(c, *, current):
         or h["through"] != h["seq"]
         or row["index"] != h["index"]
         or not obs._id(row["offer"])
-        or row["offer"] != h.get("offer")
+        or not obs._id(h.get("offer"))
+        or row["offer"].lower() != h["offer"].lower()
         or not obs._id(row["closeID"])
         or not all(_alias(p[k]) for k in cc.SCOPE)
         or not all(
@@ -66,6 +95,8 @@ def move_grant(c, *, current):
     if (
         len(marks) != 1
         or marks[0]["id"] != close_id
+        or marks[0]["detail"].get("phoneRow")
+        != dict(offer=offer, index=row["index"], selection=row["selection"])
         or not obs._id(h.get("session"))
         or marks[0]["detail"].get("session") != sha(h["session"])
     ):

@@ -89,6 +89,9 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     public var free: (URL) -> Int64?
     public var restoreIO: ResultCleanup.RestoreIO
     public var second: SecondIO?
+    /// Local lookup only. Return nil unless the current executor, grants and exact
+    /// item aliases still match a committed C5 close. Never send these inputs to the phone.
+    public var closedRow: (@Sendable (UUID, PhoneCacheOffer.Scope, String, BuildCache) -> CacheMoveBridge.PlanRow?)?
     /// Reads the moved object before and after a move, on the same volume, for the receipt only. Separate from D3:
     /// with no second choice the reading still stays with the receipt and grants nothing.
     public var volume: CacheReceipt.VolumeReader?
@@ -519,11 +522,31 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     return look == key ? current(scope) : nil
   }
 
+  // C5 evidence only. A missing or stale close must not change C4's decision.
+  static func pendingRow(_ answer: CacheAnswer, offer: UUID, scope: PhoneCacheOffer.Scope,
+                         target: String, count: Int, current: () -> Bool,
+                         lookup: () -> CacheMoveBridge.PlanRow?) -> CacheMoveBridge.PlanRow? {
+    guard answer.approve, answer.offer == offer, answer.target == target,
+          answer.revision == scope.revision, current(), let row = lookup(), current(),
+          row.offer == offer, row.index >= 0, row.index < count,
+          row.selection == CacheMoveBridge.selectionKey(offer: offer, scope: scope, target: target, index: row.index)
+    else { return nil }
+    return row
+  }
+
   private func respond(_ offer: PhoneCacheOffer, _ answer: CacheAnswer, look key: UUID) -> CacheOutcome {
     var rows: [PhoneCacheOffer.Recovery]?
     var calls = 0
     let mover = tools.mover
-    let result = offer.respond(id: answer.offer, target: answer.target, registration: offer.scope.registration,
+    // Capture once on the live offer, before C4 consumes the answer. Replay never binds.
+    var pending = offer
+    if let lookup = tools.closedRow {
+      pending.closedPlan = Self.pendingRow(answer, offer: offer.id, scope: offer.scope,
+        target: offer.target, count: offer.cache.folders.count,
+        current: { self.lockedCurrent(offer.scope, look: key) != nil },
+        lookup: { lookup(offer.id, offer.scope, offer.target, offer.cache) })
+    }
+    let result = pending.respond(id: answer.offer, target: answer.target, registration: offer.scope.registration,
                                revision: answer.revision, approve: answer.approve,
                                current: { self.lockedCurrent(offer.scope, look: key) }, now: tools.now,
                                activity: tools.activity, ledger: tools.ledger, spent: tools.spent, free: tools.free,

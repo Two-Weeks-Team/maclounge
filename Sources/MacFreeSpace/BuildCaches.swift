@@ -603,6 +603,7 @@ public struct PhoneCacheOffer: Sendable {
     public let target: String
     public var id: UUID { approval.id }
     public var expires: Date { approval.expires }
+    var closedPlan: CacheMoveBridge.PlanRow?
     private let approval: CacheApproval
     private let root: Root
     private let eligible: @Sendable (BuildCache) -> Bool
@@ -673,6 +674,11 @@ public struct PhoneCacheOffer: Sendable {
         let recovery: [Recovery]?
     }
 
+    static func recordedPlan(in record: CacheRecord, id: UUID) -> CacheMoveBridge.PlanRow? {
+        guard let bytes = record.phoneResults?[id.uuidString] else { return nil }
+        return (try? JSONDecoder().decode(CacheMoveBridge.Stamp.self, from: bytes))?.closedPlan
+    }
+
     typealias ReturnSource = (scope: Scope, root: Root, receipt: CacheReceipt)
 
     /// Only a successful move can be the source of a later user-requested return.
@@ -713,7 +719,12 @@ public struct PhoneCacheOffer: Sendable {
         guard record.phoneResults?[id.uuidString] == nil else { throw CacheLedger.Unreadable() }
         let saved = Saved(id: id, target: target, scope: scope, root: root, approve: approve, outcome: outcome, recovery: recovery)
         // Preserve subsecond receipt times independently of the v1 ledger's whole-second ISO dates.
-        let bytes = try JSONEncoder().encode(saved)
+        let bytes: Data
+        if case .moved = outcome {
+            bytes = try CacheMoveBridge.encode(saved, plan: closedPlan)
+        } else {
+            bytes = try JSONEncoder().encode(saved)
+        }
         if record.phoneResults == nil { record.phoneResults = [:] }
         record.phoneResults?[id.uuidString] = bytes
     }

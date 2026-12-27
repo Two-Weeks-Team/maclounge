@@ -4,15 +4,19 @@ from copy import deepcopy
 
 import pytest
 from cottage.core import Core
-from lounge.cache_contribution import history, record_move
+from lounge.cache_contribution import close_plan, history, record_move
 from lounge.cache_observer import FIELDS, read_back
 
-from test_cache_contribution import T, seal, submit
+from test_cache_contribution import T, closing, seal, submit
 
-OFFER = "11111111-2222-4333-8444-555555555555"
+OFFER = "11111111-2222-4333-8444-5555555555ab"
 
 
-def prepare(c):
+def phone(plan, selection="a" * 64):
+    return dict(closing(plan), phoneRow=dict(offer=OFFER, index=1, selection=selection))
+
+
+def draft(c):
     event = c.ingest(dict(source="paste", kind="user_share", subject="K"))[1]["id"]
     p = dict(
         event=event,
@@ -27,7 +31,12 @@ def prepare(c):
         seq=40,
     )
     assert submit(c, p) and submit(c, p, True, at=T + 1)
-    closed = seal(c, p)
+    return p
+
+
+def prepare(c, selection="a" * 64):
+    p = draft(c)
+    closed = close_plan(c, current=lambda: phone(p, selection), now=lambda: T + 1)
     assert closed
     return p, closed
 
@@ -58,7 +67,8 @@ def sample(request, tmp_path):
     p, closed = prepare(c)
     row = dict(
         closeID=closed.upper(),
-        offer=OFFER,
+        selection="a" * 64,
+        offer=OFFER.upper(),
         index=1,
         movedBytes=500,
         beforeBytes=30,
@@ -170,6 +180,7 @@ def test_changed_or_missing_host_and_row(sample):
         assert not ingest(c, dict(h, **{key: value})), key
     for key, value in dict(
         closeID=other,
+        selection="b" * 64,
         index=True,
         offer=other,
         afterBytes=None,
@@ -225,4 +236,121 @@ def test_conflicting_replay_and_real_zero(sample):
         detail["complete"]
         and detail["deltaBytes"] == 0
         and detail["creditedBytes"] == 0
+    )
+
+
+def test_same_wrong_row_on_both_sides(sample):
+    c, h = sample
+    before = c.trace(h["plan"]["event"])
+    for fields in (dict(index=0), dict(offer=h["plan"]["event"])):
+        assert ingest(c, dict(h, **fields, row=dict(h["row"], **fields))) is None
+    assert c.trace(h["plan"]["event"]) == before
+
+
+@pytest.mark.parametrize("engine", ["ref", "rust"])
+def test_no_retrofit_of_legacy_close(engine, tmp_path):
+    c = Core(tmp_path / "db", engine)
+    p = draft(c)
+    legacy = seal(c, p)
+    assert legacy
+    assert not close_plan(c, current=lambda: phone(p), now=lambda: T + 1)
+    assert not ingest(
+        c,
+        host(
+            p,
+            dict(
+                closeID=legacy,
+                selection="a" * 64,
+                offer=OFFER,
+                index=1,
+                movedBytes=1,
+                beforeBytes=2,
+                afterBytes=3,
+            ),
+        ),
+    )
+    assert len(c.trace(p["event"])["evidence"]) == 2
+
+
+@pytest.mark.parametrize("engine", ["ref", "rust"])
+def test_cannot_reassign_offer(engine, tmp_path):
+    c = Core(tmp_path / "fresh", engine)
+    p, _ = prepare(c)
+    for changes in (
+        dict(index=0),
+        dict(index=True),
+        dict(index=-1),
+        dict(offer=p["event"]),
+        dict(selection="b" * 64),
+        dict(selection=""),
+    ):
+        g = phone(p)
+        g["phoneRow"].update(changes)
+        assert not close_plan(c, current=lambda: g, now=lambda: T + 1)
+    assert not seal(c, p)
+    other = c.ingest(dict(source="paste", kind="user_share", subject="Else"))[1]["id"]
+    g = phone(dict(p, event=other, mac="N", task="J"))
+    assert not close_plan(c, current=lambda: g, now=lambda: T + 1)
+    assert not c.trace(other)["signals"]
+    g["phoneRow"]["offer"] = OFFER.upper()
+    g["phoneRow"]["index"] = 0
+    assert not close_plan(c, current=lambda: g, now=lambda: T + 1)
+    assert not c.trace(other)["signals"]
+
+
+@pytest.mark.parametrize("engine", ["ref", "rust"])
+def test_commit_failure_reopen_and_live_checks(engine, tmp_path, monkeypatch):
+    from lounge.cache_move_bridge import committed_row
+
+    c = Core(tmp_path / "db", engine)
+    p = draft(c)
+    g = phone(p)
+    expected = g["phoneRow"]
+    before = c.trace(p["event"])
+    query = c.q
+
+    def failure(sql, *args):
+        if sql == "COMMIT":
+            raise OSError("synthetic commit failure")
+        return query(sql, *args)
+
+    with monkeypatch.context() as m:
+        m.setattr(c, "q", failure)
+        with pytest.raises(OSError):
+            close_plan(c, current=lambda: g, now=lambda: T + 1)
+    db = Core(c.path, engine)
+    assert db.trace(p["event"]) == before
+    assert not committed_row(db, current=lambda: g)
+    with db.tx():
+        closed = close_plan(db, current=lambda: g, now=lambda: T + 1)
+        assert closed and not committed_row(db, current=lambda: g)
+    db = Core(c.path, engine)
+    trace = db.trace(p["event"])
+    assert close_plan(db, current=lambda: g, now=lambda: T + 99) == closed
+    assert committed_row(db, current=lambda: g) == dict(expected, closeID=closed)
+    assert not ingest(db, host(p, dict(expected, closeID=closed)))
+    assert db.trace(p["event"]) == trace
+    for change in (
+        dict(phase="done"),
+        dict(allowed=False),
+        dict(session="new"),
+        dict(actor="not-E"),
+        dict(execution="V"),
+        dict(plan=dict(p, revision=3)),
+        dict(plan=dict(p, basis="new")),
+        dict(phoneRow=dict(expected, index=0)),
+    ):
+        assert not committed_row(db, current=lambda: dict(g, **change))
+    states = iter([g, None])
+    assert not committed_row(db, current=lambda: next(states))
+    assert db.trace(p["event"]) == trace
+    assert not any(
+        trace[k]
+        for k in (
+            "receipts",
+            "approval_requests",
+            "approval_decisions",
+            "tools",
+            "bridge",
+        )
     )
