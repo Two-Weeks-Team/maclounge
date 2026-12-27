@@ -7,6 +7,11 @@ including the pending row for confirm_close and original read rights for
 reuse. Supply the current header, phase, AC tick and ML UTC milliseconds.
 Only call from the authenticated role's own operation. Never build grants
 from a phone message or take a phase, selection or permission from stdin.
+For a real plan pin scope["publication"] = {evidence_id, version} from the
+verified AC mapping at planning, alongside target.source = version. Revalidate
+the mapping in current(). For citations supply following_publication with the
+independently bound following plan. Never reconstruct pins by looking up the
+latest matching version. Only explicitly legacy callers may use version alone.
 None means hold, including when a child or database may have committed.
 """
 
@@ -45,9 +50,24 @@ def _digest(session):
 
 
 class CacheParent:
-    def __init__(self, book, scope, current, *, program, sha256, workspace):
+    def __init__(
+        self,
+        book,
+        scope,
+        current,
+        *,
+        program,
+        sha256,
+        workspace,
+        legacy_version_only=False,
+    ):
+        self.legacy_version_only = legacy_version_only is True
         self.book, self.scope, self.current = book, deepcopy(scope), current
-        self.program, self.digest, self.workspace = Path(program), sha256, Path(workspace)
+        self.program, self.digest, self.workspace = (
+            Path(program),
+            sha256,
+            Path(workspace),
+        )
 
     def _live(self, action, role):
         s = deepcopy(self.current(action, role))
@@ -101,6 +121,34 @@ class CacheParent:
         _require(canonical(dict(prior, now=live["now"], now_ms=live["now_ms"])) == canonical(live))
         return live
 
+    def _target(self, target, provider, key):
+        plan, version = target["plan"], target["source"]
+        original = self.scope["target"]["plan"]
+        _require(
+            cc._plan(plan)
+            and plan["mac"] == original["mac"]
+            and plan["registration"] == original["registration"]
+        )
+        if self.legacy_version_only:
+            _require(key not in provider and set(version) == {"revision", "digest"})
+            return target
+
+        pin = provider[key]
+        ident = pin["evidence_id"]
+        _require(
+            type(ident) is int
+            and 0 < ident < 2**63
+            and canonical(pin["version"]) == canonical(version)
+            and set(version) == {"revision", "digest"}
+            and type(version["revision"]) is int
+            and 0 < version["revision"] < 2**63
+            and isinstance(version["digest"], list)
+            and len(version["digest"]) == 32
+            and all(type(b) is int and 0 <= b <= 255 for b in version["digest"])
+        )
+        # The private bridge accepts exactly one source variant. No retry as Version.
+        return dict(target, source={"evidence_id": ident})
+
     def _send(self, s, action, role, **payload):
         marker = dict(protocol="cottage.cache-candidate.v1", action=action)
         binary = self.program.read_bytes()
@@ -111,6 +159,12 @@ class CacheParent:
             pinned.chmod(0o500)
             live = self._check(s, action, role)
             header = live["header"]
+            origin = self._target(self.scope["target"], self.scope, "publication")
+            if action == "citations":
+                payload["origin"] = origin
+                payload["next"] = self._target(live["following"], live, "following_publication")
+            else:
+                payload["target"] = origin
             context = dict(
                 registration=self.scope["registration"],
                 consent=self.scope["consent"],
@@ -144,14 +198,17 @@ class CacheParent:
             and receipt["source_revision"] == t["source"]["revision"]
             and receipt["source_digest"] == t["source"]["digest"]
         )
+        if not self.legacy_version_only:
+            _require(
+                type(receipt["evidence_id"]) is int
+                and receipt["evidence_id"] == self.scope["publication"]["evidence_id"]
+            )
         return receipt["id"]
 
     @_hold
     def read(self, role):
         live = self._live("read", role)
-        reply = self._send(
-            live, "read", role, target=self.scope["target"], writer=self.scope["writers"][role]
-        )
+        reply = self._send(live, "read", role, writer=self.scope["writers"][role])
         self._read_id(role, reply["receipt"])
         return reply
 
@@ -169,9 +226,7 @@ class CacheParent:
             and g["session"] == w["session_id"]
             and g["phase"] == s["phase"] == "planning"
         )
-        result = self._send(s, "opinion", role, target=t, writer=w, read_id=read_id, value=value)[
-            "opinion"
-        ]
+        result = self._send(s, "opinion", role, writer=w, read_id=read_id, value=value)["opinion"]
         _require(self._read_id(role, result["read"]) == read_id and result["value"] == value)
 
         def recheck():
@@ -204,9 +259,7 @@ class CacheParent:
             permission=live["permission"],
             step=step,
         )
-        result = self._send(live, "consult", role, target=self.scope["target"], input=fields)[
-            "consultation"
-        ]
+        result = self._send(live, "consult", role, input=fields)["consultation"]
         receipt = result["receipt"]
         _require(
             receipt["research_read_id"] == reads["researcher"]
@@ -264,7 +317,6 @@ class CacheParent:
             s,
             "prepare_close",
             "owner",
-            target=self.scope["target"],
             binding=self._binding(),
             picks=picks,
         )
@@ -304,13 +356,14 @@ class CacheParent:
 
         def pending():
             return committed_row(
-                self.book, current=lambda: self._check(s, "confirm_close")["scope"]["closing"]
+                self.book,
+                current=lambda: self._check(s, "confirm_close")["scope"]["closing"],
             )
 
         row = pending()
         close = self._committed()
         _require(row and row["closeID"] == close["id"])
-        self._send(s, "confirm_close", "owner", target=self.scope["target"], close=close)
+        self._send(s, "confirm_close", "owner", close=close)
         _require(row == pending())
         return row
 
@@ -325,8 +378,6 @@ class CacheParent:
             s,
             "citations",
             "owner",
-            origin=self.scope["target"],
-            next=following,
             close=close,
             reusable_authors=s["authors"],
         )["citations"]
