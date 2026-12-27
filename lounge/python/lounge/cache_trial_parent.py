@@ -355,7 +355,10 @@ def _enrollment(o):
     return windows
 
 
-def _live_checks(host, o, scope, request, current):
+def _live_checks(host, o, scope, request, current, *, revision=1):
+    # Initial receipt is always baseline. Later read-only inspections pin
+    # the independently authorized service revision for this one call.
+    require(_number(revision) and revision > 0)
     windows = _enrollment(o)
     pinned = canonical(asdict(o))
     identity = None
@@ -374,7 +377,7 @@ def _live_checks(host, o, scope, request, current):
             and type(v.access.scope) is api.Scope
             and v.access.allowed is True
             and _number(v.access.current)
-            and v.access.current == 1
+            and v.access.current == revision
             and canonical(asdict(v.access.scope)) == canonical(asdict(scope))
             and v.access.actor
             == {"propose": scope.proposer, "review": scope.reviewer}.get(action)
@@ -477,20 +480,7 @@ def _state(book, scope, statements, events, now):
     return count
 
 
-@_hold
-def receive(host, *, origin, request, current, guard, program, workspace, sha256):
-    """Read twice from the pinned AC binary, then commit each missing statement.
-
-    Pass a local lock shared with cancellation and revocation, and the original
-    request ticket. Never call under that lock. Program, digest and workspace
-    are authenticated local enrollment inputs, not a caller-controlled path.
-    """
-    _service(host)
-    require(api._alias(request))
-    o = deepcopy(origin)
-    scope, expected = _expected(o)
-    check = _live_checks(host, o, scope, request, current)
-    pair = _inspect(host, o, expected, check, guard, program, workspace, sha256)
+def _statements(o, scope, pair):
     # The existing Trial stores one source reference per role. Bind the
     # original reference to the whole pair across restart, retaining neither
     # raw sessions nor grants. This fingerprint is never an authorization.
@@ -515,6 +505,24 @@ def receive(host, *, origin, request, current, guard, program, workspace, sha256
         dict(action="propose", at=o.proposal.utc, seq=1),
         dict(action="agree" if agreed else "oppose", at=o.review.utc, seq=2),
     ]
+    return statements, events
+
+
+@_hold
+def receive(host, *, origin, request, current, guard, program, workspace, sha256):
+    """Read twice from the pinned AC binary, then commit each missing statement.
+
+    Pass a local lock shared with cancellation and revocation, and the original
+    request ticket. Never call under that lock. Program, digest and workspace
+    are authenticated local enrollment inputs, not a caller-controlled path.
+    """
+    _service(host)
+    require(api._alias(request))
+    o = deepcopy(origin)
+    scope, expected = _expected(o)
+    check = _live_checks(host, o, scope, request, current)
+    pair = _inspect(host, o, expected, check, guard, program, workspace, sha256)
+    statements, events = _statements(o, scope, pair)
     added = 0
     for index, action in enumerate(("propose", "review")):
         with guard:
@@ -532,4 +540,4 @@ def receive(host, *, origin, request, current, guard, program, workspace, sha256
             require(result is True)
             added += 1
             check(action)
-    return Result(added, agreed)
+    return Result(added, statements[1].value)
