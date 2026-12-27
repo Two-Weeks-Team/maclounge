@@ -1126,6 +1126,10 @@ struct CacheOfferSheet: View {
                     }
                     if open {
                         Section {
+                            if link.cacheChoice.answerUnsaved(offer) {
+                                Text("Your choice couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Choose again to try once more.")
+                                    .accessibilityIdentifier("cache-unsaved")
+                            }
                             Button("Move to Trash", role: .destructive) {
                                 if link.answerCache(offer, approve: true) { close() }
                             }
@@ -1212,6 +1216,10 @@ struct CacheOutcomeSheet: View {
                         }
                         if let look = link.cache.returned, look.offer == outcome.offer, let reason = look.reason {
                             Text(reason).accessibilityIdentifier("cache-return-reason")
+                        }
+                        if link.cacheChoice.putBackUnsaved(outcome) {
+                            Text("Put Back couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Tap Put Back to try once more.")
+                                .accessibilityIdentifier("cache-putback-unsaved")
                         }
                     }
                     if link.cacheChoice.waiting {

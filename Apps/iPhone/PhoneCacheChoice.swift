@@ -21,8 +21,16 @@ struct PhoneCacheChoice: Equatable {
         let choice: CacheSecondReply.Choice
     }
 
+    /// A first answer or a Put Back this iPhone could not save. It was not sent and is not kept to send later: only a
+    /// new tap on what is still open saves it again.
+    enum Unsaved: Equatable {
+        case answer(offer: UUID, target: String, revision: Int)
+        case putBack(offer: UUID)
+    }
+
     let registration: String?
     var cache: CacheDecision
+    private(set) var unsaved: Unsaved?
     private var needsCheckpoint = false
     private var mayQuery = false
     private var selected: Selection?
@@ -45,6 +53,42 @@ struct PhoneCacheChoice: Equatable {
     func question(now: TimeInterval) -> Prompt? {
         waiting ? nil : current(now: now)
     }
+
+    /// The user's answer to the offer as opened. It is kept, and so sent, only once it is saved: a choice that could not
+    /// be saved would be sent once and then forgotten by a relaunch, so its result could not be found again.
+    mutating func answer(_ offer: CacheOffer, approve: Bool, now: TimeInterval,
+                         persist: (CacheDecision.Saved) -> Bool) -> Bool {
+        var next = cache
+        guard next.choose(offer, approve: approve, now: now) != nil else { return false }
+        guard persist(next.saved) else {
+            unsaved = .answer(offer: offer.id, target: offer.target, revision: offer.revision)
+            return false
+        }
+        cache = next
+        unsaved = nil
+        return true
+    }
+
+    /// Asks the Mac to put one moved folder back. Like an answer, it is sent only once it is saved.
+    mutating func putBack(_ index: Int, persist: (CacheDecision.Saved) -> Bool) -> Bool {
+        var next = cache
+        guard next.putBack(index), let offer = next.returning?.offer else { return false }
+        guard persist(next.saved) else {
+            unsaved = .putBack(offer: offer)
+            return false
+        }
+        cache = next
+        unsaved = nil
+        return true
+    }
+
+    /// Whether the last tap on this offer could not be saved, so nothing was sent for it.
+    func answerUnsaved(_ offer: CacheOffer) -> Bool {
+        unsaved == .answer(offer: offer.id, target: offer.target, revision: offer.revision)
+    }
+
+    /// Whether the last Put Back on this result could not be saved, so nothing was sent for it.
+    func putBackUnsaved(_ outcome: CacheOutcome) -> Bool { unsaved == .putBack(offer: outcome.offer) }
 
     mutating func select(_ prompt: Prompt, choice: CacheSecondReply.Choice, now: TimeInterval) {
         guard choice != .status, question(now: now) == prompt else { return }
@@ -73,6 +117,15 @@ struct PhoneCacheChoice: Equatable {
             }
         }
         cache.receive(offer: poll.cacheOffer, outcome: outcome, now: now, shared: poll.cacheShared, returned: view)
+        // The notice belongs to what the user tapped. It ends with that offer or that result, and says nothing about
+        // anything newer.
+        switch unsaved {
+        case .answer(let id, let target, let revision)?
+            where cache.answer != nil || cache.offer.map({ $0.id != id || $0.target != target || $0.revision != revision }) ?? true:
+            unsaved = nil
+        case .putBack(let offer)? where cache.outcome?.offer != offer: unsaved = nil
+        default: break
+        }
         if !continuous || !mayQuery
             || (waiting && selected?.prompt != current(now: now)) {
             interrupt()

@@ -175,7 +175,16 @@ final class PhoneLink: ObservableObject {
         var registration: String
         var saved: CacheDecision.Saved
     }
-    private static var cacheLocation: DurableFile { .applicationSupport("CacheDecision.json") }
+    #if DEBUG
+    /// UI tests: the next cache write fails once, as a full or failing disk would.
+    private var cacheWriteFails = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestCacheStorageFailsOnce")
+    #endif
+    private var cacheLocation: DurableFile {
+        #if DEBUG
+        if cacheWriteFails { return DurableFile(url: URL(fileURLWithPath: "/dev/null/CacheDecision.json")) }
+        #endif
+        return .applicationSupport("CacheDecision.json")
+    }
 
     /// The cache the cat tells about now, while the Mac shows it and it can still be answered here.
     var cacheOffer: CacheOffer? {
@@ -192,22 +201,20 @@ final class PhoneLink: ObservableObject {
     @discardableResult
     func answerCache(_ offer: CacheOffer, approve: Bool) -> Bool {
         guard !cacheChoice.waiting, isPaired, status == .live else { return false }
-        var next = cache
-        guard next.choose(offer, approve: approve, now: now()) != nil else { return false }
-        cacheChoice.cache = next
-        saveCache()
-        return true
+        var next = cacheChoice
+        let saved = next.answer(offer, approve: approve, now: now()) { self.saveCache($0) }
+        cacheChoice = next
+        return saved
     }
 
     /// Asks the Mac to put one moved folder back, by its place in the Mac's latest look. The Mac checks it all again.
     @discardableResult
     func putBackCache(_ index: Int) -> Bool {
         guard !cacheChoice.waiting, isPaired, status == .live else { return false }
-        var next = cache
-        guard next.putBack(index) else { return false }
-        cacheChoice.cache = next
-        saveCache()
-        return true
+        var next = cacheChoice
+        let saved = next.putBack(index) { self.saveCache($0) }
+        cacheChoice = next
+        return saved
     }
 
     /// The user read what the Mac did; the cat does not tell it again, also after a relaunch.
@@ -221,7 +228,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func loadCache(_ registration: String) {
-        let saved = (try? Self.cacheLocation.read()).flatMap { try? JSONDecoder().decode(SavedCache.self, from: $0) }
+        let saved = (try? cacheLocation.read()).flatMap { try? JSONDecoder().decode(SavedCache.self, from: $0) }
         cacheChoice = PhoneCacheChoice(registration: registration,
                                       restoring: saved?.registration == registration ? saved!.saved : .init())
     }
@@ -231,9 +238,12 @@ final class PhoneLink: ObservableObject {
         guard let tag = cacheChoice.registration else { return false }
         do {
             let data = try JSONEncoder().encode(SavedCache(registration: tag, saved: lookup ?? cache.saved))
-            try Self.cacheLocation.write(data)
+            try cacheLocation.write(data)
             return true
         } catch {
+            #if DEBUG
+            cacheWriteFails = false
+            #endif
             logger.error("Could not save the cache answer.")
             return false
         }
