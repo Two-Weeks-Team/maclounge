@@ -612,7 +612,11 @@ final class MacLink: ObservableObject {
 
         // Registration, sharing and project changes invalidate the link during this await.
         // Read the rest of the poll only after refreshing the single-use note.
-        if sharesDiskSpace && PhoneSharingChoice.shared.value.sends { await cacheTeam.refresh() }
+        if sharesDiskSpace && PhoneSharingChoice.shared.value.sends {
+            // A catalog refresh can replace the project behind an unchanged folder selection.
+            cacheDesk.update(cacheLive(registration))
+            await cacheTeam.refresh()
+        }
         let current = registration
         wifiPeer.discover(key: current?.key)
         let metrics = sampler.snapshot(pressure: pressure.current())

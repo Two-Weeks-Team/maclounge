@@ -205,6 +205,30 @@ final class CacheCurrentOfferTests: XCTestCase {
         XCTAssertNil(r.link.note(card.id))
     }
 
+    func testChangingOnlyTheProjectBindingDropsAnInFlightExplanation() async throws {
+        let r = try Run()
+        let card = try XCTUnwrap(r.f.search())
+        try XCTUnwrap(r.answers.first)(.init(ready: true, row: nil, note: nil))
+        let entered = expectation(description: "the explanation is in flight")
+        r.entered = entered
+        let asking = Task { await r.link.refresh() }
+        await fulfillment(of: [entered], timeout: 5)
+        let finish = try XCTUnwrap(r.pendingNote)
+        r.entered = nil
+
+        // An updated catalog can change the project behind the same selected path.
+        let folders = ProjectReadingKeeper.CacheFolders(registration: r.f.live.registration,
+            paths: r.f.live.folders, bindings: [r.f.id: "replacement"])
+        r.f.host.update(.init(registration: r.f.live.registration, folders: folders))
+        XCTAssertNil(r.f.host.cacheOffer)
+        finish(.init(ready: nil, row: nil, note: .init(parts: [], reading: nil, owner: nil, advisor: nil)))
+        await asking.value
+        XCTAssertNil(r.link.note(card.id))
+        await r.link.refresh()
+        XCTAssertEqual(r.queries.count, 1, "no more requests for the previous project")
+        XCTAssertNil(r.link.note(card.id))
+    }
+
     func testPendingExplanationCannotOverwriteTheNewTeamsNote() async throws {
         let r = try Run()
         let old = try XCTUnwrap(r.f.search())

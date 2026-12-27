@@ -82,6 +82,7 @@ public final class CacheTeamLink: @unchecked Sendable {
             return row
         }
         tools.team = { [self] in note($0) }
+        tools.resetTeam = { [self] in reset() }
     }
 
     private func propose(_ id: Key?, session original: UUID, current: @escaping @Sendable () -> Bool,

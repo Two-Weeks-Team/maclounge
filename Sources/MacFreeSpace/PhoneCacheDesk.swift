@@ -117,6 +117,8 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     /// What the agents on this Mac did for a finished answer, from their own records. Local lookup only; nil when
     /// nothing can be stood behind. It never changes the result or what moves.
     public var team: (@Sendable (UUID) -> CacheTeamNote?)?
+    // Clear the local link under the desk lock. No sends or callbacks into the desk.
+    var resetTeam: (@Sendable () -> Void)?
     /// Reads the moved object before and after a move, on the same volume, for the receipt only. Separate from D3:
     /// with no second choice the reading still stays with the receipt and grants nothing.
     public var volume: CacheReceipt.VolumeReader?
@@ -200,6 +202,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     lock.lock(); defer { lock.unlock() }
     tools.survey?.update(live)
     if live != self.live {
+      tools.resetTeam?()
       self.live = live
       // Equal settings after a pause are a new look. Only the saved receipts survive it.
       notification = nil
