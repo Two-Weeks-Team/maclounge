@@ -184,7 +184,7 @@ struct DashboardView: View {
                     }
                 }
             }
-            .preferredColorScheme(.light)
+            .preferredColorScheme(current == .storage && roomDark ? .dark : .light)
         }
     }
 
@@ -363,10 +363,9 @@ struct DashboardView: View {
                         selected: $selectedFile, request: { link.requestStorage($0) },
                         reviewMove: { approval = $0 }, checkAgain: { link.checkMoveAgain() },
                         stopChecking: { link.stopCheckingMove() })
-                .lcdPanel()
-                .padding(16)
+                .padding(19)
         }
-        .background(SatinMetal().ignoresSafeArea())
+        .background(LoungeStyle.page.ignoresSafeArea())
         .sheet(item: $approval) { file in
             StorageMoveApproval(file: file, folder: link.storage.listing?.folder ?? "the folder",
                                 destinations: link.storage.listing?.destinations ?? []) { disk in
@@ -1026,31 +1025,45 @@ struct ProjectReadingSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Text("MacLounge can look at when commits were made in these projects, and by whom, to learn how you work.")
-                    Text("It never reads code, changes, commit messages, conversations, passwords or files.")
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityIdentifier("projects-explain")
-                Section("Projects on Your Mac") {
-                    ForEach(question.projects, id: \.id) { project in
-                        Toggle(project.name, isOn: Binding(
-                            get: { chosen.contains(project.id) },
-                            set: { if $0 { chosen.insert(project.id) } else { chosen.remove(project.id) } }))
-                            .accessibilityIdentifier("project-toggle")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Activity access", systemImage: "lock.shield")
+                            .font(.system(.title2, design: .rounded, weight: .bold))
+                        Text("MacLounge can look at when commits were made in these projects, and by whom, to learn how you work.")
+                        Text("It never reads code, changes, commit messages, conversations, passwords or files.")
+                            .font(.callout.weight(.medium))
                     }
-                }
-                Section {
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(18).foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.sky)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("projects-explain")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Projects on Your Mac", systemImage: "folder").font(.headline)
+                        ForEach(question.projects, id: \.id) { project in
+                            Divider()
+                            Toggle(project.name, isOn: Binding(
+                                get: { chosen.contains(project.id) },
+                                set: { if $0 { chosen.insert(project.id) } else { chosen.remove(project.id) } }))
+                                .tint(Color(red: 0.16, green: 0.43, blue: 0.26))
+                                .frame(minHeight: 44)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("project-toggle")
+                        }
+                    }
+                    .paperCard()
+                    Text("Projects added later are asked about here first. You can change this in Settings.")
+                        .foregroundStyle(LoungeStyle.muted)
                     Button("Read Selected Projects") { choose(question.projects.map(\.id).filter(chosen.contains)) }
-                        .disabled(chosen.isEmpty)
+                        .buttonStyle(LoungeAction()).disabled(chosen.isEmpty)
                         .accessibilityIdentifier("projects-read")
                     Button("Read None") { choose([]) }
+                        .buttonStyle(LoungeAction(fill: .white))
                         .accessibilityIdentifier("projects-none")
-                } footer: {
-                    Text("Projects added later are asked about here first. You can change this in Settings.")
                 }
+                .padding(19)
             }
+            .foregroundStyle(LoungeStyle.text).background(LoungeStyle.page.ignoresSafeArea())
             .navigationTitle("Projects to Read")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1082,27 +1095,44 @@ struct MemoryCardSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Text(entry.text).font(.headline).accessibilityIdentifier("memory-line")
-                    Text(from).foregroundStyle(.secondary).accessibilityIdentifier("memory-evidence")
-                } footer: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        if !fixing { Image(systemName: "quote.opening").font(.largeTitle).accessibilityHidden(true) }
+                        Text(entry.text).font(.system(.title2, design: .rounded, weight: .bold))
+                            .accessibilityIdentifier("memory-line")
+                        Divider()
+                        Text(from).font(.callout).accessibilityIdentifier("memory-evidence")
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(fixing ? 14 : 20).frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.butter)
+                    if fixing {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Label("In Your Words", systemImage: "pencil").font(.headline)
+                            TextField("What is right", text: $text, axis: .vertical)
+                                .padding(10).background(LoungeStyle.page, in: RoundedRectangle(cornerRadius: 10))
+                                .accessibilityIdentifier("memory-fix-text")
+                                .lineLimit(1...3)
+                        }
+                        .paperCard()
+                    }
                     Text("MacLounge uses a line only after you say it’s right. A deleted line isn’t suggested again.")
-                }
-                if fixing {
-                    Section("In Your Words") {
-                        TextField("What is right", text: $text, axis: .vertical)
-                            .accessibilityIdentifier("memory-fix-text")
-                            .lineLimit(1...3)
-                    }
-                } else {
-                    Section {
-                        Button("That’s Right") { answer(.confirm, nil) }.accessibilityIdentifier("memory-confirm")
-                        Button("Fix It") { fixing = true; text = entry.text }.accessibilityIdentifier("memory-fix")
-                        Button("Delete", role: .destructive) { answer(.delete, nil) }.accessibilityIdentifier("memory-delete")
+                        .foregroundStyle(LoungeStyle.muted)
+                    if !fixing {
+                        Button("That’s Right") { answer(.confirm, nil) }
+                            .buttonStyle(LoungeAction()).accessibilityIdentifier("memory-confirm")
+                        Button("Fix It") { fixing = true; text = entry.text }
+                            .buttonStyle(LoungeAction(fill: .white)).accessibilityIdentifier("memory-fix")
+                        Button("Delete", role: .destructive) { answer(.delete, nil) }
+                            .buttonStyle(LoungeAction(fill: LoungeStyle.paper, ink: LoungeStyle.brick, line: LoungeStyle.brick))
+                            .accessibilityIdentifier("memory-delete")
                     }
                 }
+                .padding(19)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .foregroundStyle(LoungeStyle.text).background(LoungeStyle.page.ignoresSafeArea())
             .disabled(!canAnswer)
             .navigationTitle(canAnswer ? (fixing ? "Edit Line" : "Something I Noticed") : "Reconnect to Answer")
             .navigationBarTitleDisplayMode(.inline)
@@ -1167,7 +1197,7 @@ struct CacheOfferSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(16)
                         }
-                        Text("Your Mac can rebuild these files. It checks again and skips anything that changed. Moving them to the Trash frees no space until the Trash is emptied.")
+                        Text("Your Mac can rebuild this cache. It checks again and skips anything that changed. Moving it frees no space until the Trash is emptied.")
                             .fixedSize(horizontal: false, vertical: true)
                         if let kept = offer.keptByActivity, !kept.isEmpty {
                             Text("Not offered from " + kept.joined(separator: ", ")
@@ -1524,13 +1554,21 @@ private extension WorkNotice {
 @MainActor @ViewBuilder
 private func workDetails(_ note: WorkNotice, link: PhoneLink) -> some View {
     if let project = link.macProjects?.projects.first(where: { $0.id == note.project }) {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: project.name).font(.headline)
+        VStack(alignment: .leading, spacing: 7) {
+            Group {
+                switch note.detail {
+                case .buildFiles: Label("\(project.name) · Survey total", systemImage: "shippingbox")
+                case .parent: Label("\(project.name) · Parent process", systemImage: "point.3.connected.trianglepath.dotted")
+                case .runner: Label("\(project.name) · CI runner", systemImage: "desktopcomputer")
+                }
+            }
+            .font(.system(.headline, design: .rounded, weight: .bold))
             switch note.detail {
             case let .buildFiles(count, bytes, offer):
                 let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-                Text("Rebuildable caches (\(count)) occupy \(size). Two checks at least 15 minutes apart found at least 1% of the disk in use by caches.")
-                Text(offer == nil ? "This check moved no files." : "Only the item above is up for review. This total shows space in use.")
+                Text("Rebuildable caches (\(count)) use \(size). At least 1% of disk space in two checks 15 minutes or more apart.")
+                Text(offer == nil ? "This check moved no files." : "Only the item above is offered.")
+                    .font(.callout.bold())
             case let .parent(count, since):
                 Text(count == 1 ? "A parent process still has one finished child to collect." : "One parent process still has \(count) finished children to collect.")
                 Text("First observed \(Date(timeIntervalSince1970: Double(since)).formatted()). The parent may still be in use. Nothing was stopped.")
@@ -1540,6 +1578,8 @@ private func workDetails(_ note: WorkNotice, link: PhoneLink) -> some View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .padding(13).frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.sky)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("work-details")
     }

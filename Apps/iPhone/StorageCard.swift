@@ -1,7 +1,7 @@
 import MacLoungeKit
 import SwiftUI
 
-/// The storage suggestion in the LCD. It takes the readings card's place and exactly its size.
+/// Readings and file review on the storage page.
 struct StorageCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let flow: StorageFlow
@@ -43,30 +43,30 @@ struct StorageCard: View {
 
     private var content: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 17) {
                 header.id(ScrollTarget.summary)
                 if !flow.withheld, let sims = flow.simulators, sims.candidates > 0 {
                     // Counted only, and never started from here: removing a simulator cannot be undone.
                     Text("Test simulators: \(sims.candidates) could go (\(Self.capacity(UInt64(max(0, sims.candidateBytes))))). Review them in Disk Space on your Mac; removing one can’t be undone.")
-                        .font(.caption)
-                        .foregroundStyle(DeviceFinish.screenInk)
+                        .font(.body)
+                        .foregroundStyle(LoungeStyle.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageSimulators")
                 }
                 if flow.reviewChanged {
                     Text("The file list has changed. Review files again to see your Mac’s current favorite folder.")
-                        .font(.caption)
-                        .foregroundStyle(DeviceFinish.screenInk)
+                        .font(.body)
+                        .foregroundStyle(LoungeStyle.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageReviewChanged")
                 }
                 if let step = waitingTitle {
                     HStack(spacing: 8) {
-                        ProgressView().tint(DeviceFinish.signal)
+                        ProgressView().tint(LoungeStyle.text)
                         Text(step)
                     }
-                    .font(.caption)
-                    .foregroundStyle(DeviceFinish.screenInk)
+                    .font(.body)
+                    .foregroundStyle(LoungeStyle.text)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("storageProgress")
                 }
@@ -74,7 +74,7 @@ struct StorageCard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Label("Last Move", systemImage: "checkmark.circle.fill")
                             .fontWeight(.semibold)
-                            .foregroundStyle(DeviceFinish.signal)
+                            .foregroundStyle(LoungeStyle.text)
                         actionLayout {
                             Text(verbatim: receipt.name)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -88,8 +88,8 @@ struct StorageCard: View {
                         Text(verbatim: "Moved to " + receipt.disk)
                         Text(verbatim: receipt.space)
                     }
-                    .font(.caption)
-                    .foregroundStyle(DeviceFinish.screenInk)
+                    .font(.body)
+                    .foregroundStyle(LoungeStyle.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(verbatim: receipt.summary))
@@ -97,8 +97,8 @@ struct StorageCard: View {
                     .accessibilityIdentifier("storageResult")
                 } else if !hasFinderConfirmation, let result = resultText {
                     Text(result)
-                        .font(.caption)
-                        .foregroundStyle(resultIsProblem ? DeviceFinish.warning : DeviceFinish.screenInk)
+                        .font(.body)
+                        .foregroundStyle(resultIsProblem ? LoungeStyle.warning : LoungeStyle.text)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageResult")
                 }
@@ -106,8 +106,8 @@ struct StorageCard: View {
                     Text(review.kind == .scan
                          ? "Couldn’t load the file list. Try again when your Mac is connected."
                          : "Couldn’t confirm the Finder selection. Check the file on your Mac.")
-                        .font(.caption)
-                        .foregroundStyle(DeviceFinish.warning)
+                        .font(.body)
+                        .foregroundStyle(LoungeStyle.warning)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("storageReviewProblem")
                 }
@@ -129,8 +129,8 @@ struct StorageCard: View {
                 } else if !flow.isWaiting, !flow.hidesNames {
                     if flow.notice == nil && flow.unresolvedMove == nil && !flow.reviewChanged {
                         Text("Review up to 8 of the largest files in your Mac’s favorite folder. Moving a file requires your confirmation.")
-                            .font(.caption)
-                            .foregroundStyle(DeviceFinish.screenInk)
+                            .font(.body)
+                            .foregroundStyle(LoungeStyle.text)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("reviewScope")
                     }
@@ -138,6 +138,7 @@ struct StorageCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 5)
         }
         .scrollBounceBehavior(.basedOnSize)
         .accessibilityElement(children: .contain)
@@ -145,16 +146,23 @@ struct StorageCard: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let attention = flow.openSuggestion != nil || flow.pressure != nil
+        return VStack(alignment: .leading, spacing: 12) {
             Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(flow.openSuggestion == nil && flow.pressure == nil ? DeviceFinish.signal : DeviceFinish.warning)
+                .font(.headline)
                 .accessibilityAddTraits(.isHeader)
+            if !flow.withheld, let free = flow.pressure?.free ?? diskFree {
+                Label(Self.capacity(free) + " free", systemImage: "internaldrive")
+                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+            }
             Text(summary)
-                .font(.caption)
-                .foregroundStyle(DeviceFinish.screenInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(LoungeStyle.ink)
+        .printed(attention ? LoungeStyle.butter : LoungeStyle.leaf)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("storageSummary")
     }
@@ -195,8 +203,8 @@ struct StorageCard: View {
     private func files(_ listing: StorageReply) -> some View {
         let files = listing.files ?? []
         Text(files.isEmpty ? "No files to review in \(listing.folder ?? "the folder")." : "Largest files in \(listing.folder ?? "the folder")")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(DeviceFinish.screenInk)
+            .font(.headline)
+            .foregroundStyle(LoungeStyle.text)
         ForEach(files) { file in
             // Keep actions with their file, even when the list fills the entire card.
             VStack(alignment: .leading, spacing: 8) {
@@ -216,7 +224,7 @@ struct StorageCard: View {
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: selected == file.id ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(selected == file.id ? DeviceFinish.signal : DeviceFinish.screenInk)
+                    .foregroundStyle(LoungeStyle.text)
                     .accessibilityHidden(true)
                 if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
@@ -234,8 +242,8 @@ struct StorageCard: View {
                         .fontWeight(.semibold)
                 }
             }
-            .font(.caption)
-            .foregroundStyle(DeviceFinish.screenInk)
+            .font(.body)
+            .foregroundStyle(LoungeStyle.text)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -257,8 +265,8 @@ struct StorageCard: View {
     private func fileActions(_ file: StorageFile, listing: StorageReply) -> some View {
         if hasFinderConfirmation, flow.revealed?.id == file.id, let confirmation = resultText {
             Text(confirmation)
-                .font(.caption)
-                .foregroundStyle(DeviceFinish.screenInk)
+                .font(.body)
+                .foregroundStyle(LoungeStyle.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("storageResult")
         }
@@ -273,14 +281,14 @@ struct StorageCard: View {
             let disks = listing.destinations ?? []
             if disks.isEmpty {
                 Text("Connect an external disk to your Mac to move this file.")
-                    .font(.caption)
-                    .foregroundStyle(DeviceFinish.screenInk)
+                    .font(.body)
+                    .foregroundStyle(LoungeStyle.text)
             } else if !disks.contains(where: { $0.problem == nil }) {
                 // Say why no connected disk can take the file, in the disk's own words.
                 ForEach(disks) { disk in
                     Text(disk.problem ?? "")
-                        .font(.caption)
-                        .foregroundStyle(DeviceFinish.warning)
+                        .font(.body)
+                        .foregroundStyle(LoungeStyle.warning)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("destinationProblem")
                 }
@@ -289,18 +297,10 @@ struct StorageCard: View {
     }
 
     private func button(_ title: String, identifier: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .frame(minHeight: 44)
-                .padding(.horizontal, 12)
-                .background(DeviceFinish.signal.opacity(0.15), in: Capsule())
-                .contentShape(Rectangle())
-        }
-        .font(.caption.weight(.semibold))
-        .buttonStyle(.plain)
-        .foregroundStyle(DeviceFinish.signal)
-        .disabled(!isLive || flow.isWaiting)
-        .accessibilityIdentifier(identifier)
+        Button(title, action: action)
+            .buttonStyle(LoungeAction())
+            .disabled(!isLive || flow.isWaiting)
+            .accessibilityIdentifier(identifier)
     }
 
     private var waitingTitle: String? {

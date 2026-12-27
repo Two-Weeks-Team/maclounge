@@ -20,14 +20,16 @@ struct BuildPoster<Footer: View>: View {
                         .accessibilityIdentifier(project == nil ? "cache-original" : "cache-project")
                     Text(value)
                         .font(type.isAccessibilitySize ? .largeTitle.weight(.black) : .system(size: 43, weight: .black, design: .rounded))
-                        .lineLimit(type.isAccessibilitySize ? nil : 2).minimumScaleFactor(0.72)
+                        .minimumScaleFactor(0.72)
                         .monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier(project == nil ? "cache-count" : "cache-size")
                     Text(caption).font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(18)
+                .padding(.leading, 18).padding(.vertical, 18)
+                .padding(.trailing, type.isAccessibilitySize ? 18 : 8)
+                .zIndex(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if !type.isAccessibilitySize {
                     Color.clear.frame(width: type > .large ? 110 : 143)
@@ -37,7 +39,7 @@ struct BuildPoster<Footer: View>: View {
                                 LoungeImages.swiftUI("living-box-curious")?.resizable().scaledToFit()
                                 Image(systemName: "sparkle").font(.title3).offset(x: -70, y: -48)
                             }
-                            .frame(width: type > .large ? 130 : 165)
+                            .frame(width: type > .large ? 122 : 161)
                             .accessibilityHidden(true)
                         }
                 }
@@ -48,6 +50,7 @@ struct BuildPoster<Footer: View>: View {
             .background(LinearGradient(colors: project == nil ? [LoungeStyle.leaf, LoungeStyle.lime] :
                                        [LoungeStyle.butter, Color(red: 1, green: 0.83, blue: 0.51)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing))
+            .clipped()
             footer()
         }
         .clipShape(RoundedRectangle(cornerRadius: 23, style: .continuous))

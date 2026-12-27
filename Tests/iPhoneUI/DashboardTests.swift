@@ -1212,6 +1212,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(app.buttons["work-review"].exists)
             XCTAssertTrue(details.label.contains("2 GB"), details.label)
             XCTAssertTrue(app.staticTexts["cache-size"].label.contains("734 MB"))
+            XCTAssertLessThan(details.frame.maxY, app.buttons["cache-keep"].frame.minY)
             saveScreenshot(app, named: "C6 evidence on one C4 offer")
         }
     }
@@ -1923,6 +1924,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(app.buttons["projects-read"].isEnabled)
             saveScreenshot(app, named: "Projects to read")
             toggles.element(boundBy: 0).switches.firstMatch.tap()
+            saveScreenshot(app, named: "Scope selected")
             app.buttons["projects-read"].tap()
             XCTAssertTrue(board.waitForNonExistence(timeout: 5))
             XCTAssertFalse(app.buttons["projects-review"].waitForExistence(timeout: 3), "Asked once.")
@@ -2245,6 +2247,7 @@ final class DashboardTests: XCTestCase {
             }
             XCTAssertFalse(((field.value as? String) ?? "").contains(card.text))
             field.typeText("Only automated checks run in Atlas.")
+            saveScreenshot(app, named: "Correction with keyboard")
             app.buttons["memory-fix-save"].tap()
             XCTAssertTrue(app.descendants(matching: .any)["memoryBoard"].waitForNonExistence(timeout: 5))
         }
@@ -2847,7 +2850,7 @@ final class DashboardTests: XCTestCase {
             app.buttons["boxReview"].tap()
             XCTAssertTrue(app.navigationBars["Mac Storage"].waitForExistence(timeout: 5))
             closeManagementPage("Mac Storage", in: app)
-            // The bubble may cover Disk Free while it is open; once it closes Disk Free is in reach again.
+            // Disk Free returns to the drawer once the bubble closes.
             XCTAssertTrue(bubble.waitForNonExistence(timeout: 12))
             XCTAssertTrue(app.buttons["diskFree"].isHittable, "Disk Free is in reach once the bubble closes.")
             box.tap()
