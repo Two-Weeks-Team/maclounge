@@ -20,11 +20,18 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(button.waitForExistence(timeout: 4), id)
             for _ in 0..<6 where !button.isHittable { app.swipeUp() }
             XCTAssertTrue(button.isHittable, id)
+            if id != "practice-room" {
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99, id)
+                XCTAssertGreaterThanOrEqual(button.frame.width, 43.99, id)
+            }
             button.tap()
         }
         saveScreenshot(app, named: "Practice before registration")
         tap("practice-room")
         XCTAssertTrue(app.staticTexts["First connection"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Try assigning a schedule review with two sample profiles. No permissions or real files are needed. Closing clears this practice session."].isHittable)
+        XCTAssertTrue(app.buttons["practice-offline"].isHittable)
+        saveScreenshot(app, named: "Practice welcome")
         tap("practice-offline")
         tap("practice-help")
         tap("practice-A")
@@ -34,13 +41,20 @@ final class DashboardTests: XCTestCase {
         saveScreenshot(app, named: "Practice after cancellation")
         tap("practice-B")
         XCTAssertTrue(app.staticTexts["No permission to review"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Blair can read back results only. No assignment or permission changed."].isHittable)
+        saveScreenshot(app, named: "Practice observer")
         XCTAssertFalse(app.buttons["practice-confirm"].exists)
         tap("practice-back")
         tap("practice-A")
         XCTAssertTrue(app.staticTexts["Review only · No approval or file changes"].exists)
+        XCTAssertTrue(app.buttons["practice-confirm"].isHittable)
+        XCTAssertTrue(app.buttons["practice-cancel"].isHittable)
         saveScreenshot(app, named: "Practice review")
         tap("practice-confirm")
         XCTAssertTrue(app.staticTexts["Assigned to Alex · Profile A"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.staticTexts["Assigned to Alex · Profile A"].value as? String, "Practice room")
+        XCTAssertTrue(app.staticTexts["Review pending. No approval or file changes."].isHittable)
+        XCTAssertEqual(app.buttons["practice-checklist"].value as? String, "Not loaded")
         XCTAssertTrue(app.staticTexts["Blair · Profile B · No assignments"].exists)
         XCTAssertFalse(app.buttons["practice-confirm"].exists)
         tap("practice-checklist")
@@ -793,6 +807,55 @@ final class DashboardTests: XCTestCase {
 
     func testTheSharingQuestionAtTheLargestTextDark() throws {
         try walkSharingQuestionAtLargestText(dark: true, name: "Sharing largest dark")
+    }
+
+    /// Exploring connection help and reading the current choices must not change any of them.
+    func testSettingsAndConnectionHelpAtLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let update = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                             projectQuestion: projectQuestion(reading: [atlas.id], asking: []),
+                             memory: MemoryView(card: nil, kept: [], deleted: [memoryEntry(state: .deleted)]))
+        try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+            openManagementPage("Settings", in: app)
+            let help = app.buttons["Connection Help"]
+            XCTAssertTrue(help.waitForExistence(timeout: 5))
+            XCTAssertTrue(help.isHittable)
+            saveScreenshot(app, named: "Settings connection at largest text")
+            help.tap()
+            let bar = app.navigationBars["Connection Help"]
+            XCTAssertTrue(bar.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["recoveredConnection"].isHittable)
+            XCTAssertTrue(app.staticTexts["usbRecovery"].exists)
+            XCTAssertTrue(app.staticTexts["wifiRecovery"].exists)
+            let settings = app.descendants(matching: .any)["wifi-settings"]
+            reveal(settings, in: app)
+            XCTAssertTrue(settings.isHittable)
+            saveScreenshot(app, named: "Connection Help at largest text")
+            bar.buttons.firstMatch.tap()
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+            let receive = app.switches["sharing-toggle"]
+            reveal(receive, in: app)
+            XCTAssertEqual(receive.value as? String, "0")
+            XCTAssertTrue(receive.isHittable)
+            XCTAssertTrue(app.staticTexts["Receiving a request doesn’t approve it."].exists)
+            XCTAssertTrue(app.staticTexts["projects-summary"].label.contains("Atlas"))
+            for id in ["projects-choose", "memory-suggest-again"] {
+                let button = app.buttons[id]
+                reveal(button, in: app)
+                XCTAssertTrue(button.isHittable, id)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99, id)
+            }
+            saveScreenshot(app, named: "Settings deleted lines at largest text")
+            closeManagementPage("Settings", in: app)
+        }
+        let after = try poll(update, key: key)
+        XCTAssertNil(after.sharingAnswer)
+        XCTAssertNil(after.projectAnswer)
+        XCTAssertNil(after.memoryAnswer)
     }
 
     /// An earlier Mac sends no choice: the phone neither asks nor shows the setting, and sends no answer.
@@ -1690,6 +1753,14 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["cache-second-warning"].label.contains("No other folder will be deleted."))
             XCTAssertEqual(app.buttons["cache-second-confirm"].label,
                            "Permanently delete Folder 2 of 2 · target/debug/incremental/b and its contents")
+            var bottom = app.staticTexts["cache-second-warning"].frame.maxY
+            for id in ["cache-second-decline", "cache-second-postpone", "cache-second-confirm"] {
+                let button = app.buttons[id]
+                XCTAssertTrue(button.isHittable, id)
+                XCTAssertGreaterThanOrEqual(button.frame.minY, bottom, id)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99, id)
+                bottom = button.frame.maxY
+            }
             saveScreenshot(app, named: "Permanent deletion review")
             // Closing is no answer.
             app.buttons["cache-second-close"].tap()
@@ -1758,6 +1829,38 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(seen.answers(third), [.approvePermanently])
     }
 
+    /// A new question can name the same folder. An open sheet still belongs to the original question.
+    func testChangingTheQuestionEndsAnOpenDeletionReview() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = try moveBothFolders(app, key: key)
+        let seen = SecondReplies()
+        let look = UUID()
+        try withDashboardUpdates(try askingAbout(offer, decision: UUID(), look: look), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            openBox("cache-result", app)
+            let review = app.buttons["cache-second-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 8))
+            review.tap()
+            XCTAssertTrue(app.buttons["cache-second-confirm"].waitForExistence(timeout: 5))
+        }
+        let replacement = try askingAbout(offer, decision: UUID(), look: look)
+        try withDashboardUpdates(replacement, key: key, rejectLoungeReplies: true, observe: seen.add) {
+            XCTAssertTrue(app.staticTexts["cache-second-closed"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["cache-second-folder"].exists)
+            for id in ["cache-second-decline", "cache-second-postpone", "cache-second-confirm"] {
+                XCTAssertFalse(app.buttons[id].exists, id)
+            }
+            saveScreenshot(app, named: "Closed deletion review after a new question")
+            app.buttons["cache-second-close"].tap()
+            XCTAssertTrue(app.buttons["cache-second-review"].waitForExistence(timeout: 5))
+        }
+        XCTAssertFalse(seen.anyAnswer)
+        XCTAssertNil(try poll(replacement, key: key).cacheReturn?.second)
+    }
+
     /// At the largest text size the review of one moved folder scrolls to its name, warning and all three choices.
     func testThePermanentDeletionReviewFitsTheLargestText() throws {
         let app = XCUIApplication()
@@ -1777,10 +1880,13 @@ final class DashboardTests: XCTestCase {
             review.tap()
             XCTAssertTrue(app.staticTexts["cache-second-folder"].waitForExistence(timeout: 5))
             saveScreenshot(app, named: "Permanent deletion review, largest text")
+            let warning = app.staticTexts["cache-second-warning"]
+            XCTAssertTrue(warning.label.contains("You won’t be able to put it back."))
             for id in ["cache-second-decline", "cache-second-postpone", "cache-second-confirm"] {
                 let button = app.buttons[id]
                 for _ in 0..<8 where !(button.exists && button.isHittable) { app.swipeUp() }
                 XCTAssertTrue(button.isHittable, id)
+                XCTAssertGreaterThanOrEqual(button.frame.height, 43.99, id)
             }
             saveScreenshot(app, named: "Permanent deletion choices, largest text")
             app.buttons["cache-second-close"].tap()

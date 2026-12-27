@@ -696,34 +696,39 @@ private struct ConnectionHelpView: View {
     @ObservedObject var link: PhoneLink
 
     var body: some View {
-        List {
-            Section {
+        SettingsPage {
+            VStack(alignment: .leading, spacing: 10) {
                 if link.status == .live {
-                    HStack {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .accessibilityHidden(true)
-                        Text("Connected via \(link.activeRoute?.displayName ?? "MacLounge")")
-                            .font(.headline)
-                            .accessibilityIdentifier("recoveredConnection")
-                    }
+                    Text("Connected via \(link.activeRoute?.displayName ?? "MacLounge")")
+                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("recoveredConnection")
                     Text("Your Mac is sending readings. You can return to the dashboard.")
                 } else {
                     LastReadingLabel(link: link)
                         .accessibilityIdentifier("helpLastReading")
                         .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     Text("Your Mac is still registered. Open MacLounge on your Mac and keep this screen open. Readings resume automatically.")
                 }
             }
-            Section("USB") {
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(LoungeStyle.ink)
+            .printed(link.status == .live ? LoungeStyle.leaf : LoungeStyle.butter)
+            SettingsSection(title: "USB", symbol: "cable.connector") {
                 Text("Use a cable that supports data. Unlock your iPhone and tap Trust if prompted.")
                     .accessibilityIdentifier("usbRecovery")
             }
-            Section("Wi-Fi") {
+            Divider()
+            SettingsSection(title: "Wi-Fi", symbol: "wifi") {
                 Text("Join the same Wi-Fi network as your Mac. Allow Local Network access for MacLounge on your iPhone and on your Mac if prompted.")
                     .accessibilityIdentifier("wifiRecovery")
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("Open iPhone Settings", destination: url)
+                        .buttonStyle(LoungeAction.neutral)
+                        .tint(LoungeStyle.text)
+                        .accessibilityIdentifier("wifi-settings")
                 }
             }
         }
@@ -748,31 +753,43 @@ private struct MacSettingsView: View {
     }
 
     private var settings: some View {
-        List {
-            Section("Connection") {
+        SettingsPage {
+            SettingsSection(title: "Connection", symbol: "laptopcomputer") {
                 if let error = link.errorMessage {
-                    Text(error).foregroundStyle(.red)
+                    Text(error).foregroundStyle(LoungeStyle.warning)
                 }
-                NavigationLink("Connection Help") {
+                NavigationLink {
                     ConnectionHelpView(link: link)
                         .navigationTitle("Connection Help")
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    HStack {
+                        Text("Connection Help")
+                        Image(systemName: "chevron.forward").font(.subheadline.bold()).accessibilityHidden(true)
+                    }
                 }
+                .buttonStyle(LoungeAction(fill: LoungeStyle.sky))
+                .accessibilityLabel("Connection Help")
                 Button("Remove Registered Mac", role: .destructive) { confirmReset = true }
+                    .buttonStyle(LoungeAction.destructive)
             }
             // The Mac reports the current setting. Saving it may still have failed.
             if let saved = link.macSharing {
-                Section("Requests") {
+                SettingsSection(title: "Requests", symbol: "tray") {
                     Toggle("Receive requests and updates from your Mac",
                            isOn: Binding(get: { (link.sharingAnswer?.choice ?? saved).sends },
                                          set: { link.chooseSharing($0 ? .receive : .decline) }))
+                        .tint(Color(red: 0.16, green: 0.43, blue: 0.26))
+                        .frame(minHeight: 44)
+                        .fixedSize(horizontal: false, vertical: true)
                         .disabled(!link.canChooseSharing)
                         .accessibilityIdentifier("sharing-toggle")
                         .accessibilityHint("Turn off to stop receiving requests and updates on this iPhone.")
                     if link.sharingAnswer != nil {
-                        Text("Waiting for your Mac to confirm this choice.").foregroundStyle(.secondary)
+                        Text("Waiting for your Mac to confirm this choice.").foregroundStyle(LoungeStyle.muted)
                             .accessibilityIdentifier("sharing-waiting")
                     } else if let problem = link.sharingProblem {
-                        Text(problem).foregroundStyle(.secondary)
+                        Text(problem).foregroundStyle(LoungeStyle.warning)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("sharing-unsaved")
                             .accessibilityFocused($sharingFailureFocused)
@@ -781,34 +798,42 @@ private struct MacSettingsView: View {
                             Button { link.retrySharingStop(id) } label: {
                                 Text("Save the Off Setting").frame(maxWidth: .infinity, minHeight: 44)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(LoungeAction())
                             .accessibilityLabel("Save the off setting for requests and updates")
                             .accessibilityHint("Asks your Mac to save the off setting without turning it on.")
                             .accessibilityIdentifier("sharing-retry-stop")
                         }
                     }
                     Text("Receiving a request doesn’t approve it.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(LoungeStyle.muted)
                 }
+                .paperCard()
             }
             if let question = link.macProjects {
-                Section("Projects") {
+                SettingsSection(title: "Projects", symbol: "folder") {
                     let names = question.projects.filter { question.reading.contains($0.id) }.map(\.name)
                     Text(names.isEmpty ? "MacLounge reads no projects."
                          : "MacLounge reads when commits were made, and by whom, in: " + names.joined(separator: ", "))
                         .accessibilityIdentifier("projects-summary")
-                    Button("Choose Projects…") { choosingProjects = true }
-                        .disabled(link.status != .live || question.projects.isEmpty)
-                        .accessibilityIdentifier("projects-choose")
                     if link.projectAnswer != nil {
-                        Text("Sending your choice to your Mac.").foregroundStyle(.secondary)
+                        Text("Sending your choice to your Mac.").foregroundStyle(LoungeStyle.muted)
                     } else if question.paused == true {
                         Text("Reading paused. Your Mac couldn’t verify the last choice. Choose Projects again to save a choice, including Read None.")
+                            .foregroundStyle(LoungeStyle.warning)
                             .accessibilityIdentifier("projects-paused")
                     } else if question.unsaved ?? link.projectsUnsaved {
                         Text("Your Mac couldn’t save this choice. No new projects were added. Use Choose Projects to try again, or tap Read None there to stop all reading. If your Mac can’t write any changes, your previous choice may return on restart.")
+                            .foregroundStyle(LoungeStyle.warning)
                             .accessibilityIdentifier("projects-unsaved")
                     }
+                    if !names.isEmpty {
+                        Text("To stop reading all projects, choose Read None.")
+                            .font(.callout).foregroundStyle(LoungeStyle.muted)
+                    }
+                    Button("Choose Projects…") { choosingProjects = true }
+                        .buttonStyle(LoungeAction.neutral)
+                        .disabled(link.status != .live || question.projects.isEmpty)
+                        .accessibilityIdentifier("projects-choose")
                 }
             }
             if link.memoryUnsaved {
@@ -819,33 +844,35 @@ private struct MacSettingsView: View {
             }
             if let memory = link.memoryControls {
                 if !memory.kept.isEmpty {
-                    Section("What MacLounge Understood") {
+                    SettingsSection(title: "What MacLounge Understood", symbol: "quote.opening") {
                         ForEach(memory.kept) { item in
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Divider()
                                 Text(item.entry.text)
                                 Button("Delete", role: .destructive) { link.answerMemory(item, .delete) }
+                                    .buttonStyle(LoungeAction.destructive)
                                     .disabled(link.status != .live || link.memoryAnswer != nil)
+                                    .accessibilityValue(Text(item.entry.text))
                                     .accessibilityIdentifier("memory-kept-delete")
                             }
                         }
                     }
                 }
                 if !memory.deleted.isEmpty {
-                    Section {
+                    SettingsSection(title: "Deleted Lines", symbol: "trash") {
                         ForEach(memory.deleted) { item in
-                            HStack {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Divider()
                                 Text(item.entry.suggestAgain ? "Will be suggested again when there is new evidence."
                                      : "A line you deleted. It won’t be suggested again.")
-                                Spacer()
                                 if !item.entry.suggestAgain {
                                     Button("Suggest Again") { link.answerMemory(item, .suggestAgain) }
+                                        .buttonStyle(LoungeAction.neutral)
                                         .disabled(link.status != .live || link.memoryAnswer != nil)
                                         .accessibilityIdentifier("memory-suggest-again")
                                 }
                             }
                         }
-                    } header: {
-                        Text("Deleted Lines")
                     }
                 }
             }
@@ -1352,7 +1379,7 @@ struct CacheOutcomeSheet: View {
                             ForEach(Array(moveLines(outcome).enumerated()), id: \.offset) { item in
                                 Text(item.element).lineSpacing(3).accessibilityIdentifier("cache-outcome-\(item.offset)")
                             }
-                            if outcome.state == .partial || (outcome.state == .unknown && !separateLook) {
+                            if outcome.state == .partial || (outcome.state == .unknown && checked == nil) {
                                 Label("Check the remaining folders on your Mac.", systemImage: "laptopcomputer")
                                     .font(.callout.bold()).foregroundStyle(LoungeStyle.muted)
                                     .padding(.vertical, 8)
@@ -1379,7 +1406,7 @@ struct CacheOutcomeSheet: View {
                                         Text(prompt.subject)
                                         Text("You can leave this folder in the Trash. Deleting it is permanent.")
                                         Button("Review Permanent Deletion") { reviewing = prompt }
-                                            .buttonStyle(.bordered)
+                                            .buttonStyle(LoungeAction.neutral)
                                             .accessibilityLabel("Review permanent deletion of \(prompt.subject)")
                                             .accessibilityIdentifier("cache-second-review")
                                     }
@@ -1484,46 +1511,76 @@ private struct CacheDeletionReview: View {
     @ObservedObject var link: PhoneLink
     let prompt: PhoneCacheChoice.Prompt
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
+    private enum Notice { case folder, closed }
+    @AccessibilityFocusState(for: .voiceOver) private var notice: Notice?
 
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                List {
-                    if link.cacheQuestion == prompt {
-                        Section {
-                            Text(prompt.subject).font(.headline)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.isHeader)
-                                .accessibilityIdentifier("cache-second-folder")
-                            Text(prompt.warning).fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("cache-second-warning")
-                        }
-                        Section {
+                let available = link.cacheQuestion == prompt
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if available {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(prompt.subject)
+                                    .font(.system(.title3, design: .rounded, weight: .bold))
+                                    .accessibilityAddTraits(.isHeader)
+                                    .accessibilityIdentifier("cache-second-folder")
+                                    .accessibilityFocused($notice, equals: .folder)
+                                Text(prompt.warning).lineSpacing(2)
+                                    .accessibilityIdentifier("cache-second-warning")
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.butter)
+                            Text("Leave in Trash declines this request. Not Now sends no answer.")
+                                .font(.callout).foregroundStyle(LoungeStyle.muted)
                             Button("Leave in Trash") {
                                 link.answerSecond(prompt, .decline)
                                 dismiss()
                             }
+                            .buttonStyle(LoungeAction())
                             .accessibilityLabel("Leave \(prompt.name) in the Trash")
                             .accessibilityIdentifier("cache-second-decline")
                             Button("Not Now") {
                                 link.postponeSecond(prompt)
                                 dismiss()
                             }
+                            .buttonStyle(LoungeAction.neutral)
                             .accessibilityIdentifier("cache-second-postpone")
-                        }
-                        Section {
-                            Button("Delete Permanently", role: .destructive) {
+                            Divider()
+                            Button(role: .destructive) {
                                 link.answerSecond(prompt, .approvePermanently)
                                 dismiss()
+                            } label: {
+                                HStack {
+                                    if !type.isAccessibilitySize {
+                                        Image(systemName: "trash").accessibilityHidden(true)
+                                    }
+                                    Text("Delete Permanently")
+                                }
                             }
+                            .buttonStyle(LoungeAction.destructive)
                             .accessibilityLabel("Permanently delete \(prompt.subject) and its contents")
                             .accessibilityHint("This can’t be undone.")
                             .accessibilityIdentifier("cache-second-confirm")
+                        } else {
+                            Text("This choice is no longer available. Check the latest result from your Mac.")
+                                .font(.headline)
+                                .paperCard()
+                                .accessibilityIdentifier("cache-second-closed")
+                                .accessibilityFocused($notice, equals: .closed)
                         }
-                    } else {
-                        Text("This choice is no longer available. Check the latest result from your Mac.")
-                            .accessibilityIdentifier("cache-second-closed")
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(19)
+                }
+                .foregroundStyle(LoungeStyle.text)
+                .background(LoungeStyle.page.ignoresSafeArea())
+                // Move to the subject or its replacement once, never on each clock tick.
+                .onChange(of: available, initial: true) { _, current in
+                    notice = current ? .folder : .closed
                 }
             }
             .navigationTitle("Build Files")
