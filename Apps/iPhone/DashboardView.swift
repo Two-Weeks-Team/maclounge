@@ -397,7 +397,7 @@ struct DashboardView: View {
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(SatinMetal().ignoresSafeArea())
+        .background(LoungeStyle.page.ignoresSafeArea())
     }
 
     /// What Keep Awake is doing on the Mac, with a way to stop it at once.
@@ -420,7 +420,7 @@ struct DashboardView: View {
             HStack(spacing: 9) {
                 Image(systemName: "laptopcomputer").font(.system(size: 22))
                 Text("Mac").font(.system(size: 18, weight: .bold))
-                Circle().fill(link.status == .live ? Color.mint : .orange).frame(width: 7, height: 7)
+                Circle().fill(link.status == .live ? Color.green : .orange).frame(width: 7, height: 7)
                 Text(statusTitle).font(.system(size: 13, weight: .semibold))
                     .accessibilityIdentifier("linkStatus")
                 Spacer(minLength: 0)
@@ -443,15 +443,17 @@ struct DashboardView: View {
                             .frame(width: 44, height: 44)
                             .contentShape(Circle())
                     }
-                    .background(.thinMaterial, in: Circle().inset(by: 2))
                     .accessibilityLabel("Back to the room")
                     .accessibilityIdentifier("team-close")
                 } else {
-                    managementMenu(ink: .primary).background(.thinMaterial, in: Circle().inset(by: 4))
+                    managementMenu(ink: .primary)
                 }
             }
             .lineLimit(1).minimumScaleFactor(0.75)
-            .padding(.horizontal, 20)
+            .foregroundStyle(LoungeStyle.text)
+            .padding(.horizontal, 12)
+            .printed(LoungeStyle.page, radius: 25, depth: 2)
+            .padding(.horizontal, 16)
             if let error = link.errorMessage {
                 Text(error).padding(7).background(.regularMaterial, in: Capsule())
             } else if link.status == .stale {
@@ -511,13 +513,19 @@ struct DashboardView: View {
 
     private var pairing: some View {
         VStack(alignment: .leading, spacing: 13) {
-            StatusApple(cpu: nil, staticColors: true)
-                .frame(width: 54, height: 54)
-                .accessibilityHidden(true)
-            Text("Register Your Mac")
-                .font(.title.bold())
+            HStack(spacing: 0) {
+                Text("Register Your Mac")
+                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                LoungeImages.swiftUI("living-mac-hello")?.resizable().scaledToFit()
+                    .frame(maxWidth: 148).accessibilityHidden(true)
+            }
+            .foregroundStyle(LoungeStyle.ink)
+            .padding(.leading, 19)
+            .printed(LoungeStyle.butter)
             Text("Registration lets this iPhone see Mac readings and run Mac actions.")
-                .foregroundStyle(DeviceFinish.screenInk)
+                .foregroundStyle(LoungeStyle.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("registrationAccess")
             Label("Connect your unlocked iPhone to your Mac with a USB data cable.", systemImage: "cable.connector")
@@ -527,22 +535,20 @@ struct DashboardView: View {
                     .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
-                    .foregroundStyle(DeviceFinish.signal)
+                    .foregroundStyle(LoungeStyle.ink)
                     .accessibilityLabel(code.map(String.init).joined(separator: " "))
                     .accessibilityIdentifier("pairingCode")
                 Text("Enter this code on your Mac within two minutes, then click Register.")
-                    .foregroundStyle(DeviceFinish.screenInk)
+                    .foregroundStyle(LoungeStyle.text)
             }
             Button(link.pairingCode == nil ? "Show Registration Code" : "Generate New Code") {
                 link.beginPairing()
             }
-            .buttonStyle(.borderedProminent)
-            .tint(DeviceFinish.signal)
-            .foregroundStyle(.black)
+            .buttonStyle(LoungeAction())
             .accessibilityIdentifier("pairingButton")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .lcdPanel()
+        .foregroundStyle(LoungeStyle.text)
     }
 
     private var listedFiles: [String] { (link.storage.listing?.files ?? []).map { $0.id } }

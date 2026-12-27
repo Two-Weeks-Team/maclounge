@@ -45,7 +45,8 @@ struct RoomWindow: View {
     }
 
     private func plate(_ time: String) -> some View {
-        LoungeImages.swiftUI("living-\(dark ? "dark" : "light")-\(time)")?.resizable()
+        LoungeImages.swiftUI("living-\(time)")?.resizable()
+            .brightness(dark ? -0.13 : 0)
     }
 
     private func point(_ body: RoomSky.Position) -> CGPoint {

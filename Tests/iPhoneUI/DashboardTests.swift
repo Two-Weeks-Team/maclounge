@@ -1149,6 +1149,12 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(update(pressure: alert), key: key) {
             XCTAssertTrue(app.buttons["boxReview"].waitForExistence(timeout: 22))
             saveScreenshot(app, named: "C6 first 90")
+            let bubble = app.descendants(matching: .any)["catBubble"]
+            for key in ["historyDisplay", "diskFree", "loungeCat", "signalBox"] {
+                let visible = app.descendants(matching: .any)[key].firstMatch
+                XCTAssertTrue(visible.exists)
+                XCTAssertFalse(bubble.frame.intersects(visible.frame), "\(key) and \(bubble.frame) / \(visible.frame)")
+            }
             app.buttons["boxReview"].tap()
             let summary = app.descendants(matching: .any)["storageSummary"]
             XCTAssertTrue(summary.waitForExistence(timeout: 5))
@@ -5303,6 +5309,7 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(pairingButton.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Register Your Mac"].exists)
         XCTAssertEqual(pairingButton.label, "Show Registration Code")
+        if name.contains("TheCatAsksOnceWhetherToReceiveRequests") { saveScreenshot(app, named: "Registration guide") }
         pairingButton.tap()
         let code = app.staticTexts["pairingCode"].label.filter { $0.isASCII && $0.isNumber }
         XCTAssertEqual(code.count, 6)
