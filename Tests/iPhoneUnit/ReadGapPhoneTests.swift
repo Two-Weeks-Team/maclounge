@@ -281,5 +281,123 @@ final class ReadGapPhoneTests: XCTestCase {
         XCTAssertNil(phone.historyIssue)
         XCTAssertEqual(phone.card?.measuredAt, 124)
     }
+
+    private func previousHistory(_ identifier: String, sequence: Int = 5000) throws -> Data {
+        let value: [String: Any] = ["registration": identifier, "sequence": sequence, "measuredAt": 900]
+        return try JSONSerialization.data(withJSONObject: value)
+    }
+
+    func testFirstWriteRecoversFromVerifiedEmptyOrSamePreviousRegistrationWithFreshAcceptance() throws {
+        let first = try offer()
+        var original = ReadGapPhone(registration: tag)
+        XCTAssertTrue(original.receive(try update(first), registration: tag, now: 120))
+        let shown = try XCTUnwrap(original.card)
+        XCTAssertTrue(original.choose(.accept, for: shown, now: 120))
+        let acceptance = try XCTUnwrap(original.outbound(registration: tag, now: 120))
+        let receipt = try host.receive(PhoneStatus(action: nil, readGapAnswer: acceptance),
+                                       from: tag, for: first) { self.live }
+        XCTAssertEqual(receipt?.saved, true)
+        let failed = try update(XCTUnwrap(frame(121)))
+        let fresh = try update(XCTUnwrap(frame(122)))
+        let newer = try update(XCTUnwrap(frame(123)))
+        let starts: [Data?] = [nil, try previousHistory("former")]
+        for (index, start) in starts.enumerated() {
+            let file = DurableFile(url: folder.appendingPathComponent("first-save-\(index).json"))
+            if let start { try file.write(start) }
+            var phone = ReadGapPhone(registration: tag, history: file)
+            phone.failNextHistoryWriteForTesting()
+            XCTAssertFalse(phone.receive(failed, registration: tag, now: 121))
+            XCTAssertEqual(phone.historyIssue, .unavailable)
+            XCTAssertNil(phone.card)
+            XCTAssertNil(phone.outbound(registration: tag, now: 121))
+            XCTAssertEqual(try file.read(), start)
+            phone.interrupt()
+            if start != nil {
+                phone.recheckHistory()
+                XCTAssertEqual(phone.historyIssue, .waiting)
+                XCTAssertNil(phone.card)
+            }
+            XCTAssertFalse(phone.receive(failed, registration: tag, now: 122))
+            XCTAssertEqual(try file.read(), start)
+            XCTAssertTrue(phone.receive(fresh, registration: tag, now: 122))
+            XCTAssertNil(phone.historyIssue)
+            let record = try XCTUnwrap(file.read())
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: record) as? [String: Any])
+            XCTAssertEqual(fields["registration"] as? String, tag)
+            XCTAssertEqual(fields["measuredAt"] as? Double, 122)
+            let active = try XCTUnwrap(phone.card)
+            XCTAssertTrue(active.active)
+            XCTAssertEqual(active.answer, acceptance.id)
+            XCTAssertNil(phone.announce(active, registration: tag, now: 122) { _ in XCTFail(); return true })
+            XCTAssertNil(phone.outbound(registration: tag, now: 122))
+            XCTAssertTrue(phone.choose(.revoke, for: active, now: 122))
+            XCTAssertEqual(phone.outbound(registration: tag, now: 122)?.revoking, acceptance.id)
+            var restarted = ReadGapPhone(registration: tag, history: file)
+            XCTAssertFalse(restarted.receive(fresh, registration: tag, now: 123))
+            XCTAssertNil(restarted.outbound(registration: tag, now: 123))
+            // A previously committed record must never be treated as an empty first read again.
+            try file.remove()
+            for var receiver in [phone, restarted] {
+                XCTAssertFalse(receiver.receive(newer, registration: tag, now: 123))
+                XCTAssertEqual(receiver.historyIssue, .unverified)
+                XCTAssertNil(receiver.card)
+                XCTAssertNil(receiver.outbound(registration: tag, now: 123))
+                XCTAssertNil(try file.read())
+            }
+        }
+    }
+
+    func testFirstWriteCannotUseMissingChangedDamagedOrUnverifiedStartingHistory() throws {
+        let first = try update(offer())
+        let next = try update(XCTUnwrap(frame(121)))
+        let a = try previousHistory("former")
+        let b = try previousHistory("different")
+        let changed = try previousHistory("former", sequence: 5001)
+        let damaged = Data("not an ordering record".utf8)
+        let pairs: [(Data?, Data?)] = [
+            (nil, a), (a, nil), (a, b), (a, changed), (a, damaged), (nil, damaged),
+            (damaged, nil), (damaged, a)
+        ]
+        for (index, pair) in pairs.enumerated() {
+            let file = DurableFile(url: folder.appendingPathComponent("changed-\(index).json"))
+            if let start = pair.0 { try file.write(start) }
+            var phone = ReadGapPhone(registration: tag, history: file)
+            if pair.0 != damaged { phone.failNextHistoryWriteForTesting() }
+            XCTAssertFalse(phone.receive(first, registration: tag, now: 120))
+            XCTAssertEqual(phone.historyIssue, pair.0 == damaged ? .unverified : .unavailable)
+            if let replacement = pair.1 { try file.write(replacement) } else { try file.remove() }
+            phone.interrupt()
+            phone.recheckHistory()
+            XCTAssertEqual(phone.historyIssue, .unverified)
+            XCTAssertFalse(phone.receive(next, registration: tag, now: 121))
+            XCTAssertNil(phone.card)
+            XCTAssertNil(phone.outbound(registration: tag, now: 121))
+            XCTAssertEqual(try file.read(), pair.1)
+        }
+    }
+
+    func testFirstWriteRepeatedFailuresNeverConsumeABellOrTheOriginalDeadline() throws {
+        let first = try offer()
+        var phone = ReadGapPhone(registration: tag, history: history)
+        var seen = Set<UUID>()
+        let second = try XCTUnwrap(frame(121))
+        for packet in [first, second] {
+            phone.failNextHistoryWriteForTesting()
+            XCTAssertNil(phone.receive(try update(packet), registration: tag, now: 121) { seen.insert($0).inserted })
+            XCTAssertTrue(seen.isEmpty)
+            XCTAssertNil(phone.card)
+            XCTAssertNil(phone.outbound(registration: tag, now: 121))
+            XCTAssertNil(try history.read())
+        }
+        let current = try update(XCTUnwrap(frame(122)))
+        XCTAssertTrue(phone.receive(current, registration: tag, now: 122))
+        XCTAssertTrue(seen.isEmpty)
+        let visible = try XCTUnwrap(phone.card)
+        XCTAssertEqual(visible.id, first.card.id)
+        XCTAssertEqual(visible.expires, first.card.expires)
+        XCTAssertEqual(phone.announce(visible, registration: tag, now: 122) { seen.insert($0).inserted }, .bell)
+        XCTAssertNil(phone.announce(visible, registration: tag, now: 122) { seen.insert($0).inserted })
+        XCTAssertNil(phone.outbound(registration: tag, now: 122))
+    }
     #endif
 }

@@ -80,7 +80,7 @@ struct ReadGapHistoryNotice: View {
         switch issue {
         case .unavailable: "This iPhone couldn’t read or save the update. Choices are paused."
         case .unverified: "This iPhone can’t verify the saved update. Choices are paused."
-        case .waiting: "The saved record is readable. Waiting for a newer reading from your Mac."
+        case .waiting: "Waiting for a newer reading from your Mac."
         }
     }
 

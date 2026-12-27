@@ -146,6 +146,13 @@ public struct ReadGapPhone {
             return registration == previous.registration && sequence > previous.sequence && measuredAt > previous.measuredAt
         }
     }
+    /// Remember only a verified first read until this registration has a durable position.
+    /// Never interpret a later disappearance or a different previous file as a clean start.
+    private enum InitialRecord: Equatable {
+        case empty
+        case previous(Data)
+    }
+    private var initialRecord: InitialRecord?
     private let history: DurableFile?
     private var latest: Position?
     private var failedPosition: Position?
@@ -169,14 +176,22 @@ public struct ReadGapPhone {
         self.history = history
     }
 
-    /// Only a new receiver can start without a record or replace a different registration's history.
-    /// An interruption or a failed save does not turn an existing receiver into a new one.
-    private func storedPosition() throws -> Position? {
+    private mutating func confirmStart(_ state: InitialRecord) throws {
+        guard latest == nil else { throw HistoryIssue.unverified }
+        if let initialRecord {
+            guard initialRecord == state else { throw HistoryIssue.unverified }
+        } else {
+            // A failed first read cannot establish a baseline on a later retry.
+            guard failedPosition == nil else { throw HistoryIssue.unverified }
+            initialRecord = state
+        }
+    }
+
+    private mutating func storedPosition() throws -> Position? {
         guard let history else { return nil }
-        let starting = latest == nil && failedPosition == nil
         guard let bytes = try history.read() else {
-            if starting { return nil }
-            throw HistoryIssue.unverified
+            try confirmStart(.empty)
+            return nil
         }
         guard let saved = try? JSONDecoder().decode(Position.self, from: bytes),
               !saved.registration.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -184,14 +199,15 @@ public struct ReadGapPhone {
             throw HistoryIssue.unverified
         }
         guard saved.registration == registration else {
-            if starting { return nil }
-            throw HistoryIssue.unverified
+            try confirmStart(.previous(bytes))
+            return nil
         }
         guard saved == latest || saved.follows(latest) else { throw HistoryIssue.unverified }
+        initialRecord = nil
         return saved
     }
 
-    /// A user-requested read can confirm a saved position, never a card, a decision or write access.
+    /// A user-requested read can confirm the file state, never a card, a decision or write access.
     public mutating func recheckHistory() {
         guard historyIssue != nil else { return }
         do {
@@ -221,6 +237,7 @@ public struct ReadGapPhone {
                 try history.write(JSONEncoder().encode(position), permissions: 0o600)
             }
             latest = position
+            initialRecord = nil
             failedPosition = nil
             historyIssue = nil
             return true
