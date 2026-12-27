@@ -126,6 +126,35 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
     }
   }
 
+  /// What a result whose folders can't be shown now still tells: how many folders the Mac reported in each state,
+  /// what is not known, and what can still happen. No folder or project name.
+  static func summary(_ state: State, _ rows: [Folder]) -> String {
+    let inTrash = rows.filter { $0.state == .moved || $0.state == .held }.count
+    let back = rows.filter { $0.state == .putBack }.count
+    let unknown = rows.filter { $0.state == .unknown }.count
+    let stayed = rows.filter { $0.state == .notMoved }.count
+    var counts: [String] = []
+    if inTrash > 0 { counts.append("\(inTrash) still in the Trash") }
+    if back > 0 { counts.append("\(back) put back") }
+    if unknown > 0 { counts.append("\(unknown) not known") }
+    if stayed > 0 { counts.append("\(stayed) not moved") }
+    var sentences: [String] = []
+    switch state {
+    case .partial: sentences.append("Moving stopped part way.")
+    case .unknown: sentences.append("Your Mac can’t confirm where every folder is.")
+    default: sentences.append(back > 0 ? "Moving stopped, and what had moved was put back." : "Nothing moved.")
+    }
+    sentences.append("Your Mac’s result counted \(rows.count == 1 ? "1 folder" : "\(rows.count) folders"): "
+                     + counts.joined(separator: ", ") + ".")
+    if unknown > 0 { sentences.append("Where \(unknown == 1 ? "that one is" : "those are") isn’t known.") }
+    if inTrash > 0 {
+      sentences.append("Folders in the Trash stay there until they are put back or the Trash is emptied.")
+    }
+    sentences.append("Nothing more happens for this answer.")
+    sentences.append("Folder names aren’t shown again, because this iPhone can’t confirm their project now.")
+    return sentences.joined(separator: " ")
+  }
+
   /// Sentences for the result board, each from a value the Mac sent.
   public func lines(bytes: (Int64) -> String) -> [String] {
     var lines: [String] = []
@@ -376,23 +405,23 @@ public struct CacheDecision: Equatable, Sendable {
   // Incomplete moves have no D2 receipt to revalidate. Only the uninterrupted
   // answer and its current Mac result can show these names. Never persist this.
   private var recoveryAnswer: CacheAnswer?
+  // Any result with folder rows that is not a confirmed move: partial, put back, or not known.
   private var hasRecovery: Bool {
-    recorded?.state == .partial || (recorded?.state == .notMoved && recorded?.folders != nil)
+    recorded.map { $0.state != .moved && $0.folders != nil } ?? false
   }
 
   public var outcome: CacheOutcome? {
     guard let saved = recorded else { return nil }
     if saved.state == .moved && saved.offer != visibleMove { return nil }
     guard hasRecovery, saved.offer != recoveryAnswer?.offer else { return saved }
-    let reason: String
-    if saved.state == .partial {
-      reason = "Moving stopped part way. Check the original folder and the Trash on your Mac."
-    } else if saved.folders?.contains(where: { $0.state == .putBack }) == true {
-      reason = "Moving failed, and what had moved was put back."
-    } else {
-      reason = "Moving failed. Check the original folder on your Mac."
-    }
-    return CacheOutcome(offer: saved.offer, state: saved.state, reason: reason)
+    return CacheOutcome(offer: saved.offer, state: saved.state,
+                        reason: CacheOutcome.summary(saved.state, saved.folders ?? []))
+  }
+
+  /// What the cat says about the result shown, from the Mac's saved rows even when their names are hidden.
+  public var catLine: String? {
+    guard let shown = outcome, let saved = recorded else { return nil }
+    return CacheOutcome.catLine(shown.state, folders: saved.folders)
   }
 
   /// The moved cache whose folders are looked up, and the put back still on its way.

@@ -1149,8 +1149,8 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(try poll(working, key: key).cacheAnswer, sent)
 
         // After the relaunch the Mac's partial outcome for the saved answer comes back. The relaunch broke the line
-        // from the tap to this result, so it says the move did not finish and where to look on the Mac, without the
-        // folder names the Mac sent.
+        // from the tap to this result, so it tells, without the folder names the Mac sent, how many folders are in
+        // each state, what that means and that nothing more happens.
         let partial = CacheOutcome(offer: offer.id, state: .partial,
                                    reason: "Some folders moved, and not all of them could go back. Each one says where it is.",
                                    folders: [.init(name: "target/debug/incremental/a", state: .held,
@@ -1163,7 +1163,10 @@ final class DashboardTests: XCTestCase {
             openBox("cache-result", app)
             XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
             XCTAssertEqual(app.staticTexts["cache-outcome-0"].label,
-                           "Moving stopped part way. Check the original folder and the Trash on your Mac.")
+                           "Moving stopped part way. Your Mac’s result counted 2 folders: 1 still in the Trash, 1 put back. "
+                           + "Folders in the Trash stay there until they are put back or the Trash is emptied. "
+                           + "Nothing more happens for this answer. "
+                           + "Folder names aren’t shown again, because this iPhone can’t confirm their project now.")
             XCTAssertFalse(app.descendants(matching: .any)["cache-folder-0"].exists, "No folder names after a relaunch.")
             XCTAssertFalse(app.buttons["cache-putback-0"].exists)
             XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Free space")).firstMatch.exists,

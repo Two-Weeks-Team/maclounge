@@ -15,7 +15,8 @@ final class CachePartialVisibilityTests: XCTestCase {
             reason: "Some folders moved, and not all of them could go back. Each one says where it is.",
             folders: [.init(name: ".build/debug/U.build", state: .held, why: "Something else is in its place now."),
                       .init(name: ".build/debug/V.build", state: .notMoved)]),
-      .init(offer: a.id, state: .notMoved, reason: "Moving failed, and what had moved was put back.",
+      .init(offer: a.id, state: .notMoved,
+            reason: "Moving failed part way, so your Mac put back the 1 folder that had moved. None of them is in the Trash.",
             folders: [.init(name: ".build/debug/U.build", state: .putBack)])
     ]
   }
@@ -45,12 +46,15 @@ final class CachePartialVisibilityTests: XCTestCase {
     let summary = try XCTUnwrap(phone.outcome, file: file, line: line)
     XCTAssertEqual(summary.offer, original.offer, file: file, line: line)
     XCTAssertEqual(summary.state, original.state, file: file, line: line)
-    XCTAssertEqual(summary.catLine, original.catLine, file: file, line: line)
+    // The room tells what the saved rows show, though their names are hidden.
+    XCTAssertEqual(phone.catLine, original.catLine, file: file, line: line)
     XCTAssertEqual(phone.saved.outcome, original, file: file, line: line)
     XCTAssertNil(summary.folders, file: file, line: line)
     let lines = summary.lines(bytes: String.init).joined(separator: " ")
     XCTAssertFalse(lines.contains(".build") || lines.contains("Each one"), file: file, line: line)
-    XCTAssertTrue(lines.contains(original.state == .partial ? "Check" : "put back"), file: file, line: line)
+    XCTAssertTrue(lines.contains(original.state == .partial ? "1 still in the Trash" : "1 put back"), file: file, line: line)
+    XCTAssertTrue(lines.contains("Nothing more happens for this answer."), file: file, line: line)
+    XCTAssertFalse(lines.contains("on your Mac"), "The iPhone itself tells what is known.", file: file, line: line)
     XCTAssertNil(phone.returned, file: file, line: line)
     XCTAssertNil(phone.returnRequest, file: file, line: line)
     XCTAssertFalse(phone.canPutBack(0), file: file, line: line)

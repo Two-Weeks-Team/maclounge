@@ -262,7 +262,7 @@ struct DashboardView: View {
         // What the Mac did with the answer, until the user read it; low disk space is told first.
         if link.cacheOffer == nil, let outcome = link.cache.outcome {
             calls.append(CatCall(signal: .box, id: "cache-result:\(outcome.offer):\(outcome.state.rawValue)",
-                                 text: outcome.catLine, title: "Build Files", actionTitle: "See What Happened",
+                                 text: link.cache.catLine ?? outcome.catLine, title: "Build Files", actionTitle: "See What Happened",
                                  actionID: "cache-result", act: { readingCacheOutcome = true }))
         }
         return calls
