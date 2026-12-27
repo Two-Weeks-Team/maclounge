@@ -2,7 +2,9 @@
 
 current() must revalidate the exact plan and grant on every call, including
 the authenticated agent, session and read/propose purpose when contributing.
-'planning' ends before execution starts. All host times are UTC milliseconds.
+seenBasis must attest that this author saw this exact basis. The host must
+commit close_plan before execution. It never grants or starts a move.
+All host times are UTC milliseconds.
 Use opaque aliases for scope, session and source, never paths or credentials.
 """
 
@@ -14,6 +16,7 @@ from . import cache_assignment as assignment
 from . import cache_observer as obs
 
 KIND = "cache_contribution"
+CLOSED = "cache_plan_closed"
 SCOPE = ("registration", "mac", "volume", "task", "target", "fingerprint")
 
 
@@ -28,11 +31,22 @@ def _plan(p):
     )
 
 
-def _rows(c, p):
+def _rows(c, p, kind=KIND, execution=None):
+    # A replay must not claim a second event for this task or this Mac execution.
     return c.data(
-        "SELECT data FROM signals WHERE event=? AND json_extract(data,'$.kind')=?",
+        """SELECT data FROM signals WHERE json_extract(data,'$.kind')=?
+           AND (event=? OR (json_extract(data,'$.detail.mac')=? AND (
+               json_extract(data,'$.ref_id')=? OR
+               (json_extract(data,'$.detail.registration')=?
+                AND json_extract(data,'$.detail.task')=?
+                AND json_extract(data,'$.detail.revision')=?))))""",
+        kind,
         p["event"],
-        KIND,
+        p["mac"],
+        execution,
+        p["registration"],
+        p["task"],
+        p["revision"],
     )
 
 
@@ -43,6 +57,7 @@ def _valid(row, p, c):
         assignment._ids(ids)
         and len(ids) == 1
         and isinstance(b, dict)
+        and b.get("seenBasis") == p["basis"]
         and obs._count(b.get("at"))
         and obs._id(b.get("author"))
         and all(p[k] == b.get(k) for k in p)
@@ -78,6 +93,97 @@ def _value(role, value):
     )
 
 
+def _proofs(c, p, rows):
+    if any(not _valid(row, p, c) for row in rows):
+        return None
+    return sorted(row["evidence_ids"][0] for row in rows)
+
+
+def _matches(mark, p, ids):
+    d = mark.get("detail")
+    return (
+        isinstance(d, dict)
+        and mark.get("event_id") == p["event"]
+        and ids is not None
+        and mark.get("evidence_ids") == ids
+        and all(d.get(k) == v for k, v in p.items())
+        and obs._id(mark.get("ref_id"))
+        and obs._id(d.get("executor"))
+        and obs._id(d.get("session"))
+        and obs._count(d.get("closedAt"))
+    )
+
+
+def close_plan(c, *, current, now):
+    """Freeze the exact contributors before the host starts an execution.
+    The returned signal ID acknowledges a ledger write only, never permission to act.
+    """
+    with c.tx():
+        g = deepcopy(current())
+        if not (
+            isinstance(g, dict)
+            and _plan(g.get("plan"))
+            and g.get("allowed") is True
+            and g.get("phase") == "closing"
+            and g.get("role") == "executor"
+            and all(obs._id(g.get(k)) for k in ("execution", "actor", "session"))
+        ):
+            return None
+        p, execution = g["plan"], g["execution"]
+        at = now()
+        # Resolve the frozen set after the final host callback, under the same Core lock.
+        if current() != g:
+            return None
+        rows = _rows(c, p)
+        ids = _proofs(c, p, rows)
+        if ids is None or not c.q("SELECT 1 FROM events WHERE id=?", p["event"]):
+            return None
+        binding = dict(p, executor=g["actor"], session=sha(g["session"]))
+        existing = _rows(c, p, CLOSED, execution)
+        if existing:
+            prior = existing[0]
+            if (
+                len(existing) == 1
+                and _matches(prior, p, ids)
+                and prior["ref_id"] == execution
+                and prior["detail"]["executor"] == binding["executor"]
+                and prior["detail"]["session"] == binding["session"]
+            ):
+                return prior["id"]
+            return None
+        if (
+            not obs._count(at)
+            or any(row["detail"]["at"] > at for row in rows)
+            or c.q(
+                "SELECT 1 FROM evidence WHERE event=? AND json_extract(data,'$.source_ref')='cache-move'",
+                p["event"],
+            )
+        ):
+            return None
+        return c.record_signal(
+            dict(
+                event_id=p["event"],
+                kind=CLOSED,
+                ref_id=execution,
+                evidence_ids=ids,
+                detail=dict(binding, closedAt=at),
+            )
+        )["id"]
+
+
+def _closed_move(c, p, r):
+    rows = _rows(c, p, CLOSED, r["execution"])
+    if len(rows) != 1:
+        return False
+    mark = rows[0]
+    return (
+        _matches(mark, p, _proofs(c, p, _rows(c, p)))
+        and mark["ref_id"] == r["execution"]
+        and mark["detail"]["executor"] == r["actor"]
+        and mark["detail"]["closedAt"] <= r["finishedAt"]
+    )
+
+
 def contribute(c, plan, value, *, current, now):
     """Record the authenticated agent's own pre-move forecast or independent opinion once."""
     with c.tx():
@@ -89,6 +195,7 @@ def contribute(c, plan, value, *, current, now):
             and g.get("phase") == "planning"
             and _plan(g.get("plan"))
             and plan == g["plan"]
+            and g.get("seenBasis") == plan["basis"]
             and obs._id(g.get("role"))
             and obs._id(g.get("actor"))
             and obs._id(g.get("session"))
@@ -98,6 +205,7 @@ def contribute(c, plan, value, *, current, now):
         event = plan["event"]
         if (
             not role
+            or _rows(c, plan, CLOSED)
             or not _value(role, value)
             or not c.q("SELECT 1 FROM events WHERE id=?", event)
             or c.q(
@@ -115,6 +223,7 @@ def contribute(c, plan, value, *, current, now):
             kind="cache-review",
             role=role,
             author=g["actor"],
+            seenBasis=g["seenBasis"],
             session=session,
             **value,
         )
@@ -137,7 +246,7 @@ def contribute(c, plan, value, *, current, now):
                 or at < owner["at"]
             ):
                 return None
-        if current() != g:
+        if current() != g or _rows(c, plan, CLOSED) or _rows(c, plan) != rows:
             return None
         body["at"] = at
         proof = c.add_evidence(
@@ -160,9 +269,14 @@ def opinion(c, *, current):
     ):
         return None
     p = g["plan"]
-    for row in _rows(c, p):
-        if not _valid(row, p, c):
-            return None
+    rows = _rows(c, p)
+    ids = _proofs(c, p, rows)
+    closed = _rows(c, p, CLOSED)
+    if ids is None or (
+        closed and (len(closed) != 1 or not _matches(closed[0], p, ids))
+    ):
+        return None
+    for row in rows:
         b = row["detail"]
         if b["role"] == "advisor" and current() == g:
             return {k: b[k] for k in ("author", "vote", "reason")}
@@ -193,7 +307,7 @@ def record_move(c, *, current):
         if not _moved(g):
             return None
         event, r = g["event"], g["receipt"]
-        if any(not _valid(row, g["plan"], c) for row in _rows(c, g["plan"])):
+        if not _closed_move(c, g["plan"], r):
             return None
         if not c.q("SELECT 1 FROM events WHERE id=?", event):
             return None
@@ -221,6 +335,8 @@ def history(c, *, current):
     if not _moved(g) or not assignment._ids(g.get("reuse")):
         return {}
     p, r = g["plan"], g["receipt"]
+    if not _closed_move(c, p, r):
+        return {}
     results = c.data(
         """SELECT data FROM signals WHERE event=? AND json_extract(data,'$.kind')=?
                    AND json_extract(data,'$.ref_id')=?""",
