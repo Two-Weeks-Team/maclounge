@@ -1,4 +1,4 @@
-"""One authenticated C7 case, using a ref Core and local input doubles."""
+"""One authenticated C7 case, using temporary ref and Rust ledgers and local input doubles."""
 
 from copy import deepcopy
 from dataclasses import replace
@@ -38,8 +38,8 @@ def test_inspection_can_check_active_revision_but_receive_remains_baseline_only(
 
 
 class Case(Service):
-    def __init__(self, root):
-        super().__init__(root)
+    def __init__(self, root, backend):
+        super().__init__(root, backend)
         self.utc = START + 20
         self.now = 60
         self.version = 1
@@ -131,12 +131,13 @@ class Case(Service):
         self.version = 2
 
 
-@pytest.fixture
-def case(tmp_path, monkeypatch):
-    desk = Case(tmp_path)
+@pytest.fixture(params=["ref", "rust"])
+def case(tmp_path, monkeypatch, request):
+    desk = Case(tmp_path, request.param)
     monkeypatch.setattr(team_bridge, "exchange", desk.exchange)
     yield desk
-    desk.book.db.close()
+    if desk.backend == "ref":
+        desk.book.db.close()
 
 
 def test_project_checks_pair_again_on_revision_two_and_never_restarts(case):

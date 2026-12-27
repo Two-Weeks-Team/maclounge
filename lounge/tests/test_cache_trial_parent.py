@@ -181,7 +181,8 @@ def answer(o):
 
 
 class Service:
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, backend="ref"):
+        self.backend = backend
         self.root = tmp_path
         self.binary = tmp_path / "bridge"
         self.binary.write_bytes(b"synthetic-test-double")
@@ -197,9 +198,9 @@ class Service:
         self.reopen()
 
     def reopen(self):
-        if hasattr(self, "book"):
+        if hasattr(self, "book") and self.backend == "ref":
             self.book.db.close()
-        self.book = Core(self.root / "state.db", "ref")
+        self.book = Core(self.root / "state.db", self.backend)
         cache_host.connect(self.book, lambda host: self.result.append(self.task(host)))
         self.host = cache_host.CacheHost.start(self.book)
 
