@@ -33,6 +33,7 @@ final class MacLink: ObservableObject {
             storageSession.sharing = sharesDiskSpace
             // Turned off here: the cache offer and any question about a moved item end now, not at the next poll.
             if !sharesDiskSpace {
+                pauseReadGap()
                 cacheTeam.reset()
                 cacheDesk.update(nil)
                 storageRaisedAt = nil
@@ -86,6 +87,10 @@ final class MacLink: ObservableObject {
     private var registration: Registration?
     private var draft: Registration?
     private var sampler = MetricsSampler()
+    private let readGap = ReadGapHost(folder: DurableFile.applicationSupport("ReadGap", folder: "org.maclounge.mac").url)
+    // A synchronous snapshot of this device's current observer and permissions.
+    // Neither an iPhone reply nor the cache team's last note can establish these.
+    private let readGapGrant: (() -> ReadGapHost.Grant?)?
     private let pressure = MemoryPressureMonitor()
     private var lastSeen: TimeInterval?
     private var updateRun: UpdateRun?
@@ -166,7 +171,8 @@ final class MacLink: ObservableObject {
         let key: Data
     }
 
-    init(inventory: ProjectJobMonitor.Inventory? = nil) {
+    init(inventory: ProjectJobMonitor.Inventory? = nil, readGapGrant: (() -> ReadGapHost.Grant?)? = nil) {
+        self.readGapGrant = readGapGrant
         projectJobs = ProjectJobMonitor(file: .applicationSupport("WorkAdvice.json", folder: "org.maclounge.mac"),
                                         inventory: inventory)
         // A change of sharing or of the chosen projects ends the cache offer and any question about a moved item at
@@ -205,6 +211,12 @@ final class MacLink: ObservableObject {
         let assistant = StorageAssistant(folder: { actions.folder })
         storageAssistant = assistant
         storageSession = StorageSession(assistant: assistant)
+        cacheWatch.append(PhoneSharingChoice.shared.$value.dropFirst().sink { [weak self] value in
+            if !value.sends { self?.pauseReadGap() }
+        })
+        cacheWatch.append(PhoneSharingChoice.shared.$problem.dropFirst().sink { [weak self] problem in
+            if problem != nil { self?.pauseReadGap() }
+        })
         do {
             let decoder = JSONDecoder()
             if let data = try diskStateFile.read() {
@@ -299,6 +311,7 @@ final class MacLink: ObservableObject {
     var canPair: Bool { storageAvailable && !pairing && registration == nil }
 
     func run() async {
+        defer { pauseReadGap() }
         while !Task.isCancelled {
             if !pairing { await poll() }
             keepAwake.update(tasks: keepAwakeTasks, estimates: BridgeClient.started?.tasks.estimates ?? [:])
@@ -333,6 +346,7 @@ final class MacLink: ObservableObject {
                 return
             }
             try store.save(candidate)
+            pauseReadGap(removing: true)
             // A new registration starts unasked: what an earlier one chose never reaches this iPhone.
             PhoneSharingChoice.shared.use(registration: VisitRegistration.tag(for: candidate.key))
             KnowingYou.shared.use(registration: VisitRegistration.tag(for: candidate.key))
@@ -359,6 +373,7 @@ final class MacLink: ObservableObject {
         guard !pairing else { return }
         do {
             try store.remove()
+            pauseReadGap(removing: true)
             PhoneSharingChoice.shared.forget()
             KnowingYou.shared.forget()
             cacheTeam.reset(); cacheDesk.update(nil)
@@ -596,6 +611,8 @@ final class MacLink: ObservableObject {
         let current = registration
         wifiPeer.discover(key: current?.key)
         let metrics = sampler.snapshot(pressure: pressure.current())
+        let reading = sampler.disk
+        let measured = ReadGapHost.Time.current
         self.metrics = metrics
         watchStorage(metrics)
         let receipt = actionSession.pendingReceipt
@@ -623,6 +640,7 @@ final class MacLink: ObservableObject {
         cacheDesk.prepareInvitation()
         var cacheCard = cacheDesk.cacheOffer
         if let id = cacheCard?.id { cacheCard?.experience = cacheTeam.note(id) }
+        let gapFrame = readGapFrame(reading, at: measured)
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
                               lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
@@ -641,7 +659,8 @@ final class MacLink: ObservableObject {
                               memoryReceipt: KnowingYou.shared.memoryReceipt,
                               cacheOffer: cacheCard, cacheOutcome: cacheDesk.cacheOutcome,
                               cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn,
-                              workNotice: observation(live, offer: cacheCard))
+                              workNotice: observation(live, offer: cacheCard),
+                              readGap: gapFrame?.card, readGapReceipt: gapFrame?.receipt)
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -691,6 +710,7 @@ final class MacLink: ObservableObject {
         // Another authenticated session, on another route or the same one after the connection was lost: a question
         // about a moved item is never carried over to it, before any answer in this reply is read.
         if newSession { cacheTeam.reset(); cacheDesk.interruptReturns() }
+        if newSession { readGap.interrupt() }
         if activeRoute != route {
             logger.notice("\(route.displayName, privacy: .public) updates active. Gap in seconds: \(gap, privacy: .public)")
             activeRoute = route
@@ -725,6 +745,15 @@ final class MacLink: ObservableObject {
         }
         if let answer = phoneStatus.projectAnswer { KnowingYou.shared.receive(answer) }
         if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
+        if let gapFrame, phoneStatus.readGapAnswer != nil {
+            do {
+                try readGap.receive(phoneStatus, from: VisitRegistration.tag(for: current.key),
+                                    for: gapFrame, current: readGapLive)
+            } catch {
+                pauseReadGap()
+                logger.error("Could not verify the saved disk reading choice.")
+            }
+        }
         // The sharing and projects this same reply just changed apply before its cache answer, never the copy the
         // Mac computed before sending.
         cacheDesk.receive(phoneStatus.cacheAnswer, phoneStatus.cacheReturn, live: cacheLive(current, reply: phoneStatus),
@@ -851,6 +880,31 @@ final class MacLink: ObservableObject {
         visits.drawingSkipped(id)
     }
 
+    private func readGapLive() -> ReadGapHost.Live {
+        let choice = PhoneSharingChoice.shared
+        let tag = registration.map { VisitRegistration.tag(for: $0.key) }
+        let sharing: PhoneSharing = choice.problem == nil ? choice.value : .unreadable
+        let allowed = tag != nil && sharesDiskSpace && sharing.sends
+        return ReadGapHost.Live(registration: tag, diskShared: sharesDiskSpace, sharing: sharing,
+                                grant: allowed ? readGapGrant?() : nil)
+    }
+
+    private func readGapFrame(_ disk: DiskReading, at time: ReadGapHost.Time) -> ReadGapHost.Frame? {
+        let connected = activeRoute != nil && ConnectionStatus.resolve(lastReceivedAt: lastSeen, now: time.uptime) == .live
+        do {
+            return try readGap.observe(disk, at: time, connected: connected, current: readGapLive)
+        } catch {
+            pauseReadGap()
+            logger.error("Could not verify the saved disk reading suggestion.")
+            return nil
+        }
+    }
+
+    private func pauseReadGap(removing: Bool = false) {
+        do { try readGap.pause(removing: removing) }
+        catch { logger.error("Could not record the interruption of disk reading suggestions.") }
+    }
+
     /// What the cache desk may offer now: only while disk space and requests are shared with this registration, inside
     /// the folders of the projects the user chose on it.
     private func cacheLive(_ current: Registration?, reply: PhoneStatus? = nil) -> PhoneCacheDesk.Live? {
@@ -875,6 +929,7 @@ final class MacLink: ObservableObject {
     }
 
     private func markDisconnected() {
+        readGap.interrupt()
         cacheTeam.reset()
         BridgeClient.started?.phoneLost()
         cacheDesk.interruptReturns()

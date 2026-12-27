@@ -6,19 +6,23 @@ struct MetricsSampler {
     private var cpuTicks: (busy: UInt32, idle: UInt32)?
     /// The volume the home folder is on, so readings from another volume are never mixed in.
     private(set) var volume = "home"
+    private(set) var disk = DiskReading.notCollected
 
     mutating func snapshot(pressure: MemoryPressure? = nil) -> Metrics {
         let total = ProcessInfo.processInfo.physicalMemory
         let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-        self.volume = (try? home.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) ?? "home"
-        let volume = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+        let id = try? home.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        volume = id ?? "home" // Legacy storage identity, never evidence of a known disk.
+        disk = DiskReading.read(volume: { id }, capacity: {
+            try FileManager.default.attributesOfFileSystem(forPath: home.path)
+        })
         return Metrics(
             cpuPercent: cpuPercent(),
             memoryUsed: usedMemory().map { min($0, total) },
             memoryTotal: total,
-            diskFree: (volume?[.systemFreeSize] as? NSNumber)?.uint64Value,
+            diskFree: disk.free,
             memoryPressure: pressure,
-            diskTotal: (volume?[.systemSize] as? NSNumber)?.uint64Value
+            diskTotal: disk.total
         )
     }
 
