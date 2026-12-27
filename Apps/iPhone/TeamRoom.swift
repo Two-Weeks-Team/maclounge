@@ -30,6 +30,7 @@ struct CatCall: Equatable {
 /// The first saved suggestion gets one tap of the bell. Coming back to the room keeps the button still.
 struct ReadGapBell: View {
     nonisolated static let x = 48.0
+    nonisolated static let y = 177.0
     let reduceMotion: Bool
     let rings: Int
     let action: () -> Void
@@ -53,7 +54,7 @@ struct ReadGapBell: View {
             .accessibilityIdentifier("signalBell")
             .sensoryFeedback(.impact(weight: .light), trigger: rings)
         }
-        .position(x: Self.x, y: 177)
+        .position(x: Self.x, y: Self.y)
     }
 }
 

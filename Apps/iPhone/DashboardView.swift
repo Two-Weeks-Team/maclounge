@@ -75,7 +75,9 @@ struct DashboardView: View {
                                marked: catCalls.filter { $0 != leadCall },
                                decision: reviewingSharing ? sharingDecision : (reviewingTeam ? teamDecision : nil),
                                headerAbove: dynamicTypeSize > .large, layout: link.loungeLayout,
-                               covered: page != nil) {
+                               covered: page != nil, pendingReadGap: pendingReadGap, showReadGap: { id in
+                                   if pendingReadGap == id { link.announceReadGap(id) }
+                               }) {
                     roomHeader
                 }
                 // A page over the room hides the room from VoiceOver too.
@@ -206,11 +208,22 @@ struct DashboardView: View {
         return Date()
     }
 
+    private var canTell: Bool {
+        !reviewingTeam && !reviewingSharing && !reviewingProjects && reviewingMemory == nil && reviewingCache == nil
+            && !readingCacheOutcome && reviewingReadGap == nil
+    }
+
+    /// A waiting suggestion is neither a call nor an announcement until its place in the room is visible.
+    private var pendingReadGap: UUID? {
+        guard canTell, page == nil, link.visit.stage == .home, let item = link.readGap,
+              item.announcement == .waiting, catCalls.isEmpty else { return nil }
+        return item.id
+    }
+
     /// The signal the cat tells about. None while a decision or the question is open, and not the question once the user
     /// closed it without answering.
     private var leadCall: CatCall? {
-        guard !reviewingTeam, !reviewingSharing, !reviewingProjects, reviewingMemory == nil, reviewingCache == nil,
-              !readingCacheOutcome, reviewingReadGap == nil else { return nil }
+        guard canTell else { return nil }
         return catCalls.first { call in
             // Seen episodes stay on the box for manual review, without a second bubble.
             if let work = link.workNotice, call.id == "work:\(work.id)", link.announcingWork != work.id { return false }
@@ -285,7 +298,7 @@ struct DashboardView: View {
                                  actionID: "cache-result", act: { readingCacheOutcome = true }))
         }
         // The bell waits behind every existing request and result. A later detection is only a list update.
-        if calls.isEmpty, let item = link.readGap, item.announcing, page == nil, link.visit.stage == .home {
+        if calls.isEmpty, let item = link.readGap, item.announcement == .visible, page == nil, link.visit.stage == .home {
             calls.append(CatCall(signal: .bell, id: "read-gap:\(item.id)", text: "Watch for missed free space readings?",
                                  actionTitle: "Review", actionID: "gap-review", act: {
                                      if link.openReadGap(item) { reviewingReadGap = item }
@@ -876,6 +889,10 @@ private struct MacSettingsView: View {
             if let item = link.readGap {
                 ReadGapSetting(link: link, item: item) {
                     if link.openReadGap(item) { reviewingReadGap = item }
+                }
+            } else if let issue = link.readGapIssue {
+                ReadGapListSection {
+                    ReadGapHistoryNotice(issue: issue, check: link.recheckReadGapHistory)
                 }
             }
             if let question = link.macProjects {

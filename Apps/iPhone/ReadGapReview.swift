@@ -3,11 +3,12 @@ import SwiftUI
 
 /// One opened suggestion on one uninterrupted connection. A change in the live count does not replace it.
 struct ReadGapPresentation: Identifiable, Equatable {
+    enum Announcement: Equatable { case waiting, visible, quiet }
     let id: UUID
     let card: ReadGapCard
     var sending: ReadGapConsent.Choice?
     var unsaved: Bool
-    var announcing: Bool
+    var announcement: Announcement
 
     var heading: String {
         switch card.phase {
@@ -25,7 +26,7 @@ struct ReadGapPresentation: Identifiable, Equatable {
     var detail: String {
         switch card.phase {
         case .pending:
-            "Your Mac can flag another run of failed free space checks. This won’t move files or stop work."
+            "Your Mac can flag repeated failures. This won’t move files or stop work."
         case .accepted:
             card.active ? "Your Mac will flag this pattern if it happens again."
                 : "Your Mac saved this check. It isn’t watching right now."
@@ -36,6 +37,68 @@ struct ReadGapPresentation: Identifiable, Equatable {
         case .withdrawn, .blocked:
             "Your Mac is no longer offering this check."
         }
+    }
+}
+
+private struct ReadGapBadge: View {
+    var body: some View {
+        Image(systemName: "bell.fill")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(LoungeStyle.ink)
+            .frame(width: 34, height: 34)
+            .printed(LoungeStyle.butter, radius: 17, depth: 2)
+            .accessibilityHidden(true)
+    }
+}
+
+struct ReadGapListSection<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                ReadGapBadge()
+                Text("Watch List")
+                    .font(.system(.title3, design: .rounded, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            content()
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .paperCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("gap-watch-list")
+    }
+}
+
+/// Checking the saved order is read-only. Only a newer, successfully stored card can offer a choice.
+struct ReadGapHistoryNotice: View {
+    let issue: ReadGapPhone.HistoryIssue
+    let check: () -> Void
+
+    private var message: String {
+        switch issue {
+        case .unavailable: "This iPhone couldn’t read or save the update. Choices are paused."
+        case .unverified: "This iPhone can’t verify the saved update. Choices are paused."
+        case .waiting: "The saved record is readable. Waiting for a newer reading from your Mac."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Free space readings").font(.headline)
+            Text(message)
+                .foregroundStyle(LoungeStyle.warning)
+                .accessibilityIdentifier("gap-history-issue")
+            Text("We retry on new readings. Checking again sends no choice.")
+                .font(.callout)
+                .foregroundStyle(LoungeStyle.muted)
+            Button("Check Again", action: check)
+                .buttonStyle(LoungeAction.neutral)
+                .accessibilityHint("Checks the saved record on this iPhone.")
+                .accessibilityIdentifier("gap-history-check")
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -94,7 +157,7 @@ struct ReadGapSetting: View {
     @AccessibilityFocusState(for: .voiceOver) private var noticeFocused: Bool
 
     var body: some View {
-        SettingsSection(title: "Watch List", symbol: "bell") {
+        ReadGapListSection {
             Text("Free space readings").font(.headline)
             Text(item.card.phase == .pending ? "Suggested · Not added" : item.heading)
                 .accessibilityIdentifier("gap-list-status")
@@ -108,10 +171,6 @@ struct ReadGapSetting: View {
             }
             StopWatching(link: link, item: item)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .paperCard()
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("gap-watch-list")
         .onChange(of: item.unsaved) { _, failed in noticeFocused = failed }
     }
 }
@@ -128,6 +187,7 @@ struct ReadGapReview: View {
     }
 
     private var heading: String {
+        if link.readGapIssue != nil { return "Watch list unavailable" }
         guard let current else { return "This review is no longer available" }
         if current.unsaved { return "Choice not saved" }
         if current.sending != nil { return "Checking your choice" }
@@ -138,22 +198,28 @@ struct ReadGapReview: View {
         NavigationStack {
             ScrollViewReader { reader in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text(heading)
-                            .font(.system(.title2, design: .rounded, weight: .bold))
-                            .accessibilityAddTraits(.isHeader)
-                            .accessibilityIdentifier("gap-heading")
-                            .accessibilityFocused($headingFocused)
-                            .id("gap-heading")
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .top, spacing: 10) {
+                            ReadGapBadge()
+                            Text(heading)
+                                .font(.system(.title2, design: .rounded, weight: .bold))
+                                .accessibilityAddTraits(.isHeader)
+                                .accessibilityIdentifier("gap-heading")
+                                .accessibilityFocused($headingFocused)
+                        }
+                        .id("gap-heading")
                         if let item = current {
                             ReadGapFeedback(item: item)
                             details(item)
                             actions(item)
+                        } else if let issue = link.readGapIssue {
+                            ReadGapHistoryNotice(issue: issue, check: link.recheckReadGapHistory)
                         } else {
-                            Text("This screen can’t send another choice. Only a current update from your Mac can show what was saved.")
+                            Text("This screen can’t send a choice. Close it and check Settings for the latest update.")
                                 .accessibilityIdentifier("gap-unavailable")
                         }
                     }
+                    .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 560, alignment: .leading)
                     .padding(19)
@@ -179,12 +245,13 @@ struct ReadGapReview: View {
     @ViewBuilder private func details(_ item: ReadGapPresentation) -> some View {
         if item.card.phase == .pending || item.card.phase == .accepted {
             VStack(alignment: .leading, spacing: 8) {
-                Text(item.card.phase == .pending ? "What happened on your Mac" : "Original suggestion")
+                Text(item.card.phase == .pending ? "On your Mac" : "Original suggestion")
                     .font(.headline)
                 Text("\(item.card.failures) failed checks in a row")
-                    .font(.system(.title, design: .rounded, weight: .bold)).monospacedDigit()
+                    .font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
                     .accessibilityIdentifier("gap-failures")
-                Text("Those checks couldn’t tell how much free disk space was left on your Mac.")
+                Text("Your Mac couldn’t measure free disk space.")
+                    .accessibilityIdentifier("gap-reading")
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -202,7 +269,7 @@ struct ReadGapReview: View {
                 .font(.headline)
                 .accessibilityIdentifier("gap-deadline")
             if item.sending == nil {
-                Text("You can stop watching in Settings. Close leaves this suggestion there until it expires. Don’t Add declines it for this registration.")
+                Text("Stop watching anytime in Settings. Close leaves this suggestion there. Don’t Add declines it for this registration.")
                     .font(.callout).foregroundStyle(LoungeStyle.muted)
                     .accessibilityIdentifier("gap-consequences")
                 Button("Add to Watch List") { link.chooseReadGap(.accept, for: item) }

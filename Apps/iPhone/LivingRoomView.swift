@@ -1,6 +1,14 @@
 import MacLoungeKit
 import SwiftUI
 
+/// The unannounced bell has no exposed control, sound, animation or accessibility element.
+private struct ReadGapPlacement: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct LivingRoomView<Header: View>: View {
     @ObservedObject var link: PhoneLink
     let dark: Bool
@@ -20,6 +28,8 @@ struct LivingRoomView<Header: View>: View {
     var layout = LoungeLayout.standard()
     /// A page covers the room: nothing in it, the header included, is offered to VoiceOver.
     var covered = false
+    var pendingReadGap: UUID? = nil
+    var showReadGap: ((UUID) -> Void)? = nil
     @ViewBuilder let header: () -> Header
     /// Which history the TV shows: `automatic` turns between CPU and memory every five seconds; `cpu` and `memory` keep one.
     @AppStorage("historyGraphDisplay") private var display = "automatic"
@@ -79,6 +89,22 @@ struct LivingRoomView<Header: View>: View {
                             .frame(width: 390 * scale, height: 844 * scale, alignment: .top)
                     }
                     .frame(maxWidth: .infinity)
+                }
+                .overlayPreferenceValue(ReadGapPlacement.self) { placement in
+                    if let placement, let pendingReadGap, !covered, decision == nil, scenePhase == .active {
+                        GeometryReader { visible in
+                            let top = headerAbove ? 0 : 100 * scale
+                            let bounds = CGRect(x: 0, y: top, width: visible.size.width,
+                                                height: max(0, visible.size.height - top))
+                            if bounds.contains(visible[placement]) {
+                                Color.clear.onChange(of: pendingReadGap, initial: true) { _, id in
+                                    showReadGap?(id)
+                                }
+                            }
+                        }
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                    }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onChange(of: decision?.screen.phase) { _, phase in
@@ -241,6 +267,15 @@ struct LivingRoomView<Header: View>: View {
                 .onChange(of: bell.id, initial: true) { _, id in
                     if !heardBells.contains(id) { heardBells.insert(id) }
                 }
+        } else if pendingReadGap != nil {
+            RoomTouch { touch in
+                Color.clear
+                    .frame(width: max(48, touch), height: max(48, touch))
+                    .anchorPreference(key: ReadGapPlacement.self, value: .bounds) { $0 }
+            }
+            .position(x: ReadGapBell.x, y: ReadGapBell.y)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
         }
         if let wand = call(.wand) {
             FishingWand(call: wand, reduceMotion: reduceMotion) { tapSignal(wand) }

@@ -1601,6 +1601,256 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(next.update(), key: newKey).sharingAnswer)
     }
 
+    private func launchReadGapApp(_ flags: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-MacLoungeUITestReduceMotion", "-MacLoungeUITestVoiceOverOn",
+                               "-MacLoungeUITestRecordAnnouncements"] + flags
+        app.launch()
+        return app
+    }
+
+    private func bellAnnouncements(_ app: XCUIApplication) -> Int {
+        announcedLines(app).filter { $0.contains("missed free space readings?") }.count
+    }
+
+    /// Repeating an exact old packet must not send anything, including in the very first reply.
+    private func repeatWithoutReadGapAnswer(_ packet: MacPoll, key: Data, during gesture: () -> Void) throws {
+        let replies = OSAllocatedUnfairLock(initialState: [PhoneStatus]())
+        try withDashboardUpdates(packet, key: key, rejectLoungeReplies: true,
+                                 observe: { status in replies.withLock { $0.append(status) } }, during: gesture)
+        let seen = replies.withLock { $0 }
+        XCTAssertFalse(seen.isEmpty)
+        for status in seen {
+            XCTAssertNil(status.readGapAnswer)
+            XCTAssertNil(status.action)
+            XCTAssertNil(status.sharingAnswer)
+            XCTAssertNil(status.storage?.request)
+            XCTAssertNil(status.cacheAnswer)
+        }
+    }
+
+    func testReadGapWaitingBehindTeamSurvivesInactivityAndOnlyAnnouncesOnce() throws {
+        let app = launchReadGapApp()
+        let key = try registerTestMac(in: app)
+        let mac = ReadGapMac(key: key)
+        let bell = app.buttons["signalBell"]
+        mac.team = teamCard("awaiting_decision")
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertTrue(app.buttons["team-review"].waitForExistence(timeout: 5))
+            XCTAssertFalse(bell.exists)
+            XCTAssertEqual(bellAnnouncements(app), 0)
+        }
+        let hidden = try XCTUnwrap(mac.latest?.card)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertNil(try pollAfterActivation(mac.update(), key: key).readGapAnswer)
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertTrue(app.buttons["team-review"].waitForExistence(timeout: 5))
+            XCTAssertFalse(bell.exists)
+            XCTAssertEqual(bellAnnouncements(app), 0)
+        }
+        XCTAssertEqual(mac.latest?.card.id, hidden.id)
+        XCTAssertEqual(mac.latest?.card.expires, hidden.expires)
+        mac.team = nil
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertTrue(bell.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["gap-review"].waitForExistence(timeout: 5))
+            sleep(3)
+            XCTAssertEqual(bellAnnouncements(app), 1)
+            saveScreenshot(app, named: "First bell after the earlier question")
+        }
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertNil(try pollAfterActivation(mac.update(), key: key).readGapAnswer)
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertFalse(bell.waitForExistence(timeout: 2))
+            XCTAssertEqual(bellAnnouncements(app), 1)
+        }
+        app.terminate()
+        app.launch()
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertFalse(bell.waitForExistence(timeout: 2))
+            XCTAssertEqual(bellAnnouncements(app), 0)
+            openManagementPage("Settings", in: app)
+            XCTAssertTrue(app.buttons["gap-list-review"].exists)
+        }
+    }
+
+    func testReadGapCoveredSettingsWaitsButDirectReviewDoesNotRingLater() throws {
+        for open in [false, true] {
+            let app = launchReadGapApp()
+            defer { app.terminate() }
+            let key = try registerTestMac(in: app)
+            let mac = ReadGapMac(key: key)
+            try repeatWithoutReadGapAnswer(mac.poll(nil), key: key) { openManagementPage("Settings", in: app) }
+            try withReadGapUpdates(mac, key: key) {
+                let review = app.buttons["gap-list-review"]
+                XCTAssertTrue(review.waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["signalBell"].exists)
+                if open {
+                    review.tap()
+                    XCTAssertTrue(app.staticTexts["gap-reading"].waitForExistence(timeout: 5))
+                    XCTAssertTrue(app.staticTexts["gap-effect"].exists)
+                    XCTAssertTrue(app.staticTexts["gap-deadline"].exists)
+                    XCTAssertTrue(app.buttons["gap-reject"].isHittable)
+                    app.buttons["gap-close"].tap()
+                    XCTAssertTrue(app.buttons["gap-close"].waitForNonExistence(timeout: 5))
+                }
+                closeManagementPage("Settings", in: app)
+                XCTAssertEqual(app.buttons["signalBell"].waitForExistence(timeout: 4), !open)
+                if !open { XCTAssertTrue(app.buttons["gap-review"].waitForExistence(timeout: 5)) }
+                XCTAssertEqual(bellAnnouncements(app), open ? 0 : 1)
+            }
+            app.terminate()
+            app.launch()
+            try withReadGapUpdates(mac, key: key) {
+                XCTAssertFalse(app.buttons["signalBell"].waitForExistence(timeout: 2))
+                XCTAssertEqual(bellAnnouncements(app), 0)
+            }
+        }
+    }
+
+    func testReadGapDirectSettingsRejectionNeverAnnounces() throws {
+        let app = launchReadGapApp()
+        let key = try registerTestMac(in: app)
+        let mac = ReadGapMac(key: key)
+        try repeatWithoutReadGapAnswer(mac.poll(nil), key: key) { openManagementPage("Settings", in: app) }
+        try withReadGapUpdates(mac, key: key, allowing: .reject) {
+            let review = app.buttons["gap-list-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 5))
+            review.tap()
+            let reject = app.buttons["gap-reject"]
+            XCTAssertTrue(reject.waitForExistence(timeout: 5))
+            reject.tap()
+        }
+        let response = try poll(mac.update(), key: key)
+        XCTAssertEqual(response.readGapAnswer?.choice, .reject)
+        try mac.save(response)
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertEqual(app.staticTexts["gap-heading"].label, "Not added")
+            app.buttons["gap-close"].tap()
+            XCTAssertTrue(app.buttons["gap-close"].waitForNonExistence(timeout: 5))
+            closeManagementPage("Settings", in: app)
+            XCTAssertFalse(app.buttons["signalBell"].waitForExistence(timeout: 3))
+            XCTAssertEqual(bellAnnouncements(app), 0)
+        }
+    }
+
+    func testReadGapLosingEvidenceOrSharingBeforeTheFirstBellStaysQuiet() throws {
+        for share in [false, true] {
+            let app = launchReadGapApp()
+            defer { app.terminate() }
+            let key = try registerTestMac(in: app)
+            let mac = ReadGapMac(key: key)
+            mac.team = teamCard("awaiting_decision")
+            try withReadGapUpdates(mac, key: key) {
+                XCTAssertTrue(app.buttons["team-review"].waitForExistence(timeout: 5))
+                XCTAssertFalse(app.buttons["signalBell"].exists)
+            }
+            mac.team = nil
+            if share {
+                mac.failed = false
+            } else {
+                XCTAssertNil(try poll(mac.poll(mac.latest, sharing: .decline), key: key).readGapAnswer)
+            }
+            try withReadGapUpdates(mac, key: key) {
+                XCTAssertFalse(app.buttons["signalBell"].waitForExistence(timeout: 3))
+                XCTAssertFalse(app.buttons["gap-review"].exists)
+                XCTAssertEqual(bellAnnouncements(app), 0)
+            }
+            if share { XCTAssertEqual(mac.latest?.card.phase, .blocked) }
+        }
+    }
+
+    func testReadGapSeenWriteFailureDoesNotRingOrTurnTheCat() throws {
+        let app = launchReadGapApp(["-MacLoungeUITestReadGapSeenWriteFails"])
+        let key = try registerTestMac(in: app)
+        let mac = ReadGapMac(key: key)
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertFalse(app.buttons["signalBell"].waitForExistence(timeout: 3))
+            XCTAssertFalse(app.buttons["gap-review"].exists)
+            XCTAssertFalse(catValue(app, contains: "the bell", timeout: 2))
+            XCTAssertEqual(bellAnnouncements(app), 0)
+            openManagementPage("Settings", in: app)
+            XCTAssertTrue(app.buttons["gap-list-review"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["gap-revoke"].exists)
+        }
+    }
+
+    func testReadGapRevokeAfterOneFailedSaveNeedsFreshReadingAndAnotherTap() throws {
+        let app = launchReadGapApp(["-MacLoungeUITestReadGapHistoryFailsOnce"])
+        let key = try registerTestMac(in: app)
+        let mac = ReadGapMac(key: key)
+        try mac.restoreRecurrence()
+        let accepted = try XCTUnwrap(mac.latest?.card.answer)
+        let stop = app.buttons["gap-revoke"]
+        let issue = app.staticTexts["gap-history-issue"]
+        try withReadGapUpdates(mac, key: key) {
+            openManagementPage("Settings", in: app)
+            XCTAssertTrue(app.staticTexts["gap-recurrence"].waitForExistence(timeout: 5))
+            XCTAssertTrue(stop.isHittable)
+        }
+        XCTAssertNil(try poll(mac.update(), key: key).readGapAnswer)
+        stop.tap()
+        XCTAssertTrue(app.staticTexts["gap-sending"].waitForExistence(timeout: 3))
+        let dropped = try mac.update()
+        try repeatWithoutReadGapAnswer(dropped, key: key) {
+            XCTAssertTrue(issue.waitForExistence(timeout: 5))
+            XCTAssertTrue(issue.label.contains("Choices are paused"))
+            XCTAssertFalse(stop.exists)
+            XCTAssertFalse(app.staticTexts["gap-recurrence"].exists)
+            let check = app.buttons["gap-history-check"]
+            XCTAssertGreaterThanOrEqual(check.frame.height, 43.99)
+            check.tap()
+            XCTAssertTrue(issue.label.contains("Waiting for a newer reading"))
+            XCTAssertFalse(stop.exists)
+            saveScreenshot(app, named: "Watch list waiting for a new reading")
+        }
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertNil(try pollAfterActivation(mac.update(), key: key).readGapAnswer)
+        try withReadGapUpdates(mac, key: key) {
+            if !app.navigationBars["Settings"].exists { openManagementPage("Settings", in: app) }
+            XCTAssertTrue(stop.waitForExistence(timeout: 5))
+            XCTAssertFalse(issue.exists)
+            XCTAssertTrue(app.staticTexts["gap-recurrence"].exists)
+            XCTAssertGreaterThanOrEqual(stop.frame.height, 43.99)
+            XCTAssertEqual(bellAnnouncements(app), 0)
+        }
+        try withReadGapUpdates(mac, key: key, allowing: .revoke) { stop.tap() }
+        let response = try poll(mac.update(), key: key)
+        XCTAssertEqual(response.readGapAnswer?.choice, .revoke)
+        XCTAssertEqual(response.readGapAnswer?.revoking, accepted)
+        try mac.save(response)
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
+            XCTAssertEqual(app.staticTexts["gap-list-status"].label, "Watching turned off")
+        }
+    }
+
+    func testReadGapPersistentWriteFailureOffersOnlyAReadOnlyRecheck() throws {
+        let app = launchReadGapApp(["-MacLoungeUITestReadGapHistoryUnavailable"])
+        let key = try registerTestMac(in: app)
+        let mac = ReadGapMac(key: key)
+        try mac.restoreRecurrence()
+        XCTAssertNil(try poll(mac.update(), key: key).readGapAnswer)
+        try withReadGapUpdates(mac, key: key) {
+            openManagementPage("Settings", in: app)
+            let issue = app.staticTexts["gap-history-issue"]
+            XCTAssertTrue(issue.waitForExistence(timeout: 5))
+            app.buttons["gap-history-check"].tap()
+            sleep(3)
+            XCTAssertTrue(issue.label.contains("Choices are paused"))
+            XCTAssertFalse(app.buttons["gap-list-review"].exists)
+            XCTAssertFalse(app.buttons["gap-revoke"].exists)
+            XCTAssertFalse(app.staticTexts["gap-recurrence"].exists)
+            closeManagementPage("Settings", in: app)
+            XCTAssertFalse(app.buttons["signalBell"].waitForExistence(timeout: 3))
+            XCTAssertEqual(bellAnnouncements(app), 0)
+        }
+    }
+
     func testObservationQuestionsStayReadOnly() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]

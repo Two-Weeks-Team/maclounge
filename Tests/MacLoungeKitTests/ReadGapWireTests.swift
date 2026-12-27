@@ -392,4 +392,56 @@ final class ReadGapWireTests: XCTestCase {
         XCTAssertEqual(phone.card?.id, created.proposal.id)
         XCTAssertEqual(marks.count, 1)
     }
+
+    func testDeferredBellRechecksWithdrawalExpiryAndSeenWriteAtThePointOfPresentation() throws {
+        let offer = try XCTUnwrap(mac.update(.discover(expires: 10)) { current })
+        let first = MacPoll(metrics: metrics, receipt: nil, storage: .init(notice: nil, reply: nil),
+                            phoneSharing: .receive, cacheShared: true, readGap: stamp(offer.card, at: 8))
+        XCTAssertTrue(phone.receive(try wire(first), registration: "localTag", now: 8))
+        let shown = try XCTUnwrap(phone.card)
+        var attempts = 0
+        XCTAssertNil(phone.announce(shown, registration: "localTag", now: 8) { _ in
+            attempts += 1
+            return false
+        })
+        XCTAssertEqual(attempts, 1)
+        XCTAssertNil(phone.outbound(registration: "localTag", now: 8))
+        let atDeadline = phone
+        let withdrawn = try XCTUnwrap(mac.update(.withdraw(offer.proposal.id)) { current })
+        XCTAssertEqual(withdrawn.phase, .withdrawn)
+        let next = MacPoll(metrics: metrics, receipt: nil, storage: .init(notice: nil, reply: nil),
+                           phoneSharing: .receive, cacheShared: true, readGap: stamp(withdrawn.card, at: 9))
+        XCTAssertTrue(phone.receive(try wire(next), registration: "localTag", now: 9))
+        XCTAssertNil(phone.announce(shown, registration: "localTag", now: 9) { _ in XCTFail(); return true })
+        XCTAssertNil(phone.outbound(registration: "localTag", now: 9))
+        XCTAssertNil(atDeadline.announce(shown, registration: "localTag", now: 10) { _ in XCTFail(); return true })
+    }
+
+    #if DEBUG
+    func testFailedOrderingPositionRequiresBothANewerSequenceAndANewerMeasurement() throws {
+        let offer = try XCTUnwrap(mac.update(.discover(expires: 10)) { current })
+        let history = DurableFile(url: ReadGapTestFiles.directory.appendingPathComponent(UUID().uuidString))
+        defer { try? history.remove() }
+        phone = ReadGapPhone(registration: "localTag", history: history)
+        func packet(_ sequence: UInt64, _ measuredAt: Double) -> MacPoll {
+            MacPoll(metrics: metrics, receipt: nil, storage: .init(notice: nil, reply: nil),
+                    phoneSharing: .receive, cacheShared: true,
+                    readGap: offer.card.stamped(sequence: sequence, measuredAt: measuredAt))
+        }
+        XCTAssertTrue(phone.receive(packet(4, 5), registration: "localTag", now: 5))
+        let saved = try XCTUnwrap(history.read())
+        phone.failNextHistoryWriteForTesting()
+        XCTAssertFalse(phone.receive(packet(6, 6), registration: "localTag", now: 6))
+        for old in [packet(6, 6), packet(6, 7), packet(5, 7), packet(7, 6), packet(7, 5.5)] {
+            XCTAssertFalse(phone.receive(old, registration: "localTag", now: 7))
+            XCTAssertNil(phone.card)
+            XCTAssertNil(phone.outbound(registration: "localTag", now: 7))
+            XCTAssertEqual(try history.read(), saved)
+        }
+        XCTAssertTrue(phone.receive(packet(8, 7.5), registration: "localTag", now: 7.5))
+        XCTAssertEqual(phone.card?.measuredAt, 7.5)
+        XCTAssertNil(phone.historyIssue)
+        XCTAssertNil(phone.outbound(registration: "localTag", now: 7.5))
+    }
+    #endif
 }
