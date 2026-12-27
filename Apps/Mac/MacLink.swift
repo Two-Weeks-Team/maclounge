@@ -136,6 +136,9 @@ final class MacLink: ObservableObject {
     // Orca names the chosen project again just before anything moves out of or back into its folder.
     // One owner for the offer, its result, the lookup of a moved item and any separate choice. Without a handler that
     // can act on one exact item, the separate choice is never asked; moves still keep their same-volume readings.
+    private let survey = CacheSurvey(
+        file: .applicationSupport("SurveySequence.json", folder: "org.maclounge.mac"),
+        windows: .applicationSupport("SurveyWindows.json", folder: "org.maclounge.mac"))
     private let cacheDesk: PhoneCacheExactItem
     private let cacheTeam: CacheTeamLink
     private var cacheWatch: [AnyCancellable] = []
@@ -177,6 +180,7 @@ final class MacLink: ObservableObject {
             }
         }
         var tools = PhoneCacheDesk.Tools(confirm: { ActionGate.shared.confirms($0) })
+        tools.survey = survey
         team.attach(to: &tools)
         cacheTeam = team
         cacheDesk = PhoneCacheExactItem(tools: tools)
@@ -610,6 +614,7 @@ final class MacLink: ObservableObject {
         let live = cacheLive(current)
         let cacheShared = live != nil
         cacheDesk.update(live)
+        survey.sample(volume: UUID(uuidString: sampler.volume), capacity: metrics.diskFree == nil ? nil : metrics.diskTotal)
         if cacheShared, storagePressure.confirmedAlert != nil { cacheDesk.searchIfNeeded() }
         // Checks, off the main thread, whether the move this connection just made may be asked about once more.
         cacheDesk.prepareInvitation()

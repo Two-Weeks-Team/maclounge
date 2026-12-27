@@ -216,7 +216,7 @@ public enum ResultBundles {
         let type = top.st_mode & S_IFMT
         func visit(_ u: URL, _ name: String) {
             var s = stat()
-            guard lstat(u.path, &s) == 0 else { parts.append(name + ":gone"); return }
+            guard lstat(u.path, &s) == 0 else { CacheScan.failed(); parts.append(name + ":gone"); return }
             if (s.st_mode & S_IFMT) == S_IFLNK { shared = true }
             if (s.st_mode & S_IFMT) == S_IFREG && s.st_nlink > 1 { shared = true }
             allocated += Int64(s.st_blocks) * 512
@@ -226,10 +226,12 @@ public enum ResultBundles {
             parts.append("\(name):\(s.st_mode & S_IFMT):\(s.st_dev):\(s.st_ino):\(s.st_size):\(s.st_mtimespec.tv_sec).\(s.st_mtimespec.tv_nsec)")
         }
         visit(url, ".")
-        if exists, type == S_IFDIR,
-           let walk = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil, options: []) {
+        if exists, type == S_IFDIR {
+            let walk = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil, options: [],
+                                                      errorHandler: { _, _ in CacheScan.failed(); return true })
+            if walk == nil { CacheScan.failed() }
             var inner: [URL] = []
-            for case let u as URL in walk { inner.append(u) }
+            if let walk { for case let u as URL in walk { inner.append(u) } }
             let base = url.standardizedFileURL.path + "/"
             for u in inner.sorted(by: { $0.path < $1.path }) {
                 visit(u, u.standardizedFileURL.path.replacingOccurrences(of: base, with: ""))

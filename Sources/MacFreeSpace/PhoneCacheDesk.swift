@@ -99,6 +99,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     public var free: (URL) -> Int64?
     public var restoreIO: ResultCleanup.RestoreIO
     public var second: SecondIO?
+    public var survey: CacheSurvey?
     /// Local lookup only. Return nil unless the current executor, grants and exact
     /// item aliases still match a committed C5 close. Never send these inputs to the phone.
     public var closedRow: (@Sendable (UUID, PhoneCacheOffer.Scope, String, BuildCache) -> CacheMoveBridge.PlanRow?)?
@@ -173,7 +174,11 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   /// place cannot be read.
   public static let eligible: @Sendable (BuildCache) -> Bool = { cache in
     guard let home = BuildCaches.realRoot(URL(fileURLWithPath: cache.home)) else { return false }
-    let names = (home.path + "/" + URL(fileURLWithPath: cache.project).standardizedFileURL.path).lowercased()
+    return unprotected(home: home.path, project: cache.project)
+  }
+
+  static func unprotected(home: String, project: String) -> Bool {
+    let names = (home + "/" + URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL.path).lowercased()
       .split(separator: "/").map(String.init)
     let protected = ["maclounge", "agentcottage"]
     let ci = ["actions-runner", "_work", "maclounge-ci", "github-runner"]
@@ -184,6 +189,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   /// offer back at once, and the result of an earlier answer is no longer shown.
   public func update(_ live: Live?) {
     lock.lock(); defer { lock.unlock() }
+    tools.survey?.update(live)
     if live != self.live {
       self.live = live
       // Equal settings after a pause are a new look. Only the saved receipts survive it.
@@ -243,15 +249,28 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     let now = tools.now()
     var best: PhoneCacheOffer?
     var keptHere: [String] = []
+    var checks: [(CacheSurvey.Ticket, [CacheCandidate])] = []
     for folder in live.folders.values.sorted() {
       guard lockedLive(key) != nil else { break }
       let root = URL(fileURLWithPath: folder)
       guard let scope = live.scope(root) else { continue }
-      let look = PhoneCacheOffer.look(scope: scope, now: now, activity: tools.activity, ledger: tools.ledger,
-                                      eligible: eligible)
+      let ticket = tools.survey?.begin(scope, at: now)
+      let audit = ticket.map { _ in CacheScan.Audit() }
+      let look = CacheScan.$audit.withValue(audit) {
+        PhoneCacheOffer.look(scope: scope, now: now, activity: tools.activity, ledger: tools.ledger,
+                             observed: { rows in
+          if let ticket, audit?.complete == true { checks.append((ticket, rows)) }
+        }, eligible: eligible)
+      }
       if look.keptByActivity { keptHere.append(root.standardizedFileURL.lastPathComponent) }
       guard let found = look.offer else { continue }
       if best.map({ found.cache.allocated > $0.cache.allocated }) ?? true { best = found }
+    }
+    // Only this search's final C4 choice can overlap a group.
+    for (ticket, rows) in checks {
+      tools.survey?.finish(rows, ticket: ticket, asked: best) {
+        self.lockedCurrent(ticket.stamp.reading.scope, look: key) != nil
+      }
     }
     // The offer is made now, at the time its approval starts. A stamp the ledger cannot keep stays unknown.
     if best != nil, lockedLive(key) != nil { best?.proposed = tools.ledger.stampProposal(at: now) }
