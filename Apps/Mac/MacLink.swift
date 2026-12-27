@@ -155,8 +155,13 @@ final class MacLink: ObservableObject {
         // once, so turning one off and on again between two polls is never taken for no change.
         let team = CacheTeamLink { action, key, reply in
             Task { @MainActor in
-                guard let bridge = BridgeClient.started else { reply(nil); return }
-                bridge.cacheWork(action, key: key, reply: reply)
+                guard let bridge = BridgeClient.started, let data = try? JSONEncoder().encode(key) else {
+                    reply(nil)
+                    return
+                }
+                bridge.cacheWork(action, key: data) { response in
+                    reply(response.flatMap { try? JSONDecoder().decode(CacheTeamLink.Reply.self, from: $0) })
+                }
             }
         }
         var tools = PhoneCacheDesk.Tools(confirm: { ActionGate.shared.confirms($0) })
