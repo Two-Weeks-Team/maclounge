@@ -179,12 +179,19 @@ public final class ReadGapHost {
         outstanding = nil
     }
 
-    /// Permission or registration changed between polls. No extra disk measurement.
-    public func pause(removing: Bool = false) throws {
+    // Transport interruption alone does not discard authorized local readings.
+    // An observation break also invalidates the poll and its retained evidence.
+    private func breakObservation() {
         interrupt()
         samples.invalidate()
         firstFailure = nil
         last = nil
+        snapshot?.samples = []
+    }
+
+    /// Permission or registration changed between polls. No extra disk measurement.
+    public func pause(removing: Bool = false) throws {
+        breakObservation()
         defer { view = nil; ledger = nil; binding = nil; snapshot = nil }
         if removing, let previous = try selectedName() { try store(named: previous).retire() }
         guard let ledger, var c = snapshot else { return }
@@ -206,8 +213,13 @@ public final class ReadGapHost {
             try pause(removing: binding.map { live.replaces($0, at: observed) } ?? false)
             return nil
         }
-        if let old = binding, !old.matches(grant) {
-            try pause(removing: true)
+        if let old = binding {
+            if !old.matches(grant) {
+                try pause(removing: true)
+            } else if old.validUntil < grant.validFrom {
+                // Even with the same epoch the two leases can leave a known gap.
+                try pause()
+            }
         }
         let sameVolume = disk.volumeID == grant.volume
         var c = Gap.Context(mac: grant.phone.mac, volume: disk.volumeID?.uuidString ?? "",
@@ -265,8 +277,15 @@ public final class ReadGapHost {
             c.samples.count >= 3 && c.samples.first.map { measured - $0.measuredAt >= 120 } == true
         guard discover || view != nil else { return nil }
         let event: Gap.Event = discover ? .discover(expires: stamp.now + 900) : .check
-        view = try ledger.update(event) { refreshed(c, grant: grant, stamp: stamp, live: current()) }
-        guard let view else { interrupt(); return nil }
+        var stopped = false
+        view = try ledger.update(event) {
+            let check = refreshed(c, grant: grant, stamp: stamp, live: current())
+            stopped = breaksObservation(c, check)
+            return check
+        }
+        // The first discovery may have no record to retire. Drop its proof too.
+        // pause can touch the ledger, so call it only after update releases its lock.
+        guard !stopped, let view else { try pause(); return nil }
         if discover {
             try selection.write(Data(try name(for: grant.phone).utf8), permissions: 0o600)
         }
@@ -310,17 +329,22 @@ public final class ReadGapHost {
         guard let ledger, let grant = binding, let c = snapshot, let stamp = last,
               registration == grant.phone.registration else { return nil }
         let live = current()
-        let now = clock()
-        guard live.continuing(grant, since: stamp, at: now) != nil else {
-            try pause(removing: live.replaces(grant, at: now))
+        let first = refreshed(c, grant: grant, stamp: stamp, live: live)
+        var stopped = breaksObservation(c, first)
+        // A verified owner can still stop the accepted item while reading is paused.
+        // An authenticated status with no choice can also reveal a loss of authority.
+        let revoking = view?.phase == .accepted && status.readGapAnswer?.choice == .revoke
+        guard first.permitsAnswer, !stopped || revoking,
+              outstanding == frame.token, status.sharingAnswer == nil, let answer = status.readGapAnswer,
+              answer.proposal == frame.card.id, answer.revision == frame.card.revision else {
+            if stopped { try pause(removing: first.phone == nil) }
             return nil
         }
-        guard outstanding == frame.token, status.sharingAnswer == nil, let answer = status.readGapAnswer,
-              answer.proposal == frame.card.id, answer.revision == frame.card.revision else { return nil }
         var interrupted = false
         func latest() -> Gap.Context {
             var check = refreshed(c, grant: grant, stamp: stamp, live: current())
-            if !check.permitsAnswer { interrupted = true }
+            if breaksObservation(c, check) { stopped = true }
+            if !check.permitsAnswer || (stopped && !revoking) { interrupted = true }
             if interrupted { check.permitsAnswer = false }
             return check
         }
@@ -328,9 +352,17 @@ public final class ReadGapHost {
         if result?.saved == true {
             view = try ledger.update(.check, current: latest)
         }
-        if interrupted { interrupt(); return nil }
+        if interrupted { try pause(); return nil }
+        if stopped { breakObservation() }
         if let result { receipt = result }
         return result
+    }
+
+    private func breaksObservation(_ before: Gap.Context, _ check: Gap.Context) -> Bool {
+        if !check.permitsAnswer || (before.canRead && !check.canRead) { return true }
+        // Proposal permission is needed only until the user has decided.
+        guard view == nil || view?.phase == .pending else { return false }
+        return before.canPropose && !before.alreadyListed && (!check.canPropose || check.alreadyListed)
     }
 
     private func refreshed(_ snapshot: Gap.Context, grant: Grant, stamp: Time, live: Live) -> Gap.Context {
