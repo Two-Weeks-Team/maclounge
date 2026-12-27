@@ -147,6 +147,16 @@ final class PhoneLink: ObservableObject {
     /// it, and that outcome. The answer and outcome are kept for this registration across a relaunch, so an answer
     /// tapped before a lost connection still reaches the Mac and gets its one result.
     @Published private(set) var cacheChoice = PhoneCacheChoice()
+    @Published private var lastWork: WorkNotice?
+    @Published private(set) var announcingWork: UUID?
+    @Published private(set) var announcingPressure: UUID?
+    private var seenWork = SeenSuggestions(file: .applicationSupport("WorkSuggestions.json"))
+    var workNotice: WorkNotice? {
+        guard currentCacheSession, let note = lastWork, !storage.withheld else { return nil }
+        if case let .buildFiles(_, _, offer?) = note.detail, cacheOffer?.id != offer { return nil }
+        return note
+    }
+
     var cache: CacheDecision { cacheChoice.cache }
 
     private var cacheSettingsSettled: Bool {
@@ -504,6 +514,9 @@ final class PhoneLink: ObservableObject {
     }
 
     private func disconnectStorage() {
+        lastWork = nil
+        announcingWork = nil
+        announcingPressure = nil
         let previous = storage.move
         storage.disconnected()
         if storage.move != previous { saveMove() }
@@ -747,6 +760,7 @@ final class PhoneLink: ObservableObject {
             roomDark = nil
             savedLook.forget()
             seenSuggestions.forget()
+            seenWork.forget()
             retryRoomCleanup()
             showLounge()
             if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }
@@ -777,6 +791,7 @@ final class PhoneLink: ObservableObject {
         memoryUnsaved = false
         // The saved answer stays with its registration; a relaunch of the same one sends it again.
         cacheChoice = PhoneCacheChoice()
+        lastWork = nil
         rooms = RoomInbox()
         macSendsRooms = false
         askedHandoffs = []
@@ -810,6 +825,7 @@ final class PhoneLink: ObservableObject {
         let registration = VisitRegistration.tag(for: key)
         // A Mac that judges its disk sends its stage: each stage raised in an episode is announced once, and the older
         // low space suggestion, which is one of its reasons, only marks itself seen so the cat does not come twice.
+        if storage.pressure?.cueID != announcingPressure { announcingPressure = nil }
         if let alert = storage.pressure {
             // A stage lower than one already announced in this episode is the episode easing off: it updates the
             // card, is marked seen, and brings no visit.
@@ -818,6 +834,7 @@ final class PhoneLink: ObservableObject {
             case .new where easing:
                 logger.notice("Disk stage \(alert.stage.rawValue, privacy: .public) in episode \(alert.episode.uuidString, privacy: .public) is lower than one announced, so it only updates the card")
             case .new:
+                announcingPressure = alert.cueID
                 let fresh = (storage.pressureAge ?? .infinity) <= StorageLimits.freshSuggestion
                 logger.notice("Disk stage \(alert.stage.rawValue, privacy: .public) in episode \(alert.episode.uuidString, privacy: .public)\(fresh ? "" : ", too old for a visit", privacy: .public)")
                 let cue = CatCue(id: alert.cueID, reason: .lowSpace, visits: fresh,
@@ -1100,6 +1117,11 @@ final class PhoneLink: ObservableObject {
             // Never carry an unsent decision across routes, an older exchange or a local scope change.
             let continuous = foreground && (activeRoute == nil || activeRoute == route)
                 && (lastReceivedAt.map { openedAt >= $0 } ?? true)
+            let work = continuous && cacheSettingsSettled ? poll.visibleWork : nil
+            if lastWork?.id != work?.id {
+                announcingWork = work.flatMap { seenWork.markSeen($0.id, registration: cacheTag) == .new ? $0.id : nil }
+            }
+            if lastWork != work { lastWork = work }
             nextCache.receive(poll, now: now(), continuous: continuous, settingsSettled: cacheSettingsSettled)
             if nextCache != cacheChoice {
                 let changed = nextCache.cache.saved != cache.saved
