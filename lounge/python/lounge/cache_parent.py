@@ -159,7 +159,11 @@ class CacheParent:
             pinned.chmod(0o500)
             live = self._check(s, action, role)
             header = live["header"]
-            origin = self._target(self.scope["target"], self.scope, "publication")
+            target = self.scope["target"]
+            if action == "source":
+                origin = {k: target[k] for k in ("plan", "project")}
+            else:
+                origin = self._target(target, self.scope, "publication")
             if action == "citations":
                 payload["origin"] = origin
                 payload["next"] = self._target(live["following"], live, "following_publication")
@@ -204,6 +208,16 @@ class CacheParent:
                 and receipt["evidence_id"] == self.scope["publication"]["evidence_id"]
             )
         return receipt["id"]
+
+    @_hold
+    def publication(self):
+        """Planning only. Pin once with the proposal. Never use this to recover a missing pin."""
+        s = self._live("source", "owner")
+        _require(not self.legacy_version_only and "publication" not in self.scope)
+        _require(s["phase"] == "planning" and s["pending"] is True)
+        pin = self._send(s, "source", "owner")["publication"]
+        self._target(self.scope["target"], {"publication": pin}, "publication")
+        return pin
 
     @_hold
     def read(self, role):
