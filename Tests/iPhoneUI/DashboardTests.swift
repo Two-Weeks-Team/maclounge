@@ -29,7 +29,11 @@ final class DashboardTests: XCTestCase {
         saveScreenshot(app, named: "Practice before registration")
         tap("practice-room")
         XCTAssertTrue(app.staticTexts["First connection"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["Try assigning a schedule review with two sample profiles. No permissions or real files are needed. Closing clears this practice session."].isHittable)
+        // This full label exceeds XCTest’s 128-character identifier limit.
+        let explanation = "Try assigning a schedule review with two sample profiles. "
+            + "No permissions or real files are needed. Closing clears this practice session."
+        let welcome = app.staticTexts.matching(NSPredicate(format: "label == %@", explanation)).element
+        XCTAssertTrue(welcome.isHittable)
         XCTAssertTrue(app.buttons["practice-offline"].isHittable)
         saveScreenshot(app, named: "Practice welcome")
         tap("practice-offline")
