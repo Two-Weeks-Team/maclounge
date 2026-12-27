@@ -37,6 +37,7 @@ extension View {
 struct LoungeAction: ButtonStyle {
     var fill = LoungeStyle.lime
     var ink = LoungeStyle.ink
+    var line = LoungeStyle.ink
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -44,7 +45,7 @@ struct LoungeAction: ButtonStyle {
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 54)
-            .printed(fill, radius: 17, depth: configuration.isPressed ? 0 : 3)
+            .printed(fill, radius: 17, depth: configuration.isPressed ? 0 : 3, line: line)
             .contentShape(Rectangle())
             .offset(y: configuration.isPressed ? 3 : 0)
             .opacity(enabled ? 1 : 0.58)

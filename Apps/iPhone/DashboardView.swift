@@ -388,12 +388,19 @@ struct DashboardView: View {
                         .padding(.bottom, 12)
                 }
                 pairing
-                PracticeRoomButton(.first).padding(.top, 12)
+                VStack(spacing: 12) {
+                    Text("Try a first assignment without registering.")
+                        .font(.subheadline).foregroundStyle(LoungeStyle.muted)
+                        .multilineTextAlignment(.center)
+                    PracticeRoomButton(.first)
+                        .buttonStyle(LoungeAction(fill: LoungeStyle.surface))
+                }
+                .padding(.top, 28)
             }
             .frame(maxWidth: 460)
             .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
+            .padding(.top, 16)
+            .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -512,24 +519,29 @@ struct DashboardView: View {
     }
 
     private var pairing: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 0) {
                 Text("Register Your Mac")
                     .font(.system(.largeTitle, design: .rounded, weight: .heavy))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 LoungeImages.swiftUI("living-mac-hello")?.resizable().scaledToFit()
-                    .frame(maxWidth: 148).accessibilityHidden(true)
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 0 : 158).accessibilityHidden(true)
             }
             .foregroundStyle(LoungeStyle.ink)
-            .padding(.leading, 19)
+            .padding(.leading, 19).padding(.vertical, 14)
             .printed(LoungeStyle.butter)
             Text("Registration lets this iPhone see Mac readings and run Mac actions.")
                 .foregroundStyle(LoungeStyle.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("registrationAccess")
-            Label("Connect your unlocked iPhone to your Mac with a USB data cable.", systemImage: "cable.connector")
-            Label("Open MacLounge on your Mac and select this iPhone.", systemImage: "macbook")
+            VStack(alignment: .leading, spacing: 14) {
+                Label("Connect your unlocked iPhone to your Mac with a USB data cable.", systemImage: "cable.connector")
+                Divider()
+                Label("Open MacLounge on your Mac and select this iPhone.", systemImage: "macbook")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .paperCard()
             if let code = link.pairingCode {
                 Text(code)
                     .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
@@ -962,7 +974,7 @@ private struct ManagementMenu: UIViewRepresentable {
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: "ellipsis")
         configuration.contentInsets = .zero
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)
         let button = UIButton(configuration: configuration)
         let coordinator = context.coordinator
         button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { completion in
@@ -1213,13 +1225,13 @@ struct CacheOfferSheet: View {
                     Button("Keep") {
                         if link.answerCache(review, approve: false) { close() }
                     }
-                    .buttonStyle(LoungeAction(fill: .white))
+                    .buttonStyle(LoungeAction(fill: LoungeStyle.ink, ink: LoungeStyle.lime, line: LoungeStyle.text))
                     .frame(maxWidth: inline ? .infinity : 108)
                     .accessibilityIdentifier("cache-keep")
                     Button(role: .destructive) {
                         if link.answerCache(review, approve: true) { close() }
                     } label: { Label("Move to Trash", systemImage: "trash") }
-                    .buttonStyle(LoungeAction(fill: LoungeStyle.brick, ink: .white))
+                    .buttonStyle(LoungeAction(fill: LoungeStyle.paper, ink: LoungeStyle.brick, line: LoungeStyle.brick))
                     .accessibilityIdentifier("cache-approve")
                 }
             } else {
@@ -1303,8 +1315,17 @@ struct CacheOutcomeSheet: View {
                             if outcome.state != .moved || outcome.moved == nil || outcome.planned == nil {
                                 resultHeading(outcome.state)
                             }
+                            if (outcome.state == .partial || outcome.state == .unknown), folders?.isEmpty != false {
+                                Label("Folder details unavailable", systemImage: "eye.slash")
+                                    .font(.headline).accessibilityIdentifier("cache-no-folders")
+                            }
                             ForEach(Array(moveLines(outcome).enumerated()), id: \.offset) { item in
-                                Text(item.element).accessibilityIdentifier("cache-outcome-\(item.offset)")
+                                Text(item.element).lineSpacing(3).accessibilityIdentifier("cache-outcome-\(item.offset)")
+                            }
+                            if outcome.state == .partial || outcome.state == .unknown {
+                                Label("Check the remaining folders on your Mac.", systemImage: "laptopcomputer")
+                                    .font(.callout.bold()).foregroundStyle(LoungeStyle.muted)
+                                    .padding(.vertical, 8)
                             }
                             if let reason = latest?.reason {
                                 Text(reason).accessibilityIdentifier("cache-return-reason")
@@ -1361,7 +1382,10 @@ struct CacheOutcomeSheet: View {
                                             }
                                             if result == nil || (link.cache.secondResult?.state != .completed &&
                                                                  link.cache.secondResult?.state != .unknown) {
-                                                Text(status(item.offset, item.element)).foregroundStyle(LoungeStyle.muted)
+                                                let held = item.element.state == .held || item.element.state == .unknown
+                                                Text(status(item.offset, item.element))
+                                                    .font(.body.weight(.medium))
+                                                    .foregroundStyle(held ? LoungeStyle.warning : LoungeStyle.muted)
                                             }
                                         }
                                         .fixedSize(horizontal: false, vertical: true)
@@ -1374,7 +1398,7 @@ struct CacheOutcomeSheet: View {
                                                 .accessibilityIdentifier("cache-putback-\(item.offset)")
                                         }
                                     }
-                                    Divider()
+                                    .paperCard()
                                 }
                                 if canRestore && folders.indices.contains(where: link.cache.canPutBack) {
                                     Text("Put Back sends a new request for just the folder you choose.")

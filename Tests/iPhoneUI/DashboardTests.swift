@@ -1109,6 +1109,7 @@ final class DashboardTests: XCTestCase {
     func testObservationQuestionsStayReadOnly() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launchEnvironment["MacLoungeUITestSkyTime"] = "1798340400" // Seoul noon, sky only
         app.launch()
         let key = try registerTestMac(in: app)
         let box = app.buttons["signalBox"]
@@ -1209,6 +1210,8 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(details.waitForExistence(timeout: 5))
             XCTAssertTrue(details.label.contains("15 minutes"), details.label)
             XCTAssertFalse(app.buttons["work-review"].exists)
+            XCTAssertTrue(details.label.contains("2 GB"), details.label)
+            XCTAssertTrue(app.staticTexts["cache-size"].label.contains("734 MB"))
             saveScreenshot(app, named: "C6 evidence on one C4 offer")
         }
     }
@@ -1380,6 +1383,8 @@ final class DashboardTests: XCTestCase {
             XCTAssertFalse(app.buttons["cache-putback-0"].exists)
             XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Free space")).firstMatch.exists,
                            "No freed space for a partial result.")
+            XCTAssertTrue(app.staticTexts["cache-no-folders"].exists)
+            XCTAssertFalse(app.staticTexts["cache-credited-bytes"].exists)
             saveScreenshot(app, named: "Build files partly moved after a relaunch")
             app.buttons["cache-outcome-close"].tap()
             XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForNonExistence(timeout: 5))
@@ -1415,6 +1420,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(held.label.contains("Still in the Trash"))
             XCTAssertTrue(held.label.contains("Something else is in its place now."))
             XCTAssertTrue(app.descendants(matching: .any)["cache-folder-1"].label.contains("Put back"))
+            XCTAssertFalse(app.staticTexts["cache-no-folders"].exists)
             saveScreenshot(app, named: "Build files partly back")
         }
     }

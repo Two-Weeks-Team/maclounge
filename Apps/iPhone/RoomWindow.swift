@@ -8,7 +8,14 @@ struct RoomWindow: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { tick in
-            let sky = RoomSky(date: tick.date)
+            #if DEBUG && targetEnvironment(simulator)
+            // Exercise the real sky at another instant without moving deadlines or the system clock.
+            let date = ProcessInfo.processInfo.environment["MacLoungeUITestSkyTime"]
+                .flatMap(Double.init).map { Date(timeIntervalSince1970: $0) } ?? tick.date
+            #else
+            let date = tick.date
+            #endif
+            let sky = RoomSky(date: date)
             let altitude = sky.sun.altitude
             let mix = min(1, max(0, (altitude + 9) / 8))
             let daylight = min(1, max(0, (altitude + 1) / 9))
