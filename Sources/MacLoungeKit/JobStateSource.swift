@@ -111,6 +111,9 @@ public struct JobStateSource: Codable, Sendable {
 
     private let scope: J.Scope
     private var intervals: J.Intervals
+    // A level for the existing card is distinct from a new notification.
+    public var activeParents: [JobStateAdvice.ParentNote] { intervals.visibleParents }
+    public var idleConfirmed: Bool { intervals.idleConfirmed == true }
     private var revoked = false
     private var lastRead, lastPoll: UInt64?
 

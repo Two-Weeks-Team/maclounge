@@ -145,6 +145,7 @@ final class MacLink: ObservableObject {
     private var storageTrend = StorageTrend()
     /// Jobs started through maclounge-job; read every few seconds, never written by the app.
     private let storageJobs = StorageJobLedger.standard
+    private let projectJobs: ProjectJobMonitor
     private var runningJobs: (read: TimeInterval, jobs: StorageJobs)?
     private let storagePressureFile = DurableFile.applicationSupport("StoragePressure.json", folder: "org.maclounge.mac")
     private var storageAssistant: StorageAssistant
@@ -165,7 +166,9 @@ final class MacLink: ObservableObject {
         let key: Data
     }
 
-    init() {
+    init(inventory: ProjectJobMonitor.Inventory? = nil) {
+        projectJobs = ProjectJobMonitor(file: .applicationSupport("WorkAdvice.json", folder: "org.maclounge.mac"),
+                                        inventory: inventory)
         // A change of sharing or of the chosen projects ends the cache offer and any question about a moved item at
         // once, so turning one off and on again between two polls is never taken for no change.
         let team = CacheTeamLink { action, key, reply in
@@ -637,7 +640,8 @@ final class MacLink: ObservableObject {
                               memory: KnowingYou.shared.view,
                               memoryReceipt: KnowingYou.shared.memoryReceipt,
                               cacheOffer: cacheCard, cacheOutcome: cacheDesk.cacheOutcome,
-                              cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn)
+                              cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn,
+                              workNotice: observation(live, offer: cacheCard))
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -854,6 +858,23 @@ final class MacLink: ObservableObject {
         return .current(registration: VisitRegistration.tag(for: current.key),
                         folders: KnowingYou.shared.chosenFolders, diskShared: sharesDiskSpace,
                         sharing: PhoneSharingChoice.shared.value, reply: reply)
+    }
+
+    /// Only the current phone selection, using the existing job reading and
+    /// a local recheck. A missing runner inventory supplies no queue counts.
+    private func observation(_ selected: PhoneCacheDesk.Live?, offer: CacheOffer?) -> WorkNotice? {
+        guard let selected, !selected.folders.isEmpty else { return nil }
+        let at = Int64(Date().timeIntervalSince1970)
+        for project in selected.folders.keys.sorted() {
+            guard let path = selected.folders[project], let scope = survey.jobScope(project: project) else { continue }
+            if let notice = projectJobs.notice(scope: scope, path: path, at: at, jobs: runningJobs?.jobs,
+                current: { self.survey.jobScope(project: project) },
+                reread: { try? self.storageJobs.recorded() }) { return notice }
+        }
+        guard let notice = survey.current(at: Date()), selected.folders[notice.project] != nil,
+              case let .buildFiles(_, _, match) = notice.detail, match == nil || match == offer?.id
+        else { return nil }
+        return notice
     }
 
     private func markDisconnected() {

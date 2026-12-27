@@ -16,6 +16,7 @@ public enum JobStateAdvice {
     public struct Child: Codable, Equatable, Sendable {
         public var pid: Int
         public var start: Int64
+        public var birthMicros: Int64?
         public var parent: Int
         public var zombie: Bool?
         /// Evidence for this PID *and start*, supplied on the later frame.
@@ -23,9 +24,10 @@ public enum JobStateAdvice {
         public var persistent: Bool?
 
         public init(_ pid: Int, start: Int64, parent: Int, zombie: Bool?,
-                    firstSeen: Int64? = nil, persistent: Bool? = nil) {
+                    firstSeen: Int64? = nil, persistent: Bool? = nil, birthMicros: Int64? = nil) {
             self.pid = pid
             self.start = start
+            self.birthMicros = birthMicros
             self.parent = parent
             self.zombie = zombie
             self.firstSeen = firstSeen
@@ -36,13 +38,15 @@ public enum JobStateAdvice {
     public struct Parent: Codable, Equatable, Sendable {
         public var pid: Int
         public var start: Int64
+        public var birthMicros: Int64?
         public var parent: Int
         public var tty: String?
         public var otherActiveSession: Bool?
 
-        public init(_ pid: Int, start: Int64, parent: Int, tty: String?, otherActiveSession: Bool?) {
+        public init(_ pid: Int, start: Int64, parent: Int, tty: String?, otherActiveSession: Bool?, birthMicros: Int64? = nil) {
             self.pid = pid
             self.start = start
+            self.birthMicros = birthMicros
             self.parent = parent
             self.tty = tty
             self.otherActiveSession = otherActiveSession
@@ -61,7 +65,7 @@ public enum JobStateAdvice {
         }
     }
 
-    public struct ParentNote: Equatable, Sendable {
+    public struct ParentNote: Codable, Equatable, Sendable {
         public let sample: Sample
         public let parent: Parent
         public let count: Int
@@ -105,7 +109,7 @@ public enum JobStateAdvice {
             guard let first = old[pid], let last = new[pid] else { continue }
             guard let wasZ = first.zombie, let isZ = last.zombie else { return .insufficientEvidence }
             guard wasZ && isZ else { continue }
-            guard first.start == last.start, first.parent == last.parent else { return .identityChanged }
+            guard first.start == last.start, first.birthMicros == last.birthMicros, first.parent == last.parent else { return .identityChanged }
             guard first.start >= 0, first.start <= a.at, let persistent = last.persistent
             else { return .insufficientEvidence }
             guard persistent else { waiting = true; continue }
@@ -201,7 +205,7 @@ public enum JobStateAdvice {
 extension JobStateAdvice {
     /// Opaque host identifiers. Replace the grant on any permission change.
     public struct Scope: Codable, Equatable, Sendable {
-        let deviceID, project, grant: String
+        public let deviceID, project, grant: String
 
         public init(deviceID: String, project: String, grant: String) {
             self.deviceID = deviceID
@@ -217,6 +221,9 @@ extension JobStateAdvice {
         private var lastParent, lastRunner: Sample?
         private var previous: Frame?
         private var announced: [Int: Int64] = [:]
+        var visibleParents: [ParentNote] { latestParents ?? [] }
+        private var latestParents: [ParentNote]?
+        private(set) var idleConfirmed: Bool?
         private var asked: [String: Int64] = [:]
 
         public init(scope: Scope) { self.scope = scope }
@@ -229,6 +236,7 @@ extension JobStateAdvice {
         /// owned lists parents whose project membership is verified in this exact frame.
         public mutating func parents(_ frame: Frame, owned: Set<Int>?, current: Scope?) -> ZombieVerdict {
             let s = frame.sample
+            latestParents = nil
             guard permits(current, s), let owned else {
                 previous = nil
                 return .insufficientEvidence
@@ -256,7 +264,8 @@ extension JobStateAdvice {
                       p.otherActiveSession != nil, p.start >= 0, p.start <= child.start, child.start <= s.at
                 else { return .unconfirmedParent }
                 let former = old?[child.pid]
-                let same = former?.start == child.start && former?.parent == pid && owners?[pid] == p
+                let same = former?.start == child.start && former?.birthMicros == child.birthMicros
+                    && former?.parent == pid && owners?[pid] == p
                 let since = same ? former?.firstSeen ?? s.at : s.at
                 child.firstSeen = since
                 child.persistent = s.at - since >= 120
@@ -264,7 +273,7 @@ extension JobStateAdvice {
             }
             // Only a complete remeasurement can retire a parent's notice.
             let live = Set(active.map(\.parent))
-            announced = announced.filter { live.contains($0.key) && parents[$0.key]?.start == $0.value }
+            announced = announced.filter { live.contains($0.key) && (parents[$0.key]?.birthMicros ?? parents[$0.key]?.start) == $0.value }
             var next = Frame(s, children: active, parents: parents.values.filter { live.contains($0.pid) })
             previous = next
             guard !active.isEmpty else { return .noPersistentChild }
@@ -273,14 +282,16 @@ extension JobStateAdvice {
             guard next.children?.isEmpty == false else { return .notYet }
             let verdict = zombies(prior, next, on: scope.deviceID)
             guard case let .informParentOnly(notes) = verdict else { return verdict }
-            let fresh = notes.filter { announced[$0.parent.pid] != $0.parent.start }
-            for note in fresh { announced[note.parent.pid] = note.parent.start }
+            latestParents = notes
+            let fresh = notes.filter { announced[$0.parent.pid] != ($0.parent.birthMicros ?? $0.parent.start) }
+            for note in fresh { announced[note.parent.pid] = note.parent.birthMicros ?? note.parent.start }
             return fresh.isEmpty ? .notYet : .informParentOnly(fresh)
         }
 
         /// checked is the complete authorized reread at presentation, including the queue.
         public mutating func runner(_ row: Runner, checked: Runner?, current: Scope?) -> RunnerVerdict {
             let s = row.sample
+            idleConfirmed = false
             guard permits(current, s),
                   lastRunner.map({ s.sequence > $0.sequence && s.at > $0.at }) ?? true else { return .unknown }
             // A changed reread invalidates this version even if later replayed.
@@ -288,6 +299,7 @@ extension JobStateAdvice {
             let result = JobStateAdvice.runner(row, current: checked, on: scope.deviceID,
                                                idleFor: 3 * 3600, inclusive: true)
             guard result == .askOnly, let id = row.id, let end = row.lastJobEnd else { return result }
+            idleConfirmed = true
             guard asked[id].map({ end > $0 }) ?? true else { return .unknown }
             asked[id] = end
             return .askOnly
