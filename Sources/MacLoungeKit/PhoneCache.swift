@@ -110,14 +110,18 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
 
   public var isFinal: Bool { state != .working }
 
-  /// What the cat says about it in the room.
-  public var catLine: String {
+  /// What the cat says about it in the room, from what the folders show and nothing more.
+  public var catLine: String { Self.catLine(state, folders: folders) }
+
+  static func catLine(_ state: State, folders: [Folder]?) -> String {
     switch state {
     case .working: "I’m checking the build files again and moving them."
     case .moved: "I moved the build files to the Trash."
     case .kept: "I kept the build files."
-    case .notMoved: "The build files didn’t move."
-    case .partial: "Some build files moved, and not all of them came back."
+    case .notMoved:
+      folders?.contains { $0.state == .putBack } == true
+        ? "I put back the build files that had moved." : "The build files didn’t move."
+    case .partial: "Some build files are still in the Trash."
     case .unknown: "I can’t tell what happened to the build files."
     }
   }

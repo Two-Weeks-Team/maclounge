@@ -597,19 +597,49 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     case .success(nil):
       return CacheOutcome(offer: id, state: .kept)
     case let .failure(held):
-      let away = folders?.contains { [.moved, .held, .unknown].contains($0.state) } ?? false
-      if case .incomplete = held {
-        return CacheOutcome(offer: id, state: .partial,
-                            reason: "Some folders moved, and not all of them could go back. Each one says where it is.",
-                            folders: folders)
+      // Each sentence says only what the rows show: a folder seen in the Trash, one seen back in its place, one whose
+      // place is not known, and one that never moved.
+      let states = folders?.map(\.state) ?? []
+      let inTrash = states.filter { $0 == .moved || $0 == .held }.count
+      let back = states.filter { $0 == .putBack }.count
+      let unknownRows = states.filter { $0 == .unknown }.count
+      if inTrash > 0 {
+        let reason: String
+        if case .incomplete = held {
+          reason = "Some folders moved, and not all of them could go back. Each one says where it is."
+        } else {
+          reason = "Moving stopped part way. Each folder says where it is."
+        }
+        return CacheOutcome(offer: id, state: .partial, reason: reason, folders: folders)
       }
-      if away {
-        return CacheOutcome(offer: id, state: .partial,
-                            reason: "Moving stopped part way. Each folder says where it is.", folders: folders)
+      if unknownRows > 0 {
+        // Where the folder is was not seen: this says neither that it moved nor that it stayed.
+        let reason = "Your Mac can’t confirm where \(Self.count(unknownRows)) " + (unknownRows == 1 ? "is" : "are")
+          + " now, so it moves nothing more for this answer."
+          + (back > 0 ? " It put back \(Self.count(back)) that had moved." : "")
+        return CacheOutcome(offer: id, state: .unknown, reason: reason, folders: folders)
       }
       // A refusal after something moved is not a refusal before anything did.
       if moverCalled, folders == nil, [.changed, .unreadable, .alreadyUsed].contains(held) {
         return unknown(id, "Your Mac started moving the build files but can’t confirm what happened.")
+      }
+      if back > 0 {
+        // Something moved, and every folder that moved was seen back in its place.
+        let cause: String
+        switch held {
+        case .expired: cause = "The time to decide ran out while the folders were moving"
+        case .changed: cause = "The build files changed while they were moving"
+        case .gone: cause = "Some build files were no longer there"
+        case .notReady: cause = "The build files came into use while they were moving"
+        case .wrongFolder: cause = "The build files were no longer in the folder you chose"
+        case .moveFailed: cause = "Moving failed part way"
+        case .unreadable: cause = "Your Mac could not save its cleanup record"
+        case .alreadyUsed, .incomplete: cause = "Moving stopped"
+        }
+        return CacheOutcome(offer: id, state: .notMoved,
+                            reason: cause + ", so your Mac put back the \(Self.count(back)) that had moved. "
+                              + "None of them is in the Trash.",
+                            folders: folders)
       }
       let reason: String
       switch held {
@@ -618,7 +648,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       case .gone: reason = "The build files are no longer there."
       case .notReady: reason = "The build files were in use or changed recently, so nothing moved."
       case .wrongFolder: reason = "The build files are not in the folder you chose, so nothing moved."
-      case .moveFailed: reason = folders == nil ? "Moving failed, so nothing moved." : "Moving failed, and what had moved was put back."
+      case .moveFailed: reason = "Moving failed, so nothing moved."
       case .unreadable: reason = "Your Mac could not read or save its cleanup record, so nothing moved."
       case .alreadyUsed: return unknown(id, "This answer was already used. Your Mac has no result for it.")
       case .incomplete: reason = ""
@@ -626,6 +656,9 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       return CacheOutcome(offer: id, state: .notMoved, reason: reason, folders: folders)
     }
   }
+
+  /// "1 folder" or "3 folders".
+  static func count(_ n: Int) -> String { n == 1 ? "1 folder" : "\(n) folders" }
 
   static func folder(_ row: PhoneCacheOffer.Recovery, root: URL) -> CacheOutcome.Folder {
     let name = name(row.original, root: root)

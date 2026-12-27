@@ -303,7 +303,7 @@ final class PhoneCacheDeskTests: XCTestCase {
                                       rows: [.init(original: u.original, move: u, state: .restored)], root: rootURL,
                                       moverCalled: true)
     XCTAssertEqual(back.state, .notMoved)
-    XCTAssertEqual(back.reason, "Moving failed, and what had moved was put back.")
+    XCTAssertEqual(back.reason, "Moving failed part way, so your Mac put back the 1 folder that had moved. None of them is in the Trash.")
     XCTAssertEqual(back.folders?.map(\.state), [.putBack])
     XCTAssertEqual(PhoneCacheDesk.outcome(id, .failure(.changed), rows: nil, root: rootURL, moverCalled: true).state, .unknown,
                    "A refusal after the Trash was called is not taken for nothing moved.")
