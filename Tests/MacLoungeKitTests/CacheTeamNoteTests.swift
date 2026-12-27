@@ -15,14 +15,23 @@ final class CacheTeamNoteTests: XCTestCase {
 
   private func bytes(_ value: Int64) -> String { "\(value) B" }
 
+  func testMeasuredTotalAndChangeAreDifferentFromCreditedSpace() throws {
+    let current = built.replacingOccurrences(of: #""changeBytes""#, with: #""freeBytes": 107, "changeBytes""#)
+    let note = try JSONDecoder().decode(CacheTeamNote.self, from: Data(current.utf8))
+    let lines = note.lines(bytes: bytes)
+    XCTAssertEqual(lines[0], "viewer predicted 100 bytes of free space after the move.")
+    XCTAssertEqual(lines[2], "8388625 B moved to the Trash. watch independently measured 107 bytes free. Change: +16 bytes. Counted as freed: 0 bytes.")
+    XCTAssertTrue(lines[3].contains("7 bytes off the measured free space"))
+  }
+
   func testWhoTookPartWhatWasReadAndWhoTakesTheNextTask() throws {
     let note = try JSONDecoder().decode(CacheTeamNote.self, from: Data(built.utf8))
     XCTAssertEqual(note.lines(bytes: bytes), [
-      "viewer looked into it on its own and expected about 100 B back.",
+      "viewer predicted 100 bytes of free space after the move.",
       "advisor reviewed it on its own: disagreed, and expected it to move.",
-      "watch, which didn’t move it, checked afterwards: 8388625 B went to the Trash and free space changed by 16 B. "
-        + "Counted as freed: 0 B.",
-      "Next cache task: viewer leads, from its checked forecast, 7 bytes off what was measured.",
+      "8388625 B moved to the Trash. watch checked the move. Total free space is unknown. Change: +16 bytes. "
+        + "Counted as freed: 0 bytes.",
+      "Next cache task: viewer leads, from its checked forecast, 7 bytes off the measured free space.",
       "Next cache task: advisor advises, because its review matched what happened.",
     ])
     let outcome = CacheOutcome(offer: UUID(), state: .moved, planned: 1, moved: 1, team: note)
@@ -30,6 +39,16 @@ final class CacheTeamNoteTests: XCTestCase {
     XCTAssertEqual(wire, outcome)
     XCTAssertEqual(outcome.with(team: nil).team, nil)
     XCTAssertEqual(outcome.with(team: nil).moved, 1)
+  }
+
+  func testSignedChangeZeroAndLargeForecastStayExact() {
+    let note = CacheTeamNote(parts: [.init(agent: "viewer", role: .researcher, forecastBytes: .max)],
+      reading: .init(agent: "watch", movedBytes: 1, changeBytes: -.max, creditedBytes: 0, freeBytes: 0),
+      owner: .init(agent: "viewer", reason: .forecastCompared, errorBytes: .max), advisor: nil)
+    let lines = note.lines(bytes: bytes)
+    XCTAssertTrue(lines[0].contains("9223372036854775807 bytes"))
+    XCTAssertTrue(lines[1].contains("measured 0 bytes free. Change: -9223372036854775807 bytes"))
+    XCTAssertTrue(lines[2].contains("9223372036854775807 bytes off"))
   }
 
   func testAnAnswerOnlyAppearsWhenTheMacHoldsTheRealReply() {
@@ -45,15 +64,13 @@ final class CacheTeamNoteTests: XCTestCase {
     let none = CacheTeamNote(parts: [], reading: nil, owner: .init(agent: nil, reason: .noExperience),
                              advisor: .init(agent: nil, reason: .noExperience))
     XCTAssertEqual(none.lines(bytes: bytes), [
-      "Next cache task: no one leads yet. No agent has checked experience for it.",
-      "Next cache task: no one advises yet. No agent has checked experience for it.",
+      "The next cache task waits. Neither role has verified experience yet.",
     ])
     let held = CacheTeamNote(parts: [.init(agent: "viewer", role: .researcher)], reading: nil, owner: nil, advisor: nil)
     XCTAssertEqual(held.lines(bytes: bytes), [
-      "viewer looked into it on its own.",
+      "viewer investigated without a forecast.",
       "There’s no reading of a moved folder to show for this offer, so it doesn’t count as experience.",
-      "The next cache task waits: its lead isn’t chosen.",
-      "The next cache task waits: its advisor isn’t chosen.",
+      "The next cache task waits. The lead and advisor haven’t been chosen.",
     ])
   }
 

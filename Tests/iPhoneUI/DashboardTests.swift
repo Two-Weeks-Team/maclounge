@@ -1114,7 +1114,7 @@ final class DashboardTests: XCTestCase {
         let offer = cacheOffer()
         // The reply produced by the AC consult and both ML ledgers in test_cache_live_row.next.
         let evidence = #"""
-{"advisor": {"agent": "advisor", "reason": "reviewMatched"}, "owner": {"agent": "viewer", "errorBytes": 7, "reason": "forecastCompared"}, "parts": [{"agent": "viewer", "forecastBytes": 100, "role": "researcher"}, {"agent": "advisor", "answered": "viewer", "prediction": "moved", "role": "reviewer", "vote": "disagree"}], "reading": {"agent": "watch", "changeBytes": 16, "creditedBytes": 0, "movedBytes": 8388625}}
+{"advisor": {"agent": "advisor", "reason": "reviewMatched"}, "owner": {"agent": "viewer", "errorBytes": 7, "reason": "forecastCompared"}, "parts": [{"agent": "viewer", "forecastBytes": 100, "role": "researcher"}, {"agent": "advisor", "answered": "viewer", "prediction": "moved", "role": "reviewer", "vote": "disagree"}], "reading": {"agent": "watch", "changeBytes": 16, "creditedBytes": 0, "freeBytes": 107, "movedBytes": 8388625}}
 """#
         let team = try JSONDecoder().decode(CacheTeamNote.self, from: Data(evidence.utf8))
         func read(_ id: String, _ fragments: String...) {
@@ -1140,10 +1140,11 @@ final class DashboardTests: XCTestCase {
                                cacheOutcome: result, cacheShared: true)
         try withDashboardUpdates(finished, key: key, rejectLoungeReplies: true) {
             openBox("cache-result", app)
-            read("cache-team-0", "viewer", "expected")
+            read("cache-team-0", "viewer predicted 100 bytes of free space after the move")
             read("cache-team-1", "advisor answered viewer", "disagreed")
-            read("cache-team-2", "watch", "Trash", "free space changed", "Counted as freed")
-            read("cache-team-3", "waits")
+            read("cache-team-2", "Trash", "watch independently measured 107 bytes free", "Change: +16 bytes", "Counted as freed: 0 bytes")
+            read("cache-team-3", "waits", "lead and advisor")
+            XCTAssertFalse(app.staticTexts["cache-team-4"].exists)
             saveScreenshot(app, named: "Actual reading before assignment")
             app.buttons["cache-outcome-close"].firstMatch.tap()
         }
@@ -1152,7 +1153,9 @@ final class DashboardTests: XCTestCase {
         let second = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: next, cacheShared: true)
         try withDashboardUpdates(second, key: key, rejectLoungeReplies: true) {
             openBox("cache-review", app)
-            read("cache-prior-3", "viewer leads", "7 bytes off")
+            read("cache-prior-0", "predicted 100 bytes of free space")
+            read("cache-prior-2", "107 bytes free", "+16 bytes", "Counted as freed: 0 bytes")
+            read("cache-prior-3", "viewer leads", "7 bytes off the measured free space")
             read("cache-prior-4", "advisor advises", "review matched")
             saveScreenshot(app, named: "Checked reasons for the next offer")
         }

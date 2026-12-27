@@ -82,7 +82,10 @@ def _reading(c, p, row):
         and d.get("ref") == {k: grant["receipt"][k] for k in (*obs.FIELDS, "revision")}
         and ca._proof(c, p["event"], ids[0], "cache-move", grant["receipt"])
         and ca._proof(c, p["event"], ids[1], obs.KIND, d)
-        and isinstance(d.get("deltaBytes"), int)
+        and obs._count(d.get("freeBytes"))
+        and obs._count(d.get("beforeBytes"))
+        and type(d.get("deltaBytes")) is int
+        and d["deltaBytes"] == d["freeBytes"] - d["beforeBytes"]
         and obs._count(d.get("creditedBytes"))
         and obs._id(d.get("readBy"))
         and d.get("seq") == row.get("seq", -1) + 1
@@ -91,6 +94,7 @@ def _reading(c, p, row):
     return dict(
         agent=d["readBy"],
         movedBytes=moved,
+        freeBytes=d["freeBytes"],
         changeBytes=d["deltaBytes"],
         creditedBytes=d["creditedBytes"],
     )

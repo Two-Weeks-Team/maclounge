@@ -522,7 +522,7 @@ def team_note(p, d, saved, row, reads, asked):
                 prediction="moved",
             ),
         ],
-        reading=dict(agent="watch", movedBytes=8388625, changeBytes=16, creditedBytes=0),
+        reading=dict(agent="watch", movedBytes=8388625, freeBytes=107, changeBytes=16, creditedBytes=0),
         owner=dict(agent="viewer", reason="forecastCompared", errorBytes=7),
         advisor=dict(agent="advisor", reason="reviewMatched"),
     ), note

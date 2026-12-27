@@ -31,12 +31,15 @@ public struct CacheTeamNote: Codable, Equatable, Sendable {
   public struct Reading: Codable, Equatable, Sendable {
     public let agent: String
     public let movedBytes: Int64
+    /// Total free space read by the observer. Older notes carried only the change.
+    public let freeBytes: Int64?
     public let changeBytes: Int64
     public let creditedBytes: Int64
 
-    public init(agent: String, movedBytes: Int64, changeBytes: Int64, creditedBytes: Int64) {
+    public init(agent: String, movedBytes: Int64, changeBytes: Int64, creditedBytes: Int64, freeBytes: Int64? = nil) {
       self.agent = agent
       self.movedBytes = movedBytes
+      self.freeBytes = freeBytes
       self.changeBytes = changeBytes
       self.creditedBytes = creditedBytes
     }
@@ -68,13 +71,18 @@ public struct CacheTeamNote: Codable, Equatable, Sendable {
     self.advisor = advisor
   }
 
+  // Keep both sides of the comparison exact. Rounded file sizes can hide the entire error.
+  private static func exact(_ value: Int64) -> String {
+    "\(value) \(value.magnitude == 1 ? "byte" : "bytes")"
+  }
+
   /// Plain sentences, in order: who took part, what was read afterwards, and the next task.
   public func lines(bytes: (Int64) -> String) -> [String] {
     var lines = parts.map { part -> String in
       switch part.role {
       case .researcher:
-        let forecast = part.forecastBytes.map { " and expected about \(bytes($0)) back" } ?? ""
-        return "\(part.agent) looked into it on its own\(forecast)."
+        guard let forecast = part.forecastBytes else { return "\(part.agent) investigated without a forecast." }
+        return "\(part.agent) predicted \(Self.exact(forecast)) of free space after the move."
       case .reviewer:
         let how = part.answered.map { "answered \($0)’s request" } ?? "reviewed it on its own"
         let vote = part.vote == "agree" ? "agreed" : part.vote == "disagree" ? "disagreed" : "gave no vote"
@@ -83,13 +91,22 @@ public struct CacheTeamNote: Codable, Equatable, Sendable {
       }
     }
     if let reading {
-      lines.append("\(reading.agent), which didn’t move it, checked afterwards: \(bytes(reading.movedBytes)) went to the "
-        + "Trash and free space changed by \(bytes(reading.changeBytes)). Counted as freed: \(bytes(reading.creditedBytes)).")
+      let total = reading.freeBytes.map { "independently measured \(Self.exact($0)) free" }
+        ?? "checked the move. Total free space is unknown"
+      let sign = reading.changeBytes > 0 ? "+" : ""
+      lines.append("\(bytes(reading.movedBytes)) moved to the Trash. \(reading.agent) \(total). "
+        + "Change: \(sign)\(Self.exact(reading.changeBytes)). Counted as freed: \(Self.exact(reading.creditedBytes)).")
     } else if !parts.isEmpty {
       lines.append("There’s no reading of a moved folder to show for this offer, so it doesn’t count as experience.")
     }
-    lines.append(Self.line(owner, task: "leads"))
-    lines.append(Self.line(advisor, task: "advises"))
+    if owner?.agent == nil && advisor?.agent == nil {
+      lines.append(owner?.reason == .noExperience && advisor?.reason == .noExperience
+        ? "The next cache task waits. Neither role has verified experience yet."
+        : "The next cache task waits. The lead and advisor haven’t been chosen.")
+    } else {
+      lines.append(Self.line(owner, task: "leads"))
+      lines.append(Self.line(advisor, task: "advises"))
+    }
     return lines
   }
 
@@ -97,7 +114,7 @@ public struct CacheTeamNote: Codable, Equatable, Sendable {
     guard let pick else { return "The next cache task waits: its \(task == "leads" ? "lead" : "advisor") isn’t chosen." }
     switch (pick.reason, pick.agent) {
     case (.forecastCompared, let agent?):
-      let off = pick.errorBytes.map { ", \(abs($0)) bytes off what was measured" } ?? ""
+      let off = pick.errorBytes.flatMap { $0 >= 0 ? ", \(exact($0)) off the measured free space" : nil } ?? ""
       return "Next cache task: \(agent) \(task), from its checked forecast\(off)."
     case (.reviewMatched, let agent?):
       return "Next cache task: \(agent) \(task), because its review matched what happened."
