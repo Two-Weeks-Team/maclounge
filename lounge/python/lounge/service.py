@@ -40,6 +40,8 @@ def delivery(mode):
 
 
 def cycle(c, mode):
+    if mode == "live" and getattr(c, "cache_host", None) is not None:
+        c.cache_host.poll()
     drain(c)
     from langgraph.types import Command
 
@@ -307,7 +309,14 @@ def run(c, mode, canvas=True, *, cache_tasks=None):
         lock(held, wait=False)
         # Only a trusted, in-process provider can bind a C4 offer to current appointments.
         # A phone, frame, environment variable or ordinary replay cannot grant that access.
-        if mode == "live" and cache_tasks is not None:
+        c.cache_host = None
+        if mode != "live" or cache_tasks is not None:
+            c.cache_inputs = None
+        if mode == "live" and cache_tasks is None:
+            from .cache_host import CacheHost
+
+            CacheHost.start(c)
+        elif mode == "live":
             from .cache_work import CacheWork
 
             CacheWork.attach(c, cache_tasks)
@@ -347,6 +356,7 @@ def run(c, mode, canvas=True, *, cache_tasks=None):
                 time.sleep(0.5)
             raise RuntimeError("socket daemon stopped")
         finally:
+            c.cache_host = c.cache_work = None
             stop.set()
             if daemon.poll() is None:
                 daemon.terminate()

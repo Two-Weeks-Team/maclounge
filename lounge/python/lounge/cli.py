@@ -38,7 +38,8 @@ def single(c):
     print(canonical(tick(c, stamp(seconds=11))))
 
 
-def main():
+def main(*, cache_inputs=None):
+    """A paired embedding may supply live inputs, never an option or a replay file."""
     import os
 
     os.umask(0o077)
@@ -146,6 +147,10 @@ def main():
         if a.cmd == "run":
             from .service import run as service
 
+            if not a.replay and cache_inputs is not None:
+                from .cache_host import connect
+
+                connect(c, cache_inputs)
             return service(c, "replay" if a.replay else "live", not a.no_canvas)
         print(canonical(execute(c, a)))
 

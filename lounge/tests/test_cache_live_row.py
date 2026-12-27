@@ -60,6 +60,13 @@ class Reader:
 
 def from_desk(book, action, proposal):
     from lounge.daemon import drain
+
+    receive = queue_desk(book, action, proposal)
+    drain(book)
+    return receive()
+
+
+def queue_desk(book, action, proposal):
     from lounge.host_transport import generation
 
     token = generation(Path(book.file).parent)
@@ -72,18 +79,23 @@ def from_desk(book, action, proposal):
         body=dict(action=action, generation=token, key=proposal),
     )
     book.q("INSERT INTO inbox VALUES(?,?)", ref, json.dumps(frame))
-    drain(book)
-    assert not book.q("SELECT 1 FROM inbox WHERE data!=''")
-    answers = [
-        json.loads(data)
-        for (data,) in book.q("SELECT body_json FROM bridge_queue WHERE kind='cache_work_reply'")
-        if json.loads(data)["ref"] == ref
-    ]
-    if not answers:
-        return None
-    (answer,) = answers
-    assert answer.pop("generation") == token and answer.pop("ref") == ref
-    return answer
+
+    def receive():
+        assert not book.q("SELECT 1 FROM inbox WHERE data!=''")
+        answers = [
+            json.loads(data)
+            for (data,) in book.q(
+                "SELECT body_json FROM bridge_queue WHERE kind='cache_work_reply'"
+            )
+            if json.loads(data)["ref"] == ref
+        ]
+        if not answers:
+            return None
+        (answer,) = answers
+        assert answer.pop("generation") == token and answer.pop("ref") == ref
+        return answer
+
+    return receive
 
 
 def run(stage, src, workspace):
@@ -522,7 +534,9 @@ def team_note(p, d, saved, row, reads, asked):
                 prediction="moved",
             ),
         ],
-        reading=dict(agent="watch", movedBytes=8388625, freeBytes=107, changeBytes=16, creditedBytes=0),
+        reading=dict(
+            agent="watch", movedBytes=8388625, freeBytes=107, changeBytes=16, creditedBytes=0
+        ),
         owner=dict(agent="viewer", reason="forecastCompared", errorBytes=7),
         advisor=dict(agent="advisor", reason="reviewMatched"),
     ), note

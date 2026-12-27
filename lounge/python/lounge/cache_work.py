@@ -82,6 +82,7 @@ class CacheWork:
                 if live["phase"] == "closing":
                     from . import cache_contribution as cc
 
+                    _require(callable(task.reopen))
                     g = p.scope["closing"]
                     if not cc._rows(self.book, g["plan"], cc.CLOSED, g["execution"]):
                         _require(task.reads and p.commit(task.reads))
