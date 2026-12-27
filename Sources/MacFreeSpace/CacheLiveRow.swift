@@ -16,10 +16,32 @@ extension CacheMoveBridge {
     /// Use the original, locally pinned C4 mapping. The host must also verify the physical
     /// Mac, both grants, project binding and the volume alias on each request. Never infer a
     /// new mapping from paths in an old receipt. This function does not consume an answer.
+    /// For the first reading only: nothing else may have been offered since this move.
     public static func completed(_ pin: PlanRow, challenge: UUID, scope: PhoneCacheOffer.Scope,
                                  target: String, original: String, fingerprint: String, volume: UUID,
                                  ledger: CacheLedger, current: () -> PhoneCacheDesk.Live?,
                                  read: CacheReceipt.VolumeReader) -> Completed? {
+        withoutActuallyEscaping(read) { read in
+            reply(pin, challenge: challenge, scope: scope, target: target, original: original,
+                  fingerprint: fingerprint, volume: volume, ledger: ledger, current: current, read: read)
+        }
+    }
+
+    /// For a later task that cites this finished move. Reads the saved ledger only: it moves
+    /// nothing and reads nothing on the volume again. Later offers may have taken newer numbers,
+    /// but this row must still be the same successful move, neither put back nor given a second
+    /// choice, under the same chosen project and registration.
+    public static func cited(_ pin: PlanRow, challenge: UUID, scope: PhoneCacheOffer.Scope,
+                             target: String, original: String, fingerprint: String, volume: UUID,
+                             ledger: CacheLedger, current: () -> PhoneCacheDesk.Live?) -> Completed? {
+        reply(pin, challenge: challenge, scope: scope, target: target, original: original,
+              fingerprint: fingerprint, volume: volume, ledger: ledger, current: current, read: nil)
+    }
+
+    private static func reply(_ pin: PlanRow, challenge: UUID, scope: PhoneCacheOffer.Scope,
+                              target: String, original: String, fingerprint: String, volume: UUID,
+                              ledger: CacheLedger, current: () -> PhoneCacheDesk.Live?,
+                              read: CacheReceipt.VolumeReader?) -> Completed? {
         func millis(_ time: Date) -> Int64? {
             let value = time.timeIntervalSince1970 * 1000
             guard value.isFinite, value >= 0 else { return nil }
@@ -36,11 +58,12 @@ extension CacheMoveBridge {
               stamps.restored?[pin.index] == nil,
               let proposal = stamps.proposed, let move = stamps.moved, let through = record.hostSequence,
               proposal.sequence > 0, move.sequence > proposal.sequence,
-              move.sequence - 1 == proposal.sequence, through == move.sequence, through < Int.max,
+              move.sequence - 1 == proposal.sequence, read == nil ? through >= move.sequence : through == move.sequence,
+              through < Int.max,
               let proposedAt = millis(proposal.at), let startedAt = millis(saved.receipt.at),
               let finishedAt = millis(move.at), proposedAt <= startedAt,
               startedAt / 1000 <= finishedAt / 1000,
-              let row = project(closeID: pin.closeID, offer: pin.offer, target: target, scope: scope,
+              let row = row(closeID: pin.closeID, offer: pin.offer, target: target, scope: scope,
                   index: pin.index, original: original, fingerprint: fingerprint, volume: volume,
                   ledger: ledger, current: current, read: read),
               row.selection == pin.selection, current()?.scope(scope.root) == scope,

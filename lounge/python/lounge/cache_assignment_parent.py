@@ -13,8 +13,8 @@ from .cache_move_bridge import move_grant
 from .cache_parent import _hold, _require
 
 
-def _move(parent, current):
-    grant = move_grant(parent.book, current=current)
+def _move(parent, current, later=False):
+    grant = move_grant(parent.book, current=current, later=later)
     _require(grant and grant["plan"] == parent.scope["target"]["plan"])
     return grant
 
@@ -56,6 +56,13 @@ def observe_move(parent, *, current, observer, now):
 
 class AssignmentParent:
     """origins maps each prior event to (CacheParent on this Core, live C4 provider).
+
+    The provider for a prior event is a ledger-only citation (live_row with
+    later=True): the following task cites what was already read and recorded,
+    without moving or reading that row again. A first reading recorded only
+    after the following offer, a put-back row, or a withdrawn grant holds.
+    An explicit empty citation set from the owner means no usable experience
+    for that event; an unavailable answer holds the whole selection.
 
     current() verifies allowed, physical_id, following, following_publication,
     immutable proposal time at (UTC ms), roles, denied, and the complete list
@@ -119,7 +126,7 @@ class AssignmentParent:
                 )
             )
             refs = parent.citations()
-            _require(refs)
+            _require(refs is not None)
             start = parent._check(start, "citations")
             checked.append((parent, row, start, refs))
 
@@ -128,10 +135,13 @@ class AssignmentParent:
             history = {}
             for parent, row, start, refs in checked:
                 parent._check(start, "citations")
+                if not refs:
+                    # Confirmed by the owner: nobody from this event can be cited now.
+                    continue
                 by_proof = {r["ml_evidence_id"]: r for r in refs}
 
                 def permitted():
-                    return dict(_move(parent, row), reuse=[r["author"] for r in refs])
+                    return dict(_move(parent, row, later=True), reuse=[r["author"] for r in refs])
 
                 links = cc.history(self.book, current=permitted)
                 _require(

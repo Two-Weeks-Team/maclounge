@@ -12,11 +12,16 @@ from .cache_observer import _count
 from .cache_parent import _require
 
 
-def live_row(parent, *, read):
+def live_row(parent, *, read, later=False):
     """Pass as a zero-argument callback inside the parent's existing hold boundary.
 
     No child request, execution, approval or new transaction. Invalid scope
     raises to abort even a surrounding write. The caller serializes revocation.
+
+    The first reading (observe_move) keeps later=False: nothing may have been
+    offered since the move. A following task citing the recorded experience
+    passes later=True with a ledger-only read(), so newer offers are allowed
+    but the row itself must still be the same successful, unreturned move.
     """
     _require(not parent.legacy_version_only)
     start = parent._live("live_row", "owner")
@@ -52,7 +57,9 @@ def live_row(parent, *, read):
             for k in ("proposedSeq", "proposedAt", "startedAt", "finishedAt", "seq", "through")
         )
         and 0 < plan["seq"] == reply["proposedSeq"]
-        and plan["seq"] + 1 == reply["seq"] == reply["through"] < 2**63 - 1
+        and plan["seq"] + 1 == reply["seq"]
+        and (reply["seq"] <= reply["through"] if later else reply["seq"] == reply["through"])
+        and reply["through"] < 2**63 - 1
         and reply["proposedAt"] <= close["closed_at_ms"] <= reply["startedAt"]
         and reply["startedAt"] < reply["finishedAt"] + 1000 <= start["now_ms"]
         and close["closed_at_ms"] < reply["finishedAt"]

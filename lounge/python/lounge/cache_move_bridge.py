@@ -54,8 +54,12 @@ def committed_row(c, *, current):
         return dict(binding["phoneRow"], closeID=marks[0]["id"])
 
 
-def move_grant(c, *, current):
-    """Use as record_move's live callback. Recheck separately for read_back."""
+def move_grant(c, *, current, later=False):
+    """Use as record_move's live callback. Recheck separately for read_back.
+
+    later=True only when a following task cites an already recorded reading:
+    newer offers may have taken later numbers. Never for importing or reading.
+    """
     h = deepcopy(current())
     if (
         not isinstance(h, dict)
@@ -72,7 +76,7 @@ def move_grant(c, *, current):
         or not all(
             obs._count(h.get(k)) for k in ("index", "seq", "through", "finishedAt")
         )
-        or h["through"] != h["seq"]
+        or (h["through"] < h["seq"] if later else h["through"] != h["seq"])
         or row["index"] != h["index"]
         or not obs._id(row["offer"])
         or not obs._id(h.get("offer"))

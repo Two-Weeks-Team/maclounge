@@ -369,7 +369,10 @@ class CacheParent:
 
     @_hold
     def citations(self):
-        """Currently permitted references only. Require separate cc.history for observed experience."""
+        """Currently permitted references only. Require separate cc.history for observed experience.
+
+        [] is the owner's explicit answer that nobody is citable now; None holds.
+        """
         s = self._live("citations", "owner")
         close = self._committed()
         following = s["following"]
@@ -383,7 +386,7 @@ class CacheParent:
         )["citations"]
         p = close["plan"]
         pair = self._pair()
-        _require(refs and len({r["ml_evidence_id"] for r in refs}) == len(refs))
+        _require(isinstance(refs, list) and len({r["ml_evidence_id"] for r in refs}) == len(refs))
         for r in refs:
             ml = pair[r["role"]]["ml"]
             _require(

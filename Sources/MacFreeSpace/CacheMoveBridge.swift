@@ -53,6 +53,18 @@ public struct CacheMoveBridge: Encodable, Equatable, Sendable {
                                index: Int, original: String, fingerprint: String, volume: UUID,
                                ledger: CacheLedger, current: () -> PhoneCacheDesk.Live?,
                                read: CacheReceipt.VolumeReader) -> Self? {
+        withoutActuallyEscaping(read) { read in
+            row(closeID: closeID, offer: offer, target: target, scope: scope, index: index, original: original,
+                fingerprint: fingerprint, volume: volume, ledger: ledger, current: current, read: read)
+        }
+    }
+
+    /// Without a reader only the saved receipt is used: the move's own before and after readings
+    /// must be on the pinned volume. Nothing on disk is read again.
+    static func row(closeID: UUID, offer: UUID, target: String, scope: PhoneCacheOffer.Scope,
+                    index: Int, original: String, fingerprint: String, volume: UUID,
+                    ledger: CacheLedger, current: () -> PhoneCacheDesk.Live?,
+                    read: CacheReceipt.VolumeReader?) -> Self? {
         let expected = PlanRow(closeID: closeID, offer: offer, index: index,
                                selection: selectionKey(offer: offer, scope: scope, target: target, index: index))
         func source(_ record: CacheRecord) -> CacheReceipt? {
@@ -73,8 +85,9 @@ public struct CacheMoveBridge: Encodable, Equatable, Sendable {
               let receipt = source(record), let pair = receipt.measurement(offer: offer, index: index),
               pair.before.path.utf8.elementsEqual(original.utf8), pair.before.fingerprint == fingerprint,
               pair.before.volume == volume,
-              record.currentMoveVolume(offer: offer, target: target, revision: scope.revision,
-                  registration: scope.registration, index: index, item: receipt.moved[index], read: read) == volume,
+              (read.map { record.currentMoveVolume(offer: offer, target: target, revision: scope.revision,
+                  registration: scope.registration, index: index, item: receipt.moved[index], read: $0) }
+                  ?? pair.after.volume) == volume,
               current()?.scope(scope.root) == scope, let latest = try? ledger.read(),
               source(latest) == receipt, let bytes = allocation(receipt, index, latest) else { return nil }
         return Self(closeID: closeID, offer: offer, index: index, selection: expected.selection,
