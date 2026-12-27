@@ -71,7 +71,10 @@ struct MacLoungeMacApp: App {
 
 @MainActor
 final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
-    let link = MacLink()
+    // Local storage alone grants no access. Until a verified installation service
+    // supplies current owner and ML evidence the link holds all read-gap activity.
+    let link = MacLink(readGap: ReadGapHost(
+        folder: DurableFile.applicationSupport("ReadGap", folder: "org.maclounge.mac").url))
     private var polling: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {

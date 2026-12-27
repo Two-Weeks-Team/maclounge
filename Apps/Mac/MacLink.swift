@@ -87,10 +87,8 @@ final class MacLink: ObservableObject {
     private var registration: Registration?
     private var draft: Registration?
     private var sampler = MetricsSampler()
-    private let readGap = ReadGapHost(folder: DurableFile.applicationSupport("ReadGap", folder: "org.maclounge.mac").url)
-    // A synchronous snapshot of this device's current observer and permissions.
-    // Neither an iPhone reply nor the cache team's last note can establish these.
-    private let readGapGrant: (() -> ReadGapHost.Grant?)?
+    private let readGap: ReadGapHost
+    private let readGapAuthority: ReadGapAuthority
     private let pressure = MemoryPressureMonitor()
     private var lastSeen: TimeInterval?
     private var updateRun: UpdateRun?
@@ -171,8 +169,9 @@ final class MacLink: ObservableObject {
         let key: Data
     }
 
-    init(inventory: ProjectJobMonitor.Inventory? = nil, readGapGrant: (() -> ReadGapHost.Grant?)? = nil) {
-        self.readGapGrant = readGapGrant
+    init(inventory: ProjectJobMonitor.Inventory? = nil, readGap: ReadGapHost) {
+        self.readGap = readGap
+        readGapAuthority = ReadGapAuthority(host: readGap)
         projectJobs = ProjectJobMonitor(file: .applicationSupport("WorkAdvice.json", folder: "org.maclounge.mac"),
                                         inventory: inventory)
         // A change of sharing or of the chosen projects ends the cache offer and any question about a moved item at
@@ -895,13 +894,32 @@ final class MacLink: ObservableObject {
         visits.drawingSkipped(id)
     }
 
-    private func readGapLive() -> ReadGapHost.Live {
+    private func readGapLocal() -> ReadGapAuthority.Local {
         let choice = PhoneSharingChoice.shared
         let tag = registration.map { VisitRegistration.tag(for: $0.key) }
-        let sharing: PhoneSharing = choice.problem == nil ? choice.value : .unreadable
-        let allowed = tag != nil && sharesDiskSpace && sharing.sends
-        return ReadGapHost.Live(registration: tag, diskShared: sharesDiskSpace, sharing: sharing,
-                                grant: allowed ? readGapGrant?() : nil)
+        return .init(registration: tag, diskShared: sharesDiskSpace,
+                     sharing: choice.problem == nil ? choice.value : .unreadable, volume: sampler.disk.volumeID)
+    }
+
+    // Only an installed owner service with a live revocation subscription may
+    // start and finish these checks. No query is made by a poll or ledger callback.
+    func beginReadGapCheck(_ source: ReadGapAuthority.Source?) throws -> ReadGapAuthority.Request? {
+        try readGapAuthority.begin(source, local: readGapLocal(), at: .current)
+    }
+
+    @discardableResult
+    func finishReadGapCheck(_ data: Data?, for request: ReadGapAuthority.Request,
+                            current: ReadGapAuthority.Source?) throws -> Bool {
+        try readGapAuthority.finish(data, for: request, current: current, local: readGapLocal(), at: .current)
+    }
+
+    // The service ends its Validity first, even while the main actor is saving.
+    func endReadGapCheck(revoked: Bool) throws {
+        try readGapAuthority.pause(removing: revoked)
+    }
+
+    private func readGapLive() -> ReadGapHost.Live {
+        readGapAuthority.live(readGapLocal(), at: .current)
     }
 
     private func readGapFrame(_ disk: DiskReading, at time: ReadGapHost.Time) -> ReadGapHost.Frame? {
@@ -916,7 +934,7 @@ final class MacLink: ObservableObject {
     }
 
     private func pauseReadGap(removing: Bool = false) {
-        do { try readGap.pause(removing: removing) }
+        do { try endReadGapCheck(revoked: removing) }
         catch { logger.error("Could not record the interruption of disk reading suggestions.") }
     }
 
