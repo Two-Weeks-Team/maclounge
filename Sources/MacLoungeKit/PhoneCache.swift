@@ -94,9 +94,12 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
   public let freeAfter: Int64?
   public let at: Date?
   public let folders: [Folder]?
+  /// The agents' part, kept apart from the person's answer. Absent when the Mac has nothing it can stand behind.
+  public let team: CacheTeamNote?
 
   public init(offer: UUID, state: State, reason: String? = nil, planned: Int? = nil, moved: Int? = nil,
-              freeBefore: Int64? = nil, freeAfter: Int64? = nil, at: Date? = nil, folders: [Folder]? = nil) {
+              freeBefore: Int64? = nil, freeAfter: Int64? = nil, at: Date? = nil, folders: [Folder]? = nil,
+              team: CacheTeamNote? = nil) {
     self.offer = offer
     self.state = state
     self.reason = reason
@@ -106,6 +109,12 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
     self.freeAfter = freeAfter
     self.at = at
     self.folders = folders
+    self.team = team
+  }
+
+  public func with(team: CacheTeamNote?) -> CacheOutcome {
+    CacheOutcome(offer: offer, state: state, reason: reason, planned: planned, moved: moved, freeBefore: freeBefore,
+                 freeAfter: freeAfter, at: at, folders: folders, team: team)
   }
 
   public var isFinal: Bool { state != .working }

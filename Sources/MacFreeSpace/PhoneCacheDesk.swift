@@ -80,6 +80,16 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     }
   }
 
+  /// An offer as this Mac saved it just before the iPhone can see it. Local only: no paths leave the Mac.
+  public struct Proposal: Sendable {
+    public let offer: UUID
+    public let scope: PhoneCacheOffer.Scope
+    public let target: String
+    public let cache: BuildCache
+    /// The proposal's own saved number and time. A later task pins these; it never works them out afterwards.
+    public let stamp: CacheHostStamp
+  }
+
   /// What reads and moves files. Tests give synthetic folders and a stand-in for the Trash.
   public struct Tools: @unchecked Sendable {
     public var now: @Sendable () -> Date
@@ -92,6 +102,12 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     /// Local lookup only. Return nil unless the current executor, grants and exact
     /// item aliases still match a committed C5 close. Never send these inputs to the phone.
     public var closedRow: (@Sendable (UUID, PhoneCacheOffer.Scope, String, BuildCache) -> CacheMoveBridge.PlanRow?)?
+    /// Called once per offer, before the card can be shown, only when the ledger saved its proposal number. It cannot
+    /// hold, change or answer the offer. Without a saved number it is not called, so C5 holds for that offer.
+    public var proposed: (@Sendable (Proposal) -> Void)?
+    /// What the agents on this Mac did for a finished answer, from their own records. Local lookup only; nil when
+    /// nothing can be stood behind. It never changes the result or what moves.
+    public var team: (@Sendable (UUID) -> CacheTeamNote?)?
     /// Reads the moved object before and after a move, on the same volume, for the receipt only. Separate from D3:
     /// with no second choice the reading still stays with the receipt and grants nothing.
     public var volume: CacheReceipt.VolumeReader?
@@ -193,8 +209,12 @@ public final class PhoneCacheDesk: @unchecked Sendable {
 
   /// What the Mac did with the latest answer, for the registration it came from.
   public var cacheOutcome: CacheOutcome? {
-    lock.lock(); defer { lock.unlock() }
-    return live == nil ? nil : outcome
+    lock.lock()
+    let shown = live == nil ? nil : outcome
+    lock.unlock()
+    // Asked outside the lock: the agents' note is looked up locally and only added to a finished result.
+    guard let shown, shown.isFinal, let lookup = tools.team else { return shown }
+    return shown.with(team: lookup(shown.offer))
   }
 
   /// Looks for the one cache to offer, in the background, when no offer or answer is under way and the last look was
@@ -231,6 +251,10 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     }
     // The offer is made now, at the time its approval starts. A stamp the ledger cannot keep stays unknown.
     if best != nil, lockedLive(key) != nil { best?.proposed = tools.ledger.stampProposal(at: now) }
+    // The host keeps its own copy first. An offer taken back below is simply never answered.
+    if let best, let stamp = best.proposed, let pin = tools.proposed {
+      pin(Proposal(offer: best.id, scope: best.scope, target: best.target, cache: best.cache, stamp: stamp))
+    }
     lock.lock(); defer { lock.unlock() }
     searching = false
     // A choice that changed while the folders were read takes the offer back before it is shown.

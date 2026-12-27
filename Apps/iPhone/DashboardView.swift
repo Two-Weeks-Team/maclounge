@@ -1250,6 +1250,19 @@ struct CacheOutcomeSheet: View {
                             }
                         }
                     }
+                    if let team = outcome.team {
+                        Section {
+                            ForEach(Array(team.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                                .enumerated()), id: \.offset) { item in
+                                Text(item.element).accessibilityIdentifier("cache-team-\(item.offset)")
+                            }
+                        } header: {
+                            Text("Agents on your Mac")
+                        } footer: {
+                            Text("The agents only gave advice. Your answer decided what moved.")
+                                .accessibilityIdentifier("cache-team-footer")
+                        }
+                    }
                     if latest?.inFlight == true {
                         Text("Your Mac hasn’t confirmed the result yet.")
                     } else if let folders = checked ?? outcome.folders, !folders.isEmpty {
