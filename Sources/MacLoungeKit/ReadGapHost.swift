@@ -27,15 +27,19 @@ public final class ReadGapHost {
     public struct Grant: Equatable, Sendable {
         public var phone: ReadGapConsent.Phone
         public var epoch, agent, agentMac: String
+        // Keep AC's assignment epoch intact. Installed grants additionally bind
+        // the durable decision to the physical device, appointment and ML consent.
+        public var sourceBinding: [String]
         public var volume: UUID
         public var canRead, canPropose, alreadyListed: Bool
         public var validFrom, validUntil: TimeInterval
 
         public init(phone: ReadGapConsent.Phone, epoch: String, volume: UUID, agent: String, agentMac: String,
                     canRead: Bool, canPropose: Bool, alreadyListed: Bool,
-                    validFrom: TimeInterval, validUntil: TimeInterval) {
+                    validFrom: TimeInterval, validUntil: TimeInterval, sourceBinding: [String] = []) {
             self.phone = phone
             self.epoch = epoch
+            self.sourceBinding = sourceBinding
             self.volume = volume
             self.agent = agent
             self.agentMac = agentMac
@@ -47,7 +51,7 @@ public final class ReadGapHost {
         }
         fileprivate func matches(_ other: Grant) -> Bool {
             phone == other.phone && epoch == other.epoch && volume == other.volume &&
-                agent == other.agent && agentMac == other.agentMac
+                agent == other.agent && agentMac == other.agentMac && sourceBinding == other.sourceBinding
         }
     }
 
@@ -56,16 +60,21 @@ public final class ReadGapHost {
         public var diskShared: Bool
         public var sharing: PhoneSharing
         public var grant: Grant?
+        /// A confirmed withdrawal can arrive during a ledger write. Loss of a
+        /// current snapshot alone does not retire an accepted decision.
+        public var authorityRetired: Bool
 
-        public init(registration: String?, diskShared: Bool, sharing: PhoneSharing, grant: Grant?) {
+        public init(registration: String?, diskShared: Bool, sharing: PhoneSharing, grant: Grant?,
+                    authorityRetired: Bool = false) {
             self.registration = registration
             self.diskShared = diskShared
             self.sharing = sharing
             self.grant = grant
+            self.authorityRetired = authorityRetired
         }
 
         fileprivate func verified(at stamp: Time) -> Grant? {
-            guard diskShared, sharing.sends, let grant, let registration, registration == grant.phone.registration,
+            guard !authorityRetired, diskShared, sharing.sends, let grant, let registration, registration == grant.phone.registration,
                   grant.agentMac == grant.phone.mac, grant.validFrom.isFinite, grant.validUntil.isFinite,
                   grant.validFrom <= stamp.now, stamp.now < grant.validUntil,
                   [registration, grant.phone.mac, grant.phone.generation, grant.epoch, grant.agent].allSatisfy({
@@ -85,7 +94,7 @@ public final class ReadGapHost {
         // An unavailable snapshot can suspend an acceptance. A verified new
         // binding must permanently retire the previous one even if A returns.
         fileprivate func replaces(_ prior: Grant, at time: Time) -> Bool {
-            if registration != prior.phone.registration { return true }
+            if authorityRetired || registration != prior.phone.registration { return true }
             guard let next = verified(at: time) else { return false }
             return !next.matches(prior)
         }
@@ -189,6 +198,13 @@ public final class ReadGapHost {
         snapshot?.samples = []
     }
 
+    /// End a pending offer and its evidence even if permission returns before
+    /// the next poll. An accepted detector needs only continuing read access.
+    public func stopProposing() throws {
+        if view?.phase == .accepted { interrupt() }
+        else { try pause() }
+    }
+
     /// Permission or registration changed between polls. No extra disk measurement.
     public func pause(removing: Bool = false) throws {
         breakObservation()
@@ -210,7 +226,7 @@ public final class ReadGapHost {
         let live = current()
         let observed = clock()
         guard observed.follows(stamp), let grant = live.verified(at: stamp), observed.now < grant.validUntil else {
-            try pause(removing: binding.map { live.replaces($0, at: observed) } ?? false)
+            try pause(removing: live.authorityRetired || (binding.map { live.replaces($0, at: observed) } ?? false))
             return nil
         }
         if let old = binding {
@@ -228,7 +244,7 @@ public final class ReadGapHost {
                             alreadyListed: grant.alreadyListed, requiredFailures: 3, now: stamp.now, samples: [])
         c.comparingIntervals = true
         // Bind the saved decision to the observer and disk even if a provider reuses its epoch ID.
-        c.authorityEpoch = try Self.digest([grant.epoch, grant.agent, grant.agentMac, grant.volume.uuidString])
+        c.authorityEpoch = try Self.digest([grant.epoch, grant.agent, grant.agentMac, grant.volume.uuidString] + grant.sourceBinding)
         if ledger == nil {
             // Per registration generation. The phone key and opaque IDs are never filenames.
             let name = try name(for: grant.phone)
