@@ -1720,7 +1720,7 @@ final class DashboardTests: XCTestCase {
 
     /// The Mac's question about the second folder, with its own decision, on its latest look.
     private func askingAbout(_ offer: CacheOffer, decision: UUID, look: UUID, generation: Int = 0,
-                             secondsLeft: TimeInterval = 600,
+                             secondsLeft: TimeInterval = 600, dark: Bool? = nil,
                              result: CacheSecondResult.State? = nil, delta: Int64? = nil) throws -> MacPoll {
         let moved = CacheOutcome(offer: offer.id, state: .moved, planned: 2, moved: 2, folders: movedRows)
         let view = CacheReturnView(offer: offer.id, look: look, generation: generation, inFlight: false,
@@ -1735,7 +1735,8 @@ final class DashboardTests: XCTestCase {
                                             index: 1, state: state, verifiedDeltaBytes: delta))
         }
         guard let done else {
-            return MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: moved,
+            return MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: dark,
+                           phoneSharing: .receive, cacheOutcome: moved,
                            cacheShared: true,
                            cacheReturn: CacheReturnView(offer: offer.id, look: look, generation: generation,
                                                         inFlight: false, folders: movedRows, question: question))
@@ -1874,29 +1875,36 @@ final class DashboardTests: XCTestCase {
         let offer = try moveBothFolders(app, key: key)
         let seen = SecondReplies()
         let look = UUID(), decision = UUID()
-        let original = try askingAbout(offer, decision: decision, look: look)
+        let original = try askingAbout(offer, decision: decision, look: look, dark: true)
         let review = app.buttons["cache-second-review"]
         let clock = app.staticTexts["cache-second-review-time"]
         let folder = app.staticTexts["cache-second-folder"]
+        let subject = "Folder 2 of 2 · target/debug/incremental/b"
+        var frame = CGRect.null
         try withDashboardUpdates(original, key: key, rejectLoungeReplies: true, observe: seen.add) {
             openBox("cache-result", app)
             XCTAssertTrue(review.waitForExistence(timeout: 8))
             review.tap()
             XCTAssertTrue(clock.waitForExistence(timeout: 5))
             XCTAssertTrue(clock.label.contains("min"))
-            let frame = folder.frame
+            frame = folder.frame
+            XCTAssertEqual(folder.label, subject)
+            saveScreenshot(app, named: "Review with minutes left in the dark room")
             let tick = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label != %@", clock.label),
                                                  object: clock)
             XCTAssertEqual(XCTWaiter.wait(for: [tick], timeout: 6), .completed)
             XCTAssertEqual(folder.frame, frame, "A tick must not move the subject.")
             XCTAssertTrue(app.buttons["cache-second-confirm"].isEnabled)
         }
-        let short = try askingAbout(offer, decision: decision, look: look, secondsLeft: 8)
+        let short = try askingAbout(offer, decision: decision, look: look, secondsLeft: 8, dark: true)
         try withDashboardUpdates(short, key: key, rejectLoungeReplies: true, observe: seen.add) {
             let seconds = NSPredicate(format: "label ENDSWITH %@ AND NOT (label CONTAINS %@)", "sec left", "min")
             XCTAssertTrue(app.staticTexts.matching(identifier: "cache-second-review-time")
                 .matching(seconds).firstMatch.waitForExistence(timeout: 5))
             XCTAssertTrue(folder.exists, "Shortening the same question leaves its review open.")
+            XCTAssertEqual(folder.label, subject)
+            XCTAssertEqual(folder.frame, frame)
+            saveScreenshot(app, named: "Same folder with seconds left in the dark room")
             XCTAssertTrue(app.staticTexts["cache-second-closed"].waitForExistence(timeout: 15))
             XCTAssertFalse(folder.exists)
             XCTAssertFalse(clock.exists)
