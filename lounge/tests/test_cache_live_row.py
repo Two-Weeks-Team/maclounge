@@ -184,7 +184,9 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
             )
 
     if case == "partial":
-        assert outcome == "partial" and receipt is None and observe() is None
+        # The arrival is not confirmed, so C4 now says it does not know where the folder is (#79).
+        # Either way this is no successful move: nothing is imported or read.
+        assert outcome == "unknown" and receipt is None and observe() is None
         assert stats(f) == original and state(f.workspace) == ac and not reader.calls
         return dict(partial=True, imported=0)
 
@@ -251,6 +253,15 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
         assert observe() is None and observe(lambda *_: receipt) is None
         assert not reader.calls and stats(f) == original and state(f.workspace) == ac
         return dict(restored=True, imported=0, delayed="held")
+    if case == "late":
+        # B is offered before anyone read A. A's first reading must not happen afterwards.
+        b = call("next")
+        assert b and b["seq"] == receipt["through"] + 1 and call("read") is None
+        assert observe() is None and not reader.calls and stats(f) == original
+        service = following_service(f, p, call, pin, b, case)
+        assert service.propose() is None
+        assert call("counts") == [0, 0] and stats(f) == original and state(f.workspace) == ac
+        return dict(late=True, imported=0, proposals=0, b_seq=b["seq"])
     if case == "revoke":
 
         def interrupted(alias):
@@ -279,6 +290,8 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
     p.current = current
     before = stats(f)
     assert observe() is None and len(reader.calls) == 3 and before == stats(f)
+    if case in ("next", "empty", "unavailable"):
+        return check_next(f, p, call, pin, receipt, d, reader, case, current, access)
     event = f.plan["event"]
     following = dict(
         allowed=True,
@@ -317,6 +330,179 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
         routed=1,
         after_d2="held",
         repeat_moves=0,
+    )
+
+
+def following_service(f, p, call, pin, b, case, roles=None, models=None):
+    """B, a real second C4 offer, with its own saved number, time and publication."""
+    from lounge.cache_live_row import live_row
+    from test_cache_parent import publication
+
+    f.following["plan"]["seq"] = b["seq"]
+    f.next_pin = publication(f.workspace, f.following, f.clock)
+    following = dict(
+        allowed=True,
+        physical_id="workspace",
+        following=f.following,
+        following_publication=f.next_pin,
+        at=b["at"],
+        roles=roles or dict(owner=["viewer"], advisor=["advisor"]),
+        denied=[],
+        origins=[f.plan["event"]],
+        models=models or dict(viewer="model-1", advisor="model-2"),
+    )
+
+    def cite(expected, nonce):
+        assert expected == pin
+        return call("cite " + nonce)
+
+    def get(expected, nonce):
+        assert expected == pin
+        return call("read " + nonce)
+
+    if os.environ.get("C5_CITE") == "strict":
+        # The only provider before the change: the first-reading lookup.
+        row = lambda: live_row(p, read=get)  # noqa: E731
+    else:
+        row = lambda: live_row(p, read=cite, later=True)  # noqa: E731
+    service = AssignmentParent(
+        f.core, current=lambda: following, origins={f.plan["event"]: (p, row)}
+    )
+    service.following = following
+    service.row = row
+    service.strict = AssignmentParent(
+        f.core,
+        current=lambda: following,
+        origins={f.plan["event"]: (p, lambda: live_row(p, read=get))},
+    )
+    return service
+
+
+def team_note(p, d, saved, row):
+    """What the iPhone may be told, from the committed rows and a ledger-only row."""
+    from lounge.cache_team_note import explain
+
+    receipt = row()
+    note = explain(p, row=receipt, assignment=saved)
+    assert note == dict(
+        parts=[
+            dict(agent="viewer", role="researcher", forecastBytes=100),
+            dict(
+                agent="advisor",
+                role="reviewer",
+                vote="disagree",
+                prediction="moved",
+            ),
+        ],
+        reading=dict(agent="watch", movedBytes=8388625, changeBytes=16, creditedBytes=0),
+        owner=dict(agent="viewer", reason="forecastCompared", errorBytes=7),
+        advisor=dict(agent="advisor", reason="reviewMatched"),
+    ), note
+    # Two separate opinions never read as a request and its answer.
+    reads = dict(researcher=1, reviewer=2)
+    asked = dict(stage="replied", receipt=dict(id=9, research_read_id=1, review_read_id=2))
+    other = dict(asked, receipt=dict(asked["receipt"], review_read_id=3))
+    assert (
+        explain(p, row=receipt, assignment=saved, consultation=asked, reads=reads)["parts"][1][
+            "answered"
+        ]
+        == "viewer"
+    )
+    for consultation, given in ((other, reads), (asked, None), (dict(asked, stage="read"), reads)):
+        assert (
+            "answered"
+            not in explain(
+                p, row=receipt, assignment=saved, consultation=consultation, reads=given
+            )["parts"][1]
+        )
+    # Another row, or none at all: no reading is shown.
+    assert explain(p, row=dict(receipt, index=1), assignment=saved)["reading"] is None
+    assert explain(p, row=None, assignment=saved)["reading"] is None
+    return note
+
+
+def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
+    # A's reading is recorded. Only now does the Mac offer B, which takes the next number.
+    b = call("next")
+    assert b and b["seq"] == receipt["through"] + 1 == 3
+    assert b["pinned"] or os.environ.get("C5_CITE") == "strict"
+    assert b["at"] > d["measuredAt"] and call("read") is None
+    if case == "empty":
+        base = p.current
+
+        def nobody(action, role):
+            s = base(action, role)
+            if action == "citations":
+                s["authors"] = []
+            return s
+
+        p.current = nobody
+    service = following_service(f, p, call, pin, b, case)
+    before = stats(f)
+    if case == "unavailable":
+        # The origin's source was published again after the close: the owner cannot answer.
+        f.replaced(p, "republished", service.propose)
+        assert stats(f) == before and call("counts") == [0, 0]
+        return dict(b_seq=b["seq"], unavailable="held", proposals=0)
+    saved = service.propose()
+    assert saved, "B got no owner or advisor from A's recorded experience"
+    detail = saved["detail"]
+    if case == "empty":
+        assert detail["owner"]["reason"] == detail["advisor"]["reason"] == "no_relevant_experience"
+        assert detail["proposalsUsingExperience"] == 0
+        assert service.recipients(saved["id"]) == {}
+        return dict(b_seq=b["seq"], citations="ok-empty", owner=None, advisor=None)
+    owner, advisor = detail["owner"], detail["advisor"]
+    assert (owner["selected"], owner["reason"], owner["errorBytes"]) == (
+        "viewer",
+        "forecast_compared",
+        7,
+    )
+    assert (advisor["selected"], advisor["reason"]) == ("advisor", "review_matched")
+    assert owner["readBy"] == advisor["readBy"] == d["readBy"] == "watch"
+    assert owner["seq"] == d["seq"] == receipt["seq"] + 1 and detail["at"] == b["at"]
+    assert service.recipients(saved["id"]) == dict(owner="viewer", advisor="advisor")
+    note = team_note(p, d, saved, service.row)
+    # Citing reads neither the volume nor A's row again and moves nothing.
+    assert len(reader.calls) == 3 and call("counts") == [0, 0]
+    assert service.propose() == saved
+    # Another model name for the same agents keeps the same subjects and evidence.
+    service.following["models"] = dict(viewer="model-9", advisor="model-8")
+    assert service.propose() == saved and service.recipients(saved["id"]) == dict(
+        owner="viewer", advisor="advisor"
+    )
+    # The first-reading lookup cannot serve B: it holds once B has a number.
+    assert service.strict.propose() is None and service.strict.recipients(saved["id"]) is None
+    after = stats(f)
+    with patch.dict(access, canRead=False):
+        assert service.recipients(saved["id"]) is None
+    # Putting A back withdraws the experience for delivery.
+    assert call("restore") == "putBack" and call("cite") is None
+    assert service.recipients(saved["id"]) is None
+    assert stats(f) == after and call("counts") == [0, 0]
+    # After the put back the reading itself stays recorded; delivery holds, so the note says the task waits.
+    from lounge.cache_team_note import explain
+
+    # After the put back neither the reading nor the next task can be shown as current.
+    try:
+        gone = service.row()
+    except ValueError:
+        gone = None
+    held = explain(p, row=gone, assignment=None)
+    assert held["reading"] is None and held["owner"] is None and held["advisor"] is None
+    assert held["parts"] == note["parts"]
+    (f.folder / "next.json").write_text(json.dumps(dict(b=b, selection=saved), sort_keys=True))
+    (f.folder / "next-note.json").write_text(json.dumps(note, sort_keys=True))
+    return dict(
+        a_move_seq=receipt["seq"],
+        a_read_seq=d["seq"],
+        b_seq=b["seq"],
+        owner=owner["selected"],
+        advisor=advisor["selected"],
+        error_bytes=owner["errorBytes"],
+        after_restore="held",
+        repeat_moves=0,
+        rereads=0,
     )
 
 

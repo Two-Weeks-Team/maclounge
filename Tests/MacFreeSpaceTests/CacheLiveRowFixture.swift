@@ -18,6 +18,10 @@ final class CacheLiveRowFixture: @unchecked Sendable {
     var away = false, partial = false
     var moves = 0, bindings = 0
     var pin: CacheMoveBridge.PlanRow?
+    #if !BEFORE_CITE
+    var proposals: [PhoneCacheDesk.Proposal] = []
+    #endif
+    struct Next: Encodable { let offer: String; let seq: Int; let at: Int64; let pinned: Bool }
     func live(_ binding: String = "project") -> PhoneCacheDesk.Live {
         .init(registration: registration, folders: .init(registration: registration,
               paths: ["alias": root.path], bindings: ["alias": binding]))
@@ -44,6 +48,9 @@ final class CacheLiveRowFixture: @unchecked Sendable {
             }, confirm: { $0.path == self.root.path })
         tools.volume = sample
         tools.closedRow = { _, _, _, _ in self.bindings += 1; return self.pin }
+        #if !BEFORE_CITE
+        tools.proposed = { self.proposals.append($0) }
+        #endif
         let desk = PhoneCacheDesk(tools: tools)
         desk.update(live())
         return desk
@@ -80,7 +87,39 @@ final class CacheLiveRowFixture: @unchecked Sendable {
             }
         }
         while let action = readLine() {
+            if action.hasPrefix("cite") {
+                let parts = action.split(separator: " ")
+                let challenge = parts.count == 2 ? UUID(uuidString: String(parts[1]))! : UUID()
+                #if BEFORE_CITE
+                // Only the first-reading lookup exists before the change.
+                try emit(CacheMoveBridge.completed(pin!, challenge: challenge, scope: scope, target: card.target,
+                    original: original, fingerprint: fingerprint, volume: volume, ledger: ledger,
+                    current: { self.live() }, read: sample))
+                #else
+                try emit(CacheMoveBridge.cited(pin!, challenge: challenge, scope: scope, target: card.target,
+                    original: original, fingerprint: fingerprint, volume: volume, ledger: ledger,
+                    current: { self.live() }))
+                #endif
+                continue
+            }
             switch action {
+            case "next":
+                // A second, real offer B from the same chosen folder after A's move: a new cache appears.
+                setenv("C5_ROW_NEXT", "1", 1)
+                clock = Date(timeIntervalSince1970: 1700000006)
+                desk.searchIfNeeded()
+                desk.settle()
+                guard let b = desk.cacheOffer, b.id != card.id else { try emit(Optional<Next>.none); continue }
+                #if BEFORE_CITE
+                let seq = try ledger.read().hostSequence ?? 0
+                try emit(Next(offer: b.id.uuidString.lowercased(), seq: seq, at: 1700000006000, pinned: false))
+                #else
+                guard proposals.count == 1, let made = proposals.last, made.offer == b.id else {
+                    try emit(Optional<Next>.none); continue
+                }
+                try emit(Next(offer: b.id.uuidString.lowercased(), seq: made.stamp.sequence,
+                              at: Int64(made.stamp.at.timeIntervalSince1970) * 1000, pinned: true))
+                #endif
             case "answer", "partial", "replay":
                 partial = action == "partial"
                 clock = Date(timeIntervalSince1970: 1700000001)
