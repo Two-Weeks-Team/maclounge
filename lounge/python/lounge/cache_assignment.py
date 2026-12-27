@@ -118,7 +118,7 @@ def _basis(c, h, author, b, r, proposed_at):
         and d.get("seq") == r["seq"] + 1
         and obs._count(d.get("measuredAt"))
         and b["at"] < r["finishedAt"] < d["measuredAt"] <= h["recordedAt"] < proposed_at
-        and _proof(c, event, h["contribution"], "cache-contribution", b, before=ids[1])
+        and _proof(c, event, h["contribution"], "cache-contribution", b, before=ids[0])
         and _proof(c, event, ids[0], "cache-move", r)
         and _proof(c, event, ids[1], obs.KIND, d)
     ):

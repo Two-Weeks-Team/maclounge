@@ -32,17 +32,8 @@ def _count(value):
     return type(value) is int and 0 <= value < 2**63
 
 
-def _scope(grant, request, observer):
-    if (
-        observer is None
-        or not isinstance(grant, dict)
-        or grant.get("approved") is not True
-    ):
-        return False
-    r = grant.get("receipt")
-    if not isinstance(r, dict) or not isinstance(request, dict):
-        return False
-    if not all(_id(grant.get(k)) for k in ("event", "evidence", "observer")):
+def _receipt(r, outcome):
+    if not isinstance(r, dict):
         return False
     if not all(_id(r.get(k)) for k in (*FIELDS, "source", "destination", "actor")):
         return False
@@ -51,7 +42,7 @@ def _scope(grant, request, observer):
     ):
         return False
     # No proof on an uncommitted claim, a keep, or an ambiguous recovery.
-    if grant.get("outcome") == "partial":
+    if outcome == "partial":
         if not all(
             isinstance(r.get(k), list) for k in ("planned", "unrestored", "failed")
         ):
@@ -62,18 +53,32 @@ def _scope(grant, request, observer):
             or r["target"] in r["failed"]
         ):
             return False
-    elif grant.get("outcome") != "moved" or any(
-        k in r for k in ("planned", "unrestored", "failed")
-    ):
+    elif outcome != "moved" or any(k in r for k in ("planned", "unrestored", "failed")):
         return False
-    ref = {k: r[k] for k in (*FIELDS, "revision")}
     return (
         r["revision"] > 0
         and r["source"] != r["destination"]
         and r["fingerprint"] != "absent"
         and r.get("emptied") is False
         and (r.get("beforeBytes") is None or _count(r["beforeBytes"]))
-        and getattr(observer, "mac", None) == r["mac"]
+    )
+
+
+def _scope(grant, request, observer):
+    if (
+        observer is None
+        or not isinstance(grant, dict)
+        or grant.get("approved") is not True
+    ):
+        return False
+    r = grant.get("receipt")
+    if not _receipt(r, grant.get("outcome")) or not isinstance(request, dict):
+        return False
+    if not all(_id(grant.get(k)) for k in ("event", "evidence", "observer")):
+        return False
+    ref = {k: r[k] for k in (*FIELDS, "revision")}
+    return (
+        getattr(observer, "mac", None) == r["mac"]
         and getattr(observer, "actor", None) == grant["observer"] != r["actor"]
         and _count(grant.get("through"))
         and grant["through"] == r["seq"]
@@ -87,6 +92,14 @@ def _scope(grant, request, observer):
 
 def _pending(c, grant):
     r = grant["receipt"]
+    # Even a different executor cannot make a contributor an independent observer.
+    if c.q(
+        """SELECT 1 FROM signals WHERE event=? AND json_extract(data,'$.kind')='cache_contribution'
+           AND json_extract(data,'$.detail.author')=? LIMIT 1""",
+        grant["event"],
+        grant["observer"],
+    ):
+        return False
     # Event membership alone cannot distinguish two executions of the same task.
     proof = c.data(
         "SELECT data FROM evidence WHERE event=? AND id=?",
