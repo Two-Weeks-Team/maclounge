@@ -38,9 +38,8 @@ public enum CatSignal: String, CaseIterable, Sendable {
     }
   }
 
-  /// Signals the room shows now. The yarn ball, the mouse and the bell wait for records of work in progress, results
-  /// and new findings; until then the yarn ball is only a toy and the other two are not in the room.
-  public var inUse: Bool { self == .wand || self == .box }
+  /// The bell follows requests and cleanup only when the room has a new suggestion to show.
+  public var inUse: Bool { self == .wand || self == .box || self == .bell }
 
   /// Where the cat goes for it.
   public var spot: RoomMotion.Spot? {

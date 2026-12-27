@@ -7,7 +7,10 @@ final class CatSignalTests: XCTestCase {
         XCTAssertEqual(CatSignal.lead([.box]), .box)
         XCTAssertNil(CatSignal.lead([]))
         // Signals without records behind them yet are not told.
-        XCTAssertNil(CatSignal.lead([.yarn, .mouse, .bell]))
+        XCTAssertNil(CatSignal.lead([.yarn, .mouse]))
+        XCTAssertEqual(CatSignal.lead([.yarn, .mouse, .bell]), .bell)
+        XCTAssertEqual(CatSignal.lead([.bell, .box]), .box)
+        XCTAssertEqual(CatSignal.lead([.bell, .box, .wand]), .wand)
     }
 
     func testEverySignalSaysItsMeaningInWords() {
@@ -15,7 +18,7 @@ final class CatSignalTests: XCTestCase {
             XCTAssertFalse(signal.name.isEmpty)
             XCTAssertFalse(signal.meaning.isEmpty)
         }
-        XCTAssertEqual(CatSignal.allCases.filter(\.inUse), [.wand, .box])
+        XCTAssertEqual(CatSignal.allCases.filter(\.inUse), [.wand, .box, .bell])
     }
 
     func testTheCatClimbsOntoTheTVAndHoldsStill() {
