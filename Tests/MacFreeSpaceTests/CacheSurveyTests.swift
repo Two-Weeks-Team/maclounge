@@ -71,6 +71,24 @@ final class CacheSurveyTests: XCTestCase {
         }
     }
 
+    func testCargoMarkerFilesAreNotMissingProfileDirectories() throws {
+        let f = try Setup()
+        let target = f.root.appendingPathComponent("target")
+        let profile = target.appendingPathComponent("debug")
+        let data = profile.appendingPathComponent("incremental")
+        for dir in [data, profile.appendingPathComponent(".fingerprint")] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try Data("Signature: 8a477f597d28d172789f06886806bc55".utf8).write(to: target.appendingPathComponent("CACHEDIR.TAG"))
+        try Data("{}".utf8).write(to: target.appendingPathComponent(".rustc_info.json"))
+        try Data("binary".utf8).write(to: profile.appendingPathComponent("example"))
+        try Data(repeating: 2, count: 8192).write(to: data.appendingPathComponent("object"))
+        XCTAssertNil(f.scan())
+        let note = try XCTUnwrap(f.scan())
+        guard case .buildFiles(2, _, f.desk.cacheOffer?.id) = note.detail else { return XCTFail() }
+        XCTAssertEqual(f.reads, 2)
+    }
+
     func testOneClassificationAndOneQuestionAcrossRelaunch() throws {
         let f = try Setup()
         XCTAssertNil(f.scan())

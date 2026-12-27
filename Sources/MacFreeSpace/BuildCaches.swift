@@ -470,12 +470,11 @@ public enum BuildCaches {
               CacheScan.exists(u.appendingPathComponent(".rustc_info.json").path)
         else { return nil }
         var profiles: [URL] = []
-        for c in CacheScan.list(u) {
+        for c in CacheScan.list(u) where CacheScan.directory(c.path) {
             if CacheScan.exists(c.appendingPathComponent(".fingerprint").path) { profiles.append(c) }
             // A cross-compiled build keeps its profiles one level down, under the target triple.
-            guard CacheScan.directory(c.path) else { continue }
             for d in CacheScan.list(c)
-            where CacheScan.exists(d.appendingPathComponent(".fingerprint").path) { profiles.append(d) }
+            where CacheScan.directory(d.path) && CacheScan.exists(d.appendingPathComponent(".fingerprint").path) { profiles.append(d) }
         }
         let project = u.deletingLastPathComponent()
         return profiles.sorted { $0.path < $1.path }.flatMap { p in
