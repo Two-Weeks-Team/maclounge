@@ -100,6 +100,8 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     public var restoreIO: ResultCleanup.RestoreIO
     public var second: SecondIO?
     public var survey: CacheSurvey?
+    /// No C7 survey or observation unless the local trial host is installed.
+    public var trial: CacheTrialLink?
     /// Local lookup only. Return nil unless the current executor, grants and exact
     /// item aliases still match a committed C5 close. Never send these inputs to the phone.
     public var closedRow: (@Sendable (UUID, PhoneCacheOffer.Scope, String, BuildCache) -> CacheMoveBridge.PlanRow?)?
@@ -246,18 +248,57 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   }
 
   private func search(_ live: Live, look key: UUID) {
+    defer { lock.withLock { searching = false } }
     let now = tools.now()
+    let trial: CacheTrialLink.Search?
+    if let link = tools.trial {
+      switch link.enrollment(live.registration) {
+      case .ordinary: trial = nil
+      case .participating:
+        guard let survey = tools.survey else { link.held(.authority); return }
+        trial = CacheTrialLink.Search(link: link, live: live, survey: survey, at: now, now: tools.now,
+                                      selected: { self.lockedLive(key) == live })
+      case nil: link.held(.enrollment); return
+      }
+    } else { trial = nil }
+
     var best: PhoneCacheOffer?
     var keptHere: [String] = []
     var checks: [(CacheSurvey.Ticket, [CacheCandidate])] = []
+    func finish(asked: PhoneCacheOffer?) {
+      for (ticket, rows) in checks {
+        tools.survey?.finish(rows, ticket: ticket, asked: asked) {
+          self.lockedCurrent(ticket.selection, look: key) != nil
+        }
+      }
+    }
+    func valid() -> Bool {
+      if let trial {
+        if let best, !eligible(best.cache) { trial.fail(.changed); return false }
+        return trial.valid(best)
+      }
+      if let link = tools.trial, link.enrollment(live.registration) != .ordinary {
+        link.held(.enrollment)
+        return false
+      }
+      return true
+    }
+    var published: PhoneCacheOffer?
+    defer {
+      if let trial {
+        // An invalidated C7 look must never attach an unpublished card to C6.
+        finish(asked: published)
+        if let reason = trial.failure { trial.link.held(reason) }
+      }
+    }
     for folder in live.folders.values.sorted() {
-      guard lockedLive(key) != nil else { break }
+      guard lockedLive(key) != nil, trial?.failure == nil else { break }
       let root = URL(fileURLWithPath: folder)
-      guard let scope = live.scope(root) else { continue }
+      guard let scope = live.scope(root) else { trial?.fail(.authority); continue }
       let ticket = tools.survey?.begin(scope, at: now)
-      let audit = ticket.map { _ in CacheScan.Audit() }
+      let audit = ticket != nil || trial != nil ? CacheScan.Audit() : nil
       let look = CacheScan.$audit.withValue(audit) {
-        PhoneCacheOffer.look(scope: scope, now: now, activity: tools.activity, ledger: tools.ledger,
+        PhoneCacheOffer.look(scope: scope, now: now, activity: tools.activity, ledger: tools.ledger, trial: trial,
                              observed: { rows in
           if let ticket, audit?.complete == true { checks.append((ticket, rows)) }
         }, eligible: eligible)
@@ -266,23 +307,29 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       guard let found = look.offer else { continue }
       if best.map({ found.cache.allocated > $0.cache.allocated }) ?? true { best = found }
     }
-    // Only this search's final C4 choice can overlap a group.
-    for (ticket, rows) in checks {
-      tools.survey?.finish(rows, ticket: ticket, asked: best) {
-        self.lockedCurrent(ticket.selection, look: key) != nil
+    guard valid() else { return }
+    if trial == nil { finish(asked: best) }
+    if best != nil, lockedLive(key) != nil { best?.proposed = tools.ledger.stampProposal(at: now) }
+    guard let best else { return }
+    if let trial {
+      // Leave room for C4's successful completion and a readable through number.
+      guard let stamp = best.proposed, stamp.sequence < Int.max - 1 else { trial.fail(.stamp); return }
+      guard valid() else { return }
+    }
+    // The host keeps its own copy first. An offer taken back below is simply never answered.
+    if let stamp = best.proposed {
+      let proposal = Proposal(offer: best.id, scope: best.scope, target: best.target, cache: best.cache, stamp: stamp)
+      tools.proposed?(proposal)
+      if let trial {
+        guard valid(), trial.save(proposal, for: best, ledger: tools.ledger) else { return }
       }
     }
-    // The offer is made now, at the time its approval starts. A stamp the ledger cannot keep stays unknown.
-    if best != nil, lockedLive(key) != nil { best?.proposed = tools.ledger.stampProposal(at: now) }
-    // The host keeps its own copy first. An offer taken back below is simply never answered.
-    if let best, let stamp = best.proposed, let pin = tools.proposed {
-      pin(Proposal(offer: best.id, scope: best.scope, target: best.target, cache: best.cache, stamp: stamp))
-    }
+    guard valid() else { return }
     lock.lock(); defer { lock.unlock() }
-    searching = false
     // A choice that changed while the folders were read takes the offer back before it is shown.
-    guard let best, look == key, self.live == live, offer == nil, busy.isEmpty else { return }
+    guard look == key, self.live == live, offer == nil, busy.isEmpty else { trial?.fail(.unpublished); return }
     offer = best
+    published = best
     kept = keptHere.sorted()
     outcome = nil
     answeredHere = false
