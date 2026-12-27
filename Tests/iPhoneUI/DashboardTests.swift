@@ -1148,24 +1148,27 @@ final class DashboardTests: XCTestCase {
         app.launch()
         XCTAssertEqual(try poll(working, key: key).cacheAnswer, sent)
 
+        // After the relaunch the Mac's partial outcome for the saved answer comes back. The relaunch broke the line
+        // from the tap to this result, so it says the move did not finish and where to look on the Mac, without the
+        // folder names the Mac sent.
         let partial = CacheOutcome(offer: offer.id, state: .partial,
                                    reason: "Some folders moved, and not all of them could go back. Each one says where it is.",
                                    folders: [.init(name: "target/debug/incremental/a", state: .held,
                                                    why: "Something else is in its place now."),
                                              .init(name: "target/debug/incremental/b", state: .putBack)])
-        let finished = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: partial)
+        let finished = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: partial,
+                               cacheShared: true)
         XCTAssertNil(try poll(finished, key: key).cacheAnswer, "The final outcome ends the answer.")
         try withDashboardUpdates(finished, key: key, rejectLoungeReplies: true) {
             openBox("cache-result", app)
             XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
-            XCTAssertEqual(app.staticTexts["cache-outcome-0"].label, partial.reason)
-            let held = app.descendants(matching: .any)["cache-folder-0"]
-            XCTAssertTrue(held.label.contains("Still in the Trash"))
-            XCTAssertTrue(held.label.contains("Something else is in its place now."))
-            XCTAssertTrue(app.descendants(matching: .any)["cache-folder-1"].label.contains("Put back"))
+            XCTAssertEqual(app.staticTexts["cache-outcome-0"].label,
+                           "Moving stopped part way. Check the original folder and the Trash on your Mac.")
+            XCTAssertFalse(app.descendants(matching: .any)["cache-folder-0"].exists, "No folder names after a relaunch.")
+            XCTAssertFalse(app.buttons["cache-putback-0"].exists)
             XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Free space")).firstMatch.exists,
                            "No freed space for a partial result.")
-            saveScreenshot(app, named: "Build files partly back")
+            saveScreenshot(app, named: "Build files partly moved after a relaunch")
             app.buttons["cache-outcome-close"].tap()
             XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForNonExistence(timeout: 5))
             // Read once, it is not told again, though the Mac still sends it; a relaunch does not bring it back.
@@ -1177,6 +1180,30 @@ final class DashboardTests: XCTestCase {
         app.launch()
         try withDashboardUpdates(finished, key: key, rejectLoungeReplies: true) {
             XCTAssertFalse(app.buttons["signalBox"].waitForExistence(timeout: 5))
+        }
+
+        // Answered and told in one run, the outcome tells each folder as the Mac recorded it.
+        let next = cacheOffer()
+        let offeringNext = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: next,
+                                   cacheShared: true)
+        try withDashboardUpdates(offeringNext, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        let partialNext = CacheOutcome(offer: next.id, state: .partial, reason: partial.reason, folders: partial.folders)
+        let finishedNext = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                                   cacheOutcome: partialNext, cacheShared: true)
+        try withDashboardUpdates(finishedNext, key: key, rejectLoungeReplies: true) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.staticTexts["cache-outcome-0"].label, partial.reason)
+            let held = app.descendants(matching: .any)["cache-folder-0"]
+            XCTAssertTrue(held.label.contains("Still in the Trash"))
+            XCTAssertTrue(held.label.contains("Something else is in its place now."))
+            XCTAssertTrue(app.descendants(matching: .any)["cache-folder-1"].label.contains("Put back"))
+            saveScreenshot(app, named: "Build files partly back")
         }
     }
 
@@ -1463,6 +1490,56 @@ final class DashboardTests: XCTestCase {
             sleep(2)
         }
         XCTAssertFalse(seen.anyAnswer, "Only looking and closing sends nothing.")
+    }
+
+    /// The first choice could not be saved on this iPhone: it is not sent, the board says so and keeps its buttons, and
+    /// a relaunch has nothing to send. Only a new tap on the offer still open saves it, and then it is sent, also after
+    /// a relaunch.
+    func testAChoiceThatCouldNotBeSavedIsNotSentUntilChosenAgain() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestCacheStorageFailsOnce",
+                               "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = cacheOffer()
+        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: offer)
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            app.buttons["cache-approve"].tap()
+            let notice = app.staticTexts["cache-unsaved"]
+            XCTAssertTrue(notice.waitForExistence(timeout: 5), "The board says the choice was not saved.")
+            XCTAssertTrue(notice.label.contains("wasn’t sent"))
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].exists, "The board stays open.")
+            XCTAssertTrue(app.buttons["cache-approve"].exists && app.buttons["cache-keep"].exists,
+                          "The user can choose again.")
+            saveScreenshot(app, named: "Build files choice not saved")
+            sleep(2)
+        }
+        XCTAssertNil(try poll(offering, key: key).cacheAnswer, "An unsaved choice is not sent.")
+        XCTAssertNil(try poll(offering, key: key).cacheAnswer, "Nor on a later reply.")
+        // A relaunch has nothing to send either. The next write fails once again in this run.
+        app.terminate()
+        app.launch()
+        XCTAssertNil(try poll(offering, key: key).cacheAnswer, "A relaunch sends nothing that was not saved.")
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["cache-unsaved"].exists, "Nothing is told about a tap before the relaunch.")
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.staticTexts["cache-unsaved"].waitForExistence(timeout: 5))
+            // The disk works again: the user's new tap is saved and sent.
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        let sent = CacheAnswer(offer: offer.id, target: offer.target, revision: offer.revision, approve: true)
+        XCTAssertEqual(try poll(offering, key: key).cacheAnswer, sent)
+        app.terminate()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let working = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                              cacheOutcome: CacheOutcome(offer: offer.id, state: .working))
+        XCTAssertEqual(try poll(working, key: key).cacheAnswer, sent, "The saved answer goes on after a relaunch.")
     }
 
     /// Keep sends a keep for the offer as shown; an offer the Mac took back, or whose time ran out, has no buttons and
