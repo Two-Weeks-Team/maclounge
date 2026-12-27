@@ -1324,6 +1324,7 @@ final class DashboardTests: XCTestCase {
         app.launch()
         let key = try registerTestMac(in: app)
         let mac = ReadGapMac(key: key)
+        mac.darkAppearance = true
         let accept = app.buttons["gap-accept"]
         let revoke = app.buttons["gap-revoke"]
         let unsaved = app.staticTexts["gap-unsaved"]
@@ -1336,10 +1337,14 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(app.buttons["gap-review"].waitForExistence(timeout: 4))
             app.buttons["gap-review"].tap()
             XCTAssertTrue(accept.waitForExistence(timeout: 5))
+            XCTAssertTrue(accept.isHittable)
+            XCTAssertTrue(app.buttons["gap-reject"].isHittable)
+            saveScreenshot(app, named: "Dark room proposal before acceptance")
             accept.tap()
             XCTAssertTrue(app.staticTexts["gap-sending"].waitForExistence(timeout: 5))
             XCTAssertFalse(accept.exists)
             XCTAssertFalse(revoke.exists)
+            saveScreenshot(app, named: "Checking the choice before a Mac receipt")
         }
         let failed = try XCTUnwrap(try poll(mac.update(), key: key).readGapAnswer)
         XCTAssertEqual(failed.choice, .accept)
@@ -1369,6 +1374,7 @@ final class DashboardTests: XCTestCase {
         try withReadGapUpdates(mac, key: key) {
             XCTAssertTrue(revoke.waitForExistence(timeout: 5))
             XCTAssertFalse(app.staticTexts["gap-recurrence"].exists, "The initial failures are not a recurrence.")
+            saveScreenshot(app, named: "Watching after saved acceptance")
             app.buttons["gap-close"].tap()
             openManagementPage("Settings", in: app)
             XCTAssertEqual(app.staticTexts["gap-list-status"].label, "Watching for missed readings")
@@ -1382,6 +1388,7 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(unsaved.waitForExistence(timeout: 5))
             XCTAssertTrue(unsaved.label.contains("still on the list"))
             XCTAssertTrue(revoke.isEnabled)
+            saveScreenshot(app, named: "Stop choice not saved on the Mac")
         }
         try withReadGapUpdates(mac, key: key, allowing: .revoke) { revoke.tap() }
         let retry = try poll(mac.update(), key: key)

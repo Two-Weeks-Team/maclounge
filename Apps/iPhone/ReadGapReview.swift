@@ -179,6 +179,7 @@ struct ReadGapReview: View {
     @ObservedObject var link: PhoneLink
     let opened: ReadGapPresentation
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
     @AccessibilityFocusState(for: .voiceOver) private var headingFocused: Bool
 
     private var current: ReadGapPresentation? {
@@ -244,19 +245,38 @@ struct ReadGapReview: View {
 
     @ViewBuilder private func details(_ item: ReadGapPresentation) -> some View {
         if item.card.phase == .pending || item.card.phase == .accepted {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(item.card.phase == .pending ? "On your Mac" : "Original suggestion")
-                    .font(.headline)
-                Text("\(item.card.failures) failed checks in a row")
-                    .font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
-                    .accessibilityIdentifier("gap-failures")
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(item.card.phase == .pending ? "On your Mac" : "Original suggestion",
+                              systemImage: "laptopcomputer")
+                            .font(.subheadline.bold())
+                        Text("\(item.card.failures) failed checks in a row")
+                            .font(.system(.title2, design: .rounded, weight: .heavy)).monospacedDigit()
+                            .accessibilityIdentifier("gap-failures")
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    if item.card.phase == .pending, !type.isAccessibilitySize,
+                       let cat = LoungeImages.swiftUI("living-bell-curious") {
+                        cat.resizable().scaledToFit()
+                            .frame(width: type > .large ? 96 : 130)
+                            .background(Circle().fill(.white.opacity(0.5)))
+                            .padding(.trailing, 8)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .foregroundStyle(LoungeStyle.ink)
+                .background(LoungeStyle.butter)
+                Rectangle().fill(LoungeStyle.ink).frame(height: 1.5)
                 Text("Your Mac couldn’t measure free disk space.")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
                     .accessibilityIdentifier("gap-reading")
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .foregroundStyle(LoungeStyle.ink)
-            .printed(LoungeStyle.butter)
+            .clipShape(RoundedRectangle(cornerRadius: 23, style: .continuous))
+            .printed(LoungeStyle.surface)
         }
         ReadGapDetection(card: item.card)
         Text(item.detail).accessibilityIdentifier("gap-effect")
