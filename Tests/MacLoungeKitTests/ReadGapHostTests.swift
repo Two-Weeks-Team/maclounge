@@ -154,7 +154,8 @@ final class ReadGapHostTests: XCTestCase {
         try show(first)
         let no = try answer(.reject)
         let ack = try XCTUnwrap(receive(no, first))
-        let path = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let path = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("ReadGap-") })
         let saved = try Data(contentsOf: path)
         XCTAssertEqual(try receive(no, first), ack)
         host = newHost()
@@ -442,5 +443,534 @@ final class ReadGapHostTests: XCTestCase {
         XCTAssertNil(try tick(120))
         XCTAssertNil(try run(125, through: 235))
         XCTAssertEqual(try tick(240)?.card.phase, .pending)
+    }
+
+    private func storedAcceptance() throws -> (Host.Frame, PhoneStatus) {
+        let first = try offer()
+        try show(first)
+        let yes = try answer(.accept)
+        XCTAssertEqual(try receive(yes, first)?.saved, true)
+        let frame = try XCTUnwrap(tick(121))
+        XCTAssertTrue(frame.card.active)
+        XCTAssertEqual(frame.receipt?.id, yes.readGapAnswer?.id)
+        return (frame, yes)
+    }
+
+    private func assertRetiredAfterReturn(_ old: PhoneStatus) throws {
+        host = newHost()
+        let returned = try XCTUnwrap(tick(123))
+        XCTAssertFalse(returned.card.active)
+        XCTAssertEqual(returned.card.phase, .blocked)
+        XCTAssertNil(returned.receipt)
+        XCTAssertNil(try receive(old, returned))
+        XCTAssertFalse(try XCTUnwrap(tick(124)).card.active)
+    }
+
+    func testReplacedActorAtFinalSendCheckRetiresAcceptanceAcrossRestart() throws {
+        let (_, yes) = try storedAcceptance()
+        var replacement = live
+        replacement.grant?.agent = "another-reader"
+        at(122)
+        var reads = 0
+        let stale = try host.observe(failed(), at: clock, connected: true) {
+            reads += 1
+            return reads == 3 ? replacement : self.live
+        }
+        XCTAssertGreaterThanOrEqual(reads, 3)
+        XCTAssertNil(stale)
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testReplacedGenerationInsideOfferCheckCannotResurfaceOnNextPoll() throws {
+        let (_, yes) = try storedAcceptance()
+        var replacement = live
+        replacement.grant?.phone = .init(mac: paired.mac, registration: paired.registration, generation: "second")
+        at(122)
+        var reads = 0
+        let stale = try host.observe(failed(), at: clock, connected: true) {
+            reads += 1
+            return reads == 2 ? replacement : self.live
+        }
+        XCTAssertNil(stale)
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testReplacedEpochWhileHandlingAReplyRetiresStoredAcceptance() throws {
+        let (frame, yes) = try storedAcceptance()
+        var replacement = live
+        replacement.grant?.epoch = "another-assignment"
+        XCTAssertNil(try host.receive(yes, from: paired.registration, for: frame) { replacement })
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testReplacedActorAtReplyReadInsideLockRetiresAcceptance() throws {
+        let (frame, yes) = try storedAcceptance()
+        var replacement = live
+        replacement.grant?.agent = "another-reader"
+        var reads = 0
+        XCTAssertNil(try host.receive(yes, from: paired.registration, for: frame) {
+            reads += 1
+            return reads == 2 ? replacement : self.live
+        })
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testReplacedVolumeOnAuthenticatedStatusWithoutChoiceRetiresAcceptance() throws {
+        let (frame, yes) = try storedAcceptance()
+        var replacement = live
+        replacement.grant?.volume = UUID()
+        XCTAssertNil(try host.receive(PhoneStatus(action: nil), from: paired.registration, for: frame) { replacement })
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testTemporaryLossWithoutReplacementDoesNotEraseSavedAcceptance() throws {
+        let (frame, yes) = try storedAcceptance()
+        var temporary = live
+        temporary.grant = nil
+        XCTAssertNil(try host.receive(yes, from: paired.registration, for: frame) { temporary })
+        host = newHost()
+        let restored = try XCTUnwrap(tick(123))
+        XCTAssertTrue(restored.card.active)
+        XCTAssertEqual(restored.card.answer, yes.readGapAnswer?.id)
+        XCTAssertNil(restored.receipt)
+        XCTAssertNil(restored.card.detectedFailures)
+    }
+
+    func testReplacedActorBetweenFirstSaveAndReceiptCannotExposeAnOldChoice() throws {
+        let first = try offer()
+        try show(first)
+        let yes = try answer(.accept)
+        var replacement = live
+        replacement.grant?.agent = "another-reader"
+        var reads = 0
+        XCTAssertNil(try host.receive(yes, from: paired.registration, for: first) {
+            reads += 1
+            return reads == 4 ? replacement : self.live
+        })
+        XCTAssertGreaterThanOrEqual(reads, 4)
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testMaySendChecksOriginalDeadlineAndScopeAgainWithoutNewMeasurement() throws {
+        let start = try offer()
+        XCTAssertTrue(try host.maySend(start) { self.live })
+        _ = try run(125, through: 1015)
+        let lastPoll = try XCTUnwrap(tick(1019))
+        XCTAssertFalse(try host.maySend(start) { self.live })
+        XCTAssertTrue(try host.maySend(lastPoll) { self.live })
+        at(1020)
+        XCTAssertFalse(try host.maySend(lastPoll) { self.live })
+        XCTAssertEqual(try tick(1021)?.card.phase, .blocked)
+    }
+
+    func testMaySendAfterEpochSwapRetiresAcceptanceBeforeFallback() throws {
+        let (frame, answer) = try storedAcceptance()
+        XCTAssertTrue(try host.maySend(frame) { self.live })
+        var replacement = live
+        replacement.grant?.epoch = "different"
+        XCTAssertFalse(try host.maySend(frame) { replacement })
+        XCTAssertFalse(try host.maySend(frame) { self.live })
+        try assertRetiredAfterReturn(answer)
+    }
+
+    func testMaySendRejectsAnExpiredFrameEvenIfTheSameGrantWasExtended() throws {
+        live.grant?.validUntil = 122
+        let (frame, answer) = try storedAcceptance()
+        at(122)
+        live.grant?.validUntil = 240
+        XCTAssertFalse(try host.maySend(frame) { self.live })
+        XCTAssertNil(try receive(answer, frame))
+        XCTAssertNil(try tick(123)?.receipt)
+    }
+
+    func testMaySendRejectsChangesOfReadScopeAndCurrentList() throws {
+        let frame = try offer()
+        live.grant?.canRead = false
+        XCTAssertFalse(try host.maySend(frame) { self.live })
+        live.grant?.canRead = true
+        XCTAssertFalse(try host.maySend(frame) { self.live })
+        let next = try XCTUnwrap(tick(121))
+        XCTAssertEqual(next.card.phase, .blocked)
+        live.grant?.alreadyListed = true
+        XCTAssertFalse(try host.maySend(next) { self.live })
+    }
+
+    private func recovery() -> DiskReading {
+        DiskReading.read(volume: { disk.uuidString }, capacity: { [.systemFreeSize: 0] })
+    }
+
+    func testLateDetectionCannotReplaceARecoveryOrANewerLargerCount() throws {
+        let (saved, _) = try storedAcceptance()
+        try show(saved)
+        _ = try tick(122, recovery())
+        let detection = try XCTUnwrap(run(123, through: 243))
+        try show(detection)
+        XCTAssertEqual(phone.card?.detectedFailures, 25)
+        let more = try XCTUnwrap(tick(244))
+        try show(more)
+        try show(detection)
+        XCTAssertEqual(phone.card?.detectedFailures, 26)
+        let recovered = try XCTUnwrap(tick(245, recovery()))
+        try show(recovered)
+        try show(more)
+        XCTAssertEqual(phone.card?.active, true)
+        XCTAssertNil(phone.card?.detectedFailures)
+        XCTAssertEqual(bells, 1)
+    }
+
+    func testLateActiveCannotReplacePausedStateOrReappearAfterAnInterruption() throws {
+        let (active, _) = try storedAcceptance()
+        try show(active)
+        live.grant?.canRead = false
+        let paused = try XCTUnwrap(tick(122))
+        try show(paused)
+        XCTAssertEqual(phone.card?.active, false)
+        try show(active)
+        XCTAssertEqual(phone.card?.active, false)
+        phone.interrupt()
+        try show(active)
+        XCTAssertNil(phone.card)
+        try show(try XCTUnwrap(tick(123)))
+        XCTAssertEqual(phone.card?.active, false)
+        live.grant?.canRead = true
+        try show(try XCTUnwrap(tick(124)))
+        XCTAssertEqual(phone.card?.active, true)
+        XCTAssertEqual(phone.card?.answer, active.card.answer)
+    }
+
+    func testLateOriginalMeasurementAndFutureClockCannotAuthorizeButtonsOrAReply() throws {
+        let first = try offer()
+        try show(first)
+        let shown = try XCTUnwrap(phone.card)
+        XCTAssertFalse(phone.choose(.accept, for: shown, now: 119.999))
+        phone.interrupt()
+        let second = try XCTUnwrap(tick(121))
+        try show(second)
+        let current = try XCTUnwrap(phone.card)
+        XCTAssertFalse(phone.choose(.accept, for: current, now: 126.001))
+        phone.interrupt()
+        let third = try XCTUnwrap(tick(122))
+        try show(third)
+        XCTAssertTrue(phone.choose(.accept, for: try XCTUnwrap(phone.card), now: 127))
+        XCTAssertNil(phone.outbound(registration: paired.registration, now: 127.001))
+    }
+
+    func testLateOrFutureFirstDeliveryDoesNotBecomeAValidCurrentState() throws {
+        let first = try offer()
+        at(119.99)
+        try show(first)
+        XCTAssertNil(phone.card)
+        XCTAssertEqual(bells, 0)
+        phone.interrupt()
+        at(125.001)
+        try show(first)
+        XCTAssertNil(phone.card)
+        XCTAssertEqual(bells, 0)
+    }
+
+    func testLateButtonIsRejectedWhileARecentButtonOnSameQuestionRemainsUsable() throws {
+        let first = try offer()
+        try show(first)
+        let oldest = try XCTUnwrap(phone.card)
+        try show(try XCTUnwrap(tick(125)))
+        let previous = try XCTUnwrap(phone.card)
+        try show(try XCTUnwrap(tick(126)))
+        XCTAssertFalse(phone.choose(.accept, for: oldest, now: 126))
+        XCTAssertTrue(phone.choose(.accept, for: previous, now: 126))
+        XCTAssertEqual(phone.outbound(registration: paired.registration, now: 126)?.proposal, first.card.id)
+    }
+
+    func testLateUnorderedLegacyStateWithoutEitherStampMustStayUnavailable() throws {
+        let (accepted, _) = try storedAcceptance()
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(accepted.card)) as? [String: Any])
+        for key in ["sequence", "measuredAt"] {
+            var legacy = fields
+            legacy[key] = nil
+            let unmarked = try JSONDecoder().decode(ReadGapCard.self, from: JSONSerialization.data(withJSONObject: legacy))
+            var fresh = ReadGapPhone(registration: "paired")
+            let poll = MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+                               receipt: nil, storage: .init(notice: nil, reply: nil),
+                               phoneSharing: .receive, cacheShared: true, readGap: unmarked)
+            XCTAssertNil(fresh.receive(poll, registration: "paired", now: 121) { _ in XCTFail(); return true })
+            XCTAssertNil(fresh.card)
+        }
+    }
+
+    func testLateFramesCarryOriginalMeasurementAndIncreaseAcrossMacRestart() throws {
+        let (first, _) = try storedAcceptance()
+        at(124)
+        XCTAssertTrue(try host.maySend(first) { self.live })
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(first.card)) as? [String: Any])
+        XCTAssertEqual(fields["measuredAt"] as? Double, 121)
+        let older = try XCTUnwrap(fields["sequence"] as? NSNumber)
+        XCTAssertGreaterThan(older.uint64Value, 0)
+        host = newHost()
+        let next = try XCTUnwrap(tick(125))
+        let fresh = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(next.card)) as? [String: Any])
+        XCTAssertGreaterThan(try XCTUnwrap(fresh["sequence"] as? NSNumber).uint64Value, older.uint64Value)
+        XCTAssertEqual(fresh["measuredAt"] as? Double, 125)
+        XCTAssertEqual(first.card.id, next.card.id)
+        XCTAssertEqual(first.card.answer, next.card.answer)
+    }
+
+    func testLatePositionNeedsBothOrderingFieldsToAdvance() throws {
+        let (active, _) = try storedAcceptance()
+        try show(active)
+        live.grant?.canRead = false
+        let paused = try XCTUnwrap(tick(122))
+        try show(paused)
+        let sequence = try XCTUnwrap(paused.card.sequence)
+        for (number, at) in [(sequence, 123.0), (sequence + 1, 122.0),
+                             (sequence + 1, 121.5), (sequence - 1, 123.0)] {
+            let old = active.card.stamped(sequence: number, measuredAt: at)
+            let poll = MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+                               receipt: nil, storage: .init(notice: nil, reply: nil),
+                               phoneSharing: .receive, cacheShared: true, readGap: old)
+            XCTAssertNil(phone.receive(poll, registration: "paired", now: 123) { _ in XCTFail(); return true })
+            XCTAssertEqual(phone.card?.active, false)
+        }
+    }
+
+    func testLatePositionCannotBeReissuedIfTheMacReservationIsUnreadable() throws {
+        let (active, _) = try storedAcceptance()
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let record = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("Delivery-") })
+        let bound = try Data(contentsOf: record)
+        XCTAssertNotNil(try tick(122))
+        XCTAssertEqual(try Data(contentsOf: record), bound)
+        for invalid in [Data("?".utf8), Data("2".utf8), Data(String(UInt64.max).utf8)] {
+            try DurableFile(url: record).write(invalid)
+            host = newHost()
+            XCTAssertThrowsError(try tick(123))
+            XCTAssertEqual(try Data(contentsOf: record), invalid)
+        }
+        try DurableFile(url: record).write(bound)
+        host = newHost()
+        let restored = try XCTUnwrap(tick(124))
+        XCTAssertGreaterThan(try XCTUnwrap(restored.card.sequence), try XCTUnwrap(active.card.sequence))
+        XCTAssertEqual(restored.card.answer, active.card.answer)
+        XCTAssertTrue(restored.card.active)
+    }
+
+    private let phoneHistory = DurableFile(url: ReadGapTestFiles.directory.appendingPathComponent(UUID().uuidString))
+    private func relaunchPhone() { phone = ReadGapPhone(registration: paired.registration, history: phoneHistory) }
+
+    func testPhoneRestartRejectsOlderActiveFrameAndRestoresFreshSavedAcceptance() throws {
+        relaunchPhone()
+        let (accepted, yes) = try storedAcceptance()
+        try show(accepted)
+        live.grant?.canRead = false
+        let paused = try XCTUnwrap(tick(122))
+        try show(paused)
+        let newerPaused = try XCTUnwrap(tick(123))
+        try show(newerPaused)
+        relaunchPhone()
+        try show(accepted)
+        XCTAssertNil(phone.card)
+        try show(newerPaused)
+        XCTAssertNil(phone.card)
+        live.grant?.canRead = true
+        host = newHost()
+        let current = try XCTUnwrap(tick(124))
+        try show(current)
+        XCTAssertEqual(phone.card?.answer, yes.readGapAnswer?.id)
+        XCTAssertEqual(phone.card?.active, true)
+        XCTAssertNil(phone.outbound(registration: paired.registration, now: 124))
+        XCTAssertEqual(bells, 1)
+    }
+
+    func testPhoneRestartCannotRestoreAnOldDetectionAfterRecovery() throws {
+        relaunchPhone()
+        let (accepted, _) = try storedAcceptance()
+        try show(accepted)
+        _ = try tick(122, recovery())
+        let detected = try XCTUnwrap(run(123, through: 243))
+        try show(detected)
+        XCTAssertEqual(phone.card?.detectedFailures, 25)
+        let restored = try XCTUnwrap(tick(244, recovery()))
+        try show(restored)
+        XCTAssertNil(phone.card?.detectedFailures)
+        relaunchPhone()
+        try show(detected)
+        XCTAssertNil(phone.card)
+        try show(try XCTUnwrap(tick(245, recovery())))
+        XCTAssertEqual(phone.card?.active, true)
+        XCTAssertNil(phone.card?.detectedFailures)
+    }
+
+    func testPhoneRestartWhenHistoryIsUnreadableCannotRingOrApprove() throws {
+        let invalid = Data("not a saved position".utf8)
+        try phoneHistory.write(invalid)
+        relaunchPhone()
+        try show(offer())
+        XCTAssertNil(phone.card)
+        XCTAssertEqual(bells, 0)
+        XCTAssertEqual(try phoneHistory.read(), invalid)
+    }
+
+    func testPhoneRestartRestoresSavedAnswerAfterLossButNeverResendsTheQueuedTap() throws {
+        relaunchPhone()
+        let first = try offer()
+        try show(first)
+        let yes = try answer(.accept)
+        XCTAssertEqual(try receive(yes, first)?.saved, true)
+        relaunchPhone()
+        XCTAssertNil(phone.card)
+        XCTAssertNil(phone.outbound(registration: paired.registration, now: 120))
+        let confirmed = try XCTUnwrap(tick(121))
+        try show(confirmed)
+        XCTAssertEqual(phone.card?.answer, yes.readGapAnswer?.id)
+        XCTAssertTrue(try XCTUnwrap(phone.card).active)
+        let data = try XCTUnwrap(phoneHistory.read())
+        let stored = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(stored.keys), ["registration", "sequence", "measuredAt"])
+        XCTAssertNil(phone.outbound(registration: paired.registration, now: 121))
+    }
+
+    func testPhoneRestartRequiresADurablePositionAndSeparatesRegistrations() throws {
+        let first = try offer()
+        let parent = DurableFile(url: ReadGapTestFiles.directory.appendingPathComponent(UUID().uuidString))
+        try parent.write(Data("not a directory".utf8))
+        phone = ReadGapPhone(registration: paired.registration,
+                             history: DurableFile(url: parent.url.appendingPathComponent("missing")))
+        try show(first)
+        XCTAssertNil(phone.card)
+        XCTAssertEqual(bells, 0)
+        let old: [String: Any] = ["registration": "previous", "sequence": 5000, "measuredAt": 900]
+        try phoneHistory.write(JSONSerialization.data(withJSONObject: old))
+        relaunchPhone()
+        try show(first)
+        XCTAssertEqual(phone.card?.phase, .pending)
+        XCTAssertEqual(bells, 1)
+    }
+
+    func testLeaseRenewalCannotExtendTheFrameWhileWaitingForFirstAnswer() throws {
+        live.grant?.validUntil = 121
+        let first = try offer()
+        try show(first)
+        let yes = try answer(.accept)
+        XCTAssertTrue(try host.maySend(first) { self.live })
+        at(121)
+        live.grant?.validUntil = 150
+        XCTAssertNil(try receive(yes, first))
+        let next = try XCTUnwrap(tick(122))
+        XCTAssertEqual(next.card.phase, .blocked)
+        XCTAssertNil(next.card.answer)
+        XCTAssertNil(next.receipt)
+    }
+
+    func testLeaseRenewalCannotExtendFirstAcceptanceWhileWritingIt() throws {
+        live.grant?.validUntil = 121
+        let first = try offer()
+        try show(first)
+        let yes = try answer(.accept)
+        var reads = 0
+        let result = try host.receive(yes, from: paired.registration, for: first) {
+            reads += 1
+            if reads == 3 {
+                self.at(121)
+                self.live.grant?.validUntil = 150
+            }
+            return self.live
+        }
+        XCTAssertNil(result)
+        let next = try XCTUnwrap(tick(122))
+        XCTAssertEqual(next.card.phase, .blocked)
+        XCTAssertNil(next.card.answer)
+    }
+
+    func testLeaseThatStartsAfterMeasurementCannotValidateTheOldFrame() throws {
+        let first = try offer()
+        at(121)
+        live.grant?.validFrom = 121
+        XCTAssertFalse(try host.maySend(first) { self.live })
+        XCTAssertEqual(try tick(122)?.card.phase, .blocked)
+    }
+
+    func testLeaseWithMissingMeasurementOrFutureClockSuspendsAnExistingChoice() throws {
+        let first = try offer()
+        try show(first)
+        _ = try answer(.accept)
+        let next = try XCTUnwrap(tick(121))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(next.card)) as? [String: Any])
+        for time in [nil, 122.0] as [Double?] {
+            var fields = json
+            fields["measuredAt"] = time
+            let card = try JSONDecoder().decode(ReadGapCard.self, from: JSONSerialization.data(withJSONObject: fields))
+            let poll = MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+                               receipt: nil, storage: .init(notice: nil, reply: nil),
+                               phoneSharing: .receive, cacheShared: true, readGap: card)
+            XCTAssertNil(phone.receive(poll, registration: "paired", now: 121) { _ in XCTFail(); return true })
+            XCTAssertNil(phone.card)
+            XCTAssertNil(phone.outbound(registration: "paired", now: 121))
+            if time == nil {
+                phone = ReadGapPhone(registration: "paired")
+                try show(first)
+                _ = try answer(.accept)
+            }
+        }
+    }
+
+    func testLeaseInterruptionInsideTheLockDoesNotApplyAnOlderRevoke() throws {
+        let (saved, _) = try storedAcceptance()
+        try show(saved)
+        let stop = try answer(.revoke)
+        var reads = 0
+        var hold = live
+        hold.grant = nil
+        XCTAssertNil(try host.receive(stop, from: paired.registration, for: saved) {
+            reads += 1
+            return reads == 2 ? hold : self.live
+        })
+        let next = try XCTUnwrap(tick(122))
+        XCTAssertEqual(next.card.phase, .accepted)
+        XCTAssertTrue(next.card.active)
+        XCTAssertNil(next.card.revocation)
+        XCTAssertNil(next.receipt)
+    }
+
+    func testColdStartAnotherRegistrationGenerationRetiresEarlierAcceptanceEvenWithoutANewOffer() throws {
+        let (_, yes) = try storedAcceptance()
+        let original = live
+        host = newHost()
+        live.grant?.phone = .init(mac: paired.mac, registration: paired.registration, generation: "replaced")
+        XCTAssertNil(try tick(122))
+        live = original
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testColdStartAfterRemovingRegistrationBeforeTheNextSampleRetiresEarlierAcceptance() throws {
+        let (_, yes) = try storedAcceptance()
+        host = newHost()
+        try host.pause(removing: true)
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testColdStartAnotherPhoneSeenAfterATemporaryPermissionGapRetiresEarlierAcceptance() throws {
+        let (_, yes) = try storedAcceptance()
+        let original = live
+        try host.pause()
+        live.registration = "new-registration"
+        live.grant?.phone = .init(mac: paired.mac, registration: "new-registration", generation: "second")
+        XCTAssertNil(try tick(122))
+        live = original
+        try assertRetiredAfterReturn(yes)
+    }
+
+    func testColdStartRequiresAValidLocalSelectionAndDoesNotReplaceDamagedBytes() throws {
+        let (saved, _) = try storedAcceptance()
+        let pointer = DurableFile(url: folder.appendingPathComponent("CurrentReadGap"))
+        let original = try XCTUnwrap(pointer.read())
+        XCTAssertEqual(original.count, 64)
+        let invalid = Data(repeating: 47, count: 64)
+        try pointer.write(invalid)
+        host = newHost()
+        XCTAssertThrowsError(try tick(122))
+        XCTAssertEqual(try pointer.read(), invalid)
+        try pointer.write(original)
+        host = newHost()
+        let next = try XCTUnwrap(tick(123))
+        XCTAssertEqual(next.card.answer, saved.card.answer)
+        XCTAssertTrue(next.card.active)
     }
 }

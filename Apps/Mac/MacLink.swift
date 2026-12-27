@@ -662,13 +662,28 @@ final class MacLink: ObservableObject {
                               workNotice: observation(live, offer: cacheCard),
                               readGap: gapFrame?.card, readGapReceipt: gapFrame?.receipt)
             .fittingRoom()
+        let requestAtSend: @MainActor @Sendable () -> MacPoll = { [weak self] in
+            guard let gapFrame else { return request }
+            guard let self else { return request.withoutReadGap() }
+            do {
+                guard try self.readGap.maySend(gapFrame, current: self.readGapLive),
+                      self.registration == current else { return request.withoutReadGap() }
+                return request
+            } catch {
+                self.pauseReadGap()
+                return request.withoutReadGap()
+            }
+        }
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
                 return (devices, nil as (PhoneReply, Data)?)
             }
             let exchange = try? USBMux.exchange(device: device) { challenge in
-                .poll(try SessionCipher.seal(request, key: current.key, challenge: challenge, direction: .toPhone))
+                // perform runs on the private USB queue. Only the C6b snapshot
+                // returns to its actor, after the phone challenge has arrived.
+                let ready = gapFrame == nil ? request : DispatchQueue.main.sync { requestAtSend() }
+                return .poll(try SessionCipher.seal(ready, key: current.key, challenge: challenge, direction: .toPhone))
             }
             return (devices, exchange)
         }
@@ -678,7 +693,7 @@ final class MacLink: ObservableObject {
         guard let current, current == registration else { return }
 
         let response = await PollResponse.preferred(usb: result?.1) {
-            try? await wifiPeer.exchange(request, key: current.key)
+            try? await wifiPeer.exchange(requestAtSend, key: current.key)
         }
         guard !Task.isCancelled, current == registration else { return }
 
@@ -745,7 +760,7 @@ final class MacLink: ObservableObject {
         }
         if let answer = phoneStatus.projectAnswer { KnowingYou.shared.receive(answer) }
         if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
-        if let gapFrame, phoneStatus.readGapAnswer != nil {
+        if let gapFrame {
             do {
                 try readGap.receive(phoneStatus, from: VisitRegistration.tag(for: current.key),
                                     for: gapFrame, current: readGapLive)

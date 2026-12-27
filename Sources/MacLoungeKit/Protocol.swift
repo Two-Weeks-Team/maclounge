@@ -146,8 +146,8 @@ public struct MacPoll: Codable, Equatable, Sendable {
     /// Optional read-only observation. No corresponding PhoneStatus action.
     public let workNotice: WorkNotice?
     /// A saved suggestion and its current status, never the Mac's observation log.
-    public let readGap: ReadGapCard?
-    public let readGapReceipt: SharingReceipt?
+    public private(set) var readGap: ReadGapCard?
+    public private(set) var readGapReceipt: SharingReceipt?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
@@ -228,6 +228,15 @@ public struct MacPoll: Codable, Equatable, Sendable {
         readGapReceipt = allowed ? try? container.decodeIfPresent(SharingReceipt.self, forKey: .readGapReceipt) : nil
         // So is a room with a theme or item this app does not know.
         lounge = try? container.decodeIfPresent(LoungeRoom.self, forKey: .lounge)
+    }
+
+    /// Preserve every independent poll field if permission for this item
+    /// ended while waiting for the phone to supply its challenge.
+    public func withoutReadGap() -> Self {
+        var copy = self
+        copy.readGap = nil
+        copy.readGapReceipt = nil
+        return copy
     }
 
     private static func sharesReadGap(_ sharing: PhoneSharing?, _ shared: Bool?, _ storage: MacStorage?) -> Bool {

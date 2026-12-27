@@ -73,12 +73,59 @@ public final class ReadGapHost {
                   }) else { return nil }
             return grant
         }
+
+        // Both grants must cover the entire interval. Renewal does not
+        // retroactively authorize an earlier measurement or extend a reply.
+        fileprivate func continuing(_ prior: Grant, since stamp: Time, at now: Time) -> Grant? {
+            guard now.follows(stamp), now.now < prior.validUntil, let next = verified(at: now),
+                  next.matches(prior), next.validFrom <= stamp.now else { return nil }
+            return next
+        }
+
+        // An unavailable snapshot can suspend an acceptance. A verified new
+        // binding must permanently retire the previous one even if A returns.
+        fileprivate func replaces(_ prior: Grant, at time: Time) -> Bool {
+            if registration != prior.phone.registration { return true }
+            guard let next = verified(at: time) else { return false }
+            return !next.matches(prior)
+        }
     }
 
-    public struct Frame {
+    public struct Frame: Sendable {
         public let card: ReadGapCard
         public let receipt: SharingReceipt?
         fileprivate let token: UUID
+    }
+
+    // Reserve a range once per launch or exhaustion rather than committing
+    // a counter on every poll. A restart skips unused values. This is a
+    // delivery number per registration, not the offset in the sample log.
+    private struct Delivery {
+        let mac: String
+        let registration: String
+        var current: UInt64
+        let limit: UInt64
+    }
+    private var delivery: Delivery?
+
+    private func nextDelivery(for phone: Gap.Phone) throws -> UInt64 {
+        if var run = delivery, run.mac == phone.mac, run.registration == phone.registration,
+           run.current < run.limit {
+            run.current += 1
+            delivery = run
+            return run.current
+        }
+        let key = try Self.digest([phone.mac, phone.registration])
+        let file = DurableFile(url: folder.appendingPathComponent("Delivery-\(key).json"))
+        let span: UInt64 = 65_536
+        let prior = try file.read().map { try JSONDecoder().decode(UInt64.self, from: $0) } ?? 0
+        guard prior.isMultiple(of: span), prior <= UInt64.max - span else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let limit = prior + span
+        try file.write(JSONEncoder().encode(limit), permissions: 0o600)
+        delivery = Delivery(mac: phone.mac, registration: phone.registration, current: prior + 1, limit: limit)
+        return prior + 1
     }
 
     private let folder: URL
@@ -103,6 +150,29 @@ public final class ReadGapHost {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    // Keep only the last ledger's digest. A temporary pause can drop all
+    // memory, but a later verified replacement must still retire the old file.
+    private var selection: DurableFile {
+        DurableFile(url: folder.appendingPathComponent("CurrentReadGap"))
+    }
+
+    private func name(for phone: Gap.Phone) throws -> String {
+        try Self.digest([phone.mac, phone.registration, phone.generation])
+    }
+
+    private func store(named name: String) -> Gap {
+        let file = DurableFile(url: folder.appendingPathComponent("ReadGap-\(name).json"))
+        return Gap(file: file, comparingIntervals: true)
+    }
+
+    private func selectedName() throws -> String? {
+        guard let data = try selection.read() else { return nil }
+        guard data.count == 64, data.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// Losing a route ends the in-flight answer. Local sampling may still be continuous.
     public func interrupt() {
         receipt = nil
@@ -116,6 +186,7 @@ public final class ReadGapHost {
         firstFailure = nil
         last = nil
         defer { view = nil; ledger = nil; binding = nil; snapshot = nil }
+        if removing, let previous = try selectedName() { try store(named: previous).retire() }
         guard let ledger, var c = snapshot else { return }
         c.samples = []
         c.canRead = false
@@ -130,8 +201,9 @@ public final class ReadGapHost {
                         current: () -> Live) throws -> Frame? {
         outstanding = nil
         let live = current()
-        guard clock().follows(stamp), let grant = live.verified(at: stamp) else {
-            try pause(removing: live.registration != binding?.phone.registration)
+        let observed = clock()
+        guard observed.follows(stamp), let grant = live.verified(at: stamp), observed.now < grant.validUntil else {
+            try pause(removing: binding.map { live.replaces($0, at: observed) } ?? false)
             return nil
         }
         if let old = binding, !old.matches(grant) {
@@ -147,11 +219,19 @@ public final class ReadGapHost {
         c.authorityEpoch = try Self.digest([grant.epoch, grant.agent, grant.agentMac, grant.volume.uuidString])
         if ledger == nil {
             // Per registration generation. The phone key and opaque IDs are never filenames.
-            let name = try Self.digest([grant.phone.mac, grant.phone.registration, grant.phone.generation])
-            let file = DurableFile(url: folder.appendingPathComponent("ReadGap-\(name).json"))
-            let store = Gap(file: file, comparingIntervals: true)
+            let name = try name(for: grant.phone)
+            let previous = try selectedName()
+            let store = store(named: name)
+            if let previous, previous != name {
+                try self.store(named: previous).retire()
+                try store.retire()
+            }
             // The first check after launch has no proof of uninterrupted sampling.
             view = try store.update(.check) { c }
+            if previous == nil, view?.phase == .accepted {
+                // An existing, still authorized ledger predating this index.
+                try selection.write(Data(name.utf8), permissions: 0o600)
+            }
             sequence = max(sequence, view?.proposal.finding.samples.last?.sequence ?? 0)
             ledger = store
         }
@@ -186,46 +266,70 @@ public final class ReadGapHost {
         guard discover || view != nil else { return nil }
         let event: Gap.Event = discover ? .discover(expires: stamp.now + 900) : .check
         view = try ledger.update(event) { refreshed(c, grant: grant, stamp: stamp, live: current()) }
-        guard connected, let view else { return nil }
+        guard let view else { interrupt(); return nil }
+        if discover {
+            try selection.write(Data(try name(for: grant.phone).utf8), permissions: 0o600)
+        }
+        guard connected else { return nil }
+        let number = try nextDelivery(for: grant.phone)
         // Reading or committing the file may have taken time. Recheck the same scope
         // before exposing either the saved decision or the in-flight receipt.
-        let sending = current()
-        let now = clock()
-        guard now.follows(stamp), let scope = sending.verified(at: now), scope.matches(grant),
-              scope.canRead == grant.canRead, scope.canPropose == grant.canPropose,
-              scope.alreadyListed == grant.alreadyListed,
-              view.phase != .pending || now.now < view.proposal.expires else {
-            try pause(removing: sending.registration != grant.phone.registration)
-            return nil
-        }
+        guard try permitsSend(view, grant: grant, stamp: stamp, live: current()) else { return nil }
         let count = view.detection?.samples.first.flatMap { Int(exactly: sequence - $0.sequence + 1) }
         let token = UUID()
         outstanding = token
-        return Frame(card: view.card(currentCount: count), receipt: receipt, token: token)
+        let card = view.card(currentCount: count).stamped(sequence: number, measuredAt: stamp.now)
+        return Frame(card: card, receipt: receipt, token: token)
+    }
+
+    /// Revalidate on the serial owner after each transport receives its
+    /// challenge. A failed route cannot lend a stale frame to the next one.
+    public func maySend(_ frame: Frame, current: () -> Live) throws -> Bool {
+        guard frame.token == outstanding, let grant = binding, let stamp = last, let view,
+              frame.card.id == view.proposal.id, frame.card.phase == view.phase,
+              frame.receipt == receipt else { return false }
+        return try permitsSend(view, grant: grant, stamp: stamp, live: current())
+    }
+
+    private func permitsSend(_ view: Gap.View, grant: Grant, stamp: Time, live: Live) throws -> Bool {
+        let now = clock()
+        guard let scope = live.continuing(grant, since: stamp, at: now),
+              scope.canRead == grant.canRead, scope.canPropose == grant.canPropose,
+              scope.alreadyListed == grant.alreadyListed,
+              view.phase != .pending || now.now < view.proposal.expires else {
+            try pause(removing: live.replaces(grant, at: now))
+            return false
+        }
+        return true
     }
 
     /// Only called for the authenticated response to this precise poll, after applying sharing changes.
     @discardableResult
     public func receive(_ status: PhoneStatus, from registration: String, for frame: Frame,
                         current: () -> Live) throws -> SharingReceipt? {
-        guard outstanding == frame.token, let ledger, let grant = binding, let c = snapshot, let stamp = last,
-              registration == grant.phone.registration, let answer = status.readGapAnswer,
-              answer.proposal == frame.card.id, answer.revision == frame.card.revision else { return nil }
+        guard let ledger, let grant = binding, let c = snapshot, let stamp = last,
+              registration == grant.phone.registration else { return nil }
         let live = current()
-        guard let now = live.verified(at: clock()), now.matches(grant) else {
-            try pause(removing: live.registration != grant.phone.registration)
+        let now = clock()
+        guard live.continuing(grant, since: stamp, at: now) != nil else {
+            try pause(removing: live.replaces(grant, at: now))
             return nil
         }
-        guard status.sharingAnswer == nil else { return nil }
-        let result = try ledger.receive(status, from: grant.phone, sharing: live.sharing) {
-            self.refreshed(c, grant: grant, stamp: stamp, live: current())
+        guard outstanding == frame.token, status.sharingAnswer == nil, let answer = status.readGapAnswer,
+              answer.proposal == frame.card.id, answer.revision == frame.card.revision else { return nil }
+        var interrupted = false
+        func latest() -> Gap.Context {
+            var check = refreshed(c, grant: grant, stamp: stamp, live: current())
+            if !check.permitsAnswer { interrupted = true }
+            if interrupted { check.permitsAnswer = false }
+            return check
         }
-        if let result {
-            receipt = result
-            if result.saved {
-                view = try ledger.update(.check) { refreshed(c, grant: grant, stamp: stamp, live: current()) }
-            }
+        let result = try ledger.receive(status, from: grant.phone, sharing: live.sharing, current: latest)
+        if result?.saved == true {
+            view = try ledger.update(.check, current: latest)
         }
+        if interrupted { interrupt(); return nil }
+        if let result { receipt = result }
         return result
     }
 
@@ -233,11 +337,12 @@ public final class ReadGapHost {
         var c = snapshot
         let time = clock()
         c.now = time.now
-        guard time.follows(stamp), let scope = live.verified(at: time), scope.matches(grant) else {
+        guard let scope = live.continuing(grant, since: stamp, at: time) else {
+            c.permitsAnswer = false
             c.samples = []
             c.canRead = false
             c.canPropose = false
-            if live.registration != grant.phone.registration { c.phone = nil }
+            if live.replaces(grant, at: time) { c.phone = nil }
             return c
         }
         c.canRead = c.canRead && scope.canRead

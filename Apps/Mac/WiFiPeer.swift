@@ -60,7 +60,7 @@ final class WiFiPeer {
         browser.start(queue: .main)
     }
 
-    func exchange(_ poll: MacPoll, key: Data) async throws -> (PhoneReply, Data, Data)? {
+    func exchange(_ poll: @escaping @MainActor () -> MacPoll, key: Data) async throws -> (PhoneReply, Data, Data)? {
         guard key == registeredKey else { return nil }
         attemptedAddress = nil
         let target: NWEndpoint
@@ -97,7 +97,7 @@ private final class WiFiPoll {
     private typealias Reply = (PhoneReply, Data, Data)
 
     private let connection: NWConnection
-    private let poll: MacPoll
+    private let poll: @MainActor () -> MacPoll
     private let key: Data
     private let macChallenge = SessionCipher.makeChallenge()
     private let logger = Logger(subsystem: "org.maclounge.mac", category: "Connection")
@@ -105,7 +105,7 @@ private final class WiFiPoll {
     private var deadline: Task<Void, Never>?
     private var stage = "connecting"
 
-    init(connection: NWConnection, poll: MacPoll, key: Data) {
+    init(connection: NWConnection, poll: @escaping @MainActor () -> MacPoll, key: Data) {
         self.connection = connection
         self.poll = poll
         self.key = key
@@ -146,7 +146,7 @@ private final class WiFiPoll {
         stage = "waiting for the authenticated reply"
         do {
             let context = SessionCipher.Context.wifi(mac: macChallenge, phone: challenge)
-            let encrypted = try SessionCipher.seal(poll, key: key, context: context, direction: .toPhone)
+            let encrypted = try SessionCipher.seal(poll(), key: key, context: context, direction: .toPhone)
             // The Wi-Fi request prefixes the Mac challenge to the framed ciphertext.
             var request = macChallenge
             request.append(try Wire.encode(MacRequest.poll(encrypted)))

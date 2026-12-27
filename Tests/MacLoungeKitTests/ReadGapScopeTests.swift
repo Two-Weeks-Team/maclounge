@@ -12,6 +12,15 @@ final class ReadGapScopeTests: XCTestCase {
     private let storage = MacStorage(notice: nil, reply: nil)
     private let receipt = SharingReceipt(id: UUID(), saved: true)
 
+
+    // These unit tests feed the ledger directly. Bind each synthetic send to
+    // a distinct measurement just before the fixed receipt time.
+    private var delivery: UInt64 = 0
+    private func stamp(_ card: ReadGapCard, at now: TimeInterval) -> ReadGapCard {
+        delivery += 1
+        return card.stamped(sequence: delivery, measuredAt: now - 0.1 / Double(delivery))
+    }
+
     private func proof(_ start: Int = 0) -> Gap.Context {
         var samples = ReadGapSamples(comparingIntervals: true)
         var context = Gap.Context(mac: "one", volume: volume, agent: "reader", agentMac: "one",
@@ -129,7 +138,7 @@ final class ReadGapScopeTests: XCTestCase {
         var receiver = ReadGapPhone(registration: "first")
         func show(_ card: ReadGapCard) {
             let poll = MacPoll(metrics: metrics, receipt: nil, storage: storage, phoneSharing: .receive,
-                               cacheShared: true, readGap: card)
+                               cacheShared: true, readGap: stamp(card, at: 150))
             receiver.receive(poll, registration: "first", now: 150) { _ in XCTFail(); return true }
         }
         show(accepted.card)
@@ -181,7 +190,7 @@ final class ReadGapScopeTests: XCTestCase {
             let card = try JSONDecoder().decode(ReadGapCard.self, from: JSONSerialization.data(withJSONObject: fields))
             var receiver = ReadGapPhone(registration: "first")
             let poll = MacPoll(metrics: metrics, receipt: nil, storage: storage, phoneSharing: .receive,
-                               cacheShared: true, readGap: card)
+                               cacheShared: true, readGap: stamp(card, at: 120))
             XCTAssertNil(receiver.receive(poll, registration: "first", now: 120) { _ in true })
             XCTAssertNil(receiver.card)
         }
@@ -192,7 +201,7 @@ final class ReadGapScopeTests: XCTestCase {
         var receiver = ReadGapPhone(registration: "first")
         func show(_ receipt: SharingReceipt?) {
             let poll = MacPoll(metrics: metrics, receipt: nil, storage: storage, phoneSharing: .receive,
-                               cacheShared: true, readGap: offer.card, readGapReceipt: receipt)
+                               cacheShared: true, readGap: stamp(offer.card, at: 120), readGapReceipt: receipt)
             receiver.receive(poll, registration: "first", now: 120) { _ in true }
         }
         show(nil)

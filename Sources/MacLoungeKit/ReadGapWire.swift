@@ -14,13 +14,27 @@ public struct ReadGapCard: Codable, Equatable, Sendable {
     /// The original suggestion's failure count never changes.
     public let detectedFailures: Int?
     fileprivate var bell: Bool
+    /// The originating poll's measurement time in Unix seconds. An unstamped
+    /// legacy card is never evidence of the current state.
+    public private(set) var measuredAt: TimeInterval?
+    private(set) var sequence: UInt64?
+
+    func stamped(sequence: UInt64, measuredAt: TimeInterval) -> Self {
+        var value = self
+        value.sequence = sequence
+        value.measuredAt = measuredAt
+        return value
+    }
 
     fileprivate func sameOffer(as other: Self) -> Bool {
         id == other.id && revision == other.revision && failures == other.failures && expires == other.expires
     }
 
-    fileprivate func valid(at now: TimeInterval) -> Bool {
-        guard revision == 1, failures >= 3, expires.isFinite, now.isFinite, now >= 0,
+    /// Use the same gate for rendering, choosing and returning a decision.
+    public func valid(at now: TimeInterval) -> Bool {
+        guard let sequence, sequence > 0, let measuredAt, measuredAt.isFinite, measuredAt >= 0,
+              now.isFinite, (0...StorageLimits.longestSampleGap).contains(now - measuredAt),
+              revision == 1, failures >= 3, expires.isFinite, expires >= 0,
               !active || phase == .accepted, !bell || phase == .pending else { return false }
         if let detectedFailures, !active || detectedFailures < 3 { return false }
         switch phase {
@@ -118,16 +132,71 @@ extension ReadGapConsent {
 /// replacement or restart. Pending choices never survive an interruption.
 public struct ReadGapPhone {
     private let registration: String
+    private struct Position: Codable {
+        let registration: String
+        let sequence: UInt64
+        let measuredAt: TimeInterval
+    }
+    private let history: DurableFile?
+    private var historyUnavailable = false
+    private var latest: Position?
     private var queued: ReadGapAnswer?
+    // Retain the exact submitted choice through a failed write receipt. A
+    // later saved card can correct that receipt, but only for this choice.
+    private var submitted: ReadGapAnswer?
     public private(set) var card: ReadGapCard?
     public private(set) var unsaved: UUID?
 
-    public init(registration: String) { self.registration = registration }
+    /// Supply a dedicated file in the app for replay protection across a
+    /// relaunch. It never restores a pending answer or an active card.
+    public init(registration: String, history: DurableFile? = nil) {
+        self.registration = registration
+        self.history = history
+    }
+
+    private mutating func advance(to position: Position) throws -> Bool {
+        if latest == nil, let data = try history?.read() {
+            let saved = try JSONDecoder().decode(Position.self, from: data)
+            guard !saved.registration.isEmpty, saved.sequence > 0,
+                  saved.measuredAt.isFinite, saved.measuredAt >= 0 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if saved.registration == registration { latest = saved }
+        }
+        if let latest, position.sequence <= latest.sequence || position.measuredAt <= latest.measuredAt {
+            return false
+        }
+        // Persist ordering before the card or its bell can escape. An app
+        // restart must not accept the same frame, even when its contents match.
+        if let history { try history.write(JSONEncoder().encode(position), permissions: 0o600) }
+        latest = position
+        return true
+    }
 
     public mutating func interrupt() {
         card = nil
         queued = nil
+        submitted = nil
         unsaved = nil
+    }
+
+    private func consistent(_ next: ReadGapCard, with previous: ReadGapCard) -> Bool {
+        guard previous.sameOffer(as: next) else { return false }
+        if previous.phase == next.phase {
+            return previous.answer == next.answer && previous.revocation == next.revocation
+        }
+        switch (previous.phase, next.phase) {
+        case (.pending, .accepted), (.pending, .rejected):
+            return submitted?.saved(in: next) == true
+        case (.pending, .withdrawn), (.pending, .blocked):
+            return true
+        case (.accepted, .revoked):
+            return previous.answer == next.answer && (submitted?.saved(in: next) ?? true)
+        case (.accepted, .blocked):
+            return previous.answer == next.answer
+        default:
+            return false
+        }
     }
 
     /// markNew returns true only for a newly persisted ID in this registration.
@@ -135,18 +204,30 @@ public struct ReadGapPhone {
     public mutating func receive(_ poll: MacPoll, registration: String, now: TimeInterval,
                                  markNew: (UUID) -> Bool) -> CatSignal? {
         guard !registration.isEmpty, registration == self.registration, poll.phoneSharing == .receive,
-              var next = poll.readGap, next.valid(at: now) else {
+              var next = poll.readGap else {
             interrupt()
             return nil
         }
-        if let card {
-            guard card.sameOffer(as: next) else { interrupt(); return nil }
-            // One immutable offer per registration. A late poll cannot reopen a choice.
-            if card.phase != next.phase && card.phase != .pending &&
-                !(card.phase == .accepted && (next.phase == .revoked || next.phase == .blocked)
-                  && card.answer == next.answer) {
-                return nil
-            }
+        guard next.valid(at: now), let sequence = next.sequence, let measuredAt = next.measuredAt else {
+            // A provably older packet cannot erase a fresh display. Missing
+            // provenance or a clock conflict in a new packet suspends input.
+            if let latest, let number = next.sequence, number > 0, number <= latest.sequence,
+               let time = next.measuredAt, time >= 0, time <= latest.measuredAt,
+               card?.valid(at: now) == true { return nil }
+            interrupt()
+            return nil
+        }
+        guard !historyUnavailable else { return nil }
+        // A first authenticated state after relaunch may already be saved.
+        // While an offer is visible a conflicting update cannot consume its reply.
+        if let card, !consistent(next, with: card) { return nil }
+        do {
+            let position = Position(registration: registration, sequence: sequence, measuredAt: measuredAt)
+            guard try advance(to: position) else { return nil }
+        } catch {
+            historyUnavailable = true
+            interrupt()
+            return nil
         }
         if let queued {
             if queued.saved(in: next) {
@@ -158,9 +239,12 @@ public struct ReadGapPhone {
                 self.queued = nil
             }
         }
+        if let submitted, !submitted.matches(next) { self.submitted = nil }
         if unsaved == next.answer || unsaved == next.revocation { unsaved = nil }
-        let announce = card == nil && next.bell
-        // The bell is an edge, not part of the question that stays on screen.
+        // Creation may have been lost in transit. Let the phone's existing
+        // registration-scoped seen store decide whether this first valid
+        // arrival can ring. Refreshes of a displayed question stay quiet.
+        let announce = card == nil && next.phase == .pending
         next.bell = false
         card = next
         return announce && markNew(next.id) ? .bell : nil
@@ -168,15 +252,17 @@ public struct ReadGapPhone {
 
     /// Closing the card makes no choice. Only a tap on the current question queues an answer.
     public mutating func choose(_ choice: ReadGapConsent.Choice?, for shown: ReadGapCard, now: TimeInterval) -> Bool {
-        guard let choice, queued == nil, let card, card.valid(at: now) else { return false }
+        guard let choice, queued == nil, let card, card.valid(at: now), shown.valid(at: now) else { return false }
+        let sameQuestion = shown.phase == .pending && card.phase == .pending && card.sameOffer(as: shown)
         // A changing live count cannot prevent revocation of the exact same saved acceptance.
         let sameAcceptance = choice == .revoke && shown.phase == .accepted && card.phase == .accepted &&
             card.sameOffer(as: shown) && shown.answer == card.answer
-        guard card == shown || sameAcceptance else { return false }
+        guard sameQuestion || sameAcceptance else { return false }
         let answer = ReadGapAnswer(id: UUID(), proposal: card.id, revision: card.revision, choice: choice,
                                    explicit: true, revoking: choice == .revoke ? card.answer : nil)
         guard answer.matches(card) else { return false }
         queued = answer
+        submitted = answer
         unsaved = nil
         return true
     }

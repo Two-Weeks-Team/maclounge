@@ -22,6 +22,15 @@ final class ReadGapWireTests: XCTestCase {
     private var phone = ReadGapPhone(registration: "localTag")
     private var marks = Set<UUID>()
 
+    // These unit tests feed the ledger directly. Bind each synthetic send to
+    // a distinct measurement just before the fixed receipt time.
+    private var delivery: UInt64 = 0
+    private func stamp(_ card: ReadGapCard, at now: TimeInterval) -> ReadGapCard {
+        delivery += 1
+        return card.stamped(sequence: delivery, measuredAt: now - 0.1 / Double(delivery))
+    }
+
+
     private func wire<T: Codable>(_ value: T) throws -> T {
         let frame = try Wire.encode(value)
         XCTAssertEqual(try Wire.bodyLength(frame.prefix(4)), frame.count - 4)
@@ -35,7 +44,7 @@ final class ReadGapWireTests: XCTestCase {
         let card = try mac.update(event) { current }?.card
         let poll = MacPoll(metrics: metrics, receipt: nil, storage: .init(notice: nil, reply: nil),
                            phoneSharing: .receive, cacheShared: true,
-                           readGap: card, readGapReceipt: receipt)
+                           readGap: card.map { stamp($0, at: now) }, readGapReceipt: receipt)
         return phone.receive(try wire(poll.fittingRoom()), registration: "localTag", now: now) {
             marks.insert($0).inserted
         }
@@ -163,7 +172,7 @@ final class ReadGapWireTests: XCTestCase {
         var paused = current
         paused.now = 11
         paused.canRead = false
-        let card = try XCTUnwrap(mac.update(.check) { paused }?.card)
+        let card = try stamp(XCTUnwrap(mac.update(.check) { paused }?.card), at: 11)
         XCTAssertEqual(card.phase, .accepted)
         XCTAssertFalse(card.active)
         let poll = MacPoll(metrics: metrics, receipt: nil, storage: .init(notice: nil, reply: nil),
@@ -184,7 +193,7 @@ final class ReadGapWireTests: XCTestCase {
         XCTAssertNil(try file.read())
         let stored = try XCTUnwrap(mac.update(.discover(expires: 10)) { current })
         let poll = MacPoll(metrics: metrics, receipt: nil, storage: .init(notice: nil, reply: nil),
-                           phoneSharing: .receive, cacheShared: true, readGap: stored.card)
+                           phoneSharing: .receive, cacheShared: true, readGap: stamp(stored.card, at: 5))
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(stored.card)) as? [String: Any])
         XCTAssertEqual(Set(fields.keys), ["id", "revision", "failures", "expires", "phase", "active", "bell"])
         XCTAssertEqual(phone.receive(poll, registration: "localTag", now: 5) { marks.insert($0).inserted }, .bell)
@@ -282,5 +291,105 @@ final class ReadGapWireTests: XCTestCase {
         let wrong = try JSONDecoder().decode(PhoneStatus.self, from: JSONSerialization.data(withJSONObject: raw))
         XCTAssertNil(try mac.receive(wrong, from: sender, sharing: .receive) { current })
         XCTAssertEqual(try mac.update(.check) { current }?.phase, .accepted)
+    }
+
+    private func forward(_ card: ReadGapCard, now: TimeInterval = 5) throws {
+        let poll = MacPoll(metrics: metrics, receipt: nil, storage: .init(notice: nil, reply: nil),
+                           phoneSharing: .receive, cacheShared: true, readGap: stamp(card, at: now))
+        XCTAssertNil(phone.receive(try wire(poll), registration: "localTag", now: now) { _ in false })
+    }
+
+    private func editing(_ card: ReadGapCard, _ fields: [String: Any]) throws -> ReadGapCard {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(card)) as? [String: Any])
+        fields.forEach { json[$0.key] = $0.value }
+        return try JSONDecoder().decode(ReadGapCard.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    func testConflictingAcceptanceCannotReplaceTheExplicitCurrentAnswer() throws {
+        _ = try deliver(.discover(expires: 10))
+        let yes = try choose(.accept)
+        let ack = try XCTUnwrap(mac.receive(yes, from: sender, sharing: .receive) { current })
+        let saved = try XCTUnwrap(mac.update(.check) { current }?.card)
+        try forward(editing(saved, ["answer": UUID().uuidString]))
+        XCTAssertEqual(phone.card?.phase, .pending)
+        XCTAssertEqual(phone.outbound(registration: "localTag", now: 5), yes.readGapAnswer)
+        try forward(saved)
+        XCTAssertEqual(phone.card?.answer, ack.id)
+        XCTAssertNil(phone.outbound(registration: "localTag", now: 5))
+        try forward(editing(saved, ["answer": UUID().uuidString]))
+        XCTAssertEqual(phone.card?.answer, ack.id)
+    }
+
+    func testConflictingAcceptCannotTurnAnExplicitRejectionIntoAnActiveEntry() throws {
+        _ = try deliver(.discover(expires: 10))
+        let no = try choose(.reject)
+        let ack = try XCTUnwrap(mac.receive(no, from: sender, sharing: .receive) { current })
+        let saved = try XCTUnwrap(mac.update(.check) { current }?.card)
+        try forward(editing(saved, ["phase": "accepted", "active": true]))
+        XCTAssertEqual(phone.card?.phase, .pending)
+        XCTAssertEqual(phone.outbound(registration: "localTag", now: 5), no.readGapAnswer)
+        try forward(saved)
+        XCTAssertEqual(phone.card?.answer, ack.id)
+        XCTAssertEqual(phone.card?.phase, .rejected)
+    }
+
+    func testConflictingOtherOfferCannotClearTheQueuedAnswerOrReplaceTheCurrentOffer() throws {
+        _ = try deliver(.discover(expires: 10))
+        let yes = try choose(.accept)
+        _ = try mac.receive(yes, from: sender, sharing: .receive) { current }
+        let saved = try XCTUnwrap(mac.update(.check) { current }?.card)
+        let other = try editing(saved, ["id": UUID().uuidString])
+        try forward(other)
+        try forward(other)
+        XCTAssertEqual(phone.card?.phase, .pending)
+        XCTAssertEqual(phone.card?.id, saved.id)
+        XCTAssertEqual(phone.outbound(registration: "localTag", now: 5), yes.readGapAnswer)
+        try forward(saved)
+        XCTAssertEqual(phone.card?.answer, yes.readGapAnswer?.id)
+    }
+
+    func testConflictingNewAcceptanceNeedsAChoiceInThisPendingSessionButRestoresAfterRestart() throws {
+        _ = try deliver(.discover(expires: 10))
+        let pending = try XCTUnwrap(mac.update(.check) { current })
+        let event = Gap.Event.answer(pending.proposal, .accept, id: UUID(), explicit: true, sender: sender)
+        let saved = try XCTUnwrap(mac.update(event) { current }?.card)
+        try forward(saved)
+        XCTAssertEqual(phone.card?.phase, .pending)
+        XCTAssertEqual(phone.card?.active, false)
+        phone = ReadGapPhone(registration: "localTag")
+        try forward(saved)
+        XCTAssertEqual(phone.card?.answer, saved.answer)
+        XCTAssertEqual(phone.card?.active, true)
+    }
+
+    func testConflictingRevocationIDCannotAcknowledgeOurRevokeOrRemoveTheChoice() throws {
+        _ = try deliver(.discover(expires: 10))
+        let yes = try choose(.accept)
+        _ = try mac.receive(yes, from: sender, sharing: .receive) { current }
+        try deliver()
+        let stop = try choose(.revoke)
+        _ = try mac.receive(stop, from: sender, sharing: .receive) { current }
+        let saved = try XCTUnwrap(mac.update(.check) { current }?.card)
+        try forward(editing(saved, ["revocation": UUID().uuidString]))
+        XCTAssertEqual(phone.card?.phase, .accepted)
+        XCTAssertEqual(phone.outbound(registration: "localTag", now: 5), stop.readGapAnswer)
+        try forward(saved)
+        XCTAssertEqual(phone.card?.revocation, stop.readGapAnswer?.id)
+        XCTAssertEqual(phone.card?.active, false)
+    }
+
+    func testLostInitialPollAnnouncesOnlyOnTheFirstPersistedPendingArrival() throws {
+        let created = try XCTUnwrap(mac.update(.discover(expires: 10)) { current })
+        XCTAssertEqual(created.bell, .bell)
+        XCTAssertNil(try mac.update(.check) { current }?.bell)
+        XCTAssertEqual(try deliver(), .bell)
+        XCTAssertEqual(marks, [created.proposal.id])
+        XCTAssertNil(try deliver())
+        phone.interrupt()
+        XCTAssertNil(try deliver())
+        phone = ReadGapPhone(registration: "localTag")
+        XCTAssertNil(try deliver())
+        XCTAssertEqual(phone.card?.id, created.proposal.id)
+        XCTAssertEqual(marks.count, 1)
     }
 }

@@ -52,6 +52,7 @@ public struct ReadGapConsent: Sendable {
         public var samples: [Sample]
         var comparingIntervals = false // Local sample provenance. Never supplied by the phone.
         var authorityEpoch: String?
+        var permitsAnswer = true // The host's authenticated frame still covers this commit.
 
         public init(mac: String, volume: String, agent: String, agentMac: String,
                     canRead: Bool, canPropose: Bool, phone: Phone?, alreadyListed: Bool,
@@ -176,6 +177,24 @@ public struct ReadGapConsent: Sendable {
         intervals = comparingIntervals
     }
 
+    // The host may learn of a new registration before the first sample
+    // after launch. Retire the last named file without inventing a sample.
+    func retire() throws {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        guard let data = try file.read() else { return }
+        let record = try JSONDecoder().decode(Record.self, from: data)
+        try record.validate()
+        try retire(record)
+    }
+
+    private func retire(_ record: Record) throws {
+        guard record.phase == .pending || record.phase == .accepted else { return }
+        var stopped = record
+        stopped.phase = .blocked
+        try file.write(JSONEncoder().encode(stopped), permissions: 0o600)
+    }
+
     /// The accepted record itself is the list entry. Commit it before emitting a new bell
     /// or acknowledging a choice. Read the current local snapshot inside the same lock.
     public func update(_ event: Event, current: () -> Context) throws -> View? {
@@ -186,11 +205,8 @@ public struct ReadGapConsent: Sendable {
         let c = current()
         // Only the host can report loss of the current binding. A bad reply cannot
         // cancel the legitimate offer. Never return an old user's record to a new one.
-        if var old = previous, old.proposal.phone.mac == c.mac, old.proposal.phone != c.phone {
-            if old.phase == .pending || old.phase == .accepted {
-                old.phase = .blocked
-                try file.write(JSONEncoder().encode(old), permissions: 0o600)
-            }
+        if let old = previous, old.proposal.phone.mac == c.mac, old.proposal.phone != c.phone {
+            try retire(old)
             return nil
         }
         guard let phone = c.phone, !c.mac.isEmpty, phone.mac == c.mac,
@@ -235,7 +251,7 @@ public struct ReadGapConsent: Sendable {
         switch event {
         case let .withdraw(id) where id == offer.id && record.phase == .pending:
             record.phase = .withdrawn
-        case let .answer(sent, choice, id, explicit, sender) where explicit && sender == phone && sent == offer:
+        case let .answer(sent, choice, id, explicit, sender) where c.permitsAnswer && explicit && sender == phone && sent == offer:
             switch (record.phase, choice) {
             case (.pending, .accept), (.pending, .reject):
                 record.phase = choice == .accept ? .accepted : .rejected
