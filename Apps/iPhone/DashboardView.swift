@@ -1313,7 +1313,7 @@ struct CacheOutcomeSheet: View {
         case .kept: ("Kept", "folder")
         case .notMoved: ("Move stopped", "hand.raised")
         case .partial: ("Partial move", "exclamationmark.triangle")
-        case .unknown: ("Result unconfirmed", "questionmark.circle")
+        case .unknown: ("Earlier answer", "questionmark.circle")
         case .moved: ("Original move to Trash", "trash")
         }
         return Label(caption.0, systemImage: caption.1)
@@ -1352,7 +1352,7 @@ struct CacheOutcomeSheet: View {
                             ForEach(Array(moveLines(outcome).enumerated()), id: \.offset) { item in
                                 Text(item.element).lineSpacing(3).accessibilityIdentifier("cache-outcome-\(item.offset)")
                             }
-                            if outcome.state == .partial || outcome.state == .unknown {
+                            if outcome.state == .partial || (outcome.state == .unknown && !separateLook) {
                                 Label("Check the remaining folders on your Mac.", systemImage: "laptopcomputer")
                                     .font(.callout.bold()).foregroundStyle(LoungeStyle.muted)
                                     .padding(.vertical, 8)
@@ -1399,6 +1399,7 @@ struct CacheOutcomeSheet: View {
                                 .accessibilityIdentifier("cache-previous-check")
                         } else if let folders, !folders.isEmpty {
                             VStack(alignment: .leading, spacing: 12) {
+                                if checked != nil { Divider() }
                                 Label(checked != nil ? "Latest folder check by your Mac" : "Folders", systemImage: "folder")
                                         .font(.headline).accessibilityAddTraits(.isHeader)
                                         .accessibilityIdentifier(checked != nil ? "cache-folder-check" : "cache-folders")

@@ -1476,6 +1476,7 @@ final class DashboardTests: XCTestCase {
             openBox("cache-result", app)
             XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.staticTexts["Earlier answer"].exists)
+            XCTAssertTrue(app.staticTexts["cache-no-folders"].exists)
             XCTAssertEqual(earlier.label, notice)
             XCTAssertFalse(latest.exists)
             XCTAssertFalse(app.buttons["cache-putback-0"].exists)
@@ -1484,7 +1485,8 @@ final class DashboardTests: XCTestCase {
         let first = look(0, [.moved, .moved])
         try withDashboardUpdates(first, key: key, rejectLoungeReplies: true) {
             XCTAssertTrue(folder(0, says: "In the Trash").waitForExistence(timeout: 5))
-            XCTAssertTrue(latest.exists)
+            XCTAssertEqual(latest.label, "Latest folder check by your Mac")
+            XCTAssertFalse(app.staticTexts["cache-no-folders"].exists)
         }
         // Keep the receipt, but never label the previous response as a new check.
         try withDashboardUpdates(shared, key: key, rejectLoungeReplies: true) {
