@@ -149,6 +149,50 @@ final class CacheSecondWireTests: XCTestCase {
     XCTAssertNil(mac.take(late, current: view(), now: start))
   }
 
+  func testRemainingTimeReadsOnlyTheOpenQuestionAndNeverExtendsIt() throws {
+    let mac = try gate()
+    var phone = try offered(mac)
+    let key = try XCTUnwrap(phone.secondQuestion(now: 4))
+    let other = CacheSecondKey(decision: UUID(), offer: id, look: look, generation: 2, index: 1)
+    let before = phone
+    XCTAssertEqual(phone.secondTimeRemaining(for: key, now: 4), 10)
+    XCTAssertEqual(phone.secondTimeRemaining(for: key, now: 5.25), 8.75)
+    XCTAssertNil(phone.secondTimeRemaining(for: other, now: 5.25))
+    let invalidTimes: [TimeInterval] = [-1, .nan, -.infinity, .infinity]
+    for invalid in invalidTimes {
+      XCTAssertNil(phone.secondTimeRemaining(for: key, now: invalid))
+    }
+    XCTAssertEqual(phone, before, "Reading the countdown must not queue an answer or alter the deadline.")
+
+    // The first poll gave this iPhone until 14. A later estimate may bring that closer, never push it back.
+    try receive(&phone, view(.init(key: key, secondsLeft: 90)), 9)
+    XCTAssertEqual(phone.secondTimeRemaining(for: key, now: 9), 5)
+    try receive(&phone, view(.init(key: key, secondsLeft: 1.5)), 10)
+    XCTAssertEqual(phone.secondTimeRemaining(for: key, now: 11.25), 0.25)
+    XCTAssertNil(phone.secondTimeRemaining(for: key, now: 11.5))
+    XCTAssertFalse(phone.chooseSecond(key, choice: .approvePermanently, now: 11.5))
+    try receive(&phone, view(.init(key: key, secondsLeft: 90)), 12)
+    XCTAssertNil(phone.secondTimeRemaining(for: key, now: 12))
+    XCTAssertNil(phone.takeReturnRequest(now: 12)?.second)
+  }
+
+  func testRemainingTimeEndsWithTheQuestion() throws {
+    let phone = try offered(gate())
+    let key = try XCTUnwrap(phone.secondQuestion(now: 5))
+    for mode in 0...5 {
+      var next = phone
+      switch mode {
+      case 0: next.dismissSecond()
+      case 1: XCTAssertTrue(next.chooseSecond(key, choice: .decline, now: 5))
+      case 2: XCTAssertTrue(next.putBack(1))
+      case 3: try receive(&next, nil, 6, shared: false)
+      case 4: next = CacheDecision(restoring: next.saved)
+      default: try receive(&next, view(look: UUID()), 6)
+      }
+      XCTAssertNil(next.secondTimeRemaining(for: key, now: 6), "mode \(mode)")
+    }
+  }
+
   func testSharingGapLookChangeOrInterruptedQueueDropsChoice() throws {
     for i in 0..<10 {
       let mac = try gate()

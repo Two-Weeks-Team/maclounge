@@ -511,6 +511,13 @@ public struct CacheDecision: Equatable, Sendable {
     queuedSecond == nil ? availableSecond(now: now) : nil
   }
 
+  /// For display only. Use the same monotonic deadline as the choice, even if a later poll allows longer.
+  public func secondTimeRemaining(for key: CacheSecondKey, now: TimeInterval) -> TimeInterval? {
+    guard now.isFinite, now >= 0, secondQuestion(now: now) == key, let secondDeadline else { return nil }
+    let remaining = secondDeadline - now
+    return remaining.isFinite && remaining > 0 ? remaining : nil
+  }
+
   @discardableResult
   public mutating func chooseSecond(_ key: CacheSecondKey, choice: CacheSecondReply.Choice,
                                     now: TimeInterval) -> Bool {

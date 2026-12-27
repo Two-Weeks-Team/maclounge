@@ -181,6 +181,15 @@ final class PhoneLink: ObservableObject {
         currentCacheSession ? cacheChoice.question(now: now()) : nil
     }
 
+    /// Read the prompt and its time together. Ticks must not change the identity of an open review.
+    var timedCacheQuestion: (prompt: PhoneCacheChoice.Prompt, secondsLeft: TimeInterval)? {
+        guard currentCacheSession else { return nil }
+        let instant = now()
+        guard let prompt = cacheChoice.question(now: instant),
+              let remaining = cache.secondTimeRemaining(for: prompt.key, now: instant) else { return nil }
+        return (prompt, remaining)
+    }
+
     func answerSecond(_ prompt: PhoneCacheChoice.Prompt, _ choice: CacheSecondReply.Choice) {
         guard cacheQuestion == prompt else { return }
         cacheChoice.select(prompt, choice: choice, now: now())

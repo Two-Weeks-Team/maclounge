@@ -741,12 +741,17 @@ private struct MacSettingsView: View {
     @State private var confirmReset = false
     @AccessibilityFocusState(for: .voiceOver) private var sharingFailureFocused: Bool
     @State private var choosingProjects = false
+    @AccessibilityFocusState(for: .voiceOver) private var memoryFailureFocused: Bool
 
     var body: some View {
         ScrollViewReader { reader in
             settings.onChange(of: link.sharingUnsaved, initial: true) { _, failed in
                 if failed { reader.scrollTo("sharing-unsaved", anchor: .center) }
                 sharingFailureFocused = failed
+            }
+            .onChange(of: link.memoryUnsaved) { _, failed in
+                if failed { reader.scrollTo("memory-unsaved", anchor: .top) }
+                memoryFailureFocused = failed
             }
         }
         .onDisappear { link.dismissSharingRetry() }
@@ -836,11 +841,19 @@ private struct MacSettingsView: View {
                         .accessibilityIdentifier("projects-choose")
                 }
             }
-            if link.memoryUnsaved {
-                Section("Memory") {
-                    Text("Your Mac couldn’t save your last change to a line. Check the current line and choose again.")
-                        .accessibilityIdentifier("memory-unsaved")
-                }
+            // A receipt describes one answer, not a line we can safely name here.
+            // Only the Mac's current list below tells what was kept or deleted.
+            if link.memoryAnswer != nil {
+                Text("Waiting for your Mac to save your choice about a line.")
+                    .foregroundStyle(LoungeStyle.muted)
+                    .accessibilityIdentifier("memory-sending")
+            } else if link.memoryUnsaved {
+                Text("Your Mac couldn’t save your choice about a line. This iPhone won’t resend it automatically. Choose again to retry.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(LoungeStyle.warning)
+                    .accessibilityIdentifier("memory-unsaved")
+                    .accessibilityFocused($memoryFailureFocused)
+                    .id("memory-unsaved")
             }
             if let memory = link.memoryControls {
                 if !memory.kept.isEmpty {
@@ -1379,11 +1392,6 @@ struct CacheOutcomeSheet: View {
                             ForEach(Array(moveLines(outcome).enumerated()), id: \.offset) { item in
                                 Text(item.element).lineSpacing(3).accessibilityIdentifier("cache-outcome-\(item.offset)")
                             }
-                            if outcome.state == .partial || (outcome.state == .unknown && checked == nil) {
-                                Label("Check the remaining folders on your Mac.", systemImage: "laptopcomputer")
-                                    .font(.callout.bold()).foregroundStyle(LoungeStyle.muted)
-                                    .padding(.vertical, 8)
-                            }
                             if let reason = latest?.reason {
                                 Text(reason).accessibilityIdentifier("cache-return-reason")
                             }
@@ -1400,10 +1408,12 @@ struct CacheOutcomeSheet: View {
                             Text("Waiting for your Mac to check this choice.").accessibilityIdentifier("cache-second-waiting")
                         } else if link.cacheQuestion != nil {
                             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                                if let prompt = link.cacheQuestion {
+                                if let (prompt, remaining) = link.timedCacheQuestion {
                                     VStack(alignment: .leading, spacing: 10) {
                                         Text("One more choice").font(.headline).accessibilityAddTraits(.isHeader)
                                         Text(prompt.subject)
+                                        CacheReviewTime(remaining: remaining)
+                                            .accessibilityIdentifier("cache-second-time")
                                         Text("You can leave this folder in the Trash. Deleting it is permanent.")
                                         Button("Review Permanent Deletion") { reviewing = prompt }
                                             .buttonStyle(LoungeAction.neutral)
@@ -1506,6 +1516,23 @@ struct CacheOutcomeSheet: View {
 }
 
 
+/// The clock is a separate text element so ticks do not replace the subject under VoiceOver.
+private struct CacheReviewTime: View {
+    let remaining: TimeInterval
+
+    private var label: String {
+        guard let total = Int(exactly: remaining.rounded(.down)) else { return "Time left unavailable" }
+        if total == 0 { return "Less than 1 second left" }
+        if total < 60 { return "\(total) sec left" }
+        return "\(total / 60) min \(total % 60) sec left"
+    }
+
+    var body: some View {
+        Text(label).font(.headline).monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Opening, swiping away or postponing this page never queues a reply.
 private struct CacheDeletionReview: View {
     @ObservedObject var link: PhoneLink
@@ -1518,24 +1545,28 @@ private struct CacheDeletionReview: View {
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let available = link.cacheQuestion == prompt
+                let question = link.timedCacheQuestion
+                let available = question?.prompt == prompt
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        if available {
+                        if available, let question {
                             VStack(alignment: .leading, spacing: 12) {
                                 Text(prompt.subject)
                                     .font(.system(.title3, design: .rounded, weight: .bold))
                                     .accessibilityAddTraits(.isHeader)
                                     .accessibilityIdentifier("cache-second-folder")
                                     .accessibilityFocused($notice, equals: .folder)
+                                CacheReviewTime(remaining: question.secondsLeft)
+                                    .accessibilityIdentifier("cache-second-review-time")
                                 Text(prompt.warning).lineSpacing(2)
                                     .accessibilityIdentifier("cache-second-warning")
                             }
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(18).frame(maxWidth: .infinity, alignment: .leading)
                             .foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.butter)
-                            Text("Leave in Trash declines this request. Not Now sends no answer.")
+                            Text("Leave in Trash declines. Close lets you reopen while time remains. Not Now hides this request for this session. No answer is sent if you close, tap Not Now or let time run out.")
                                 .font(.callout).foregroundStyle(LoungeStyle.muted)
+                                .accessibilityIdentifier("cache-second-options")
                             Button("Leave in Trash") {
                                 link.answerSecond(prompt, .decline)
                                 dismiss()
@@ -1548,6 +1579,7 @@ private struct CacheDeletionReview: View {
                                 dismiss()
                             }
                             .buttonStyle(LoungeAction.neutral)
+                            .accessibilityHint("Hides this request for this session without sending an answer.")
                             .accessibilityIdentifier("cache-second-postpone")
                             Divider()
                             Button(role: .destructive) {
