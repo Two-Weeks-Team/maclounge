@@ -88,6 +88,12 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     public let cache: BuildCache
     /// The proposal's own saved number and time. A later task pins these; it never works them out afterwards.
     public let stamp: CacheHostStamp
+
+    // The local pin must precede the C7 fact. A team lookup may leave the desk
+    // only when that same look has passed its last check and owns the card.
+    typealias Handoff = @Sendable (@escaping @Sendable () -> Void) -> Void
+    var onAdoption: (@Sendable (@escaping Handoff) -> Void)?
+    var isCurrent: (@Sendable () -> Bool)?
   }
 
   /// What reads and moves files. Tests give synthetic folders and a stand-in for the Trash.
@@ -151,6 +157,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   private var answeredHere = false
   private var busy: Set<UUID> = []
   private var searching = false
+  private var notification: (id: UUID, send: Proposal.Handoff)?
   private var searchedAt: Date?
   /// The latest look at a moved cache's folders, and its key: new whenever what may be shown changes.
   private var returned: CacheReturnView?
@@ -195,6 +202,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     if live != self.live {
       self.live = live
       // Equal settings after a pause are a new look. Only the saved receipts survive it.
+      notification = nil
       look = UUID()
       offer = nil
       kept = []
@@ -208,7 +216,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
   /// The offer to show on the iPhone now, while it can still be answered.
   public var cacheOffer: CacheOffer? {
     lock.lock(); defer { lock.unlock() }
-    guard let offer, current(offer.scope) != nil else { return nil }
+    guard let offer, notification?.id != offer.id, current(offer.scope) != nil else { return nil }
     let now = tools.now()
     // Past its time it is no longer shown, and is kept so a late answer is told it came too late.
     guard now < offer.expires else { return nil }
@@ -241,14 +249,20 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       return
     }
     searching = true
+    notification = nil
     searchedAt = now
-    let key = look
+    let key = look, session = returnLook
     lock.unlock()
-    work.async { self.search(live, look: key) }
+    work.async { self.search(live, look: key, session: session) }
   }
 
-  private func search(_ live: Live, look key: UUID) {
-    defer { lock.withLock { searching = false } }
+  private func search(_ live: Live, look key: UUID, session: UUID) {
+    defer {
+      lock.withLock {
+        if notification?.id != offer?.id { notification = nil }
+        searching = false
+      }
+    }
     let now = tools.now()
     let trial: CacheTrialLink.Search?
     if let link = tools.trial {
@@ -316,23 +330,49 @@ public final class PhoneCacheDesk: @unchecked Sendable {
       guard let stamp = best.proposed, stamp.sequence < Int.max - 1 else { trial.fail(.stamp); return }
       guard valid() else { return }
     }
-    // The host keeps its own copy first. An offer taken back below is simply never answered.
+    // Keep the local copy before saving the trial. Do not contact the team here.
     if let stamp = best.proposed {
-      let proposal = Proposal(offer: best.id, scope: best.scope, target: best.target, cache: best.cache, stamp: stamp)
+      var proposal = Proposal(offer: best.id, scope: best.scope, target: best.target, cache: best.cache, stamp: stamp)
+      proposal.isCurrent = { [weak self, id = best.id] in
+        guard let self else { return false }
+        let now = self.tools.now()
+        return self.lock.withLock {
+          guard self.look == key, self.returnLook == session, let offer = self.offer else { return false }
+          return offer.id == id && now < offer.expires
+        }
+      }
+      proposal.onAdoption = { [weak self, id = best.id] send in
+        guard let self else { return }
+        let adopted = self.lock.withLock {
+          guard self.look == key, self.returnLook == session else { return false }
+          if self.offer?.id == id { return self.notification == nil }
+          if self.searching && self.notification == nil { self.notification = (id, send) }
+          return false
+        }
+        if adopted { send({}) }
+      }
       tools.proposed?(proposal)
       if let trial {
         guard valid(), trial.save(proposal, for: best, ledger: tools.ledger) else { return }
       }
     }
     guard valid() else { return }
-    lock.lock(); defer { lock.unlock() }
-    // A choice that changed while the folders were read takes the offer back before it is shown.
-    guard look == key, self.live == live, offer == nil, busy.isEmpty else { trial?.fail(.unpublished); return }
-    offer = best
-    published = best
-    kept = keptHere.sorted()
-    outcome = nil
-    answeredHere = false
+    let notify: Proposal.Handoff? = lock.withLock {
+      guard look == key, self.live == live, offer == nil, busy.isEmpty else { trial?.fail(.unpublished); return nil }
+      offer = best
+      published = best
+      kept = keptHere.sorted()
+      outcome = nil
+      answeredHere = false
+      guard returnLook == session, notification?.id == best.id else { notification = nil; return nil }
+      return notification?.send
+    }
+    // A queued handoff finishes after the local send or refusal, never after waiting
+    // for a reply. A late completion cannot release a different card.
+    notify? { [weak self, id = best.id] in
+      guard let self else { return }
+      self.lock.withLock { if self.notification?.id == id { self.notification = nil } }
+    }
   }
 
   /// The user's answer from the registered iPhone. The answer to the offer shown starts the Mac's own check and move

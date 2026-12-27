@@ -33,28 +33,40 @@ public final class CacheTeamLink: @unchecked Sendable {
     }
 
     public typealias Send = @Sendable (String, Key, @escaping @Sendable (Reply?) -> Void) -> Void
-    private let send: Send
+    public typealias CheckedSend = @Sendable (String, Key, @escaping @Sendable () -> Bool,
+                                              @escaping @Sendable () -> Void, @escaping @Sendable (Reply?) -> Void) -> Void
+    private let send: CheckedSend
     private let lock = NSLock()
+    private var session = UUID()
     private var key: Key?
     private var ready = false
     private var pending: UUID?
     private var next: CacheTeamNote?
-    public init(send: @escaping Send) { self.send = send }
+    /// A synchronous sender hands off immediately. A queued sender must recheck on its executor.
+    public init(send: @escaping Send) {
+        self.send = { action, key, current, finished, reply in
+            defer { finished() }
+            guard current() else { reply(nil); return }
+            send(action, key, reply)
+        }
+    }
+
+    /// Check current on the sending executor. Always finish the handoff there,
+    /// including a refusal, without waiting for the asynchronous reply.
+    public init(checkedSend: @escaping CheckedSend) { send = checkedSend }
 
     public func reset() {
-        lock.withLock { key = nil; ready = false; pending = nil; next = nil }
+        lock.withLock { session = UUID(); key = nil; ready = false; pending = nil; next = nil }
     }
 
     public func attach(to tools: inout PhoneCacheDesk.Tools) {
         tools.proposed = { [self] proposal in
-            reset()
-            guard let proposalKey = Key(proposal) else { return }
-            lock.withLock { key = proposalKey }
-            send("proposed", proposalKey) { [weak self] reply in
-                guard let self else { return }
-                self.lock.withLock {
-                    if self.key == proposalKey { self.ready = reply?.ready == true }
-                }
+            guard let current = proposal.isCurrent else { return }
+            let original = lock.withLock { session }
+            let id = Key(proposal)
+            proposal.onAdoption? { [weak self] finished in
+                guard let self else { finished(); return }
+                self.propose(id, session: original, current: current, finished: finished)
             }
         }
         tools.closedRow = { [self] offer, scope, target, cache in
@@ -64,12 +76,34 @@ public final class CacheTeamLink: @unchecked Sendable {
             else { return nil }
             // Only the desk's background worker may wait. No retries or late bindings.
             let answer = Answer()
-            send("closedRow", id) { answer.finish($0?.row) }
+            send("closedRow", id, { [weak self] in self?.active(offer) == id }, {}) { answer.finish($0?.row) }
             guard let row = answer.take(), active(offer) == id, row.offer == offer,
                   row.index == 0, row.selection == id.selection else { return nil }
             return row
         }
         tools.team = { [self] in note($0) }
+    }
+
+    private func propose(_ id: Key?, session original: UUID, current: @escaping @Sendable () -> Bool,
+                         finished: @escaping @Sendable () -> Void) {
+        let accepted = lock.withLock {
+            guard session == original else { return false }
+            key = id
+            ready = false
+            pending = nil
+            next = nil
+            return true
+        }
+        guard accepted, let id else { finished(); return }
+        send("proposed", id, { [weak self] in
+            guard let self, current() else { return false }
+            return self.lock.withLock { self.session == original && self.key == id }
+        }, finished) { [weak self] reply in
+            guard let self, current() else { return }
+            self.lock.withLock {
+                if self.session == original && self.key == id { self.ready = reply?.ready == true }
+            }
+        }
     }
 
     private func active(_ offer: UUID) -> Key? {
@@ -88,7 +122,10 @@ public final class CacheTeamLink: @unchecked Sendable {
         }
         guard let current else { return }
         let reply: Reply? = await withCheckedContinuation { continuation in
-            send("team", current) { continuation.resume(returning: $0) }
+            send("team", current, { [weak self] in
+                guard let self else { return false }
+                return self.lock.withLock { self.pending == request && self.key == current }
+            }, {}) { continuation.resume(returning: $0) }
         }
         lock.withLock {
             guard pending == request, key == current else { return }

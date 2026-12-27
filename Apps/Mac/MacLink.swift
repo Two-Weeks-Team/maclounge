@@ -177,9 +177,10 @@ final class MacLink: ObservableObject {
                                         inventory: inventory)
         // A change of sharing or of the chosen projects ends the cache offer and any question about a moved item at
         // once, so turning one off and on again between two polls is never taken for no change.
-        let team = CacheTeamLink { action, key, reply in
+        let team = CacheTeamLink { action, key, current, finished, reply in
             Task { @MainActor in
-                guard let bridge = BridgeClient.started, let data = try? JSONEncoder().encode(key) else {
+                defer { finished() }
+                guard let bridge = BridgeClient.started, let data = try? JSONEncoder().encode(key), current() else {
                     reply(nil)
                     return
                 }
