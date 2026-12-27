@@ -207,12 +207,21 @@ final class PhoneLink: ObservableObject {
         return saved
     }
 
-    /// Asks the Mac to put one moved folder back, by its place in the Mac's latest look. The Mac checks it all again.
+    /// The question for putting back one folder, on the Mac's latest look.
+    func askPutBack(_ index: Int) -> PhoneCacheChoice.PutBackAsk? {
+        guard !cacheChoice.waiting, isPaired, status == .live else { return nil }
+        return cacheChoice.askPutBack(index)
+    }
+
+    /// Asks the Mac to put back the folder the question showed. The Mac checks it all again.
     @discardableResult
-    func putBackCache(_ index: Int) -> Bool {
-        guard !cacheChoice.waiting, isPaired, status == .live else { return false }
+    func putBackCache(_ ask: PhoneCacheChoice.PutBackAsk) -> Bool {
+        guard !cacheChoice.waiting, isPaired, status == .live else {
+            cacheChoice.changedWhileAsked(ask)
+            return false
+        }
         var next = cacheChoice
-        let saved = next.putBack(index) { self.saveCache($0) }
+        let saved = next.putBack(ask) { self.saveCache($0) }
         cacheChoice = next
         return saved
     }

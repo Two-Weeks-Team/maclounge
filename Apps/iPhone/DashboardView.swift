@@ -1126,8 +1126,8 @@ struct CacheOfferSheet: View {
                     }
                     if open {
                         Section {
-                            if link.cacheChoice.answerUnsaved(offer) {
-                                Text("Your choice couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Choose again to try once more.")
+                            if let approve = link.cacheChoice.answerUnsaved(offer) {
+                                Text("\(approve ? "Move to Trash" : "Keep") couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Choose again to try once more.")
                                     .accessibilityIdentifier("cache-unsaved")
                             }
                             Button("Move to Trash", role: .destructive) {
@@ -1168,7 +1168,7 @@ struct CacheOutcomeSheet: View {
     @ObservedObject var link: PhoneLink
     let close: () -> Void
     /// The folder the user is asked about before it goes back.
-    @State private var confirming: Int?
+    @State private var confirming: PhoneCacheChoice.PutBackAsk?
     @State private var reviewing: PhoneCacheChoice.Prompt?
     @Environment(\.scenePhase) private var phase
 
@@ -1217,9 +1217,13 @@ struct CacheOutcomeSheet: View {
                         if let look = link.cache.returned, look.offer == outcome.offer, let reason = look.reason {
                             Text(reason).accessibilityIdentifier("cache-return-reason")
                         }
-                        if link.cacheChoice.putBackUnsaved(outcome) {
-                            Text("Put Back couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Tap Put Back to try once more.")
+                        if let folder = link.cacheChoice.putBackUnsaved(outcome) {
+                            Text("Putting back \(folder.name) couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Tap Put Back to try once more.")
                                 .accessibilityIdentifier("cache-putback-unsaved")
+                        }
+                        if link.cacheChoice.putBackChanged == outcome.offer {
+                            Text("What your Mac shows changed before you confirmed, so nothing was sent and nothing moved. Choose again from the folders as they are now.")
+                                .accessibilityIdentifier("cache-putback-changed")
                         }
                     }
                     if link.cacheChoice.waiting {
@@ -1259,7 +1263,7 @@ struct CacheOutcomeSheet: View {
                                     .accessibilityElement(children: .combine)
                                     .accessibilityIdentifier("cache-folder-\(item.offset)")
                                     if !link.cacheChoice.waiting && link.cache.canPutBack(item.offset) {
-                                        Button("Put Back") { confirming = item.offset }
+                                        Button("Put Back") { confirming = link.askPutBack(item.offset) }
                                             .buttonStyle(.bordered)
                                             .accessibilityLabel("Put back \(item.element.name)")
                                             .accessibilityIdentifier("cache-putback-\(item.offset)")
@@ -1283,16 +1287,16 @@ struct CacheOutcomeSheet: View {
             }
             .confirmationDialog("Put this folder back?",
                                 isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
-                                titleVisibility: .visible, presenting: confirming) { index in
+                                titleVisibility: .visible, presenting: confirming) { ask in
                 Button("Put Back") {
-                    link.putBackCache(index)
+                    link.putBackCache(ask)
                     confirming = nil
                 }
                 .accessibilityIdentifier("cache-putback-confirm")
                 Button("Cancel", role: .cancel) { confirming = nil }
-            } message: { index in
-                let name = link.cache.outcome.flatMap { folders($0) }.flatMap { $0.indices.contains(index) ? $0[index].name : nil }
-                Text("\(name ?? "This folder") goes from the Trash back to where it was, and takes up space again.")
+            } message: { ask in
+                // The folder as it was shown when Put Back was tapped: that is what the confirmation puts back.
+                Text("\(ask.row.folder.name) goes from the Trash back to where it was, and takes up space again.")
             }
             .navigationTitle("Build Files")
             .navigationBarTitleDisplayMode(.inline)

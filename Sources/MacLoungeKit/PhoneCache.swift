@@ -525,6 +525,29 @@ public struct CacheDecision: Equatable, Sendable {
     queuedSecond == nil && canChooseRow(index)
   }
 
+  /// One folder as the Mac's look showed it when Put Back was tapped. Confirming puts back only this, on that look.
+  public struct PutBackRow: Equatable, Sendable {
+    public let offer: UUID
+    public let look: UUID
+    public let generation: Int
+    public let index: Int
+    public let folder: CacheOutcome.Folder
+  }
+
+  /// The folder a Put Back would be asked for now, as the Mac's latest look shows it.
+  public func putBackRow(_ index: Int) -> PutBackRow? {
+    guard canPutBack(index), let view = returned, let folders = view.folders else { return nil }
+    return PutBackRow(offer: view.offer, look: view.look, generation: view.generation, index: index,
+                      folder: folders[index])
+  }
+
+  /// Whether the Mac's latest look still shows that folder the same way and it can be put back now.
+  public func stillShows(_ row: PutBackRow) -> Bool { putBackRow(row.index) == row }
+
+  /// Puts back the folder confirmed, only while the look it was confirmed on is still the latest one.
+  @discardableResult
+  public mutating func putBack(_ row: PutBackRow) -> Bool { stillShows(row) && putBack(row.index) }
+
   /// Records the choice to put one folder back, on the Mac's latest look. False when it can't be chosen now.
   @discardableResult
   public mutating func putBack(_ index: Int) -> Bool {

@@ -22,11 +22,23 @@ struct PhoneCacheChoice: Equatable {
     }
 
     /// A first answer or a Put Back this iPhone could not save. It was not sent and is not kept to send later: only a
-    /// new tap on what is still open saves it again.
+    /// new tap on what is still open saves it again. Each names the choice tried, so its notice says nothing else.
     enum Unsaved: Equatable {
-        case answer(offer: UUID, target: String, revision: Int)
-        case putBack(offer: UUID)
+        case answer(offer: UUID, target: String, revision: Int, approve: Bool)
+        case putBack(CacheDecision.PutBackRow)
     }
+
+    /// A Put Back as its question showed it: the folder on the Mac's look, on this registration and connection.
+    struct PutBackAsk: Equatable {
+        let registration: String
+        let link: Int
+        let row: CacheDecision.PutBackRow
+    }
+
+    /// Counts the breaks of the connection. A question asked before one is not confirmed after it.
+    private var link = 0
+    /// The result whose folders changed while a Put Back was being confirmed. Nothing was sent for it.
+    private(set) var putBackChanged: UUID?
 
     let registration: String?
     var cache: CacheDecision
@@ -61,7 +73,7 @@ struct PhoneCacheChoice: Equatable {
         var next = cache
         guard next.choose(offer, approve: approve, now: now) != nil else { return false }
         guard persist(next.saved) else {
-            unsaved = .answer(offer: offer.id, target: offer.target, revision: offer.revision)
+            unsaved = .answer(offer: offer.id, target: offer.target, revision: offer.revision, approve: approve)
             return false
         }
         cache = next
@@ -69,26 +81,61 @@ struct PhoneCacheChoice: Equatable {
         return true
     }
 
-    /// Asks the Mac to put one moved folder back. Like an answer, it is sent only once it is saved.
-    mutating func putBack(_ index: Int, persist: (CacheDecision.Saved) -> Bool) -> Bool {
+    /// The question for putting back one folder, on what the Mac shows now. A new question ends an earlier notice.
+    mutating func askPutBack(_ index: Int) -> PutBackAsk? {
+        guard let row = cache.putBackRow(index) else { return nil }
+        putBackChanged = nil
+        return PutBackAsk(registration: registration ?? "", link: link, row: row)
+    }
+
+    /// Asks the Mac to put back the folder the question showed. Like an answer, it is sent only once it is saved.
+    /// When the registration, the connection or the Mac's look changed since the question opened, nothing is saved
+    /// or sent: the user chooses again on what is shown now.
+    mutating func putBack(_ ask: PutBackAsk, persist: (CacheDecision.Saved) -> Bool) -> Bool {
+        guard ask.registration == (registration ?? ""), ask.link == link, cache.stillShows(ask.row) else {
+            changedWhileAsked(ask)
+            return false
+        }
         var next = cache
-        guard next.putBack(index), let offer = next.returning?.offer else { return false }
+        guard next.putBack(ask.row) else { return false }
         guard persist(next.saved) else {
-            unsaved = .putBack(offer: offer)
+            unsaved = .putBack(ask.row)
             return false
         }
         cache = next
         unsaved = nil
+        putBackChanged = nil
         return true
     }
 
-    /// Whether the last tap on this offer could not be saved, so nothing was sent for it.
-    func answerUnsaved(_ offer: CacheOffer) -> Bool {
-        unsaved == .answer(offer: offer.id, target: offer.target, revision: offer.revision)
+    /// The question could not be confirmed as asked: tell it, and send nothing.
+    mutating func changedWhileAsked(_ ask: PutBackAsk) {
+        // The same question confirmed twice: its choice is already saved and sent, and that is all it does.
+        let row = ask.row
+        if let chosen = cache.returning?.choice, cache.returning?.offer == row.offer, chosen.look == row.look,
+           chosen.generation == row.generation, chosen.indices == [row.index] { return }
+        if case .putBack? = unsaved { unsaved = nil }
+        putBackChanged = row.offer
     }
 
-    /// Whether the last Put Back on this result could not be saved, so nothing was sent for it.
-    func putBackUnsaved(_ outcome: CacheOutcome) -> Bool { unsaved == .putBack(offer: outcome.offer) }
+    /// Puts back a folder by its place in the Mac's latest look, as a question asked and confirmed at once.
+    mutating func putBack(_ index: Int, persist: (CacheDecision.Saved) -> Bool) -> Bool {
+        guard let ask = askPutBack(index) else { return false }
+        return putBack(ask, persist: persist)
+    }
+
+    /// The choice on this offer that could not be saved, so nothing was sent for it: true to move, false to keep.
+    func answerUnsaved(_ offer: CacheOffer) -> Bool? {
+        guard case let .answer(id, target, revision, approve)? = unsaved,
+              id == offer.id, target == offer.target, revision == offer.revision else { return nil }
+        return approve
+    }
+
+    /// The folder whose Put Back on this result could not be saved, while the Mac still shows it the same way.
+    func putBackUnsaved(_ outcome: CacheOutcome) -> CacheOutcome.Folder? {
+        guard case let .putBack(row)? = unsaved, row.offer == outcome.offer, cache.stillShows(row) else { return nil }
+        return row.folder
+    }
 
     mutating func select(_ prompt: Prompt, choice: CacheSecondReply.Choice, now: TimeInterval) {
         guard choice != .status, question(now: now) == prompt else { return }
@@ -102,7 +149,10 @@ struct PhoneCacheChoice: Equatable {
 
     mutating func receive(_ poll: MacPoll, now: TimeInterval, continuous: Bool) {
         mayQuery = poll.phoneSharing?.sends == true && poll.cacheShared == true
-        if !continuous { interrupt() }
+        if !continuous {
+            interrupt()
+            link += 1
+        }
         // Keep the display order from the original receipt. A result must never label another row.
         var outcome = poll.cacheOutcome
         var view = !mayQuery && cache.secondResult != nil ? nil : poll.cacheReturn
@@ -120,12 +170,13 @@ struct PhoneCacheChoice: Equatable {
         // The notice belongs to what the user tapped. It ends with that offer or that result, and says nothing about
         // anything newer.
         switch unsaved {
-        case .answer(let id, let target, let revision)?
+        case .answer(let id, let target, let revision, _)?
             where cache.answer != nil || cache.offer.map({ $0.id != id || $0.target != target || $0.revision != revision }) ?? true:
             unsaved = nil
-        case .putBack(let offer)? where cache.outcome?.offer != offer: unsaved = nil
+        case .putBack(let row)? where !cache.stillShows(row): unsaved = nil
         default: break
         }
+        if let changed = putBackChanged, cache.outcome?.offer != changed { putBackChanged = nil }
         if !continuous || !mayQuery
             || (waiting && selected?.prompt != current(now: now)) {
             interrupt()

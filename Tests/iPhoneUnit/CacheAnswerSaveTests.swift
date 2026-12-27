@@ -46,19 +46,19 @@ final class CacheAnswerSaveTests: XCTestCase {
       XCTAssertEqual(written.count, 1, "The save was tried once, with the answer in it.")
       XCTAssertNotNil(written.first?.answer)
       XCTAssertNil(phone.cache.answer, "Nothing unsaved is kept.")
-      XCTAssertTrue(phone.answerUnsaved(offer()), "The board says it was not saved.")
+      XCTAssertEqual(phone.answerUnsaved(offer()), approve, "The board says which choice was not saved.")
       // The Mac asks again and again: nothing unsaved goes out, and nothing tries to save it on its own.
       for n in 3...6 {
         phone.receive(try poll(offer: offer()), now: Double(n), continuous: true)
         XCTAssertNil(try reply(&phone, now: Double(n)) { written.append($0); return true }.cacheAnswer)
       }
       XCTAssertEqual(written.count, 1, "No later reply saves or sends the tap.")
-      XCTAssertTrue(phone.answerUnsaved(offer()), "The notice stays while the offer is open.")
+      XCTAssertEqual(phone.answerUnsaved(offer()), approve, "The notice stays while the offer is open.")
       // A relaunch only has what was saved before the tap.
       var reopened = PhoneCacheChoice(registration: "P", restoring: CacheDecision.Saved())
       reopened.receive(try poll(offer: offer()), now: 7, continuous: true)
       XCTAssertNil(try reply(&reopened, now: 7).cacheAnswer)
-      XCTAssertFalse(reopened.answerUnsaved(offer()))
+      XCTAssertNil(reopened.answerUnsaved(offer()))
     }
   }
 
@@ -69,7 +69,7 @@ final class CacheAnswerSaveTests: XCTestCase {
     XCTAssertTrue(phone.answer(offer(), approve: true, now: 3) { saved = $0; return true })
     let answer = CacheAnswer(offer: id, target: "token", revision: 1, approve: true)
     XCTAssertEqual(saved?.answer, answer)
-    XCTAssertFalse(phone.answerUnsaved(offer()))
+    XCTAssertNil(phone.answerUnsaved(offer()))
     XCTAssertEqual(try reply(&phone, now: 4).cacheAnswer, answer)
     // A new tap with a changed mind after a failure saves that one, not the earlier.
     var other = try offered()
@@ -83,15 +83,15 @@ final class CacheAnswerSaveTests: XCTestCase {
     var gone = try offered()
     XCTAssertFalse(gone.answer(offer(), approve: true, now: 2) { _ in false })
     gone.receive(try poll(), now: 3, continuous: true)
-    XCTAssertFalse(gone.answerUnsaved(offer()))
+    XCTAssertNil(gone.answerUnsaved(offer()))
     XCTAssertNil(try reply(&gone, now: 3).cacheAnswer)
     // Replaced by another offer, or the same folder offered for a new revision.
     for next in [offer(UUID()), offer(revision: 2)] {
       var replaced = try offered()
       XCTAssertFalse(replaced.answer(offer(), approve: true, now: 2) { _ in false })
       replaced.receive(try poll(offer: next), now: 3, continuous: true)
-      XCTAssertFalse(replaced.answerUnsaved(offer()))
-      XCTAssertFalse(replaced.answerUnsaved(next))
+      XCTAssertNil(replaced.answerUnsaved(offer()))
+      XCTAssertNil(replaced.answerUnsaved(next))
       XCTAssertNil(try reply(&replaced, now: 3).cacheAnswer)
       // The earlier tap cannot answer the new offer.
       XCTAssertFalse(replaced.answer(offer(), approve: true, now: 4) { _ in true })
@@ -108,8 +108,8 @@ final class CacheAnswerSaveTests: XCTestCase {
     var stopped = try offered()
     XCTAssertFalse(stopped.answer(offer(), approve: true, now: 2) { _ in false })
     stopped.receive(try poll(share: false), now: 3, continuous: false)
-    XCTAssertFalse(stopped.answerUnsaved(offer()))
-    XCTAssertFalse(PhoneCacheChoice(registration: "Q").answerUnsaved(offer()))
+    XCTAssertNil(stopped.answerUnsaved(offer()))
+    XCTAssertNil(PhoneCacheChoice(registration: "Q").answerUnsaved(offer()))
   }
 
   func testALostReplySendsOnlyTheSavedAnswerAgain() throws {
@@ -151,16 +151,16 @@ final class CacheAnswerSaveTests: XCTestCase {
     XCTAssertEqual(written.first?.returning?.choice?.indices, [1], "The save was tried with the choice in it.")
     XCTAssertNil(phone.cache.returning?.choice)
     let outcome = try XCTUnwrap(phone.cache.outcome)
-    XCTAssertTrue(phone.putBackUnsaved(outcome))
+    XCTAssertEqual(phone.putBackUnsaved(outcome), rows[1])
     XCTAssertTrue(phone.cache.canPutBack(1), "Put Back can be tapped again.")
     let view = CacheReturnView(offer: id, look: look, generation: 0, inFlight: false, folders: rows)
     for n in 5...7 {
       phone.receive(try poll(view: view), now: Double(n), continuous: true)
       XCTAssertNil(try reply(&phone, now: Double(n)).cacheReturn?.choice, "Nothing unsaved is sent.")
     }
-    XCTAssertTrue(phone.putBackUnsaved(outcome))
+    XCTAssertEqual(phone.putBackUnsaved(outcome), rows[1])
     XCTAssertTrue(phone.putBack(1) { _ in true })
-    XCTAssertFalse(phone.putBackUnsaved(outcome))
+    XCTAssertNil(phone.putBackUnsaved(outcome))
     XCTAssertEqual(try reply(&phone, now: 8).cacheReturn?.choice?.indices, [1])
     // The original move is kept as it was.
     XCTAssertEqual(phone.cache.outcome?.folders?.map(\.name), rows.map(\.name))

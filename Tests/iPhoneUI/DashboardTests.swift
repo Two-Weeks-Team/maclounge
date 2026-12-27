@@ -1290,6 +1290,52 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(done, key: key).cacheReturn?.choice, "Nor again once sharing comes back.")
     }
 
+    /// The Mac's look changes while Put Back is being confirmed: the older question saves and sends nothing, the board
+    /// says to choose again, and a new choice is made on the look shown now.
+    func testAPutBackConfirmedAfterTheMacsLookChangedSendsNothing() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = try moveBothFolders(app, key: key)
+        let mac = UUID()
+        func look(_ generation: Int) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                    cacheOutcome: CacheOutcome(offer: offer.id, state: .moved, planned: 2, moved: 2, folders: movedRows),
+                    cacheShared: true,
+                    cacheReturn: CacheReturnView(offer: offer.id, look: mac, generation: generation, inFlight: false,
+                                                 folders: movedRows))
+        }
+        try withDashboardUpdates(look(0), key: key, rejectLoungeReplies: true) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.buttons["cache-putback-1"].waitForExistence(timeout: 5))
+            app.buttons["cache-putback-1"].tap()
+            XCTAssertTrue(app.buttons["cache-putback-confirm"].firstMatch.waitForExistence(timeout: 5))
+        }
+        // While the question is open, the Mac's next look counts another put back.
+        try withDashboardUpdates(look(1), key: key, rejectLoungeReplies: true) {
+            sleep(2)
+            app.buttons["cache-putback-confirm"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts["cache-putback-changed"].waitForExistence(timeout: 5),
+                          "The board says what changed and to choose again.")
+            XCTAssertTrue(app.buttons["cache-putback-1"].exists, "Put Back can be chosen again on what is shown now.")
+            saveScreenshot(app, named: "Put back asked on an older look")
+        }
+        XCTAssertNil(try poll(look(1), key: key).cacheReturn?.choice, "Nothing is sent for the older question.")
+        XCTAssertNil(try poll(look(1), key: key).cacheReturn?.choice)
+        try withDashboardUpdates(look(1), key: key, rejectLoungeReplies: true) {
+            app.buttons["cache-putback-1"].tap()
+            XCTAssertTrue(app.buttons["cache-putback-confirm"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["cache-putback-changed"].exists, "A new question ends the notice.")
+            app.buttons["cache-putback-confirm"].firstMatch.tap()
+            XCTAssertTrue(app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "cache-folder-1",
+                                      "Asking your Mac to put it back")).firstMatch.waitForExistence(timeout: 5))
+        }
+        XCTAssertEqual(try poll(look(1), key: key).cacheReturn?.choice,
+                       CacheReturnRequest.Choice(look: mac, generation: 1, indices: [1]))
+    }
+
     /// What the iPhone sent about one moved folder, as the mock Mac's background polls saw it.
     private final class SecondReplies: @unchecked Sendable {
         private let lock = NSLock()
