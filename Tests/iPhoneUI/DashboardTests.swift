@@ -1247,6 +1247,12 @@ final class DashboardTests: XCTestCase {
                                cacheOutcome: result, cacheShared: true)
         try withDashboardUpdates(finished, key: key, rejectLoungeReplies: true) {
             openBox("cache-result", app)
+            saveScreenshot(app, named: "Measured move at opening")
+            XCTAssertTrue(app.staticTexts["cache-moved-bytes"].isHittable)
+            XCTAssertTrue(app.staticTexts["cache-credited-bytes"].isHittable)
+            XCTAssertTrue(app.staticTexts["cache-moved-bytes"].label.contains("8.4 MB"))
+            XCTAssertTrue(app.staticTexts["cache-credited-bytes"].label.contains("0 bytes"))
+            app.buttons["cache-team-toggle"].tap()
             read("cache-team-0", "viewer predicted 100 bytes of free space after the move")
             read("cache-team-1", "advisor answered viewer", "disagreed")
             read("cache-team-2", "Trash", "watch independently measured 107 bytes free", "Change: +16 bytes", "Counted as freed: 0 bytes")
@@ -1293,6 +1299,13 @@ final class DashboardTests: XCTestCase {
         let second = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: next, cacheShared: true)
         try withDashboardUpdates(second, key: key, rejectLoungeReplies: true) {
             openBox("cache-review", app)
+            saveScreenshot(app, named: "Next choice at opening")
+            for id in ["cache-approve", "cache-keep"] {
+                let button = app.buttons[id]
+                XCTAssertTrue(button.isHittable, id)
+                XCTAssertTrue(app.frame.contains(button.frame), id)
+            }
+            app.buttons["cache-prior-toggle"].tap()
             read("cache-prior-0", "predicted 100 bytes of free space")
             read("cache-prior-2", "107 bytes free", "+16 bytes", "Counted as freed: 0 bytes")
             read("cache-prior-3", "viewer leads", "7 bytes off the measured free space")
@@ -1416,21 +1429,22 @@ final class DashboardTests: XCTestCase {
         app.launch()
         let key = try registerTestMac(in: app)
         let offer = cacheOffer()
-        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: offer,
+        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: true, phoneSharing: .receive, cacheOffer: offer,
                                cacheShared: true)
         try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
             openBox("cache-review", app)
             XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Build files in the dark room")
             app.buttons["cache-approve"].tap()
             XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
         }
-        let working = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+        let working = MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: true, phoneSharing: .receive,
                               cacheOutcome: CacheOutcome(offer: offer.id, state: .working), cacheShared: true)
         XCTAssertNotNil(try poll(working, key: key).cacheAnswer)
-        let stopped = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheShared: false)
+        let stopped = MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: true, phoneSharing: .receive, cacheShared: false)
         let cut = try poll(stopped, key: key)
         XCTAssertNil(cut.cacheAnswer, "Not sent while sharing is off.")
-        let shared = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheShared: true)
+        let shared = MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: true, phoneSharing: .receive, cacheShared: true)
         let asked = try poll(shared, key: key)
         XCTAssertNil(asked.cacheAnswer, "Not sent again when sharing comes back.")
         XCTAssertEqual(asked.cacheReturn, CacheReturnRequest(offer: offer.id, target: offer.target, revision: offer.revision),
@@ -1438,7 +1452,7 @@ final class DashboardTests: XCTestCase {
 
         let mac = UUID()
         func look(_ generation: Int, _ states: [CacheOutcome.Folder.State]) -> MacPoll {
-            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheShared: true,
+            MacPoll(metrics: loungeMetrics, receipt: nil, darkAppearance: true, phoneSharing: .receive, cacheShared: true,
                     cacheReturn: CacheReturnView(offer: offer.id, look: mac, generation: generation, inFlight: false,
                                                  folders: states.enumerated().map {
                                                      .init(name: "target/debug/incremental/" + ["a", "b"][$0.offset], state: $0.element)
@@ -1592,9 +1606,11 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
             openBox("cache-review", app)
             XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Folder review at opening")
             let approve = app.buttons["cache-approve"]
             for _ in 0..<8 where !(approve.exists && approve.isHittable) { app.swipeUp() }
             XCTAssertTrue(approve.isHittable)
+            saveScreenshot(app, named: "Folder review choices")
             if let kept {
                 let note = app.staticTexts["cache-kept-activity"]
                 XCTAssertTrue(note.waitForExistence(timeout: 5))
