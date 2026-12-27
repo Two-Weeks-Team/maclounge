@@ -30,11 +30,14 @@ extension CacheTrialLink {
         }
     }
 
-    /// The local cache_trial_host.Entry, without a claim of a continuous watch
-    /// or a complete move manifest. Neither is inferred from the offer.
+    /// One local cache_trial_host.Entry. A complete move manifest remains
+    /// a separate obligation of the host.
     public struct Entry: Encodable, Sendable {
         /// Available locally only and deliberately omitted from the encoded Entry.
         public let original: Original
+        /// Local correlation only. A target obtained later cannot backfill gaps.
+        public let watchTarget: CacheTrialWatch.Target?
+        public let watch: CacheTrialWatch?
         let device, registration, grant: String
         let audit: CacheSurvey.Audit
         let record: CacheTrialReceipt
@@ -48,7 +51,7 @@ extension CacheTrialLink {
             try values.encode(grant, forKey: .grant)
             try values.encode(audit, forKey: .audit)
             try values.encode(record, forKey: .record)
-            try values.encodeNil(forKey: .watch)
+            try values.encode(watch, forKey: .watch)
         }
     }
 
@@ -141,6 +144,13 @@ extension CacheTrialLink {
     /// evidence of current authority, a watch or permission to act.
     public func entry(offer: UUID, project: String, survey: CacheSurvey, ledger: CacheLedger,
                       at time: Date) -> Result<Entry, Hold> {
+        entry(offer: offer, project: project, survey: survey, ledger: ledger, at: time, watching: nil)
+    }
+
+    /// The optional source reads committed, authenticated history for this
+    /// exact offer. It never starts a filesystem scan. Serialize with consent.
+    public func entry(offer: UUID, project: String, survey: CacheSurvey, ledger: CacheLedger,
+                      at time: Date, watching read: CacheTrialWatch.Source?) -> Result<Entry, Hold> {
         guard time.timeIntervalSince1970.isFinite,
               let initial = authorized(.observe, project: project, survey: survey, at: time) else {
             return .failure(.authority)
@@ -168,9 +178,38 @@ extension CacheTrialLink {
                   Double(record.moved.at) <= time.timeIntervalSince1970,
                   try ledger.read() == book, try file.read() == bytes else { return .failure(.changed) }
             guard currentScope() != nil else { return .failure(.authority) }
+            let target = try CacheTrialWatch.target(record, fact: fact, grant: initial, book: book)
+            var watch: CacheTrialWatch?
+            if let target, let read {
+                let original = try read(offer)
+                guard currentScope() != nil else { return .failure(.authority) }
+                if let original {
+                    let output = DurableFile(url: directory.appendingPathComponent("Watch")
+                        .appendingPathComponent(offer.uuidString + ".json"))
+                    var expected = try output.read()
+                    let prior = try expected.map { try JSONDecoder().decode(CacheTrialWatch.Checkpoint.self, from: $0) }
+                    let (value, next) = try CacheTrialWatch.verify(original, target: target, project: project,
+                                                                  record: record, grant: initial, book: book,
+                                                                  previous: prior)
+                    guard try ledger.read() == book, try file.read() == bytes else { return .failure(.changed) }
+                    guard currentScope() != nil else { return .failure(.authority) }
+                    if let next, prior != next {
+                        let data = try JSONEncoder().encode(next)
+                        try output.write(data, permissions: 0o600)
+                        expected = data
+                    }
+                    guard try read(offer) == original else { return .failure(.changed) }
+                    guard currentScope() != nil else { return .failure(.authority) }
+                    guard try output.read() == expected else { return .failure(.storage) }
+                    watch = value
+                }
+                guard currentScope() != nil else { return .failure(.authority) }
+                guard try ledger.read() == book, try file.read() == bytes else { return .failure(.changed) }
+                guard currentScope() != nil else { return .failure(.authority) }
+            }
             let b = initial.binding
-            return .success(Entry(original: Original(fact), device: b.device, registration: b.registration,
-                                  grant: b.grant, audit: audit, record: record))
+            return .success(Entry(original: Original(fact), watchTarget: target, watch: watch, device: b.device,
+                                  registration: b.registration, grant: b.grant, audit: audit, record: record))
         } catch { return .failure(.storage) }
     }
 }
