@@ -5,11 +5,12 @@ import MacLoungeKit
 struct MetricsSampler {
     private var cpuTicks: (busy: UInt32, idle: UInt32)?
     /// The volume the home folder is on, so readings from another volume are never mixed in.
-    let volume: String = (try? URL(fileURLWithPath: NSHomeDirectory())
-        .resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) ?? "home"
+    private(set) var volume = "home"
 
     mutating func snapshot(pressure: MemoryPressure? = nil) -> Metrics {
         let total = ProcessInfo.processInfo.physicalMemory
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        self.volume = (try? home.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) ?? "home"
         let volume = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
         return Metrics(
             cpuPercent: cpuPercent(),
