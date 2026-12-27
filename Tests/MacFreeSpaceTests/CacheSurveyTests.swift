@@ -67,7 +67,7 @@ final class CacheSurveyTests: XCTestCase {
             survey.sample(volume: disk, capacity: size)
             desk.searchIfNeeded()
             desk.settle()
-            return survey.current
+            return survey.current(at: time)
         }
     }
 
@@ -79,6 +79,8 @@ final class CacheSurveyTests: XCTestCase {
         let evidence = try XCTUnwrap(f.scan())
         guard case let .buildFiles(count, bytes, offer) = evidence.detail else { return XCTFail() }
         XCTAssertEqual(count, 1)
+        XCTAssertEqual(evidence.project, ReadableProject.id(path: f.root.path))
+        XCTAssertNil(f.survey.current(at: f.time + PhoneCacheDesk.searchPause))
         XCTAssertEqual(bytes, f.desk.cacheOffer?.allocated)
         XCTAssertEqual(try XCTUnwrap(offer), f.desk.cacheOffer?.id)
         XCTAssertEqual(f.scan()?.id, evidence.id)
@@ -106,7 +108,7 @@ final class CacheSurveyTests: XCTestCase {
             XCTAssertNil(f.scan(), "gap \(kind)")
             XCTAssertNotNil(f.scan(), "fresh pair \(kind)")
             f.desk.update(nil)
-            XCTAssertNil(f.survey.current)
+            XCTAssertNil(f.survey.current(at: f.time))
         }
     }
 }

@@ -19,6 +19,7 @@ public final class CacheSurvey: @unchecked Sendable {
     private var disk: UUID?
     private var size: UInt64?
     private var notice: WorkNotice?
+    private var observed: Date?
     private var disabled = false
 
     public convenience init(file: DurableFile, windows: DurableFile) {
@@ -44,7 +45,13 @@ public final class CacheSurvey: @unchecked Sendable {
         }
     }
 
-    public var current: WorkNotice? { lock.withLock { notice } }
+    public func current(at time: Date) -> WorkNotice? {
+        lock.withLock {
+            guard let observed, time >= observed,
+                  time.timeIntervalSince(observed) < PhoneCacheDesk.searchPause else { return nil }
+            return notice
+        }
+    }
 
     public func sample(volume: UUID?, capacity: UInt64?) {
         lock.withLock {
@@ -84,6 +91,8 @@ public final class CacheSurvey: @unchecked Sendable {
 
     struct Ticket: Sendable {
         let project: String
+        let selection: PhoneCacheOffer.Scope
+        let root: PhoneCacheOffer.Root
         let stamp: CacheCandidateSource.Stamp
         let capacity: UInt64
     }
@@ -99,9 +108,15 @@ public final class CacheSurvey: @unchecked Sendable {
             next.sequences[project] = prior + 1
             do { try persist(next) } catch { disabled = true; return nil }
             guard let disk, let size, size > 0, volume(scope.root) == disk else { return nil }
+            // Match C4's real directory (e.g. /private/var) while retaining the
+            // user's exact selection for every permission check and phone ID.
+            guard let root = PhoneCacheOffer.Root(scope.root) else { return nil }
+            let physical = PhoneCacheOffer.Scope(registration: scope.registration,
+                root: URL(fileURLWithPath: root.path, isDirectory: true), revision: scope.revision,
+                projectBinding: binding)
             let reading = CacheAccumulation.Reading(deviceID: next.device.uuidString, sequence: prior + 1,
-                                                     measuredAt: time, scope: scope)
-            return Ticket(project: project, stamp: .init(reading: reading, volume: disk,
+                                                     measuredAt: time, scope: physical)
+            return Ticket(project: project, selection: scope, root: root, stamp: .init(reading: reading, volume: disk,
                 consentEpoch: next.epoch, ruleRevision: "poc-1pct-900s-v1"), capacity: size)
         }
     }
@@ -109,14 +124,15 @@ public final class CacheSurvey: @unchecked Sendable {
     private func valid(_ ticket: Ticket) -> Bool {
         let stamp = ticket.stamp, reading = stamp.reading
         return !disabled && book?.sequences[ticket.project] == reading.sequence
-            && book?.epoch == stamp.consentEpoch && live?.scope(reading.scope.root) == reading.scope
+            && book?.epoch == stamp.consentEpoch && live?.scope(ticket.selection.root) == ticket.selection
             && disk == stamp.volume && size == ticket.capacity
     }
 
     func finish(_ rows: [CacheCandidate], ticket: Ticket, asked: PhoneCacheOffer?,
                 selected: () -> Bool) {
         let stamp = ticket.stamp, reading = stamp.reading
-        guard selected(), lock.withLock({ valid(ticket) }), volume(reading.scope.root) == stamp.volume else { return }
+        guard selected(), lock.withLock({ valid(ticket) }), PhoneCacheOffer.Root(ticket.selection.root) == ticket.root,
+              volume(reading.scope.root) == stamp.volume else { return }
         let source = CacheCandidateSource(file: windows, current: { [self] _, _ in
             lock.withLock { valid(ticket) ? stamp : nil }
         }, survey: { [volume] _, candidates in
@@ -137,7 +153,8 @@ public final class CacheSurvey: @unchecked Sendable {
         _ = try? source.record(rows, for: stamp, asked: asked?.cache, present: { id, summary, overlaps in
             self.lock.withLock {
                 guard self.valid(ticket), self.notice == nil else { return }
-                self.notice = .init(id: id, project: ReadableProject.id(path: reading.scope.root.path),
+                self.observed = reading.measuredAt
+                self.notice = .init(id: id, project: ReadableProject.id(path: ticket.selection.root.path),
                     detail: .buildFiles(count: summary.items.count,
                     bytes: summary.allocatedBytes, offer: overlaps ? asked?.id : nil))
             }

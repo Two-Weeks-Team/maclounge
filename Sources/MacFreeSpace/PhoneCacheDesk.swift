@@ -269,7 +269,7 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     // Only this search's final C4 choice can overlap a group.
     for (ticket, rows) in checks {
       tools.survey?.finish(rows, ticket: ticket, asked: best) {
-        self.lockedCurrent(ticket.stamp.reading.scope, look: key) != nil
+        self.lockedCurrent(ticket.selection, look: key) != nil
       }
     }
     // The offer is made now, at the time its approval starts. A stamp the ledger cannot keep stays unknown.
