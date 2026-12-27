@@ -1106,6 +1106,59 @@ final class DashboardTests: XCTestCase {
         if review.waitForExistence(timeout: 3) { review.tap() }
     }
 
+    func testIndependentCacheReadingAndNextAssignment() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = cacheOffer()
+        // The reply produced by the AC consult and both ML ledgers in test_cache_live_row.next.
+        let evidence = #"""
+{"advisor": {"agent": "advisor", "reason": "reviewMatched"}, "owner": {"agent": "viewer", "errorBytes": 7, "reason": "forecastCompared"}, "parts": [{"agent": "viewer", "forecastBytes": 100, "role": "researcher"}, {"agent": "advisor", "answered": "viewer", "prediction": "moved", "role": "reviewer", "vote": "disagree"}], "reading": {"agent": "watch", "changeBytes": 16, "creditedBytes": 0, "movedBytes": 8388625}}
+"""#
+        let team = try JSONDecoder().decode(CacheTeamNote.self, from: Data(evidence.utf8))
+        func read(_ id: String, _ fragments: String...) {
+            let text = app.staticTexts[id]
+            for _ in 0..<5 {
+                if text.waitForExistence(timeout: 1), text.isHittable { break }
+                app.swipeUp()
+            }
+            guard text.exists && text.isHittable else { return XCTFail(id) }
+            for fragment in fragments { XCTAssertTrue(text.label.contains(fragment), text.label) }
+        }
+        let first = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: offer, cacheShared: true)
+        try withDashboardUpdates(first, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        let result = CacheOutcome(offer: offer.id, state: .moved, planned: 1, moved: 1,
+                                  folders: [.init(name: "target/debug/incremental", state: .moved)],
+                                  team: .init(parts: team.parts, reading: team.reading, owner: nil, advisor: nil))
+        let finished = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                               cacheOutcome: result, cacheShared: true)
+        try withDashboardUpdates(finished, key: key, rejectLoungeReplies: true) {
+            openBox("cache-result", app)
+            read("cache-team-0", "viewer", "expected")
+            read("cache-team-1", "advisor answered viewer", "disagreed")
+            read("cache-team-2", "watch", "Trash", "free space changed", "Counted as freed")
+            read("cache-team-3", "waits")
+            saveScreenshot(app, named: "Actual reading before assignment")
+            app.buttons["cache-outcome-close"].firstMatch.tap()
+        }
+        var next = cacheOffer()
+        next.experience = team
+        let second = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: next, cacheShared: true)
+        try withDashboardUpdates(second, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            read("cache-prior-3", "viewer leads", "7 bytes off")
+            read("cache-prior-4", "advisor advises", "review matched")
+            saveScreenshot(app, named: "Checked reasons for the next offer")
+        }
+        XCTAssertNil(try poll(second, key: key).cacheAnswer)
+    }
+
     /// The cat offers the one cache in a folder the user chose; Move to Trash sends that choice for the offer as shown,
     /// through a relaunch, until the Mac's final outcome names it; the outcome tells each folder as the Mac recorded it.
     func testTheCatOffersOneCacheAndTellsWhatTheMacDid() throws {

@@ -1122,6 +1122,15 @@ struct CacheOfferSheet: View {
                     } footer: {
                         Text("The build tool makes these files again when it needs them. Moving them to the Trash frees no space until the Trash is emptied. Your Mac checks them again first and moves nothing that changed.")
                     }
+                    if open, let current = link.cacheOffer, current.id == offer.id,
+                       let previous = current.experience {
+                        Section(previous.reading == nil ? "Team experience" : "Based on a previous move") {
+                            ForEach(Array(previous.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                                .enumerated()), id: \.offset) { item in
+                                Text(item.element).accessibilityIdentifier("cache-prior-\(item.offset)")
+                            }
+                        }
+                    }
                     if let kept = offer.keptByActivity, !kept.isEmpty {
                         Section {
                             Text("Not offered from " + kept.joined(separator: ", ")
