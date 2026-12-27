@@ -78,6 +78,7 @@ public final class PhoneCacheInvitation: @unchecked Sendable {
     }
 
     public func searchIfNeeded() { desk.searchIfNeeded() }
+    var receiptOutcome: CacheOutcome? { desk.receiptOutcome }
     public var cacheOutcome: CacheOutcome? { desk.cacheOutcome }
     public var cacheReturn: CacheReturnView? { desk.cacheReturn }
     public var cacheOffer: CacheOffer? {
@@ -120,7 +121,7 @@ public final class PhoneCacheInvitation: @unchecked Sendable {
     public func prepareInvitation() {
         lock.withLock {
             guard let current = exchange.candidate, current.looking, !current.checking, let live,
-                  let outcome = desk.cacheOutcome, outcome.isFinal,
+                  let outcome = desk.receiptOutcome, outcome.isFinal,
                   let view = desk.cacheReturn, view.offer == current.request.offer else { return }
             exchange.candidate = nil
             let now = tools.now()
@@ -164,7 +165,7 @@ public final class PhoneCacheInvitation: @unchecked Sendable {
             guard exchange.candidate?.request == r else { return }
             let now = tools.now()
             guard self.live == live, now >= started, now < current.expires,
-                  desk.cacheOutcome == outcome, desk.cacheReturn == view else { return }
+                  desk.receiptOutcome == outcome, desk.cacheReturn == view else { return }
             // The desk rechecks the live row and volume on its own queue, then owns D2/D3 arbitration.
             desk.askSecond(for: r, on: view, index: 0, expires: current.expires, registration: live.registration)
         }

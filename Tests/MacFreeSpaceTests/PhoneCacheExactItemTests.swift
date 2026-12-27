@@ -44,7 +44,7 @@ final class PhoneCacheExactItemTests: XCTestCase {
             live = Live(registration: "P", folders: ["demo": root.path])
         }
 
-        func host(supply: Bool = true) -> Host {
+        func host(supply: Bool = true, team: (@Sendable (UUID) -> CacheTeamNote?)? = nil) -> Host {
             let restore = ResultCleanup.RestoreIO(probe: { [self] path, expected in
                 guard let actual = entries[path] else { return .absent }
                 return actual == expected ? .matching : .different
@@ -53,7 +53,7 @@ final class PhoneCacheExactItemTests: XCTestCase {
                 entries[item.original] = entries.removeValue(forKey: item.trashed)
                 return true
             })
-            let tools = PhoneCacheDesk.Tools(now: { self.now }, activity: .init(openFiles: { _ in false },
+            var tools = PhoneCacheDesk.Tools(now: { self.now }, activity: .init(openFiles: { _ in false },
                 working: { _ in false }, reproducible: { _ in true }),
                 ledger: CacheLedger(url: root.appendingPathComponent("record.json")),
                 spent: SpentApprovals(url: root.appendingPathComponent("spent.json")),
@@ -66,6 +66,7 @@ final class PhoneCacheExactItemTests: XCTestCase {
                 }, confirm: { [self] in
                     return confirmed && $0.path == root.path
                 })
+            tools.team = team
             if !supply { return Host(tools: tools) }
             let provider = Host.Provider(witness: { [self] _ in contents }, commit: { [self] item, current in
                 atBoundary?()
@@ -136,6 +137,38 @@ final class PhoneCacheExactItemTests: XCTestCase {
             let request = try XCTUnwrap(phone.takeReturnRequest(now: 5))
             return try JSONDecoder().decode(CacheReturnRequest.self, from: JSONEncoder().encode(request))
         }
+    }
+
+    func testInvitationChecksNeverTakeThePhonesSingleUseNote() throws {
+        final class Outbound: @unchecked Sendable {
+            private let lock = NSLock()
+            private var next: CacheTeamNote?
+            private var calls = 0
+            func refresh(_ note: CacheTeamNote) { lock.withLock { next = note; calls = 0 } }
+            func take() -> CacheTeamNote? {
+                lock.withLock {
+                    defer { calls += 1; next = nil }
+                    return next
+                }
+            }
+            var count: Int { lock.withLock { calls } }
+        }
+        let f = try Fixture()
+        let pending = Outbound()
+        let host = f.host(team: { _ in pending.take() })
+        try f.move(host)
+        try f.lookup(host)
+        let note = CacheTeamNote(parts: [], reading: .init(agent: "watch", movedBytes: 1,
+            changeBytes: 0, creditedBytes: 0), owner: nil, advisor: nil)
+        pending.refresh(note)
+        host.prepareInvitation()
+        host.settle()
+        XCTAssertEqual(pending.count, 0)
+        XCTAssertNotNil(host.cacheReturn?.question)
+        XCTAssertEqual(host.cacheOutcome?.team, note)
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertNil(host.cacheOutcome?.team)
+        XCTAssertEqual(f.actions, 0)
     }
 
     func testMetadataMatchAloneCannotAuthorizeChangedContents() throws {

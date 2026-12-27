@@ -207,12 +207,16 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     return Self.card(offer, now: now, kept: kept)
   }
 
-  /// What the Mac did with the latest answer, for the registration it came from.
-  public var cacheOutcome: CacheOutcome? {
+  /// Internal checks compare only the receipt. They must not consume the next phone explanation.
+  var receiptOutcome: CacheOutcome? {
     lock.lock()
-    let shown = live == nil ? nil : outcome
-    lock.unlock()
-    // Asked outside the lock: the agents' note is looked up locally and only added to a finished result.
+    defer { lock.unlock() }
+    return live == nil ? nil : outcome
+  }
+
+  /// Outbound poll only. Read the single-use explanation outside the lock.
+  public var cacheOutcome: CacheOutcome? {
+    let shown = receiptOutcome
     guard let shown, shown.isFinal, let lookup = tools.team else { return shown }
     return shown.with(team: lookup(shown.offer))
   }
