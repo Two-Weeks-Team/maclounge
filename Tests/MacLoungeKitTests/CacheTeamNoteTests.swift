@@ -57,6 +57,27 @@ final class CacheTeamNoteTests: XCTestCase {
     ])
   }
 
+  func testExplanationRequiresACurrentSingleMoveAndIsNotRestoredFromDisk() throws {
+    let id = UUID()
+    let note = try JSONDecoder().decode(CacheTeamNote.self, from: Data(built.utf8))
+    let response = CacheOutcome(offer: id, state: .moved, planned: 1, moved: 1,
+                                folders: [.init(name: "build", state: .moved)], team: note)
+    var decision = CacheDecision(restoring: .init(answer: .init(offer: id, target: "row", revision: 1, approve: true)))
+    decision.receive(offer: nil, outcome: response, now: 1, shared: true)
+    XCTAssertEqual(decision.outcome?.team, note)
+    XCTAssertNil(decision.saved.outcome?.team)
+    decision.receive(offer: nil, outcome: response.with(team: nil), now: 2, shared: true)
+    XCTAssertNil(decision.outcome?.team)
+    decision.receive(offer: nil, outcome: response, now: 3, shared: true)
+    XCTAssertEqual(decision.outcome?.team, note)
+    let restored = CacheReturnView(offer: id, look: UUID(), generation: 1, inFlight: false,
+                                  folders: [.init(name: "build", state: .putBack)])
+    decision.receive(offer: nil, outcome: response, now: 4, shared: true, returned: restored)
+    XCTAssertNil(decision.outcome?.team)
+    decision.receive(offer: nil, outcome: response, now: 5, shared: false)
+    XCTAssertNil(decision.outcome)
+  }
+
   func testAnOlderMacWithoutTheNoteStillDecodes() throws {
     let old = #"{"offer":"00000000-0000-0000-0000-000000000001","state":"kept"}"#
     XCTAssertNil(try JSONDecoder().decode(CacheOutcome.self, from: Data(old.utf8)).team)

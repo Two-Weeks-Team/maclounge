@@ -1,5 +1,5 @@
 import Foundation
-import MacLoungeKit
+@testable import MacLoungeKit
 import XCTest
 @testable import MacFreeSpace
 
@@ -88,6 +88,50 @@ final class CacheProposalPinTests: XCTestCase {
         desk.update(nil)
         XCTAssertNil(desk.cacheOutcome, "nothing is shown once sharing stops")
         XCTAssertEqual(asked.shownWhenPinned.count, 1)
+    }
+
+    func testOnlyTheBoundOfferCanReceiveTheCloseOrTheExplanation() async throws {
+        let (root, _) = try fixture()
+        let pins = Pins()
+        let (desk, _) = desk(root, pins: pins)
+        let live = PhoneCacheDesk.Live(registration: "P", folders: .init(
+            registration: "P", paths: ["demo": root.path], bindings: ["demo": "A"]))
+        desk.update(live)
+        desk.searchIfNeeded()
+        desk.settle()
+        let offer = try XCTUnwrap(pins.made.first)
+        let key = try XCTUnwrap(CacheTeamLink.Key(offer))
+        let json = String(decoding: try JSONEncoder().encode(key), as: UTF8.self)
+        XCTAssertFalse(json.contains(root.path))
+        let row = CacheMoveBridge.PlanRow(closeID: UUID(), offer: offer.offer, index: 0, selection: key.selection)
+        let note = CacheTeamNote(parts: [], reading: nil, owner: nil, advisor: nil)
+        let link = CacheTeamLink { action, sent, reply in
+            XCTAssertEqual(sent, key)
+            switch action {
+            case "proposed": reply(.init(ready: true, row: nil, note: nil))
+            case "closedRow": reply(.init(ready: nil, row: row, note: nil))
+            case "team": reply(.init(ready: nil, row: nil, note: note))
+            default: XCTFail("Unexpected action")
+            }
+        }
+        var tools = PhoneCacheDesk.Tools()
+        link.attach(to: &tools)
+        let close = try XCTUnwrap(tools.closedRow)
+        XCTAssertNil(close(offer.offer, offer.scope, offer.target, offer.cache))
+        tools.proposed?(offer)
+        XCTAssertEqual(close(offer.offer, offer.scope, offer.target, offer.cache), row)
+        XCTAssertNil(close(offer.offer, offer.scope, "changed", offer.cache))
+        let replaced = PhoneCacheDesk.Live(registration: "P", folders: .init(
+            registration: "P", paths: ["demo": root.path], bindings: ["demo": "B"]))
+        XCTAssertNil(close(offer.offer, try XCTUnwrap(replaced.scope(root)), offer.target, offer.cache))
+        XCTAssertNil(link.note(offer.offer))
+        await link.refresh()
+        XCTAssertEqual(link.note(offer.offer), note)
+        XCTAssertNil(link.note(offer.offer))
+        await link.refresh()
+        link.reset()
+        XCTAssertNil(link.note(offer.offer))
+        XCTAssertNil(close(offer.offer, offer.scope, offer.target, offer.cache))
     }
 
     func testNoSavedNumberMeansNoPinButTheOfferStillShows() throws {

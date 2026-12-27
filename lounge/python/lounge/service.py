@@ -298,13 +298,21 @@ def storage_receipt(c, r):
     return bool(rows)
 
 
-def run(c, mode, canvas=True):
+def run(c, mode, canvas=True, *, cache_tasks=None):
     if mode == "live":
         from .connections import live_model
 
         live_model()  # Validate provider and credentials before claiming work.
     with (c.home / "runner.lock").open("a") as held:
         lock(held, wait=False)
+        # Only a trusted, in-process provider can bind a C4 offer to current appointments.
+        # A phone, frame, environment variable or ordinary replay cannot grant that access.
+        if mode == "live" and cache_tasks is not None:
+            from .cache_work import CacheWork
+
+            CacheWork.attach(c, cache_tasks)
+        else:
+            c.cache_work = None
         find = delivery(mode)[1]
         from .executor import routed
 

@@ -1,4 +1,5 @@
 import AppKit
+import MacFreeSpace
 import MacLoungeKit
 import Network
 
@@ -551,6 +552,9 @@ final class BridgeClient: ObservableObject {
     connection.start(queue: .main)
   }
   private func retry() {
+    let replies = cacheReplies
+    cacheReplies.removeAll()
+    for reply in replies.values { reply(nil) }
     connected = false
     socket?.cancel()
     socket = nil
@@ -719,6 +723,21 @@ final class BridgeClient: ObservableObject {
     default: break
     }
   }
+  private var cacheReplies: [String: @Sendable (CacheTeamLink.Reply?) -> Void] = [:]
+
+  func cacheWork(_ action: String, key: CacheTeamLink.Key,
+                 reply: @escaping @Sendable (CacheTeamLink.Reply?) -> Void) {
+    guard connected, shareWithPhone, let generation,
+          let bytes = try? JSONEncoder().encode(key),
+          let object = try? JSONSerialization.jsonObject(with: bytes),
+          let ref = send("cache_work", ["action": action, "key": object, "generation": generation], queue: false)
+    else { reply(nil); return }
+    cacheReplies[ref] = reply
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+      self?.cacheReplies.removeValue(forKey: ref)?(nil)
+    }
+  }
+
   private func consume(_ f: [String: Any]) {
     guard let kind = f["type"] as? String, let b = f["body"] as? [String: Any] else { return }
     cursor = max(cursor, f["seq"] as? Int ?? 0)
@@ -765,6 +784,13 @@ final class BridgeClient: ObservableObject {
         next, event: b["event"] as? String, title: b["title"] as? String,
         estimateMinutes: (b["estimate_minutes"] as? NSNumber)?.doubleValue)
       attend(.state(next, key: "\(item)/\(next)", urgent: b["urgent"] as? Bool ?? false))
+      return
+    }
+    if kind == "cache_work_reply" {
+      guard let ref = b["ref"] as? String, let waiting = cacheReplies.removeValue(forKey: ref) else { return }
+      guard connected, shareWithPhone, let generation, b["generation"] as? String == generation,
+            let data = try? JSONSerialization.data(withJSONObject: b) else { waiting(nil); return }
+      waiting(try? JSONDecoder().decode(CacheTeamLink.Reply.self, from: data))
       return
     }
     if kind == "storage_state" {

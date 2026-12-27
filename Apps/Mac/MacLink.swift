@@ -32,7 +32,7 @@ final class MacLink: ObservableObject {
             // A request that arrives after sharing stopped is refused, even while a poll is under way.
             storageSession.sharing = sharesDiskSpace
             // Turned off here: the cache offer and any question about a moved item end now, not at the next poll.
-            if !sharesDiskSpace { cacheDesk.update(nil) }
+            if !sharesDiskSpace { cacheTeam.reset(); cacheDesk.update(nil) }
             if !sharesDiskSpace { endFileVisit() }
         }
     }
@@ -124,7 +124,8 @@ final class MacLink: ObservableObject {
     // Orca names the chosen project again just before anything moves out of or back into its folder.
     // One owner for the offer, its result, the lookup of a moved item and any separate choice. Without a handler that
     // can act on one exact item, the separate choice is never asked; moves still keep their same-volume readings.
-    private let cacheDesk = PhoneCacheExactItem(tools: .init(confirm: { ActionGate.shared.confirms($0) }))
+    private let cacheDesk: PhoneCacheExactItem
+    private let cacheTeam: CacheTeamLink
     private var cacheWatch: [AnyCancellable] = []
     private var storageTrend = StorageTrend()
     /// Jobs started through maclounge-job; read every few seconds, never written by the app.
@@ -152,11 +153,21 @@ final class MacLink: ObservableObject {
     init() {
         // A change of sharing or of the chosen projects ends the cache offer and any question about a moved item at
         // once, so turning one off and on again between two polls is never taken for no change.
+        let team = CacheTeamLink { action, key, reply in
+            Task { @MainActor in
+                guard let bridge = BridgeClient.started else { reply(nil); return }
+                bridge.cacheWork(action, key: key, reply: reply)
+            }
+        }
+        var tools = PhoneCacheDesk.Tools(confirm: { ActionGate.shared.confirms($0) })
+        team.attach(to: &tools)
+        cacheTeam = team
+        cacheDesk = PhoneCacheExactItem(tools: tools)
         let desk = cacheDesk
         cacheWatch = [
-            PhoneSharingChoice.shared.$value.dropFirst().removeDuplicates().sink { _ in desk.update(nil) },
-            KnowingYou.shared.$projectChoiceUnsaved.dropFirst().sink { if $0 { desk.update(nil) } },
-            KnowingYou.shared.$reading.dropFirst().removeDuplicates().sink { _ in desk.update(nil) },
+            PhoneSharingChoice.shared.$value.dropFirst().removeDuplicates().sink { _ in team.reset(); desk.update(nil) },
+            KnowingYou.shared.$projectChoiceUnsaved.dropFirst().sink { if $0 { team.reset(); desk.update(nil) } },
+            KnowingYou.shared.$reading.dropFirst().removeDuplicates().sink { _ in team.reset(); desk.update(nil) },
         ]
         // What the desktop cat shows when Mac Agent and the lounge both have news.
         var catPhase = CatPhaseMixer()
@@ -291,7 +302,7 @@ final class MacLink: ObservableObject {
             // A new registration starts unasked: what an earlier one chose never reaches this iPhone.
             PhoneSharingChoice.shared.use(registration: VisitRegistration.tag(for: candidate.key))
             KnowingYou.shared.use(registration: VisitRegistration.tag(for: candidate.key))
-            cacheDesk.update(nil)
+            cacheTeam.reset(); cacheDesk.update(nil)
             cacheDesk.interruptReturns()
             agent.allowPhone = false
             agent.location = .unknown
@@ -316,7 +327,7 @@ final class MacLink: ObservableObject {
             try store.remove()
             PhoneSharingChoice.shared.forget()
             KnowingYou.shared.forget()
-            cacheDesk.update(nil)
+            cacheTeam.reset(); cacheDesk.update(nil)
             cacheDesk.interruptReturns()
             agent.allowPhone = false
             agent.location = .unknown
@@ -541,6 +552,9 @@ final class MacLink: ObservableObject {
         loadingDevices = true
         defer { loadingDevices = false }
 
+        // Registration, sharing and project changes invalidate the link during this await.
+        // Read the rest of the poll only after refreshing the single-use note.
+        if sharesDiskSpace && PhoneSharingChoice.shared.value.sends { await cacheTeam.refresh() }
         let current = registration
         wifiPeer.discover(key: current?.key)
         let metrics = sampler.snapshot(pressure: pressure.current())
@@ -568,6 +582,8 @@ final class MacLink: ObservableObject {
         if cacheShared, storagePressure.confirmedAlert != nil { cacheDesk.searchIfNeeded() }
         // Checks, off the main thread, whether the move this connection just made may be asked about once more.
         cacheDesk.prepareInvitation()
+        var cacheCard = cacheDesk.cacheOffer
+        if let id = cacheCard?.id { cacheCard?.experience = cacheTeam.note(id) }
         let request = MacPoll(metrics: outboundMetrics, receipt: receipt, visit: visits.outbound, storage: storage,
                               lounge: lounge.room, agent: agent.outbound, loungeCard: BridgeClient.started.flatMap { $0.shareWithPhone ? $0.phoneCard : nil },
                               darkAppearance: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua,
@@ -584,7 +600,7 @@ final class MacLink: ObservableObject {
                               projectReceipt: KnowingYou.shared.projectReceipt,
                               memory: KnowingYou.shared.view,
                               memoryReceipt: KnowingYou.shared.memoryReceipt,
-                              cacheOffer: cacheDesk.cacheOffer, cacheOutcome: cacheDesk.cacheOutcome,
+                              cacheOffer: cacheCard, cacheOutcome: cacheDesk.cacheOutcome,
                               cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn)
             .fittingRoom()
         let result = try? await perform {
@@ -634,7 +650,7 @@ final class MacLink: ObservableObject {
         let route = response.route
         // Another authenticated session, on another route or the same one after the connection was lost: a question
         // about a moved item is never carried over to it, before any answer in this reply is read.
-        if newSession { cacheDesk.interruptReturns() }
+        if newSession { cacheTeam.reset(); cacheDesk.interruptReturns() }
         if activeRoute != route {
             logger.notice("\(route.displayName, privacy: .public) updates active. Gap in seconds: \(gap, privacy: .public)")
             activeRoute = route
@@ -805,6 +821,7 @@ final class MacLink: ObservableObject {
     }
 
     private func markDisconnected() {
+        cacheTeam.reset()
         BridgeClient.started?.phoneLost()
         cacheDesk.interruptReturns()
         agent.location = .unknown

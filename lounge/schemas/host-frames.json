@@ -15,6 +15,7 @@
     "room_post",
     "room_handoff",
     "room_paste",
+    "cache_work",
     "room_stop",
     "storage_roots",
     "storage_candidate"
@@ -28,6 +29,7 @@
     "choose_recipient",
     "phone_confirm",
     "room_paste",
+    "cache_work",
     "room_stop"
   ]
 }

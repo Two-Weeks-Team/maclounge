@@ -5,11 +5,13 @@ import os
 import subprocess
 import sys
 from contextlib import contextmanager
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
 from cottage import core
 from lounge.cache_assignment_parent import AssignmentParent, observe_move
+from lounge.cache_work import CacheWork, Task, respond
 from test_cache_assignment_parent import stats
 from test_cache_parent import Fixture, state
 
@@ -56,6 +58,34 @@ class Reader:
         return 107
 
 
+def from_desk(book, action, proposal):
+    from lounge.daemon import drain
+    from lounge.host_transport import generation
+
+    token = generation(Path(book.file).parent)
+    ref = core.uid()
+    frame = dict(
+        id=ref,
+        v=1,
+        ts=core.stamp(),
+        type="cache_work",
+        body=dict(action=action, generation=token, key=proposal),
+    )
+    book.q("INSERT INTO inbox VALUES(?,?)", ref, json.dumps(frame))
+    drain(book)
+    assert not book.q("SELECT 1 FROM inbox WHERE data!=''")
+    answers = [
+        json.loads(data)
+        for (data,) in book.q("SELECT body_json FROM bridge_queue WHERE kind='cache_work_reply'")
+        if json.loads(data)["ref"] == ref
+    ]
+    if not answers:
+        return None
+    (answer,) = answers
+    assert answer.pop("generation") == token and answer.pop("ref") == ref
+    return answer
+
+
 def run(stage, src, workspace):
     folder = Path(os.environ["C5_HISTORY_ML_STORE"])
     if stage != "complete":
@@ -68,14 +98,45 @@ def run(stage, src, workspace):
     ]
     f = Fixture(folder, Path(workspace), json.loads(Path(src).read_bytes()), *ids)
     case = os.environ["ROW_CASE"]
-    with swift(folder, "start") as (phone, send, call):
+    with swift(folder, "start") as (proposal, send, call):
+        phone = {k: proposal[k] for k in ("offer", "selection", "index")}
         f.grant["phoneRow"] = phone
         # The only proposal in an initially empty, serial fixture ledger.
         f.plan["seq"] = json.loads((folder / "book.json").read_bytes())["hostSequence"]
-        f.bind_fixture(stage)
+        # The host can only pin the actual open publication. No "latest" lookup on resume.
+        f.active = deepcopy(f.scope)
+        f.next_pin = None
         p = f.reopen()
+        assert proposal["seq"] == f.plan["seq"] and proposal["at"] == BASE - 1000
+        # The socket supplies only a lookup key. No trusted host means no result.
+        frame = dict(id="first", body=dict(action="proposed", generation="g", key=proposal))
+        assert respond(f.core, frame, "g") is None
+        service = CacheWork.attach(f.core, lambda offer: Task(p, proposal, save_publication=save))
+
+        def save(pin):
+            nonlocal p
+            assert "publication" not in f.scope
+            f.scope["publication"] = pin
+            f.active = deepcopy(f.scope)
+            p = type(p)(
+                f.core, f.scope, f.current, program=f.program, sha256=f.sha, workspace=f.workspace
+            )
+            return True
+
+        assert respond(f.core, frame, "old") is None
+        assert from_desk(f.core, "proposed", proposal) == {"ready": True}
+        assert respond(f.core, frame, "g")["ready"]
+        assert p.publication() is None
+        assert service.lookup("proposed", dict(proposal, seq=999)) is None
+        f.proposal = proposal
         assert isinstance(f.core.db, core._core.Database) == (engine == "rust")
-        reads = {k: p.read(k)["receipt"]["id"] for k in f.scope["writers"]}
+        opened = {k: p.read(k) for k in f.scope["writers"]}
+        assert opened["researcher"]["body"] == opened["reviewer"]["body"]
+        reads = {k: r["receipt"]["id"] for k, r in opened.items()}
+        assert all(
+            r["receipt"]["evidence_id"] == f.scope["publication"]["evidence_id"]
+            for r in opened.values()
+        )
         f.clock = 12
         assert p.opinion("researcher", reads["researcher"], dict(forecastBytes=100))
         f.clock = 13
@@ -84,12 +145,42 @@ def run(stage, src, workspace):
             reads["reviewer"],
             dict(vote="disagree", reason="Candidate is still in use", prediction="moved"),
         )
+        f.answer = None
+        if case == "next":
+            req = p.consult(reads, {"kind": "request"})
+            key = req["receipt"]["id"]
+            f.clock = 14
+            seen = p.consult(reads, dict(kind="read", consultation_id=key))
+            assert seen["opinion"] == dict(forecastBytes=100)
+            f.clock = 15
+            reply = dict(
+                kind="reply",
+                consultation_id=key,
+                citation=seen["citation"],
+                value=dict(vote="disagree", reason="Candidate is still in use", prediction="moved"),
+            )
+            assert p.consult(reads, dict(reply, citation=[])) is None
+            f.answer = p.consult(reads, reply)
+            assert f.answer and f.answer == p.consult(reads, reply)
+            assert f.answer["stage"] == "replied" and f.answer["receipt"] == req["receipt"]
+            f.reads = reads
+            assert len(state(f.workspace)[2]) == 1
         f.phase, f.clock = "closing", 16
-        key = p.commit(reads)
-        assert key
-        f.phase, f.clock = "closed", 17
-        pin = p.confirm()
-        assert pin and pin["closeID"] == key
+
+        def closed(close):
+            f.phase, f.clock = "closed", 17
+            return True
+
+        service.resolve = lambda offer: Task(p, proposal, reads=reads, reopen=closed)
+        if case == "next":
+            # Lost local acknowledgement after the AC seal and ML commit.
+            assert p.commit(reads)
+            p = f.reopen()
+            service = CacheWork(f.core, lambda offer: Task(p, proposal, reads=reads, reopen=closed))
+        f.core.cache_work = service
+        pin = from_desk(f.core, "closedRow", proposal)["row"]
+        assert pin and pin == service.lookup("closedRow", proposal)["row"]
+        assert len(state(f.workspace)[3]) == 1
         send(json.dumps(pin))
         assert call("read") is None
         send("partial" if case == "partial" else "answer")
@@ -274,7 +365,29 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
         after = stats(f)
         assert len(after[0]["evidence"]) == 3 and after[0]["signals"] == original[0]["signals"]
         return dict(read_calls=1, imported=1, read_back=0)
-    observed = observe()
+    if case == "next":
+        task = Task(
+            p,
+            f.proposal,
+            reads=f.reads,
+            completed=get,
+            cited=lambda _, nonce: call("cite " + nonce),
+            observer=reader,
+            now=lambda: BASE + 4000,
+            consultation=lambda: f.answer,
+        )
+        desk = CacheWork.attach(f.core, lambda offer: task)
+        with patch.object(core, "stamp", return_value="2023-11-14T22:13:25.000Z"):
+            result = from_desk(f.core, "team", f.proposal)
+            assert result and result["note"]["reading"]["agent"] == "watch"
+            assert result["note"]["parts"][1]["answered"] == "viewer"
+            assert desk.lookup("team", f.proposal) == result
+        (observed,) = f.core.data(
+            "SELECT data FROM signals WHERE event=? AND json_extract(data,'$.kind')='cache_readback'",
+            f.plan["event"],
+        )
+    else:
+        observed = observe()
     assert observed
     d = observed["detail"]
     assert (d["beforeBytes"], d["freeBytes"], d["deltaBytes"], d["creditedBytes"]) == (
@@ -292,20 +405,8 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
     assert observe() is None and len(reader.calls) == 3 and before == stats(f)
     if case in ("next", "empty", "unavailable"):
         return check_next(f, p, call, pin, receipt, d, reader, case, current, access)
-    event = f.plan["event"]
-    following = dict(
-        allowed=True,
-        physical_id="workspace",
-        following=f.following,
-        following_publication=f.next_pin,
-        at=BASE + 6000,
-        roles=dict(owner=["viewer"], advisor=["advisor"]),
-        denied=[],
-        origins=[event],
-    )
-    service = AssignmentParent(
-        f.core, current=lambda: following, origins={event: (p, lambda: live_row(p, read=get))}
-    )
+    b = call("next")
+    service = following_service(f, p, call, pin, b, case)
     saved = service.propose()
     assert saved and saved["detail"]["owner"]["errorBytes"] == 7
     assert service.recipients(saved["id"]) == dict(owner="viewer", advisor="advisor")
@@ -336,10 +437,27 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
 def following_service(f, p, call, pin, b, case, roles=None, models=None):
     """B, a real second C4 offer, with its own saved number, time and publication."""
     from lounge.cache_live_row import live_row
-    from test_cache_parent import publication
 
     f.following["plan"]["seq"] = b["seq"]
-    f.next_pin = publication(f.workspace, f.following, f.clock)
+    # Separate proposal, same registration. Only B's open planning context may ask for B.
+    plan_b = deepcopy(f.scope)
+    del plan_b["publication"]
+    plan_b["target"] = f.following
+    plan_b["closing"].update(
+        plan=f.following["plan"],
+        execution="second-execution",
+        phoneRow=dict(offer=b["offer"], index=0, selection=b["selection"]),
+    )
+    with (
+        patch.object(f, "active", plan_b),
+        patch.object(f, "scope", plan_b),
+        patch.object(f, "phase", "planning"),
+        patch.object(f, "pending", True),
+    ):
+        f.next_pin = type(p)(
+            p.book, plan_b, f.current, program=f.program, sha256=f.sha, workspace=f.workspace
+        ).publication()
+    assert f.next_pin and f.next_pin["evidence_id"] != f.scope["publication"]["evidence_id"]
     following = dict(
         allowed=True,
         physical_id="workspace",
@@ -368,6 +486,16 @@ def following_service(f, p, call, pin, b, case, roles=None, models=None):
     service = AssignmentParent(
         f.core, current=lambda: following, origins={f.plan["event"]: (p, row)}
     )
+    plan_b["publication"] = f.next_pin
+
+    def active_b(action, role):
+        live = f.current(action, role)
+        live.update(scope=plan_b, phase="planning", pending=True)
+        return live
+
+    service.b = type(p)(
+        p.book, plan_b, active_b, program=f.program, sha256=f.sha, workspace=f.workspace
+    )
     service.following = following
     service.row = row
     service.strict = AssignmentParent(
@@ -378,7 +506,7 @@ def following_service(f, p, call, pin, b, case, roles=None, models=None):
     return service
 
 
-def team_note(p, d, saved, row):
+def team_note(p, d, saved, row, reads, asked):
     """What the iPhone may be told, from the committed rows and a ledger-only row."""
     from lounge.cache_team_note import explain
 
@@ -399,9 +527,8 @@ def team_note(p, d, saved, row):
         advisor=dict(agent="advisor", reason="reviewMatched"),
     ), note
     # Two separate opinions never read as a request and its answer.
-    reads = dict(researcher=1, reviewer=2)
-    asked = dict(stage="replied", receipt=dict(id=9, research_read_id=1, review_read_id=2))
-    other = dict(asked, receipt=dict(asked["receipt"], review_read_id=3))
+    assert asked["stage"] == "replied"
+    other = dict(asked, receipt=dict(asked["receipt"], review_read_id=reads["reviewer"] + 1))
     assert (
         explain(p, row=receipt, assignment=saved, consultation=asked, reads=reads)["parts"][1][
             "answered"
@@ -418,7 +545,7 @@ def team_note(p, d, saved, row):
     # Another row, or none at all: no reading is shown.
     assert explain(p, row=dict(receipt, index=1), assignment=saved)["reading"] is None
     assert explain(p, row=None, assignment=saved)["reading"] is None
-    return note
+    return explain(p, row=receipt, assignment=saved, consultation=asked, reads=reads)
 
 
 def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
@@ -444,6 +571,29 @@ def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
         f.replaced(p, "republished", service.propose)
         assert stats(f) == before and call("counts") == [0, 0]
         return dict(b_seq=b["seq"], unavailable="held", proposals=0)
+    if case in ("next", "empty"):
+        key = dict(b, index=0)
+        del key["pinned"]
+
+        def resolve(offer):
+            if offer == key["offer"]:
+                return Task(service.b, key, assignment=service)
+            if offer == f.proposal["offer"]:
+                return Task(p, f.proposal, reads=f.reads, consultation=lambda: f.answer)
+
+        bdesk = CacheWork.attach(f.core, resolve)
+        assert bdesk.lookup("proposed", key)
+        assert bdesk.lookup("team", dict(key, binding="other")) is None
+        bnote = from_desk(f.core, "team", key)
+        if case == "empty":
+            assert (
+                bnote
+                and not bnote["note"]["parts"]
+                and bnote["note"]["owner"]["reason"] == "noExperience"
+            )
+        else:
+            assert bnote and bnote["note"]["owner"]["agent"] == "viewer"
+        assert bdesk.lookup("team", key) == bnote
     saved = service.propose()
     assert saved, "B got no owner or advisor from A's recorded experience"
     detail = saved["detail"]
@@ -462,7 +612,22 @@ def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
     assert owner["readBy"] == advisor["readBy"] == d["readBy"] == "watch"
     assert owner["seq"] == d["seq"] == receipt["seq"] + 1 and detail["at"] == b["at"]
     assert service.recipients(saved["id"]) == dict(owner="viewer", advisor="advisor")
-    note = team_note(p, d, saved, service.row)
+    note = team_note(p, d, saved, service.row, f.reads, f.answer)
+    desk = CacheWork(
+        f.core,
+        lambda offer: Task(
+            p,
+            f.proposal,
+            reads=f.reads,
+            cited=lambda pin, nonce: call("cite " + nonce),
+            consultation=lambda: f.answer,
+        ),
+    )
+    assert bnote == {"note": note}
+    assert desk.lookup("team", f.proposal) == {"note": dict(note, owner=None, advisor=None)}
+    with patch.dict(access, canRead=False):
+        assert desk.lookup("team", f.proposal) is None
+    assert desk.lookup("team", dict(f.proposal, index=1)) is None
     # Citing reads neither the volume nor A's row again and moves nothing.
     assert len(reader.calls) == 3 and call("counts") == [0, 0]
     assert service.propose() == saved
@@ -489,8 +654,10 @@ def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
     except ValueError:
         gone = None
     held = explain(p, row=gone, assignment=None)
+    assert bdesk.lookup("team", key) is None
+    assert desk.lookup("team", f.proposal) is None
     assert held["reading"] is None and held["owner"] is None and held["advisor"] is None
-    assert held["parts"] == note["parts"]
+    assert all("answered" not in part for part in held["parts"])
     (f.folder / "next.json").write_text(json.dumps(dict(b=b, selection=saved), sort_keys=True))
     (f.folder / "next-note.json").write_text(json.dumps(note, sort_keys=True))
     return dict(

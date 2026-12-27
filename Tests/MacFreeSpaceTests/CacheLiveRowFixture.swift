@@ -21,7 +21,7 @@ final class CacheLiveRowFixture: @unchecked Sendable {
     #if !BEFORE_CITE
     var proposals: [PhoneCacheDesk.Proposal] = []
     #endif
-    struct Next: Encodable { let offer: String; let seq: Int; let at: Int64; let pinned: Bool }
+    struct Next: Encodable { let offer: String; let seq: Int; let at: Int64; let pinned: Bool; let selection: String; var binding: String? = nil }
     func live(_ binding: String = "project") -> PhoneCacheDesk.Live {
         .init(registration: registration, folders: .init(registration: registration,
               paths: ["alias": root.path], bindings: ["alias": binding]))
@@ -76,7 +76,11 @@ final class CacheLiveRowFixture: @unchecked Sendable {
         }
         let scope = live().scope(root)!
         let key = CacheMoveBridge.selectionKey(offer: card.id, scope: scope, target: card.target, index: 0)
-        try emit(["offer": card.id.uuidString.lowercased(), "selection": key])
+        if first {
+            try emit(CacheTeamLink.Key(proposals[0])!)
+        } else {
+            try emit(["offer": card.id.uuidString.lowercased(), "selection": key])
+        }
         guard let line = readLine() else { return }
         pin = try JSONDecoder().decode(CacheMoveBridge.PlanRow.self, from: Data(line.utf8))
         let answer = CacheAnswer(offer: card.id, target: card.target, revision: card.revision, approve: true)
@@ -112,13 +116,15 @@ final class CacheLiveRowFixture: @unchecked Sendable {
                 guard let b = desk.cacheOffer, b.id != card.id else { try emit(Optional<Next>.none); continue }
                 #if BEFORE_CITE
                 let seq = try ledger.read().hostSequence ?? 0
-                try emit(Next(offer: b.id.uuidString.lowercased(), seq: seq, at: 1700000006000, pinned: false))
+                try emit(Next(offer: b.id.uuidString.lowercased(), seq: seq, at: 1700000006000, pinned: false, selection: ""))
                 #else
                 guard proposals.count == 1, let made = proposals.last, made.offer == b.id else {
                     try emit(Optional<Next>.none); continue
                 }
                 try emit(Next(offer: b.id.uuidString.lowercased(), seq: made.stamp.sequence,
-                              at: Int64(made.stamp.at.timeIntervalSince1970) * 1000, pinned: true))
+                              at: Int64(made.stamp.at.timeIntervalSince1970) * 1000, pinned: true,
+                              selection: CacheMoveBridge.selectionKey(offer: made.offer, scope: made.scope,
+                                                                     target: made.target, index: 0), binding: CacheTeamLink.Key(made)?.binding))
                 #endif
             case "answer", "partial", "replay":
                 partial = action == "partial"
