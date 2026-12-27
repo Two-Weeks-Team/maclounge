@@ -161,3 +161,195 @@ public final class CacheSurvey: @unchecked Sendable {
         }, selected: selected)
     }
 }
+
+public enum TeamRuleKey: String, Decodable, CaseIterable, Sendable {
+    case minimumIdleDays = "cache.min_idle_days"
+}
+
+/// A local, read-only projection of the host's trial for one candidate survey.
+/// The host has already checked the current revision. Never pass this filter
+/// to the approval or execution path, or cache it across surveys.
+struct CacheSurveyRule: Decodable, Sendable {
+    let device: String
+    let at, days, version: Int
+
+    private struct Field: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: Field.self)
+        device = try data.decode(String.self, forKey: Field(stringValue: "device"))
+        at = try data.decode(Int.self, forKey: Field(stringValue: "at"))
+        days = try data.decode(Int.self, forKey: Field(stringValue: "days"))
+        version = try data.decode(Int.self, forKey: Field(stringValue: "version"))
+        let key = try data.decode(TeamRuleKey.self, forKey: Field(stringValue: "key"))
+        guard data.allKeys.count == 5, !device.isEmpty, key == .minimumIdleDays,
+              (version == 1 && days == 7) || (version == 2 && days == 3) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                                                    debugDescription: "Invalid cache survey"))
+        }
+    }
+
+    /// Apply after user scope, protection checks and BuildCaches.classify.
+    /// An unknown modification time is not evidence of inactivity.
+    func includes(device: String, now: Int, ready: Bool, idleSeconds: Int?) -> Bool {
+        guard ready, self.device == device, at == now, let idleSeconds else { return false }
+        return idleSeconds >= days * 86_400
+    }
+}
+
+extension CacheSurvey {
+    /// Local opaque references from the host. The C7 event sequence and the C4
+    /// folder revision are independent. Change grant on any interruption.
+    public struct Binding: Decodable, Equatable, Sendable {
+        let device, registration, grant, proposal, evidence: String
+        let selection, current, sequence: Int
+
+        public init(device: String, registration: String, grant: String, selection: Int,
+                    proposal: String, evidence: String, current: Int, sequence: Int) {
+            self.device = device
+            self.registration = registration
+            self.grant = grant
+            self.selection = selection
+            self.proposal = proposal
+            self.evidence = evidence
+            self.current = current
+            self.sequence = sequence
+        }
+    }
+
+    public typealias Live = (scope: PhoneCacheOffer.Scope, binding: Binding, checkedAt: Date)
+
+    fileprivate struct Projection: Decodable, Sendable {
+        let binding: Binding
+        let survey: CacheSurveyRule
+        let end: Int?
+        let decision: String?
+
+        func valid(at date: Date) -> Bool {
+            guard let end else {
+                return decision == nil && binding.current == 1 && survey.version == 1
+            }
+            guard let deadline = Double(exactly: end) else { return false }
+            if survey.at < end {
+                // Never finish a three-day search after the trial has expired.
+                return decision == nil && binding.current == 2 && survey.version == 2
+                    && Double(survey.at) >= deadline - 7 * 86_400 && date.timeIntervalSince1970 < deadline
+            }
+            switch decision {
+            case nil: return binding.current == 2 && survey.version == 1
+            case "keep": return binding.current == 2 && survey.version == 2
+            case "rollback": return binding.current == 1 && survey.version == 1
+            default: return false
+            }
+        }
+    }
+
+    /// Reconcile an independently authorized host binding with the same C6
+    /// device and sharing epoch, without beginning a second survey. The host
+    /// must still verify the current look and the registration alias.
+    public func liveRule(scope: PhoneCacheOffer.Scope, binding: Binding, checkedAt: Date) -> Live? {
+        lock.withLock {
+            guard !disabled, let book, scope.projectBinding?.isEmpty == false,
+                  live?.scope(scope.root) == scope, scope.revision == binding.selection,
+                  book.device.uuidString == binding.device,
+                  book.epoch.uuidString == binding.grant else { return nil }
+            return (scope, binding, checkedAt)
+        }
+    }
+
+    /// The original candidate as it was proposed, correlated locally with
+    /// the saved C4 offer. No paths, contents, fingerprint or access grant.
+    public struct Audit: Encodable, Sendable {
+        let offer: UUID
+        let selectionRevision, proposedAt, proposalSeq, version: Int
+        let allocatedBytes: Int64
+        let idleSeconds: Int
+    }
+
+    /// Keep only for this look. Recheck at publication even when other
+    /// selected folders were scanned after the winning candidate.
+    public struct Selection: Sendable {
+        public let rows: [CacheCandidate]
+        fileprivate let scope: PhoneCacheOffer.Scope
+        fileprivate let proof: Projection
+        fileprivate let now, checked: Date
+
+        public func valid(current: () -> Live?) -> Bool {
+            guard let latest = current(), latest.scope == scope, latest.binding == proof.binding,
+                  latest.checkedAt.timeIntervalSince1970.isFinite, latest.checkedAt >= checked else { return false }
+            return latest.checkedAt.timeIntervalSince(now) < PhoneCacheDesk.searchPause
+                && proof.valid(at: latest.checkedAt)
+        }
+
+        public func audit(_ proposal: PhoneCacheDesk.Proposal, current: () -> Live?) -> Audit? {
+            guard proposal.scope == scope, !proposal.target.isEmpty, proposal.stamp.at == now,
+                  proposal.stamp.sequence > 0, rows.contains(where: { $0.cache == proposal.cache }),
+                  let age = CacheSurvey.age(of: proposal.cache, at: now), valid(current: current) else { return nil }
+            return Audit(offer: proposal.offer, selectionRevision: scope.revision, proposedAt: proof.survey.at,
+                         proposalSeq: proposal.stamp.sequence, version: proof.survey.version,
+                         allocatedBytes: proposal.cache.allocated, idleSeconds: age)
+        }
+    }
+
+    private static func age(of cache: BuildCache, at time: Date) -> Int? {
+        guard !cache.items.isEmpty, cache.items.count == cache.folders.count,
+              cache.items.allSatisfy({ $0.modified > .distantPast && $0.modified <= time }) else { return nil }
+        return Int(exactly: time.timeIntervalSince(cache.modified).rounded(.down))
+    }
+
+    /// Read only a committed cache_survey.project response. Supply current from
+    /// the live local host, never from that response. nil means withhold this
+    /// survey. Keep the original eligibility closure for approval and execution.
+    public static func candidates(scope: PhoneCacheOffer.Scope, now: Date,
+                                  activity: CacheActivity, record: CacheRecord, eligible: (BuildCache) -> Bool,
+                                  current: () -> Live?, read: () -> Data?,
+                                  observed: ([CacheCandidate]) -> Void) -> Selection? {
+        var original: [CacheCandidate]?
+        let choice = candidates(scope: scope, now: now, current: current, read: read) { selected, at in
+            let rows = CacheReview.candidates(in: selected.root, now: at, activity: activity,
+                                              record: record, eligible: eligible)
+            original = rows
+            return rows
+        }
+        guard let choice, let original else { return nil }
+        observed(original) // C6 keeps the original classification, including all keep reasons.
+        return choice.valid(current: current) ? choice : nil
+    }
+
+    static func candidates(scope: PhoneCacheOffer.Scope, now: Date,
+                           current: () -> Live?, read: () -> Data?,
+                           classify: (PhoneCacheOffer.Scope, Date) -> [CacheCandidate]) -> Selection? {
+        guard scope.root.isFileURL, !scope.registration.isEmpty, scope.revision >= 0,
+              scope.projectBinding?.isEmpty == false,
+              let first = current(), first.scope == scope, first.binding.selection == scope.revision,
+              now.timeIntervalSince1970.isFinite, first.checkedAt.timeIntervalSince1970.isFinite,
+              first.checkedAt >= now else { return nil }
+        let b = first.binding
+        guard b.sequence > 0, [b.device, b.registration, b.grant, b.proposal, b.evidence].allSatisfy({
+            !$0.isEmpty && $0 == $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }), let bytes = read(), let proof = try? JSONDecoder().decode(Projection.self, from: bytes),
+              proof.binding == b, proof.survey.device == b.device,
+              let tick = Double(exactly: proof.survey.at),
+              tick <= now.timeIntervalSince1970, now.timeIntervalSince1970 < tick + 1 else { return nil }
+
+        func check(after time: Date) -> Date? {
+            guard let live = current(), live.scope == scope, live.binding == b,
+                  live.checkedAt.timeIntervalSince1970.isFinite, live.checkedAt >= time,
+                  live.checkedAt.timeIntervalSince(now) < PhoneCacheDesk.searchPause,
+                  proof.valid(at: live.checkedAt) else { return nil }
+            return live.checkedAt
+        }
+        guard let checked = check(after: first.checkedAt) else { return nil }
+        let rows = classify(scope, now).filter { row in
+            guard row.status == .ready, let age = Self.age(of: row.cache, at: now) else { return false }
+            return proof.survey.includes(device: b.device, now: proof.survey.at, ready: true, idleSeconds: age)
+        }
+        guard let final = check(after: checked) else { return nil }
+        return Selection(rows: rows, scope: scope, proof: proof, now: now, checked: final)
+    }
+}

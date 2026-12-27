@@ -10,6 +10,7 @@ capabilities, source bodies, paths, answers or completed Tasks.
 
 from copy import deepcopy
 from pathlib import Path
+from threading import get_ident
 
 from cottage.core import canonical, sha
 from .cache_assignment_parent import AssignmentParent
@@ -37,6 +38,7 @@ class CacheHost:
     def __init__(self, book):
         self.book = book
         self.entries = {}
+        self._input_thread = None
         self.receive = getattr(book, "cache_inputs", None)
         book.cache_inputs = None
 
@@ -48,12 +50,23 @@ class CacheHost:
         return host
 
     def poll(self):
-        if self.receive is not None:
+        if self.receive is not None and self._input_thread is None:
+            self._input_thread = get_ident()
             try:
                 self.receive(self)
             except Exception:
                 # Failed refresh invalidates live grants, never the C4 offer.
                 self.entries.clear()
+            finally:
+                self._input_thread = None
+
+    @_hold
+    def cache_rule(self, action, *, now, current, read=None):
+        """Paired local C7 operation. No frame, approval or settings writer."""
+        from .cache_trial_host import transact
+
+        _require(self._input_thread == get_ident())
+        return transact(self, action, now=now, current=current, read=read)
 
     @_hold
     def register(
