@@ -169,7 +169,8 @@ final class MacLink: ObservableObject {
         let key: Data
     }
 
-    init(inventory: ProjectJobMonitor.Inventory? = nil, readGap: ReadGapHost) {
+    init(inventory: ProjectJobMonitor.Inventory? = nil, readGap: ReadGapHost,
+         installTrial: ((CacheSurvey, CacheLedger) -> CacheTrialLink)? = nil) {
         self.readGap = readGap
         readGapAuthority = ReadGapAuthority(host: readGap)
         projectJobs = ProjectJobMonitor(file: .applicationSupport("WorkAdvice.json", folder: "org.maclounge.mac"),
@@ -189,6 +190,10 @@ final class MacLink: ObservableObject {
         }
         var tools = PhoneCacheDesk.Tools(confirm: { ActionGate.shared.confirms($0) })
         tools.survey = survey
+        // Only a paired installation can supply a trial. It must keep the link
+        // installed across interruptions and return unknown enrollment on loss
+        // of authority. Use this desk's survey and receipts for observations.
+        tools.trial = installTrial?(survey, tools.ledger)
         team.attach(to: &tools)
         cacheTeam = team
         cacheDesk = PhoneCacheExactItem(tools: tools)
