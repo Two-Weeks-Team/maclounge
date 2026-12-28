@@ -41,6 +41,8 @@ public struct CacheCandidate: Equatable, Sendable {
         case uniqueSource
         /// Test results are inside; they are kept wherever they are.
         case holdsResults
+        /// The user confirmed in MacLounge that there was recent activity in this project.
+        case confirmedActivity
     }
     public enum Status: Equatable, Sendable { case keep([Reason]), ready }
     public let cache: BuildCache
@@ -50,6 +52,25 @@ public struct CacheCandidate: Equatable, Sendable {
 }
 
 /// What runs on this Mac, asked through injectable checks so tests never look at real processes.
+/// What MacLounge says about the user's confirmed lines: whether one about recent activity holds a project folder.
+/// MacLounge sets it whenever its lines or the projects it may read change; until then nothing is held.
+public enum ConfirmedActivity {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var check: @Sendable (URL) -> Bool = { _ in false }
+
+    public static func use(_ check: @escaping @Sendable (URL) -> Bool) {
+        lock.lock(); defer { lock.unlock() }
+        self.check = check
+    }
+
+    public static func holds(_ project: URL) -> Bool {
+        lock.lock()
+        let check = self.check
+        lock.unlock()
+        return check(project)
+    }
+}
+
 public struct CacheActivity: Sendable {
     /// true when a process has a file open under the folder, nil when that cannot be told.
     public var openFiles: @Sendable (URL) -> Bool?
@@ -60,11 +81,17 @@ public struct CacheActivity: Sendable {
     /// branch or tag; nil when git cannot tell.
     public var reproducible: @Sendable (URL) -> Bool?
 
+    /// true when the user confirmed a line about recent activity in the project folder that may still be used. It only
+    /// keeps; it never makes a cache ready.
+    public var confirmedActivity: @Sendable (URL) -> Bool
+
     public init(openFiles: @escaping @Sendable (URL) -> Bool?, working: @escaping @Sendable (URL) -> Bool?,
-                reproducible: @escaping @Sendable (URL) -> Bool? = CacheActivity.gitReproducible) {
+                reproducible: @escaping @Sendable (URL) -> Bool? = CacheActivity.gitReproducible,
+                confirmedActivity: @escaping @Sendable (URL) -> Bool = { _ in false }) {
         self.openFiles = openFiles
         self.working = working
         self.reproducible = reproducible
+        self.confirmedActivity = confirmedActivity
     }
 
     /// Only what a remote holds comes back: no changes, untracked or ignored files, no stash, and no commit (HEAD,
@@ -111,7 +138,8 @@ public struct CacheActivity: Sendable {
             let (c3, args) = run("/bin/ps", ["-ww", "-o", "args=", "-p", pids.map(String.init).joined(separator: ",")], timeout: 20)
             guard c3 == 0 || c3 == 1 else { return nil }
             return args.contains(root)
-        })
+        },
+        confirmedActivity: { ConfirmedActivity.holds($0) })
 
     static let buildTools: Set<String> = ["cargo", "rustc", "swift-build", "swift-frontend", "swift-package", "xcodebuild",
                                           "XCBBuildService", "SWBBuildService", "clang", "ld"]
@@ -398,6 +426,7 @@ public enum BuildCaches {
             if c.items.contains(where: \.shared) { why.append(.shared) }
             if checkouts(c).contains(where: { activity.reproducible($0) != true }) { why.append(.uniqueSource) }
             if c.folders.contains(where: holdsResults) { why.append(.holdsResults) }
+            if activity.confirmedActivity(URL(fileURLWithPath: c.project)) { why.append(.confirmedActivity) }
             return CacheCandidate(cache: c, status: why.isEmpty ? .ready : .keep(why), regenerated: record.regenerated(c))
         }
     }
@@ -500,6 +529,7 @@ extension CacheCandidate.Reason {
         case .shared: .shared
         case .uniqueSource: .onlyCopy
         case .holdsResults: .unexpectedKind
+        case .confirmedActivity: .running
         }
     }
 }

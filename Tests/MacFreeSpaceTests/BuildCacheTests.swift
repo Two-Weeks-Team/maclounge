@@ -103,6 +103,21 @@ final class BuildCacheTests: XCTestCase {
         XCTAssertEqual(status(CacheActivity(openFiles: { _ in nil }, working: { _ in false })), .keep([.unchecked]))
         XCTAssertEqual(status(CacheActivity(openFiles: { _ in false }, working: { _ in true })), .keep([.activeWork]))
         XCTAssertEqual(status(CacheActivity(openFiles: { _ in false }, working: { _ in nil })), .keep([.activeWork]))
+        // A line the user confirmed about recent activity in the project keeps its build products, and only its own.
+        let project = URL(fileURLWithPath: caches[0].project).standardizedFileURL
+        let confirmed = CacheActivity(openFiles: { _ in false }, working: { _ in false }, reproducible: { _ in true },
+                                      confirmedActivity: { $0.standardizedFileURL == project })
+        XCTAssertEqual(status(confirmed), .keep([.confirmedActivity]))
+        let elsewhere = CacheActivity(openFiles: { _ in false }, working: { _ in false }, reproducible: { _ in true },
+                                      confirmedActivity: { _ in false })
+        XCTAssertEqual(status(elsewhere), .ready)
+        // The Disk Space window's own check asks what MacLounge set.
+        let system = CacheActivity(openFiles: { _ in false }, working: { _ in false }, reproducible: { _ in true },
+                                   confirmedActivity: CacheActivity.system.confirmedActivity)
+        XCTAssertEqual(status(system), .ready)
+        ConfirmedActivity.use { $0.standardizedFileURL == project }
+        defer { ConfirmedActivity.use { _ in false } }
+        XCTAssertEqual(status(system), .keep([.confirmedActivity]))
     }
 
     private func mover() -> ResultCleanup.Mover {

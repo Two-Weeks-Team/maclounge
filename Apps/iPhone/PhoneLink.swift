@@ -4,6 +4,54 @@ import Network
 import OSLog
 import UIKit
 
+/// These identities belong to the visible controls on this phone. They never enter a reply.
+struct MemoryControls {
+    struct Item: Identifiable, Equatable {
+        let id = UUID()
+        let entry: MemoryEntry
+        var callID: String { "memory:\(id)" }
+    }
+
+    fileprivate let registration: String
+    let card: Item?
+    let kept: [Item]
+    let deleted: [Item]
+
+    fileprivate init(_ view: MemoryView, registration: String, previous: Self?) {
+        self.registration = registration
+        let prior = previous?.registration == registration ? previous : nil
+        // An unrelated list change must leave the open draft alone.
+        if let old = prior?.card, old.entry == view.card {
+            card = old
+        } else {
+            card = view.card.map { Item(entry: $0) }
+        }
+        kept = Self.rows(view.kept, prior?.kept)
+        deleted = Self.rows(view.deleted, prior?.deleted)
+    }
+
+    private static func rows(_ entries: [MemoryEntry], _ old: [Item]?) -> [Item] {
+        var prior = Dictionary(grouping: old ?? [], by: \.entry.id)
+        return entries.map { entry in
+            if let item = prior.removeValue(forKey: entry.id)?.first, item.entry == entry { return item }
+            return Item(entry: entry)
+        }
+    }
+
+    fileprivate func allows(_ item: Item, _ action: MemoryAnswer.Action) -> Bool {
+        switch (item.entry.state, action) {
+        case (.proposed, .confirm), (.proposed, .correct), (.proposed, .delete):
+            return card == item
+        case (.confirmed, .delete), (.corrected, .delete):
+            return kept.contains(item)
+        case (.deleted, .suggestAgain):
+            return !item.entry.suggestAgain && deleted.contains(item)
+        default:
+            return false
+        }
+    }
+}
+
 @MainActor
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
@@ -77,6 +125,60 @@ final class PhoneLink: ObservableObject {
         return liveSharingRegistration == nil
             ? "Reconnect to check your Mac’s current setting. Your last change may not be saved."
             : sharing.problem
+    }
+
+    /// Which Orca projects the Mac may read, as the Mac saved it; nil from a Mac that predates the question.
+    @Published private(set) var macProjects: ProjectQuestion?
+    /// The user's project choice, sent until the Mac reports it by ID.
+    @Published private(set) var projectAnswer: ProjectAnswer?
+    @Published private(set) var projectsUnsaved = false
+    /// What MacLounge understood: one line to answer, the lines kept and the lines deleted.
+    @Published private(set) var macMemory: MemoryView? {
+        didSet {
+            guard let macMemory, let key else { memoryControls = nil; return }
+            memoryControls = MemoryControls(macMemory, registration: VisitRegistration.tag(for: key), previous: memoryControls)
+        }
+    }
+    private(set) var memoryControls: MemoryControls?
+    /// The user's answer about a line, sent until the Mac reports it by ID.
+    @Published private(set) var memoryAnswer: MemoryAnswer?
+    @Published private(set) var memoryUnsaved = false
+
+    /// Whether the cat asks which projects MacLounge may read: some project has not been answered yet.
+    var asksAboutProjects: Bool {
+        isPaired && status == .live && macProjects?.asking.isEmpty == false && projectAnswer == nil
+    }
+
+    /// Keep an unfinished draft through a temporary pause only while its original card is still current.
+    var currentMemoryCard: MemoryControls.Item? {
+        guard isPaired, let key, memoryAnswer == nil, let memoryControls,
+              memoryControls.registration == VisitRegistration.tag(for: key),
+              let card = memoryControls.card, card.entry.state == .proposed else { return nil }
+        return card
+    }
+
+    var memoryCard: MemoryControls.Item? { status == .live ? currentMemoryCard : nil }
+
+    /// Records which projects the user lets the Mac read, for the Mac's question as shown.
+    func chooseProjects(_ reading: [String], for id: UUID) {
+        guard isPaired, let question = macProjects, question.id == id else { return }
+        let known = Set(question.projects.map(\.id))
+        projectAnswer = ProjectAnswer(question: question.id, reading: reading.filter(known.contains))
+        projectsUnsaved = false
+    }
+
+    /// Only the button shown for this registration, line and revision can queue a new answer.
+    @discardableResult
+    func answerMemory(_ item: MemoryControls.Item, _ action: MemoryAnswer.Action, text: String? = nil) -> Bool {
+        guard memoryAnswer == nil, let memoryControls, liveSharingRegistration == memoryControls.registration,
+              memoryControls.allows(item, action) else { return false }
+        let correction = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if action == .correct {
+            guard let correction, !correction.isEmpty else { return false }
+        } else if text != nil { return false }
+        memoryAnswer = MemoryAnswer(line: item.entry.id, revision: item.entry.revision, action: action, text: correction)
+        memoryUnsaved = false
+        return true
     }
 
     /// Whether the cat should ask the user, once, whether to receive requests and updates.
@@ -536,6 +638,12 @@ final class PhoneLink: ObservableObject {
         loungeReply = nil
         loungeAccess = []
         sharing = PhoneSharingRetry()
+        macProjects = nil
+        projectAnswer = nil
+        projectsUnsaved = false
+        macMemory = nil
+        memoryAnswer = nil
+        memoryUnsaved = false
         rooms = RoomInbox()
         macSendsRooms = false
         askedHandoffs = []
@@ -838,6 +946,18 @@ final class PhoneLink: ObservableObject {
             // A new card says where the request is now; what this iPhone confirmed was about the card before it.
             if let confirmed = confirmedTeam, confirmed != loungeCard { confirmedTeam = nil }
             receiveSharing(poll, registration: VisitRegistration.tag(for: key), route: route, openedAt: openedAt)
+            if macProjects != poll.projectQuestion { macProjects = poll.projectQuestion }
+            if let answer = projectAnswer, let receipt = poll.projectReceipt, receipt.id == answer.id {
+                projectAnswer = nil
+                projectsUnsaved = !receipt.saved
+            }
+            // The Mac changed the choice itself and asks a new question: the answer to the old one would undo it.
+            if let answer = projectAnswer, poll.projectQuestion?.id != answer.question { projectAnswer = nil }
+            if macMemory != poll.memory { macMemory = poll.memory }
+            if let answer = memoryAnswer, let receipt = poll.memoryReceipt, receipt.id == answer.id {
+                memoryAnswer = nil
+                memoryUnsaved = !receipt.saved
+            }
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
             if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
@@ -924,7 +1044,8 @@ final class PhoneLink: ObservableObject {
                                      keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
                                      room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
                                      wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil,
-                                     sharingAnswer: outboundSharing(for: registration))
+                                     sharingAnswer: outboundSharing(for: registration), projectAnswer: projectAnswer,
+                                     memoryAnswer: memoryAnswer)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,

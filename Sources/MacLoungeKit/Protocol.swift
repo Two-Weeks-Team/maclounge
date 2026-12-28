@@ -125,13 +125,23 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let sharingRevision: UUID?
     /// Off is in effect but isn't saved, even if this phone doesn't remember the request.
     public let sharingStopPending: Bool?
+    /// Which of the Mac's Orca projects MacLounge may read, and the ones not answered yet. Earlier apps omit it.
+    public let projectQuestion: ProjectQuestion?
+    /// What this Mac did with the phone's latest project answer, by its ID.
+    public let projectReceipt: SharingReceipt?
+    /// The one line MacLounge asks about now, the lines kept and the lines deleted. Earlier apps omit it.
+    public let memory: MemoryView?
+    /// What this Mac did with the phone's latest answer about a line, by its ID.
+    public let memoryReceipt: SharingReceipt?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
                 keepAwake: KeepAwakeStatus? = nil, roomCapabilities: [String]? = nil, room: RoomFrame? = nil,
                 loungeConfirm: LoungeConfirm? = nil, loungeRefused: String? = nil, loungeAccess: [String]? = nil,
                 phoneSharing: PhoneSharing? = nil, sharingReceipt: SharingReceipt? = nil,
-                sharingRevision: UUID? = nil, sharingStopPending: Bool? = nil) {
+                sharingRevision: UUID? = nil, sharingStopPending: Bool? = nil,
+                projectQuestion: ProjectQuestion? = nil, projectReceipt: SharingReceipt? = nil, memory: MemoryView? = nil,
+                memoryReceipt: SharingReceipt? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -150,10 +160,18 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.sharingReceipt = sharingReceipt
         self.sharingRevision = sharingRevision
         self.sharingStopPending = sharingStopPending
+        self.projectQuestion = projectQuestion
+        self.projectReceipt = projectReceipt
+        self.memory = memory
+        self.memoryReceipt = memoryReceipt
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        projectQuestion = try? container.decodeIfPresent(ProjectQuestion.self, forKey: .projectQuestion)
+        projectReceipt = try? container.decodeIfPresent(SharingReceipt.self, forKey: .projectReceipt)
+        memory = try? container.decodeIfPresent(MemoryView.self, forKey: .memory)
+        memoryReceipt = try? container.decodeIfPresent(SharingReceipt.self, forKey: .memoryReceipt)
         // A value from a newer app is not taken for any choice.
         phoneSharing = try? container.decodeIfPresent(PhoneSharing.self, forKey: .phoneSharing)
         sharingRevision = try container.decodeIfPresent(UUID.self, forKey: .sharingRevision)
@@ -201,12 +219,18 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     /// The user's answer to sending requests and updates to this phone: only `receive` or `decline`, with its ID. Sent
     /// until the Mac's `sharingReceipt` names that ID. Earlier apps omit it.
     public let sharingAnswer: SharingAnswer?
+    /// The projects the user chose to let MacLounge read, for the Mac's question by its ID. Sent until the Mac's
+    /// `projectReceipt` names it. Earlier apps omit it.
+    public let projectAnswer: ProjectAnswer?
+    /// What the user did with a line MacLounge understood. Sent until the Mac's `memoryReceipt` names it.
+    public let memoryAnswer: MemoryAnswer?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
                 catStage: PhoneVisit.Stage? = nil, keepAwakeStop: UUID? = nil, roomCapabilities: [String]? = nil,
                 room: RoomFrame? = nil, loungeConfirmed: String? = nil, wifiAddress: String? = nil,
-                sharingAnswer: SharingAnswer? = nil) {
+                sharingAnswer: SharingAnswer? = nil, projectAnswer: ProjectAnswer? = nil,
+                memoryAnswer: MemoryAnswer? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
@@ -220,6 +244,8 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         self.loungeConfirmed = loungeConfirmed
         self.wifiAddress = wifiAddress
         self.sharingAnswer = sharingAnswer
+        self.projectAnswer = projectAnswer
+        self.memoryAnswer = memoryAnswer
     }
 
     public init(from decoder: Decoder) throws {
@@ -227,6 +253,8 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         // Only a real answer counts; anything else, including a newer app's value, is no answer.
         sharingAnswer = (try? container.decodeIfPresent(SharingAnswer.self, forKey: .sharingAnswer))?
             .flatMap { $0.choice.isAnswer ? $0 : nil }
+        projectAnswer = try? container.decodeIfPresent(ProjectAnswer.self, forKey: .projectAnswer)
+        memoryAnswer = try? container.decodeIfPresent(MemoryAnswer.self, forKey: .memoryAnswer)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
         wifiAddress = try? container.decodeIfPresent(String.self, forKey: .wifiAddress)
@@ -306,6 +334,8 @@ extension MacPoll {
                        roomCapabilities: roomCapabilities, room: nil, loungeConfirm: loungeConfirm,
                        loungeRefused: loungeRefused, loungeAccess: loungeAccess, phoneSharing: phoneSharing,
                        sharingReceipt: sharingReceipt, sharingRevision: sharingRevision,
-                       sharingStopPending: sharingStopPending)
+                       sharingStopPending: sharingStopPending,
+                       projectQuestion: projectQuestion, projectReceipt: projectReceipt,
+                       memory: memory, memoryReceipt: memoryReceipt)
     }
 }
