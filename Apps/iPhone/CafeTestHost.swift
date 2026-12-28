@@ -8,6 +8,7 @@ struct CafeTestHost: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visit = CafeVisit()
+    @State private var started = false
     private let process = ProcessInfo.processInfo
 
     var body: some View {
@@ -23,13 +24,14 @@ struct CafeTestHost: View {
                 }
             }
         }
-        .onAppear {
+        .onChange(of: phase, initial: true) { _, value in
+            visit.activate(paired: true, active: value == .active, live: true)
+            // A preloaded feed bound before pairing is correctly purged by the reader.
+            guard value == .active, !started else { return }
+            started = true
             if let input = process.environment["MACLOUNGE_CAFE_TEST"] {
                 visit.bind(Replay(input))
             }
-        }
-        .onChange(of: phase, initial: true) { _, value in
-            visit.activate(paired: true, active: value == .active, live: true)
         }
         .task(id: visit.deadline) { await visit.waitForExpiry() }
     }

@@ -37,6 +37,13 @@ final class CafeTests: XCTestCase {
         return app
     }
 
+    private func capture(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     private func tap(_ app: XCUIApplication, _ name: String) throws {
         let control = app.buttons[name]
         for _ in 0..<10 where !control.isHittable {
@@ -61,10 +68,13 @@ final class CafeTests: XCTestCase {
         try tap(app, "cafe-open")
         let member = app.buttons["cafe-animal-actor-11"]
         XCTAssertTrue(member.waitForExistence(timeout: 4))
+        capture(app, "Two public team members")
         try tap(app, "cafe-animal-actor-11")
         XCTAssertTrue(app.buttons["cafe-marker"].exists)
+        capture(app, "Researcher selected")
         try tap(app, "cafe-evidence")
         XCTAssertTrue(app.staticTexts["Asked for a review"].waitForExistence(timeout: 3))
+        capture(app, "Request with linked read and reply")
         XCTAssertFalse(app.buttons["cafe-review"].exists)
         try tap(app, "cafe-related-3")
         XCTAssertTrue(app.staticTexts["Recorded an opinion"].waitForExistence(timeout: 3))
@@ -78,9 +88,11 @@ final class CafeTests: XCTestCase {
         try tap(app, "cafe-evidence")
         XCTAssertTrue(app.staticTexts["Replied to the review request"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["Read #6"].exists)
+        capture(app, "Reviewer cited the read")
         try tap(app, "cafe-back")
         try tap(app, "cafe-back")
         XCTAssertTrue(app.buttons["cafe-open"].waitForExistence(timeout: 3))
+        capture(app, "Return to test host")
         XCTAssertFalse(app.buttons["cafe-marker"].exists)
     }
 
@@ -91,6 +103,7 @@ final class CafeTests: XCTestCase {
             if !large && !reduced { try tap(app, "cafe-mode") }
             XCTAssertTrue(app.scrollViews["cafe-history"].waitForExistence(timeout: 3))
             XCTAssertFalse(app.scrollViews["cafe-pan"].exists)
+            capture(app, "Activity large \(large) reduced \(reduced)")
             try tap(app, "cafe-event-11")
             XCTAssertTrue(app.staticTexts["Candidate is still in use"].waitForExistence(timeout: 3))
             XCTAssertTrue(app.staticTexts["2030-01-01 00:00:32 UTC"].exists)
@@ -109,6 +122,7 @@ final class CafeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["cafe-offline"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["cafe-roster"].exists)
         XCTAssertFalse(app.scrollViews["cafe-pan"].exists)
+        capture(app, "Offline last activity")
         try tap(app, "cafe-event-1")
         XCTAssertTrue(app.staticTexts["cafe-offline"].exists)
         XCTAssertFalse(app.buttons["cafe-review"].exists)
