@@ -9,7 +9,7 @@ import Network
 final class PhoneSharingChoice: ObservableObject {
   static let shared = PhoneSharingChoice(store: .applicationSupport())
   @Published private(set) var value: PhoneSharing = .notAsked
-  /// Said on the Mac when the choice could not be saved; the earlier choice stays.
+  @Published private(set) var stopRetryID: UUID?
   @Published private(set) var problem: String?
   /// What the Mac tells the iPhone about its latest answer.
   private(set) var receipt: SharingReceipt?
@@ -38,6 +38,11 @@ final class PhoneSharingChoice: ObservableObject {
     publish()
   }
 
+  func retryStop(_ id: UUID) {
+    guard id == keeper.stopRetryID else { return }
+    choose(.decline)
+  }
+
   /// The registered iPhone's answer, from its authenticated status. Each answer is taken once.
   func receive(_ answer: SharingAnswer) {
     keeper.receive(answer)
@@ -46,7 +51,10 @@ final class PhoneSharingChoice: ObservableObject {
 
   private func publish() {
     if value != keeper.value { value = keeper.value }
-    let problem = keeper.failed ? "MacLounge could not save this choice." : nil
+    if stopRetryID != keeper.stopRetryID { stopRetryID = keeper.stopRetryID }
+    let problem = stopRetryID != nil
+      ? "Requests and updates are off for now. MacLounge couldn’t save this change. They may resume when MacLounge restarts."
+      : (keeper.failed ? "MacLounge couldn’t save your choice to send requests and updates." : nil)
     if self.problem != problem { self.problem = problem }
     receipt = keeper.receipt
   }

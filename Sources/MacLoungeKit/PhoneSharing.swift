@@ -113,10 +113,13 @@ public struct PhoneSharingKeeper {
 
   // Reconnecting can reload the file before the user has retried. A failed enable must not lift a stop.
   private struct Failure {
-    let stopped: Bool
+    var stop: UUID?
     let taken: UUID?
   }
   private var failures: [String: Failure] = [:]
+  /// Only a stop that is still in memory can be saved by the stop-only button.
+  public var stopRetryID: UUID? { registration.flatMap { failures[$0]?.stop } }
+
   // A later change on the Mac does not turn a failed iPhone answer into a saved answer.
   private var refused: [String: UUID] = [:]
 
@@ -127,11 +130,14 @@ public struct PhoneSharingKeeper {
   /// The registration in use, or nil when none. A new registration has its own choice, so a choice made for one
   /// iPhone never goes to another.
   public mutating func use(registration: String?) {
+    if let registration, self.registration != registration, failures[registration]?.stop != nil {
+      failures[registration]?.stop = UUID()
+    }
     self.registration = registration
     let saved = registration.map(store.saved(for:)) ?? (.notAsked, nil)
     let failure = registration.flatMap { failures[$0] }
     let rejected = registration.flatMap { refused[$0] }
-    value = failure?.stopped == true ? .decline : saved.choice
+    value = failure?.stop != nil ? .decline : saved.choice
     taken = saved.answer ?? failure?.taken
     receipt = rejected.map { SharingReceipt(id: $0, saved: false) }
       ?? saved.answer.map { SharingReceipt(id: $0, saved: true) }
@@ -183,8 +189,8 @@ public struct PhoneSharingKeeper {
       }
       return true
     } catch {
-      let stopped = choice == .decline || failures[registration]?.stopped == true
-      failures[registration] = Failure(stopped: stopped, taken: taken)
+      let stopped = choice == .decline || stopRetryID != nil
+      failures[registration] = Failure(stop: stopped ? UUID() : nil, taken: taken)
       if stopped { value = .decline }
       else if value.sends { value = store.choice(for: registration) }
       failed = true

@@ -7,6 +7,7 @@ struct LoungePanel: View {
   @ObservedObject var client = BridgeClient.shared
   @ObservedObject var collector = BridgeClient.shared.collector
   @ObservedObject var sharing = PhoneSharingChoice.shared
+  @AccessibilityFocusState(for: .voiceOver) private var sharingProblemFocused: Bool
   @State var share = ""
   @State private var trusted = AXIsProcessTrusted()
   var body: some View {
@@ -21,7 +22,23 @@ struct LoungePanel: View {
       PracticeRoomButton(.mac)
       Toggle("Send requests and updates to the paired iPhone",
              isOn: Binding(get: { sharing.value.sends }, set: { sharing.choose($0 ? .receive : .decline) }))
-      if let problem = sharing.problem { Text(problem).foregroundStyle(.secondary) }
+        .help("Sending a request doesn’t approve it.")
+        .accessibilityHint("Sending a request doesn’t approve it.")
+      if let problem = sharing.problem {
+        VStack(alignment: .leading, spacing: 6) {
+          Text(problem).fixedSize(horizontal: false, vertical: true)
+            .accessibilityFocused($sharingProblemFocused)
+            .accessibilityIdentifier("sharing-unsaved")
+          if let id = sharing.stopRetryID {
+            Button("Save the Off Setting") { sharing.retryStop(id) }
+              .accessibilityLabel("Save the off setting for requests and updates")
+              .accessibilityIdentifier("sharing-retry-stop")
+              .accessibilityHint("Tries to save the stop without turning requests back on.")
+          }
+        }
+        .onAppear { sharingProblemFocused = true }
+        .onChange(of: sharing.stopRetryID) { _, _ in sharingProblemFocused = true }
+      }
       if trusted {
         // The switch shows what the collector does, so a permission revoked while it ran shows as off.
         Toggle(
