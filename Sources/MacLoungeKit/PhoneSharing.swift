@@ -267,6 +267,7 @@ public struct PhoneSharingKeeper {
       value = failure?.stop != nil ? .decline : saved.choice
     }
     taken = saved.answer ?? failure?.taken
+    if let registration, let taken { legacyAnswers[registration, default: []].insert(taken) }
     receipt = rejected.map { SharingReceipt(id: $0, saved: false) }
       ?? saved.answer.map { SharingReceipt(id: $0, saved: true) }
     failed = failure != nil

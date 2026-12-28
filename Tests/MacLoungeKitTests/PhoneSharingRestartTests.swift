@@ -333,4 +333,43 @@ final class PhoneSharingRestartTests: XCTestCase {
     XCTAssertFalse(mac.value.sends || mac.value.asks)
     XCTAssertEqual(try Data(contentsOf: file), closed)
   }
+
+  func testSavingOffOnMacAfterAPhoneFailureClearsOnlyTheOutstandingWarning() throws {
+    var mac = start()
+    XCTAssertTrue(mac.choose(.receive))
+    var phone = PhoneSharingRetry()
+    func update() {
+      phone.receive(mac.value, receipt: mac.receipt, registration: "P", continuous: true,
+                    revision: mac.revision, stopPending: mac.stopRetryID != nil)
+    }
+    update()
+    XCTAssertTrue(phone.choose(.decline, registration: "P"))
+    let answer = try XCTUnwrap(phone.outbound(registration: "P"))
+    try readOnly { mac.receive(answer) }
+    update()
+    let retry = try XCTUnwrap(phone.retryID)
+    XCTAssertTrue(phone.unsaved)
+    XCTAssertTrue(mac.choose(.decline))
+    XCTAssertFalse(try XCTUnwrap(mac.receipt).saved, "The iPhone write itself still failed.")
+    update()
+    XCTAssertEqual(phone.current, .decline)
+    XCTAssertNil(phone.problem)
+    XCTAssertFalse(phone.retryStop(retry, registration: "P"))
+    XCTAssertNil(phone.outbound(registration: "P"))
+    XCTAssertTrue(mac.finish())
+    XCTAssertEqual(start().value, .decline)
+  }
+
+  func testLastLegacyReceiptIsStillRecognisedAfterStartingAndSavingAnotherAnswer() throws {
+    var mac = start()
+    let allow = SharingAnswer(choice: .receive)
+    mac.receive(allow)
+    XCTAssertTrue(mac.finish())
+    mac = start()
+    mac.receive(SharingAnswer(choice: .decline))
+    let off = try Data(contentsOf: file)
+    mac.receive(allow)
+    XCTAssertFalse(mac.value.sends)
+    XCTAssertEqual(try Data(contentsOf: file), off)
+  }
 }

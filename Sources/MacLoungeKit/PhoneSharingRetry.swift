@@ -91,13 +91,13 @@ public struct PhoneSharingRetry: Equatable {
 
   public mutating func receive(_ setting: PhoneSharing?, receipt reply: SharingReceipt?,
                                registration tag: String, continuous: Bool, revision: UUID? = nil,
-                               stopPending: Bool = false) {
+                               stopPending: Bool? = nil) {
     if registration != tag || setting == nil { self = Self() }
     guard let setting else { return }
     // A tap applied to the previous setting cannot authorize a retry after the Mac changes it.
     let superseded = self.revision != revision
     let changed = current != setting || receipt != reply || superseded
-    let paused = setting == .unreadable || (setting == .decline && stopPending)
+    let paused = setting == .unreadable || (setting == .decline && stopPending == true)
     if paused {
       if changed || pause == nil { pause = UUID() }
     } else {
@@ -117,6 +117,11 @@ public struct PhoneSharingRetry: Equatable {
       issue = reply.saved ? nil : Issue(answer: old.answer, refused: true)
     } else if superseded || !continuous || stopChanged || delivery?.phase == .waiting || (changed && delivery?.phase != .initial) {
       disconnect()
+    }
+    // A separate save on the Mac can settle Off without making the failed phone write a success.
+    // A legacy poll with no persistence information cannot establish this.
+    if setting == .decline, stopPending == false, issue?.answer.choice == .decline, issue?.refused == true {
+      issue = nil
     }
   }
 
