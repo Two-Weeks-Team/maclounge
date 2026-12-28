@@ -57,10 +57,12 @@ private struct WeeklySheet: View {
                                 if let moved = layout.moves {
                                     Divider()
                                     metric(moved, query: query).padding(.horizontal, 16)
+                                        .accessibilityElement(children: .contain)
                                 }
                                 if let decision = record.report?.decision {
                                     Divider()
                                     trial(decision).padding(.horizontal, 16)
+                                        .accessibilityElement(children: .contain)
                                 }
                             } else {
                                 placeholder(record.phase)
@@ -69,6 +71,7 @@ private struct WeeklySheet: View {
                         .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
                         .printed(LoungeStyle.surface, radius: 25)
                         times(period, query: query)
+                            .accessibilityElement(children: .contain)
                     }
                     .id(query.id)
                     .padding(.horizontal, 16).padding(.vertical, 14)
