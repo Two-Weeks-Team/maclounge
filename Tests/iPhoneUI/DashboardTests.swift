@@ -1222,6 +1222,48 @@ final class DashboardTests: XCTestCase {
         return MemoryEntry(line)
     }
 
+    func testSettingsKeepsTheConfirmedLineUntilTheMacSavesItsDeletion() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let line = memoryEntry(state: .confirmed, revision: 2)
+        let kept = MemoryView(card: nil, kept: [line], deleted: [])
+        let current = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline, memory: kept)
+        let remove = app.buttons["memory-kept-delete"]
+        let notice = app.staticTexts["memory-unsaved"]
+        try withDashboardUpdates(current, key: key, rejectLoungeReplies: true) {
+            openManagementPage("Settings", in: app)
+            XCTAssertTrue(remove.waitForExistence(timeout: 5))
+            remove.tap()
+        }
+        let first = try XCTUnwrap(try poll(current, key: key).memoryAnswer)
+        XCTAssertEqual(first.action, .delete)
+        let failed = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                             memory: kept, memoryReceipt: .init(id: first.id, saved: false))
+        XCTAssertNil(try poll(failed, key: key).memoryAnswer)
+        try withDashboardUpdates(failed, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(notice.waitForExistence(timeout: 5))
+            XCTAssertTrue(notice.label.contains("couldn’t save"))
+            XCTAssertTrue(app.staticTexts[line.text].exists)
+            XCTAssertTrue(remove.isEnabled)
+            saveScreenshot(app, named: "Line retained until deletion is saved")
+            remove.tap()
+        }
+        let second = try XCTUnwrap(try poll(failed, key: key).memoryAnswer)
+        XCTAssertNotEqual(second.id, first.id)
+        XCTAssertEqual(second.line, line.id)
+        XCTAssertEqual(second.action, .delete)
+        let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                            memory: MemoryView(card: nil, kept: [], deleted: [memoryEntry(state: .deleted, revision: 3)]),
+                            memoryReceipt: .init(id: second.id, saved: true))
+        XCTAssertNil(try poll(saved, key: key).memoryAnswer)
+        XCTAssertTrue(app.buttons["memory-suggest-again"].waitForExistence(timeout: 5))
+        XCTAssertFalse(notice.exists)
+        XCTAssertFalse(app.staticTexts[line.text].exists)
+        saveScreenshot(app, named: "Deletion saved in Settings")
+    }
+
     func testPausedProjectsRequireANewChoiceAndShowTheSavedRefusal() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
@@ -1334,6 +1376,9 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(app.descendants(matching: .any)["memoryBoard"].waitForExistence(timeout: 5))
             XCTAssertEqual(app.staticTexts["memory-line"].label, card.text)
             XCTAssertEqual(app.staticTexts["memory-evidence"].label, "From 3 records in git.")
+            let expected = ["memory-line", "memory-evidence", "memory-confirm", "memory-fix", "memory-delete"]
+            let order = app.descendants(matching: .any).allElementsBoundByIndex.map(\.identifier)
+            XCTAssertEqual(order.filter(expected.contains), expected)
             saveScreenshot(app, named: "A line to check")
             app.buttons["memory-fix"].tap()
             let field = app.textViews["memory-fix-text"].exists ? app.textViews["memory-fix-text"]
