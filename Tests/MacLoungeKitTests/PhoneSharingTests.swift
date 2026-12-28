@@ -6,7 +6,9 @@ final class PhoneSharingTests: XCTestCase {
   private var folder: URL!
 
   override func setUpWithError() throws {
-    folder = FileManager.default.temporaryDirectory.appendingPathComponent("PhoneSharingTests-\(UUID().uuidString)")
+    let temporary = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0) }
+      ?? FileManager.default.temporaryDirectory
+    folder = temporary.appendingPathComponent("PhoneSharingTests-\(UUID().uuidString)")
   }
 
   override func tearDownWithError() throws {
@@ -235,5 +237,212 @@ final class PhoneSharingTests: XCTestCase {
     mac.use(registration: nil)
     mac.receive(SharingAnswer(choice: .receive))
     XCTAssertNil(mac.receipt, "No registration: nothing taken.")
+  }
+
+  // MARK: - A stop takes effect even when the Mac cannot save it
+
+  private func withoutWrites(_ operation: () throws -> Void) throws {
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+    XCTAssertFalse(FileManager.default.isWritableFile(atPath: folder.path))
+    try operation()
+  }
+
+  private func stopped(_ mac: PhoneSharingKeeper, file: StaticString = #filePath, line: UInt = #line) {
+    XCTAssertEqual(mac.value, .decline, file: file, line: line)
+    XCTAssertFalse(mac.value.sends, file: file, line: line)
+    XCTAssertFalse(mac.value.asks, file: file, line: line)
+    XCTAssertTrue(mac.failed, file: file, line: line)
+  }
+
+  func testMacStopFailsClosedUntilTheSameChoiceIsExplicitlySaved() throws {
+    var mac = keeper()
+    let earlier = SharingAnswer(choice: .receive)
+    mac.receive(earlier)
+    let file = folder.appendingPathComponent(PhoneSharingStore.fileName)
+    let original = try Data(contentsOf: file)
+    try withoutWrites {
+      XCTAssertFalse(mac.choose(.decline))
+      stopped(mac)
+      XCTAssertFalse(mac.choose(.decline))
+      stopped(mac)
+    }
+    mac.use(registration: "aaaa")
+    stopped(mac)
+    mac.receive(earlier)
+    stopped(mac)
+    mac.use(registration: nil)
+    XCTAssertNil(mac.receipt)
+    XCTAssertFalse(mac.value.sends)
+    mac.use(registration: "aaaa")
+    stopped(mac)
+    XCTAssertEqual(try Data(contentsOf: file), original, "Rechecking a choice must not retry a write.")
+    XCTAssertTrue(mac.choose(.decline))
+    XCTAssertFalse(mac.failed)
+    XCTAssertEqual(store().choice(for: "aaaa"), .decline)
+    var restarted = keeper()
+    restarted.receive(earlier)
+    XCTAssertEqual(restarted.value, .decline)
+    XCTAssertEqual(restarted.receipt, SharingReceipt(id: earlier.id, saved: true))
+  }
+
+  func testPhoneStopRemainsUnsavedAcrossReconnectAndCopies() throws {
+    var mac = keeper()
+    let earlier = SharingAnswer(choice: .receive)
+    let stop = SharingAnswer(choice: .decline)
+    let failure = SharingReceipt(id: stop.id, saved: false)
+    mac.receive(earlier)
+    try withoutWrites {
+      mac.receive(stop)
+      stopped(mac)
+      XCTAssertEqual(mac.receipt, failure)
+    }
+    mac.use(registration: nil)
+    mac.use(registration: "aaaa")
+    stopped(mac)
+    XCTAssertEqual(mac.receipt, failure)
+    mac.receive(stop)
+    stopped(mac)
+    mac.receive(earlier)
+    stopped(mac)
+    mac.receive(stop)
+    stopped(mac)
+    XCTAssertEqual(mac.receipt, failure)
+    XCTAssertEqual(store().saved(for: "aaaa").answer, earlier.id)
+    XCTAssertEqual(store().choice(for: "aaaa"), .receive)
+    XCTAssertTrue(mac.choose(.decline), "Explicitly retry on this Mac.")
+    XCTAssertEqual(store().choice(for: "aaaa"), .decline)
+    XCTAssertFalse(mac.failed)
+    mac.use(registration: "aaaa")
+    mac.receive(stop)
+    XCTAssertEqual(mac.receipt, failure, "The Mac saved its own choice, not that phone answer.")
+    XCTAssertEqual(store().saved(for: "aaaa").answer, earlier.id)
+    XCTAssertFalse(mac.failed)
+  }
+
+  func testPhoneCanExplicitlyRetryAStopWithANewAnswer() throws {
+    var mac = keeper()
+    XCTAssertTrue(mac.choose(.receive))
+    let first = SharingAnswer(choice: .decline)
+    try withoutWrites { mac.receive(first) }
+    stopped(mac)
+    let second = SharingAnswer(choice: .decline)
+    mac.receive(second)
+    XCTAssertFalse(mac.failed)
+    XCTAssertEqual(mac.value, .decline)
+    XCTAssertEqual(mac.receipt, SharingReceipt(id: second.id, saved: true))
+    let restarted = keeper()
+    XCTAssertEqual(restarted.value, .decline)
+    XCTAssertEqual(restarted.receipt, mac.receipt)
+    let file = folder.appendingPathComponent(PhoneSharingStore.fileName)
+    let raw = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: String]
+    XCTAssertEqual(raw, ["registration": "aaaa", "choice": "decline", "answer": second.id.uuidString])
+    let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber
+    XCTAssertEqual(mode?.intValue, 0o600)
+  }
+
+  func testANewReceiveMustSaveBeforeAnUnsavedStopCanEnd() throws {
+    var mac = keeper()
+    XCTAssertTrue(mac.choose(.receive))
+    let receive = SharingAnswer(choice: .receive)
+    try withoutWrites {
+      XCTAssertFalse(mac.choose(.decline))
+      XCTAssertFalse(mac.choose(.receive))
+      stopped(mac)
+      mac.receive(receive)
+      stopped(mac)
+      XCTAssertEqual(mac.receipt, SharingReceipt(id: receive.id, saved: false))
+    }
+    mac.use(registration: "aaaa")
+    mac.receive(receive)
+    stopped(mac)
+    XCTAssertEqual(mac.receipt, SharingReceipt(id: receive.id, saved: false))
+    let explicit = SharingAnswer(choice: .receive)
+    mac.receive(explicit)
+    XCTAssertTrue(mac.value.sends)
+    XCTAssertFalse(mac.failed)
+    XCTAssertEqual(mac.receipt, SharingReceipt(id: explicit.id, saved: true))
+    XCTAssertEqual(keeper().value, .receive)
+  }
+
+  func testAnExplicitMacReceiveCanReplaceAnUnsavedStop() throws {
+    var mac = keeper()
+    XCTAssertTrue(mac.choose(.receive))
+    let stop = SharingAnswer(choice: .decline)
+    try withoutWrites { mac.receive(stop) }
+    stopped(mac)
+    XCTAssertTrue(mac.choose(.receive))
+    XCTAssertTrue(mac.value.sends)
+    XCTAssertFalse(mac.failed)
+    mac.receive(stop)
+    XCTAssertEqual(mac.receipt, SharingReceipt(id: stop.id, saved: false))
+    XCTAssertEqual(mac.value, .receive)
+  }
+
+  func testAnUnsavedStopStaysWithItsRegistrationUntilRemoval() throws {
+    var mac = keeper()
+    XCTAssertTrue(mac.choose(.receive))
+    let stop = SharingAnswer(choice: .decline)
+    try withoutWrites { mac.receive(stop) }
+    mac.use(registration: "bbbb")
+    XCTAssertEqual(mac.value, .notAsked)
+    XCTAssertFalse(mac.failed)
+    XCTAssertNil(mac.receipt)
+    mac.use(registration: "aaaa")
+    stopped(mac)
+    XCTAssertEqual(mac.receipt, SharingReceipt(id: stop.id, saved: false))
+    mac.forget()
+    mac.use(registration: "aaaa")
+    XCTAssertEqual(mac.value, .notAsked)
+    XCTAssertNil(mac.receipt)
+    XCTAssertFalse(mac.failed)
+    XCTAssertNil(store().saved(for: "aaaa").answer)
+  }
+
+  func testARejectedEnableCopyIsNotASuccessAfterReload() throws {
+    var mac = keeper()
+    XCTAssertTrue(mac.choose(.decline))
+    let enable = SharingAnswer(choice: .receive)
+    try withoutWrites { mac.receive(enable) }
+    mac.use(registration: "aaaa")
+    mac.receive(enable)
+    XCTAssertEqual(mac.receipt, SharingReceipt(id: enable.id, saved: false))
+    XCTAssertFalse(mac.value.sends)
+    XCTAssertEqual(store().choice(for: "aaaa"), .decline)
+    mac.receive(SharingAnswer(choice: .receive))
+    XCTAssertTrue(mac.value.sends)
+    XCTAssertFalse(mac.failed)
+  }
+
+  func testARecheckDuringAReadErrorDoesNotForgetTheEarlierAnswer() throws {
+    var mac = keeper()
+    let first = SharingAnswer(choice: .receive)
+    mac.receive(first)
+    try withoutWrites { XCTAssertFalse(mac.choose(.decline)) }
+    let file = folder.appendingPathComponent(PhoneSharingStore.fileName)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+    XCTAssertEqual(store().choice(for: "aaaa"), .unreadable)
+    mac.use(registration: "aaaa")
+    stopped(mac)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    mac.receive(first)
+    stopped(mac)
+    XCTAssertTrue(mac.choose(.decline))
+    XCTAssertEqual(store().saved(for: "aaaa").answer, first.id)
+  }
+
+  func testAnExplicitRetryRequiresTheRegistration() throws {
+    var mac = keeper()
+    XCTAssertTrue(mac.choose(.receive))
+    try withoutWrites { XCTAssertFalse(mac.choose(.decline)) }
+    mac.use(registration: nil)
+    XCTAssertFalse(mac.choose(.decline))
+    XCTAssertNil(mac.receipt)
+    XCTAssertEqual(store().choice(for: "aaaa"), .receive)
+    mac.use(registration: "aaaa")
+    stopped(mac)
+    XCTAssertTrue(mac.choose(.decline))
+    XCTAssertEqual(keeper().value, .decline)
   }
 }

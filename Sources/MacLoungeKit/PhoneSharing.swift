@@ -99,18 +99,26 @@ public struct PhoneSharingStore: Sendable {
   }
 }
 
-/// The Mac's side of the choice: what is saved for the registration in use, the user's changes on the Mac, and the
-/// iPhone's answers, each taken once.
+/// The Mac applies a stop immediately. Permission to send must be saved first.
 public struct PhoneSharingKeeper {
   public private(set) var value: PhoneSharing = .notAsked
   /// What the Mac tells the iPhone about its latest answer.
   public private(set) var receipt: SharingReceipt?
-  /// Whether the last change could not be saved; the earlier choice stays.
+  /// The last write failed. The effective choice can be off while the file still says receive.
   public private(set) var failed = false
   private let store: PhoneSharingStore
   private var registration: String?
   /// The last iPhone answer taken, as saved.
   private var taken: UUID?
+
+  // Reconnecting can reload the file before the user has retried. A failed enable must not lift a stop.
+  private struct Failure {
+    let stopped: Bool
+    let taken: UUID?
+  }
+  private var failures: [String: Failure] = [:]
+  // A later change on the Mac does not turn a failed iPhone answer into a saved answer.
+  private var refused: [String: UUID] = [:]
 
   public init(store: PhoneSharingStore) {
     self.store = store
@@ -121,54 +129,70 @@ public struct PhoneSharingKeeper {
   public mutating func use(registration: String?) {
     self.registration = registration
     let saved = registration.map(store.saved(for:)) ?? (.notAsked, nil)
-    value = saved.choice
-    taken = saved.answer
-    receipt = saved.answer.map { SharingReceipt(id: $0, saved: true) }
-    failed = false
+    let failure = registration.flatMap { failures[$0] }
+    let rejected = registration.flatMap { refused[$0] }
+    value = failure?.stopped == true ? .decline : saved.choice
+    taken = saved.answer ?? failure?.taken
+    receipt = rejected.map { SharingReceipt(id: $0, saved: false) }
+      ?? saved.answer.map { SharingReceipt(id: $0, saved: true) }
+    failed = failure != nil
   }
 
   /// The registration was removed: its choice goes with it.
   public mutating func forget() {
-    try? store.forget()
+    if (try? store.forget()) != nil {
+      failures.removeAll()
+      refused.removeAll()
+    }
     use(registration: nil)
   }
 
-  /// The user's change on this Mac. Returns whether it was saved.
+  /// The Mac may explicitly retry a stop even though the switch is already off.
   @discardableResult
   public mutating func choose(_ choice: PhoneSharing) -> Bool {
-    guard let registration, choice.isAnswer, choice != value else { return !failed }
-    do {
-      try store.save(choice, for: registration, answer: taken)
-      value = choice
-      failed = false
-      return true
-    } catch {
-      value = store.choice(for: registration)
-      failed = true
-      return false
-    }
+    guard let registration, choice.isAnswer else { return false }
+    guard choice != value || failed else { return true }
+    return save(choice, for: registration)
   }
 
   /// An answer from the registered iPhone's authenticated status.
   public mutating func receive(_ answer: SharingAnswer) {
     guard let registration, answer.choice.isAnswer else { return }
-    // Taken already, before a restart too: a copy changes nothing, whatever was chosen on the Mac since.
+    if answer.id == refused[registration] {
+      receipt = SharingReceipt(id: answer.id, saved: false)
+      return
+    }
+    // A copy changes nothing, whatever was chosen on the Mac since.
     if answer.id == taken {
       receipt = SharingReceipt(id: answer.id, saved: true)
       return
     }
-    // Could not be saved: the iPhone is told so and sends it no more; only a new answer is tried again.
-    if receipt == SharingReceipt(id: answer.id, saved: false) { return }
+    _ = save(answer.choice, for: registration, answering: answer.id)
+  }
+
+  private mutating func save(_ choice: PhoneSharing, for registration: String, answering id: UUID? = nil) -> Bool {
     do {
-      try store.save(answer.choice, for: registration, answer: answer.id)
-      value = answer.choice
-      taken = answer.id
-      receipt = SharingReceipt(id: answer.id, saved: true)
+      try store.save(choice, for: registration, answer: id ?? taken)
+      value = choice
+      failures[registration] = nil
       failed = false
+      if let id {
+        taken = id
+        refused[registration] = nil
+        receipt = SharingReceipt(id: id, saved: true)
+      }
+      return true
     } catch {
-      value = store.choice(for: registration)
-      receipt = SharingReceipt(id: answer.id, saved: false)
+      let stopped = choice == .decline || failures[registration]?.stopped == true
+      failures[registration] = Failure(stopped: stopped, taken: taken)
+      if stopped { value = .decline }
+      else if value.sends { value = store.choice(for: registration) }
       failed = true
+      if let id {
+        refused[registration] = id
+        receipt = SharingReceipt(id: id, saved: false)
+      }
+      return false
     }
   }
 }
