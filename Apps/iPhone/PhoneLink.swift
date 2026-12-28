@@ -4,6 +4,54 @@ import Network
 import OSLog
 import UIKit
 
+/// These identities belong to the visible controls on this phone. They never enter a reply.
+struct MemoryControls {
+    struct Item: Identifiable, Equatable {
+        let id = UUID()
+        let entry: MemoryEntry
+        var callID: String { "memory:\(id)" }
+    }
+
+    fileprivate let registration: String
+    let card: Item?
+    let kept: [Item]
+    let deleted: [Item]
+
+    fileprivate init(_ view: MemoryView, registration: String, previous: Self?) {
+        self.registration = registration
+        let prior = previous?.registration == registration ? previous : nil
+        // An unrelated list change must leave the open draft alone.
+        if let old = prior?.card, old.entry == view.card {
+            card = old
+        } else {
+            card = view.card.map { Item(entry: $0) }
+        }
+        kept = Self.rows(view.kept, prior?.kept)
+        deleted = Self.rows(view.deleted, prior?.deleted)
+    }
+
+    private static func rows(_ entries: [MemoryEntry], _ old: [Item]?) -> [Item] {
+        var prior = Dictionary(grouping: old ?? [], by: \.entry.id)
+        return entries.map { entry in
+            if let item = prior.removeValue(forKey: entry.id)?.first, item.entry == entry { return item }
+            return Item(entry: entry)
+        }
+    }
+
+    fileprivate func allows(_ item: Item, _ action: MemoryAnswer.Action) -> Bool {
+        switch (item.entry.state, action) {
+        case (.proposed, .confirm), (.proposed, .correct), (.proposed, .delete):
+            return card == item
+        case (.confirmed, .delete), (.corrected, .delete):
+            return kept.contains(item)
+        case (.deleted, .suggestAgain):
+            return !item.entry.suggestAgain && deleted.contains(item)
+        default:
+            return false
+        }
+    }
+}
+
 @MainActor
 final class PhoneLink: ObservableObject {
     @Published private(set) var metrics: Metrics?
@@ -85,7 +133,13 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var projectAnswer: ProjectAnswer?
     @Published private(set) var projectsUnsaved = false
     /// What MacLounge understood: one line to answer, the lines kept and the lines deleted.
-    @Published private(set) var macMemory: MemoryView?
+    @Published private(set) var macMemory: MemoryView? {
+        didSet {
+            guard let macMemory, let key else { memoryControls = nil; return }
+            memoryControls = MemoryControls(macMemory, registration: VisitRegistration.tag(for: key), previous: memoryControls)
+        }
+    }
+    private(set) var memoryControls: MemoryControls?
     /// The user's answer about a line, sent until the Mac reports it by ID.
     @Published private(set) var memoryAnswer: MemoryAnswer?
     @Published private(set) var memoryUnsaved = false
@@ -95,11 +149,15 @@ final class PhoneLink: ObservableObject {
         isPaired && status == .live && macProjects?.asking.isEmpty == false && projectAnswer == nil
     }
 
-    /// The line the cat asks about now, unless an answer about it is on its way.
-    var memoryCard: MemoryEntry? {
-        guard isPaired, status == .live, memoryAnswer == nil else { return nil }
-        return macMemory?.card
+    /// Keep an unfinished draft through a temporary pause only while its original card is still current.
+    var currentMemoryCard: MemoryControls.Item? {
+        guard isPaired, let key, memoryAnswer == nil, let memoryControls,
+              memoryControls.registration == VisitRegistration.tag(for: key),
+              let card = memoryControls.card, card.entry.state == .proposed else { return nil }
+        return card
     }
+
+    var memoryCard: MemoryControls.Item? { status == .live ? currentMemoryCard : nil }
 
     /// Records which projects the user lets the Mac read, for the Mac's question as shown.
     func chooseProjects(_ reading: [String], for id: UUID) {
@@ -109,11 +167,18 @@ final class PhoneLink: ObservableObject {
         projectsUnsaved = false
     }
 
-    /// Records what the user did with a line, for the line's revision as shown.
-    func answerMemory(_ entry: MemoryEntry, _ action: MemoryAnswer.Action, text: String? = nil) {
-        guard isPaired else { return }
-        memoryAnswer = MemoryAnswer(line: entry.id, revision: entry.revision, action: action, text: text)
+    /// Only the button shown for this registration, line and revision can queue a new answer.
+    @discardableResult
+    func answerMemory(_ item: MemoryControls.Item, _ action: MemoryAnswer.Action, text: String? = nil) -> Bool {
+        guard memoryAnswer == nil, let memoryControls, liveSharingRegistration == memoryControls.registration,
+              memoryControls.allows(item, action) else { return false }
+        let correction = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if action == .correct {
+            guard let correction, !correction.isEmpty else { return false }
+        } else if text != nil { return false }
+        memoryAnswer = MemoryAnswer(line: item.entry.id, revision: item.entry.revision, action: action, text: correction)
         memoryUnsaved = false
+        return true
     }
 
     /// Whether the cat should ask the user, once, whether to receive requests and updates.

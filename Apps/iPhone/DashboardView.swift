@@ -19,7 +19,7 @@ struct DashboardView: View {
     @State private var sharingClosed = false
     /// The project question or a line to answer, open over the room.
     @State private var reviewingProjects = false
-    @State private var reviewingMemory: MemoryEntry?
+    @State private var reviewingMemory: MemoryReview?
     /// Questions the user closed without answering: the wand stays, the bubble does not come up again for them.
     @State private var closedCalls: Set<String> = []
     /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
@@ -116,11 +116,15 @@ struct DashboardView: View {
                     .id(question.id)
             }
         }
-        .sheet(item: $reviewingMemory, onDismiss: {
-            if let entry = link.memoryCard { closedCalls.insert("memory:\(entry.id):\(entry.revision)") }
-        }) { entry in
-            MemoryCardSheet(entry: entry, answer: { link.answerMemory(entry, $0, text: $1); reviewingMemory = nil },
-                            close: { reviewingMemory = nil })
+        .onChange(of: link.currentMemoryCard) { _, _ in reconcileMemory() }
+        .onChange(of: reviewingMemory) { previous, _ in recordMemoryDismissal(previous) }
+        .sheet(item: $reviewingMemory) { review in
+            if review.item == link.currentMemoryCard {
+                MemoryCardSheet(entry: review.item.entry, canAnswer: link.memoryCard == review.item,
+                                answer: { answerMemory(review, $0, text: $1) },
+                                close: { closeMemory(review) })
+                    .id(review.id)
+            }
         }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
@@ -212,11 +216,11 @@ struct DashboardView: View {
                                  act: { reviewingProjects = true }))
         }
         // One line at a time; nothing is used until the user says it is right.
-        if let entry = link.memoryCard {
-            calls.append(CatCall(signal: .wand, id: "memory:\(entry.id):\(entry.revision)",
+        if let item = link.memoryCard {
+            calls.append(CatCall(signal: .wand, id: item.callID,
                                  text: "I think I noticed something about how you work. Is it right?",
                                  title: "Something I Noticed", actionID: "memory-review",
-                                 act: { reviewingMemory = entry }))
+                                 act: { openMemory(item) }))
         }
         let storage = link.storage
         if let alert = storage.pressure {
@@ -261,6 +265,29 @@ struct DashboardView: View {
                 approvedTeam = false
                 confirmedOpened = false
             })
+    }
+
+    private func openMemory(_ item: MemoryControls.Item) {
+        guard reviewingMemory == nil, item == link.memoryCard else { return }
+        reviewingMemory = MemoryReview(item: item)
+    }
+
+    private func answerMemory(_ review: MemoryReview, _ action: MemoryAnswer.Action, text: String?) {
+        guard reviewingMemory == review, link.answerMemory(review.item, action, text: text) else { return }
+        reviewingMemory = nil
+    }
+
+    private func closeMemory(_ review: MemoryReview) {
+        if reviewingMemory == review { reviewingMemory = nil }
+    }
+
+    private func reconcileMemory() {
+        if let review = reviewingMemory, review.item != link.currentMemoryCard { reviewingMemory = nil }
+    }
+
+    private func recordMemoryDismissal(_ previous: MemoryReview?) {
+        guard reviewingMemory == nil, let previous, previous.item == link.currentMemoryCard else { return }
+        closedCalls.insert(previous.item.callID)
     }
 
     /// The question on the board. An answer goes to the Mac with the next status; the cat does not ask again.
@@ -715,13 +742,13 @@ private struct MacSettingsView: View {
                     }
                 }
             }
-            if let memory = link.macMemory {
+            if let memory = link.memoryControls {
                 if !memory.kept.isEmpty {
                     Section("What MacLounge Understood") {
-                        ForEach(memory.kept, id: \.id) { entry in
+                        ForEach(memory.kept) { item in
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(entry.text)
-                                Button("Delete", role: .destructive) { link.answerMemory(entry, .delete) }
+                                Text(item.entry.text)
+                                Button("Delete", role: .destructive) { link.answerMemory(item, .delete) }
                                     .disabled(link.status != .live || link.memoryAnswer != nil)
                                     .accessibilityIdentifier("memory-kept-delete")
                             }
@@ -730,13 +757,13 @@ private struct MacSettingsView: View {
                 }
                 if !memory.deleted.isEmpty {
                     Section {
-                        ForEach(memory.deleted, id: \.id) { entry in
+                        ForEach(memory.deleted) { item in
                             HStack {
-                                Text(entry.suggestAgain ? "Will be suggested again when there is new evidence."
+                                Text(item.entry.suggestAgain ? "Will be suggested again when there is new evidence."
                                      : "A line you deleted. It won’t be suggested again.")
                                 Spacer()
-                                if !entry.suggestAgain {
-                                    Button("Suggest Again") { link.answerMemory(entry, .suggestAgain) }
+                                if !item.entry.suggestAgain {
+                                    Button("Suggest Again") { link.answerMemory(item, .suggestAgain) }
                                         .disabled(link.status != .live || link.memoryAnswer != nil)
                                         .accessibilityIdentifier("memory-suggest-again")
                                 }
@@ -900,7 +927,11 @@ private struct ManagementMenu: UIViewRepresentable {
     }
 }
 
-extension MemoryEntry: Identifiable {}
+/// A new presentation always starts with fresh SwiftUI editing state, even for the same line.
+private struct MemoryReview: Identifiable, Equatable {
+    let id = UUID()
+    let item: MemoryControls.Item
+}
 
 /// Which projects MacLounge may read, chosen once on this iPhone. What is read and what never is is said first; nothing
 /// is chosen for the user.
@@ -962,6 +993,7 @@ struct ProjectReadingSheet: View {
 /// keeps it from being suggested again.
 struct MemoryCardSheet: View {
     let entry: MemoryEntry
+    let canAnswer: Bool
     let answer: (MemoryAnswer.Action, String?) -> Void
     let close: () -> Void
     @State private var fixing = false
@@ -996,6 +1028,7 @@ struct MemoryCardSheet: View {
                     }
                 }
             }
+            .disabled(!canAnswer)
             .navigationTitle("Something I Noticed")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
