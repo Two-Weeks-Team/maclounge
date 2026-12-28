@@ -229,9 +229,10 @@ struct DashboardView: View {
 
     /// The question on the board. An answer goes to the Mac with the next status; the cat does not ask again.
     private var sharingDecision: TeamDecision {
-        TeamDecision(screen: .sharingQuestion(),
+        TeamDecision(screen: .sharingQuestion(live: link.canChooseSharing),
                      decide: { [link] action in
-                         link.chooseSharing(action == .approve ? .receive : .decline)
+                         guard link.macSharing == .notAsked,
+                               link.chooseSharing(action == .approve ? .receive : .decline) else { return }
                          reviewingSharing = false
                      },
                      close: { closeSharing() })
@@ -634,7 +635,7 @@ private struct MacSettingsView: View {
                     Toggle("Receive requests and updates from your Mac",
                            isOn: Binding(get: { (link.sharingAnswer?.choice ?? saved).sends },
                                          set: { link.chooseSharing($0 ? .receive : .decline) }))
-                        .disabled(link.status != .live)
+                        .disabled(!link.canChooseSharing)
                         .accessibilityIdentifier("sharing-toggle")
                         .accessibilityHint("Turn off to stop receiving requests and updates on this iPhone.")
                     if link.sharingAnswer != nil {

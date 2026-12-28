@@ -1025,6 +1025,39 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(asking, key: key).sharingAnswer, "Closing is no answer.")
     }
 
+    func testDisconnectedSharingQuestionWaitsForANewTapAfterReconnect() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked, sharingRevision: UUID())
+        let board = app.descendants(matching: .any)["teamBoard"]
+        let reject = app.buttons["team-reject"]
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            openSharingQuestion(app)
+            XCTAssertTrue(reject.isHittable)
+        }
+        let reconnect = app.staticTexts["Reconnect to your Mac to choose whether to receive requests and updates."]
+        let paused = reconnect.waitForExistence(timeout: 10)
+        saveScreenshot(app, named: "Question after updates stop")
+        if reject.exists && reject.isEnabled { reject.tap() }
+        XCTAssertTrue(board.exists, "An answer the phone could not accept must not dismiss the question.")
+        XCTAssertTrue(paused)
+        XCTAssertFalse(app.buttons["team-approve"].exists)
+        XCTAssertFalse(reject.exists)
+        XCTAssertNil(try poll(asking, key: key).sharingAnswer)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(reject.waitForExistence(timeout: 5))
+            XCTAssertFalse(reconnect.exists)
+            saveScreenshot(app, named: "Question after reconnect")
+            reject.tap()
+            XCTAssertTrue(board.waitForNonExistence(timeout: 3))
+        }
+        let answer = try XCTUnwrap(try poll(asking, key: key).sharingAnswer)
+        XCTAssertEqual(answer.choice, .decline)
+        XCTAssertEqual(answer.revision, asking.sharingRevision)
+    }
+
     /// The board closes when nothing is left to ask: the user chose on the Mac meanwhile. A lost connection does not
     /// close it.
     func testTheQuestionClosesWhenTheMacNoLongerAsks() throws {

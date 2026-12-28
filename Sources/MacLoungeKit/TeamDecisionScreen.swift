@@ -100,8 +100,14 @@ public struct TeamDecisionScreen: Equatable, Sendable {
 
   /// The one question whether this iPhone receives the Mac's requests and updates. Receive is `approve`,
   /// Don't Receive is `reject`; the answer only changes what the Mac sends, never what runs.
-  public static func sharingQuestion() -> TeamDecisionScreen {
-    TeamDecisionScreen(
+  public static func sharingQuestion(live: Bool = true) -> TeamDecisionScreen {
+    guard live else {
+      return TeamDecisionScreen(
+        phase: .sharing, headline: "Receive requests from your Mac?", drawer: nil,
+        message: ["Reconnect to your Mac to choose whether to receive requests and updates."],
+        actions: [], notice: nil)
+    }
+    return TeamDecisionScreen(
       phase: .sharing, headline: "Receive requests from your Mac?",
       drawer: Drawer(label: "Comes here", value: "Requests, updates"),
       message: ["Your Mac can send its agents’ requests and updates to this iPhone.",

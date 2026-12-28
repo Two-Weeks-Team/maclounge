@@ -89,9 +89,12 @@ final class PhoneLink: ObservableObject {
         return VisitRegistration.tag(for: key)
     }
 
-    func chooseSharing(_ choice: PhoneSharing) {
-        guard let tag = liveSharingRegistration else { return }
-        _ = sharing.choose(choice, registration: tag)
+    var canChooseSharing: Bool { liveSharingRegistration != nil }
+
+    @discardableResult
+    func chooseSharing(_ choice: PhoneSharing) -> Bool {
+        guard let tag = liveSharingRegistration else { return false }
+        return sharing.choose(choice, registration: tag)
     }
 
     func retrySharingStop(_ id: UUID) {
