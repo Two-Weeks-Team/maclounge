@@ -10,6 +10,8 @@ import OSLog
 final class MacLink: ObservableObject {
     /// Whether the phone said it reads rooms in its last status.
     private var phoneReadsRooms = false
+    /// Disabled until an installation supplies the local weekly authority.
+    let weekly = WeeklyHost()
     enum Status: Equatable { case waiting, paired, live, disconnected, rejected }
 
     @Published private(set) var devices: [USBDevice] = []
@@ -33,6 +35,7 @@ final class MacLink: ObservableObject {
             storageSession.sharing = sharesDiskSpace
             // Turned off here: the cache offer and any question about a moved item end now, not at the next poll.
             if !sharesDiskSpace {
+                weekly.interrupt()
                 pauseReadGap()
                 cacheTeam.reset()
                 cacheDesk.update(nil)
@@ -84,7 +87,9 @@ final class MacLink: ObservableObject {
     private let logger = Logger(subsystem: "org.maclounge.mac", category: "Connection")
     private let queue = DispatchQueue(label: "org.maclounge.mac.usb")
     private let wifiPeer = WiFiPeer()
-    private var registration: Registration?
+    private var registration: Registration? {
+        didSet { if oldValue != registration { weekly.interrupt() } }
+    }
     private var draft: Registration?
     private var sampler = MetricsSampler()
     private let readGap: ReadGapHost
@@ -222,6 +227,18 @@ final class MacLink: ObservableObject {
         cacheWatch.append(PhoneSharingChoice.shared.$problem.dropFirst().sink { [weak self] problem in
             if problem != nil { self?.pauseReadGap() }
         })
+        cacheWatch.append(PhoneSharingChoice.shared.$value.dropFirst().sink { [weak self] value in
+            if !value.sends { self?.weekly.interrupt() }
+        })
+        cacheWatch.append(PhoneSharingChoice.shared.$problem.dropFirst().sink { [weak self] problem in
+            if problem != nil { self?.weekly.interrupt() }
+        })
+        cacheWatch.append(KnowingYou.shared.$reading.removeDuplicates().dropFirst().sink { [weak self] _ in
+            self?.weekly.interrupt()
+        })
+        cacheWatch.append(KnowingYou.shared.$projectChoiceUnsaved.dropFirst().sink { [weak self] failed in
+            if failed { self?.weekly.interrupt() }
+        })
         do {
             let decoder = JSONDecoder()
             if let data = try diskStateFile.read() {
@@ -316,6 +333,7 @@ final class MacLink: ObservableObject {
     var canPair: Bool { storageAvailable && !pairing && registration == nil }
 
     func run() async {
+        defer { weekly.interrupt() }
         defer { pauseReadGap() }
         while !Task.isCancelled {
             if !pairing { await poll() }
@@ -670,7 +688,7 @@ final class MacLink: ObservableObject {
                               cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn,
                               workNotice: observation(live, offer: cacheCard))
             .withReadGap(gapFrame).fittingRoom()
-        let requestAtSend: @MainActor @Sendable () -> MacPoll = { [weak self] in
+        let checkedPoll: @MainActor @Sendable () -> MacPoll = { [weak self] in
             guard let gapFrame else { return request }
             guard let self else { return request.withoutReadGap() }
             do {
@@ -682,16 +700,22 @@ final class MacLink: ObservableObject {
                 return request.withoutReadGap()
             }
         }
+        let weeklyGeneration = weekly.generation
+        let needsCheck = gapFrame != nil || weekly.hasPage
+        let requestAtSend: @MainActor @Sendable (ConnectionRoute) -> MacPoll = { [weak self] route in
+            let ready = checkedPoll()
+            guard let self, self.weekly.hasPage, self.registration == current else { return ready }
+            return ready.includingWeekly(self.weekly.page(registration: self.weeklyRegistration(route)))
+        }
         let result = try? await perform {
             let devices = try USBMux.devices()
             guard let current, let device = devices.first(where: { $0.id == current.deviceID }) else {
                 return (devices, nil as (PhoneReply, Data)?)
             }
             let exchange = try? USBMux.exchange(device: device) { challenge in
-                // perform runs on the private USB queue. Only the C6b snapshot
-                // returns to its actor, after the phone challenge has arrived.
-                let ready = gapFrame == nil ? request : DispatchQueue.main.sync { requestAtSend() }
-                return .poll(try SessionCipher.seal(ready, key: current.key, challenge: challenge, direction: .toPhone))
+                // Recheck live permissions after the phone challenge arrives on the USB queue.
+                let ready = needsCheck ? DispatchQueue.main.sync { requestAtSend(.usb) } : request
+                return try ready.sealedWeeklyPoll(key: current.key, context: .usb(challenge))
             }
             return (devices, exchange)
         }
@@ -701,7 +725,7 @@ final class MacLink: ObservableObject {
         guard let current, current == registration else { return }
 
         let response = await PollResponse.preferred(usb: result?.1) {
-            try? await wifiPeer.exchange(requestAtSend, key: current.key)
+            try? await wifiPeer.exchange({ requestAtSend(.wifi) }, key: current.key)
         }
         guard !Task.isCancelled, current == registration else { return }
 
@@ -712,6 +736,7 @@ final class MacLink: ObservableObject {
         let phoneStatus = try? actionSession.receiveStatus(response.reply, key: current.key,
                                                            context: response.context, acknowledging: receipt)
         guard let phoneStatus else {
+            weekly.interrupt()
             if response.route == .wifi { logger.debug("Discarded a Wi-Fi reply that did not authenticate.") }
             if response.route == .usb, response.reply == .rejected {
                 markDisconnected()
@@ -768,6 +793,7 @@ final class MacLink: ObservableObject {
         }
         if let answer = phoneStatus.projectAnswer { KnowingYou.shared.receive(answer) }
         if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
+        weekly.receive(phoneStatus, registration: weeklyRegistration(route), interrupted: newSession || weeklyGeneration != weekly.generation)
         if let gapFrame {
             do {
                 try readGap.receive(phoneStatus, from: VisitRegistration.tag(for: current.key),
@@ -970,7 +996,18 @@ final class MacLink: ObservableObject {
         return notice
     }
 
+    private func weeklyRegistration(_ route: ConnectionRoute) -> String? {
+        let now = ProcessInfo.processInfo.systemUptime
+        let sharing = PhoneSharingChoice.shared
+        guard let registration, storageAvailable, activeRoute == route, status == .live,
+              let lastSeen, lastSeen <= now, ConnectionStatus.resolve(lastReceivedAt: lastSeen, now: now) == .live,
+              sharesDiskSpace, sharing.value.sends, sharing.problem == nil,
+              !KnowingYou.shared.projectChoiceUnsaved else { return nil }
+        return VisitRegistration.tag(for: registration.key)
+    }
+
     private func markDisconnected() {
+        weekly.interrupt()
         readGap.interrupt()
         cacheTeam.reset()
         BridgeClient.started?.phoneLost()

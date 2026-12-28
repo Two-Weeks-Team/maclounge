@@ -62,6 +62,13 @@ final class PhoneLink: ObservableObject {
     /// Whether the saved registration has been read. Until then the home screen shows neither the room nor the
     /// registration screen.
     @Published private(set) var registrationKnown = false
+    /// Opening Weekly Review is the only way a question is queued.
+    private(set) lazy var weekly = WeeklyReceiver { [weak self] in
+        guard let self, self.currentCacheSession, self.activeRoute != nil,
+              self.macSharing == .receive, !self.storage.withheld, let key = self.key,
+              let last = self.lastReceivedAt, last <= self.now() else { return nil }
+        return VisitRegistration.tag(for: key)
+    }
     private let savedLook = SavedRoomLook()
     /// The Mac's Keep Awake line, present only while it is on there.
     @Published private(set) var keepAwake: KeepAwakeStatus?
@@ -318,6 +325,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func pauseCacheForSettings() {
+        weekly.interrupt()
         breakCacheDisplay()
         let previous = cache.saved
         cacheChoice.pause(now: now())
@@ -999,6 +1007,7 @@ final class PhoneLink: ObservableObject {
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }
         foreground = active
+        if !active { weekly.interrupt() }
         if !active { breakCacheDisplay() }
         if active {
             do {
@@ -1048,6 +1057,7 @@ final class PhoneLink: ObservableObject {
     func tick() {
         guard foreground else { return }
         startListeners()
+        weekly.check()
         if displayedGap != nil, readGap == nil { interruptReadGap() }
         if cacheDisplay != nil, cacheOffer == nil { endCacheDisplay() }
         let time = now()
@@ -1061,6 +1071,7 @@ final class PhoneLink: ObservableObject {
             status = next
             if next == .stale {
                 sharing.disconnect()
+                weekly.interrupt()
                 breakCacheDisplay()
                 cacheChoice.interrupt()
                 endTeamSession()
@@ -1124,6 +1135,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func resetReadings() {
+        weekly.interrupt()
         breakCacheDisplay()
         interruptReadGap()
         offeredReadGap = nil
@@ -1330,6 +1342,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func closeConnections(on route: ConnectionRoute) {
+        if activeRoute == route { weekly.interrupt() }
         if activeRoute == route { interruptReadGap() }
         if activeRoute == route {
             breakCacheDisplay()
@@ -1440,6 +1453,11 @@ final class PhoneLink: ObservableObject {
                   let poll = try? SessionCipher.open(MacPoll.self, sealed: sealed, key: key,
                                                      context: context, direction: .toPhone) else { return .rejected }
             let time = now()
+            let sameWeekSession = activeRoute == route && status == .live && openedAt <= time
+                && lastReceivedAt.map { $0 <= openedAt } == true
+                && ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .live
+                && poll.phoneSharing == macSharing && poll.projectQuestion == macProjects
+                && sharingAnswer == nil && projectAnswer == nil && !sharingUnsaved && !projectsUnsaved
             actionQueue.expire(now: time)
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
@@ -1596,8 +1614,13 @@ final class PhoneLink: ObservableObject {
                                      sharingAnswer: outboundSharing(for: registration), projectAnswer: projectAnswer,
                                      memoryAnswer: memoryAnswer, cacheAnswer: canReply ? cache.answer : nil,
                                      cacheReturn: canReply ? lookup : nil, readGapAnswer: readGapAnswer)
-            guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
-                                                          direction: .toMac) else { return .rejected }
+            let read = weekly.reply(to: poll, continuous: sameWeekSession && continuous)
+            guard let sealedReply = try? status.sealedWeeklyStatus(key: key, context: context, read: read) else {
+                weekly.interrupt()
+                return .rejected
+            }
+            if read != nil && !sealedReply.included { weekly.omitted() }
+            let encrypted = sealedReply.data
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,
                confirmedTeam != loungeCard {
                 confirmedTeam = loungeCard
