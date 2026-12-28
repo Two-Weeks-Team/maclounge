@@ -56,6 +56,16 @@ final class CafeVisit {
     var checking: Bool { pending != nil }
     var textOnly: Bool { page?.offline != false || page?.agents.isEmpty != false }
 
+    // An empty public roster says nothing about work outside the shared record.
+    var activityStatus: String {
+        guard let page, let deadline, deadline > .now else {
+            return "Team records are unavailable. Activity can’t be verified."
+        }
+        if page.offline { return "Offline. Current team activity can’t be verified." }
+        if page.events.isEmpty { return "No public activity to show for this Mac." }
+        return "Shared activity is available in the living room."
+    }
+
     func bind(_ next: CafeSource?) {
         if let source {
             source.changed = nil

@@ -45,6 +45,25 @@ final class CafeVisitTests: XCTestCase {
         XCTAssertFalse(visit.showing)
     }
 
+    func testOnlyCheckedEmptyRecordsDescribeAnEmptyCafe() throws {
+        try start()
+        XCTAssertEqual(visit.activityStatus, "Shared activity is available in the living room.")
+        let request = try XCTUnwrap(source.index.begin(source.key, frame: source.nextFrame(),
+                                                       current: source.access()?.current, full: true))
+        var full = try XCTUnwrap(JSONSerialization.jsonObject(with: load("cache-a-full")) as? [String: Any])
+        full["agents"] = [Any]()
+        let data = try JSONSerialization.data(withJSONObject: full)
+        XCTAssertEqual(source.index.receive(data, for: request, current: source.access()?.current), .updated)
+        source.changed?()
+        XCTAssertEqual(visit.page?.events.count, 0)
+        XCTAssertEqual(visit.activityStatus, "No public activity to show for this Mac.")
+        source.connection = nil
+        source.changed?()
+        XCTAssertEqual(visit.activityStatus, "Offline. Current team activity can’t be verified.")
+        visit.bind(nil)
+        XCTAssertEqual(visit.activityStatus, "Team records are unavailable. Activity can’t be verified.")
+    }
+
     func testTwoCasesAndEmptyUpdateKeepOneAnimalPerAgentAndExactSelection() throws {
         try start()
         let first = try XCTUnwrap(visit.page?.events.last)

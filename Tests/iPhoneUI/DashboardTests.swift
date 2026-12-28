@@ -4592,6 +4592,27 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    func testCafeWithoutAReaderExplainsWhyTheRoomHasNoEntrance() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestFrozenClock",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let poll = MacPoll(metrics: Metrics(cpuPercent: 0, memoryUsed: 5, memoryTotal: 10, diskFree: nil), receipt: nil)
+        try withDashboardUpdates(poll, key: key) {
+            XCTAssertTrue(waitFor(app.staticTexts["linkStatus"], label: "Connected via USB", timeout: 5))
+            XCTAssertFalse(app.buttons["cafe-open"].exists)
+            openManagementPage("Settings", in: app)
+            let status = app.staticTexts["cafe-availability"]
+            guard status.waitForExistence(timeout: 4) else { return XCTFail("Missing team activity status") }
+            reveal(status, in: app, checkHitPoint: false)
+            XCTAssertEqual(status.label, "Team records are unavailable. Activity can’t be verified.")
+            saveScreenshot(app, named: "Settings without a team reader")
+            closeManagementPage("Settings", in: app)
+            XCTAssertFalse(app.buttons["cafe-open"].exists)
+        }
+    }
+
     func testRoomShowsAnUnmeasuredCPUAndARealZeroThenOpensWeeklyReview() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestCatStaysOnCushion",

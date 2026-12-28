@@ -199,7 +199,7 @@ struct DashboardView: View {
                     case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
                                                        storageProblem: link.loungeStorageProblem,
                                                        catIsHome: link.visit.stage == .home)
-                    case .settings: MacSettingsView(link: link)
+                    case .settings: MacSettingsView(link: link, cafe: cafe)
                     case .connectionHelp: ConnectionHelpView(link: link)
                     case .agent: PhoneAgentView(link: link)
                     case .weekly: WeeklyReviewPage(link: link, source: weeklySource, reduceMotion: reduceMotion)
@@ -868,6 +868,7 @@ private struct ConnectionHelpView: View {
 
 private struct MacSettingsView: View {
     @ObservedObject var link: PhoneLink
+    let cafe: CafeVisit
     @Environment(\.dismiss) private var dismiss
     @State private var confirmReset = false
     @AccessibilityFocusState(for: .voiceOver) private var sharingFailureFocused: Bool
@@ -1029,6 +1030,11 @@ private struct MacSettingsView: View {
                         }
                     }
                 }
+            }
+            SettingsSection(title: "Team Café", symbol: "cup.and.saucer.fill") {
+                Text(cafe.activityStatus)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("cafe-availability")
             }
         }
         .sheet(item: $reviewingReadGap) { opened in
