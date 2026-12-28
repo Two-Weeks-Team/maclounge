@@ -72,6 +72,9 @@ targets:
     platform: iOS
     # The iPhone's own decision types, built with their tests and without launching the app.
     sources:
+      - path: Apps/iPhone/WeeklyRecord.swift
+      - path: Tests/iPhoneUI/WeeklyUsageSamples.swift
+      - path: Tests/WeeklyUsage/WeeklyUsageTests.swift
       - Tests/iPhoneUnit
       - path: Apps/iPhone/PhoneCacheChoice.swift
       - path: Apps/iPhone/UsageGraph.swift
