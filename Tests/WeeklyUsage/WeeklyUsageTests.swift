@@ -213,3 +213,45 @@ final class WeeklyUsageTests: XCTestCase {
         q.reply(WeeklyAnswer(question: question ?? q.question, data: Data(text.utf8), decision: nil))
     }
 }
+
+@MainActor
+final class WeeklyBoundaryTests: XCTestCase {
+    func testCalendarRangeDoesNotIncludeTheNextWeeksMidnight() throws {
+        let feed = UsageFeed()
+        let locale = Locale(identifier: "en_US")
+        let period = try XCTUnwrap(WeeklyPeriod(feed.accessValue, locale: locale))
+        XCTAssertTrue(period.complete && period.atEnd)
+        XCTAssertTrue(period.start.contains("Jan 1, 2030"), period.start)
+        XCTAssertTrue(period.end.contains("Jan 8, 2030"), period.end)
+        XCTAssertTrue(period.short.contains("7"), period.short)
+        XCTAssertFalse(period.short.contains("8"), period.short)
+
+        // In Seoul the last included second is on the eighth.
+        feed.accessValue.zone = try XCTUnwrap(TimeZone(identifier: "Asia/Seoul"))
+        let local = try XCTUnwrap(WeeklyPeriod(feed.accessValue, locale: locale))
+        XCTAssertTrue(local.short.contains("8"), local.short)
+        XCTAssertTrue(local.end.contains("9:00:00"), local.end)
+    }
+
+    func testNoReadUntilTheFullIntervalAndNoResultAfterClose() throws {
+        let feed = UsageFeed()
+        let record = WeeklyRecord()
+        feed.accessValue.asOfUTC -= 1
+        record.connect(feed, paired: true, live: true, active: true)
+        XCTAssertEqual(record.phase, .inProgress)
+        XCTAssertTrue(feed.requests.isEmpty)
+        feed.accessValue.asOfUTC += 1
+        feed.changed?()
+        XCTAssertEqual(feed.requests.count, 1)
+        let first = try XCTUnwrap(feed.requests.first)
+        record.close()
+        record.connect(feed, paired: true, live: true, active: true)
+        XCTAssertEqual(feed.requests.count, 2)
+        first.reply(.init(question: first.question, data: Data(WeeklyUsageSamples.v1.utf8), decision: nil))
+        XCTAssertNil(record.report)
+        XCTAssertEqual(record.phase, .reading)
+        feed.answer(WeeklyUsageSamples.v1)
+        XCTAssertEqual(record.phase, .ready)
+        XCTAssertNil(record.report?.decision)
+    }
+}

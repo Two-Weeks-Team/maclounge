@@ -37,6 +37,13 @@ final class WeeklyReviewTests: XCTestCase {
         return app
     }
 
+    private func capture(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     private func reveal(_ suffix: String, in app: XCUIApplication) throws -> XCUIElement {
         let id = "weekly-" + suffix
         let control = app.buttons[id]
@@ -60,6 +67,7 @@ final class WeeklyReviewTests: XCTestCase {
     func testWeeklyResultsAndUsageOpenTheirOwnEvidence() throws {
         let app = try launch(full)
         XCTAssertTrue(app.buttons["weekly-space"].waitForExistence(timeout: 3))
+        capture(app, "Week with removal and usage")
         XCTAssertLessThan(app.buttons["weekly-space"].frame.minX, app.buttons["weekly-requests"].frame.minX)
         XCTAssertTrue(app.buttons["weekly-space"].label.contains("plus 10 bytes"))
         XCTAssertTrue(app.buttons["weekly-moved"].label.contains("2,400 bytes"))
@@ -75,6 +83,7 @@ final class WeeklyReviewTests: XCTestCase {
         XCTAssertTrue(try reveal("input", in: app).label.contains("bytes"))
         XCTAssertTrue(try reveal("moved", in: app).label.contains("unverified"))
         let times = try reveal("measurement", in: app).label
+        capture(app, "Week boundaries")
         XCTAssertTrue(times.contains("Asia/Seoul"))
         XCTAssertTrue(times.contains("6:56:40"))
         app.buttons["Done"].tap()
@@ -84,6 +93,7 @@ final class WeeklyReviewTests: XCTestCase {
     func testLargeTextAndReducedMotionKeepOrderAndTimes() throws {
         let app = try launch(full, large: true, reduced: true)
         XCTAssertTrue(app.buttons["weekly-requests"].waitForExistence(timeout: 3))
+        capture(app, "Week large type")
         XCTAssertGreaterThan(app.buttons["weekly-requests"].frame.minY, app.buttons["weekly-citations"].frame.maxY)
         for name in ["space", "citations", "requests", "input", "moved", "measurement"] {
             _ = try reveal(name, in: app)
@@ -100,6 +110,7 @@ final class WeeklyReviewTests: XCTestCase {
     func testMeasuredZeroAndNoUsage() throws {
         let app = try launch(zero, from: 0, checked: 604_800)
         XCTAssertTrue(app.buttons["weekly-space"].waitForExistence(timeout: 3))
+        capture(app, "Week measured zero")
         XCTAssertTrue(app.buttons["weekly-space"].label.contains("0 bytes"))
         XCTAssertFalse(app.buttons["weekly-requests"].exists)
         XCTAssertFalse(app.buttons["weekly-regenerated"].exists)
@@ -136,6 +147,7 @@ final class WeeklyReviewTests: XCTestCase {
         let app = try launchUsage(WeeklyUsageSamples.complete)
         let time = app.buttons["weekly-reviewTime"]
         XCTAssertTrue(time.waitForExistence(timeout: 3))
+        capture(app, "Week with saved decisions")
         XCTAssertEqual(time.label, "Review time, 17 seconds, Across 3 saved answers")
         XCTAssertEqual(app.buttons["weekly-outcomes"].label, "Declines or rebuilds, 4, Distinct suggestions")
         XCTAssertFalse(app.buttons["weekly-declined"].exists)

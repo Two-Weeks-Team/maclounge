@@ -4569,6 +4569,48 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    func testRoomShowsAnUnmeasuredCPUAndARealZeroThenOpensWeeklyReview() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestCatStaysOnCushion",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let graph = app.descendants(matching: .any)["metricsHistory"]
+        let control = app.buttons["historyDisplay"]
+        func frame(_ cpu: Double?) -> MacPoll {
+            MacPoll(metrics: Metrics(cpuPercent: cpu, memoryUsed: 5, memoryTotal: 10, diskFree: nil), receipt: nil)
+        }
+        func reading(_ detail: String) -> Bool {
+            wait { graph.label == "CPU Usage History" && (graph.value as? String)?.contains(detail) == true }
+        }
+
+        try withDashboardUpdates(frame(nil), key: key) {
+            selectAutomaticGraph(in: app)
+            control.tap()
+            tapMenuItem("Keep CPU", in: app)
+            XCTAssertTrue(reading("0 readings, unavailable"))
+            saveScreenshot(app, named: "Room without CPU readings")
+        }
+        try withDashboardUpdates(frame(0), key: key) {
+            XCTAssertTrue(reading("now 0 percent"))
+            saveScreenshot(app, named: "Room measured zero CPU")
+            openManagementMenu(in: app)
+            tapMenuItem("Weekly Review", in: app, screenshot: "Room menu with Weekly Review")
+            XCTAssertTrue(app.staticTexts["No weekly record"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["weekly-moved"].exists)
+            XCTAssertFalse(app.buttons["weekly-measurement"].exists)
+            saveScreenshot(app, named: "Weekly Review without a provider")
+            app.buttons["Done"].tap()
+            XCTAssertTrue(app.buttons["managementMenu"].waitForExistence(timeout: 5))
+            XCTAssertTrue(reading("now 0 percent"))
+        }
+        try withDashboardUpdates(frame(nil), key: key) {
+            XCTAssertTrue(reading("last 0 percent, current unavailable"))
+            saveScreenshot(app, named: "No current CPU reading after zero")
+            selectAutomaticGraph(in: app)
+        }
+    }
+
     func testPinnedGraphKeepsReceivingReadingsAndCanResumeRotation() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestCatStaysOnCushion",
