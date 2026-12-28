@@ -6,6 +6,7 @@ public struct PhoneSharingRetry: Equatable {
   public private(set) var current: PhoneSharing?
   private var registration: String?
   private var receipt: SharingReceipt?
+  private var revision: UUID?
 
   // The normal answer uses the existing receipt protocol. A retry leaves the queue after one reply.
   private enum Phase { case initial, retry, waiting }
@@ -47,7 +48,7 @@ public struct PhoneSharingRetry: Equatable {
 
   public mutating func choose(_ choice: PhoneSharing, registration tag: String) -> Bool {
     guard current != nil, registration == tag, choice.isAnswer, answer?.choice != choice else { return false }
-    delivery = Delivery(answer: SharingAnswer(choice: choice), phase: .initial)
+    delivery = Delivery(answer: SharingAnswer(choice: choice, revision: revision), phase: .initial)
     issue = nil
     return true
   }
@@ -55,7 +56,7 @@ public struct PhoneSharingRetry: Equatable {
   public mutating func retryStop(_ id: UUID, registration tag: String) -> Bool {
     guard registration == tag, retryID == id, let issue else { return false }
     // A refusal requires a new explicit answer. A missing receipt is still the same answer.
-    delivery = Delivery(answer: issue.refused ? SharingAnswer(choice: .decline) : issue.answer, phase: .retry)
+    delivery = Delivery(answer: issue.refused ? SharingAnswer(choice: .decline, revision: revision) : issue.answer, phase: .retry)
     return true
   }
 
@@ -73,11 +74,13 @@ public struct PhoneSharingRetry: Equatable {
   }
 
   public mutating func receive(_ setting: PhoneSharing?, receipt reply: SharingReceipt?,
-                               registration tag: String, continuous: Bool) {
+                               registration tag: String, continuous: Bool, revision: UUID? = nil) {
     if registration != tag || setting == nil { self = Self() }
     guard let setting else { return }
     // A tap applied to the previous setting cannot authorize a retry after the Mac changes it.
-    let changed = current != setting || receipt != reply
+    let superseded = self.revision != revision
+    let changed = current != setting || receipt != reply || superseded
+    self.revision = revision
     let stopChanged = answer?.choice == .decline && current != setting
     current = setting
     registration = tag
@@ -89,7 +92,7 @@ public struct PhoneSharingRetry: Equatable {
     } else if let reply, let old = issue, old.answer.id == reply.id, !old.refused || reply.saved {
       delivery = nil
       issue = reply.saved ? nil : Issue(answer: old.answer, refused: true)
-    } else if !continuous || stopChanged || delivery?.phase == .waiting || (changed && delivery?.phase != .initial) {
+    } else if superseded || !continuous || stopChanged || delivery?.phase == .waiting || (changed && delivery?.phase != .initial) {
       disconnect()
     }
   }

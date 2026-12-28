@@ -105,7 +105,8 @@ final class PhoneLink: ObservableObject {
         let continuous = liveSharingRegistration == registration && activeRoute == route
             && (lastReceivedAt.map { openedAt >= $0 } ?? false)
         var next = sharing
-        next.receive(poll.phoneSharing, receipt: poll.sharingReceipt, registration: registration, continuous: continuous)
+        next.receive(poll.phoneSharing, receipt: poll.sharingReceipt, registration: registration, continuous: continuous,
+                     revision: poll.sharingRevision)
         if next != sharing { sharing = next }
     }
 

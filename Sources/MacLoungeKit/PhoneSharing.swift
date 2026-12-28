@@ -24,7 +24,11 @@ public struct SharingAnswer: Codable, Equatable, Sendable {
   public let id: UUID
   public let choice: PhoneSharing
 
-  public init(id: UUID = UUID(), choice: PhoneSharing) {
+  /// The Mac setting on screen when the user chose. Earlier peers omit this.
+  public let revision: UUID?
+
+  public init(id: UUID = UUID(), choice: PhoneSharing, revision: UUID? = nil) {
+    self.revision = revision
     self.id = id
     self.choice = choice
   }
@@ -187,6 +191,10 @@ public struct PhoneSharingKeeper {
   private var registration: String?
   /// The last iPhone answer taken, as saved.
   private var taken: UUID?
+  /// Changes on a new registration, relaunch or explicit choice, even if the write fails.
+  public private(set) var revision = UUID()
+  // Older phones cannot echo a revision. Remember their superseded IDs for this run.
+  private var legacyAnswers: [String: Set<UUID>] = [:]
 
   // Reconnecting can reload the file before the user has retried. A failed enable must not lift a stop.
   private struct Failure {
@@ -240,6 +248,7 @@ public struct PhoneSharingKeeper {
   public mutating func use(registration: String?) {
     guard !finished else { return }
     let changed = self.registration != registration
+    if changed { revision = UUID() }
     if let registration, changed, failures[registration]?.stop != nil {
       failures[registration]?.stop = UUID()
     }
@@ -270,6 +279,7 @@ public struct PhoneSharingKeeper {
       paused.removeAll()
       failures.removeAll()
       refused.removeAll()
+      legacyAnswers.removeAll()
     }
     use(registration: nil)
   }
@@ -294,10 +304,20 @@ public struct PhoneSharingKeeper {
       receipt = SharingReceipt(id: answer.id, saved: true)
       return
     }
+    if let source = answer.revision {
+      guard source == revision else {
+        receipt = SharingReceipt(id: answer.id, saved: false)
+        return
+      }
+    } else if !legacyAnswers[registration, default: []].insert(answer.id).inserted {
+      receipt = SharingReceipt(id: answer.id, saved: false)
+      return
+    }
     _ = save(answer.choice, for: registration, answering: answer.id)
   }
 
   private mutating func save(_ choice: PhoneSharing, for registration: String, answering id: UUID? = nil) -> Bool {
+    revision = UUID()
     do {
       try store.save(choice, for: registration, answer: id ?? taken, running: run)
       paused[registration] = nil

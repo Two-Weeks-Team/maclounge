@@ -13,6 +13,7 @@ final class PhoneSharingChoice: ObservableObject {
   @Published private(set) var problem: String?
   /// What the Mac tells the iPhone about its latest answer.
   private(set) var receipt: SharingReceipt?
+  var revision: UUID { keeper.revision }
   private var keeper: PhoneSharingKeeper
 
   init(store: PhoneSharingStore) {

@@ -220,6 +220,76 @@ final class PhoneSharingRestartTests: XCTestCase {
     XCTAssertTrue(start().value.sends)
   }
 
+  func testOldAnswerCannotReplaceANewerStop() throws {
+    var mac = start()
+    let allow = SharingAnswer(choice: .receive)
+    let stop = SharingAnswer(choice: .decline)
+    mac.receive(allow)
+    mac.receive(stop)
+    let saved = try Data(contentsOf: file)
+    mac.receive(allow)
+    XCTAssertEqual(mac.value, .decline)
+    XCTAssertEqual(try Data(contentsOf: file), saved)
+    XCTAssertTrue(mac.finish())
+    XCTAssertEqual(start().value, .decline)
+  }
+
+  func testAnInFlightPhoneEnableCannotOverrideANewerMacStop() throws {
+    var mac = start()
+    var phone = PhoneSharingRetry()
+    phone.receive(mac.value, receipt: mac.receipt, registration: "P", continuous: false, revision: mac.revision)
+    XCTAssertTrue(phone.choose(.receive, registration: "P"))
+    let answer = try XCTUnwrap(phone.outbound(registration: "P"))
+    XCTAssertTrue(mac.choose(.decline))
+    mac.receive(answer)
+    XCTAssertFalse(mac.value.sends)
+    XCTAssertEqual(mac.receipt, SharingReceipt(id: answer.id, saved: false))
+    phone.receive(mac.value, receipt: mac.receipt, registration: "P", continuous: true, revision: mac.revision)
+    XCTAssertEqual(phone.current, .decline)
+    XCTAssertNil(phone.outbound(registration: "P"))
+    XCTAssertTrue(mac.finish())
+    XCTAssertEqual(start().value, .decline)
+  }
+
+  func testOnlyTheCurrentPollCanChangeSharingAfterRelaunch() throws {
+    var mac = start()
+    var phone = PhoneSharingRetry()
+    func poll() throws -> SharingAnswer? {
+      let frame = MacPoll(metrics: Metrics(cpuPercent: 0, memoryUsed: 1, memoryTotal: 2, diskFree: nil),
+                          receipt: nil, phoneSharing: mac.value, sharingReceipt: mac.receipt,
+                          sharingRevision: mac.revision).fittingRoom()
+      let decoder = JSONDecoder()
+      let current = try decoder.decode(MacPoll.self, from: JSONEncoder().encode(frame))
+      phone.receive(current.phoneSharing, receipt: current.sharingReceipt, registration: "P",
+                    continuous: true, revision: current.sharingRevision)
+      let status = PhoneStatus(action: nil, sharingAnswer: phone.outbound(registration: "P"))
+      return try decoder.decode(PhoneStatus.self, from: JSONEncoder().encode(status)).sharingAnswer
+    }
+    XCTAssertNil(try poll())
+    XCTAssertTrue(phone.choose(.receive, registration: "P"))
+    let allow = try XCTUnwrap(poll())
+    XCTAssertEqual(allow.revision, mac.revision)
+    mac.receive(allow)
+    XCTAssertTrue(mac.value.sends)
+    XCTAssertNil(try poll())
+    XCTAssertTrue(phone.choose(.decline, registration: "P"))
+    let stop = try XCTUnwrap(poll())
+    mac.receive(stop)
+    XCTAssertTrue(mac.finish())
+    mac = start()
+    XCTAssertNil(try poll(), "The saved stop receipt survived a lost reply.")
+    XCTAssertEqual(phone.current, .decline)
+    XCTAssertNil(phone.problem)
+    let bytes = try Data(contentsOf: file)
+    mac.receive(allow)
+    XCTAssertEqual(mac.value, .decline)
+    XCTAssertEqual(try Data(contentsOf: file), bytes)
+    mac.use(registration: "Q")
+    mac.receive(allow)
+    XCTAssertEqual(mac.value, .notAsked)
+    XCTAssertEqual(try Data(contentsOf: file), bytes)
+  }
+
   func testLegacyPermissionNeedsOneConfirmationButRefusalAndNewRegistrationDoNot() throws {
     let receipt = UUID()
     try store.save(.receive, for: "P", answer: receipt)
