@@ -142,3 +142,39 @@ struct CafeFloor {
                     mirrored: returning != (path.steps < 0))
     }
 }
+
+extension CafeFloor {
+    enum ReviewStep: CaseIterable { case request, read, reply }
+
+    /// The detail crops the existing café, without adding a second room or a
+    /// background asset. Poses use the same feet, tile width and stride as the floor.
+    struct ReviewMotion {
+        static let window = CGRect(x: 295, y: 162, width: 615, height: 600)
+        static let width = 390.0
+        let step: ReviewStep
+        let duration: Double
+        let frames: Int
+        let stride: Double
+
+        func poses(at tick: Int) -> (researcher: Pose, reviewer: Pose) {
+            let sample = min(frames, max(0, tick))
+            let progress = Double(sample) / Double(frames)
+            let tile = sample % (step == .request ? frames / 2 : frames)
+            let x = 65 + stride * (step == .request ? progress : 1)
+            let left = Pose(x: x, y: 325, action: step == .request ? "carry" : step == .reply ? "listen" : "sit",
+                            frame: step == .read ? 0 : tile, mirrored: false)
+            let right = Pose(x: 282, y: 325, action: step == .read ? "listen" : "sit",
+                             frame: step == .read ? tile : 0, mirrored: true)
+            return (left, right)
+        }
+    }
+
+    func reviewMotion(_ step: ReviewStep) -> ReviewMotion? {
+        guard let carry = animals.actions["carry"], let listen = animals.actions["listen"],
+              carry.frames == 16, carry.advancePixels == walk.advancePixels, carry.seconds == walk.seconds,
+              listen.frames == 8, listen.seconds > 0, sit.frames == 8 else { return nil }
+        return ReviewMotion(step: step, duration: step == .request ? 2 * carry.seconds : listen.seconds,
+                            frames: Int(step == .request ? 2 * carry.frames : listen.frames),
+                            stride: 2 * carry.advancePixels * 128 / 400)
+    }
+}

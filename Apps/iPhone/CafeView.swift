@@ -230,22 +230,27 @@ struct CafeView: View {
     }
 
     private func detail(_ event: Event) -> some View {
-        ScrollView {
+        let record = visit.discussion(for: event)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                context
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(event.assignment.agentID)
-                        .font(.title.bold())
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityFocused($reading)
-                    Text("\(event.cafeRole) · \(event.assignment.assignmentID)")
-                        .font(.subheadline.weight(.semibold))
-                    Text(event.cafeAction).font(.title3.bold()).padding(.top, 6)
-                    if let reason = event.cafeReason { Text(reason) }
-                    if let reference = event.cafeReference { Text(reference) }
-                    Text(event.cafeTime).foregroundStyle(LoungeStyle.muted)
+                if let record {
+                    reviewRecord(record, selected: event)
+                } else {
+                    context
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(event.assignment.agentID)
+                            .font(.title.bold())
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityFocused($reading)
+                        Text("\(event.cafeRole) · \(event.assignment.assignmentID)")
+                            .font(.subheadline.weight(.semibold))
+                        Text(event.cafeAction).font(.title3.bold()).padding(.top, 6)
+                        if let reason = event.cafeReason { Text(reason) }
+                        if let reference = event.cafeReference { Text(reference) }
+                        Text(event.cafeTime).foregroundStyle(LoungeStyle.muted)
+                    }
+                    .paperCard()
                 }
-                .paperCard()
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Evidence", systemImage: "doc.text.magnifyingglass").font(.headline)
                     Text("\(event.caseID) · Revision \(event.sourceRevision)")
@@ -263,7 +268,7 @@ struct CafeView: View {
                     .buttonStyle(LoungeAction())
                     .accessibilityIdentifier("cafe-review")
                 }
-                otherEvidence(for: event)
+                otherEvidence(for: event, excluding: record?.events ?? [])
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 18).padding(.vertical, 14)
@@ -272,10 +277,116 @@ struct CafeView: View {
         .onAppear { reading = true }
     }
 
-    @ViewBuilder private func otherEvidence(for selected: Event) -> some View {
+    @ViewBuilder private func reviewRecord(_ record: CottageEvidenceIndex.Discussion, selected: Event) -> some View {
+        let day = record.sharedUTCDate
+        VStack(alignment: .leading, spacing: 4) {
+            Label("Recorded review · \(page.key.deviceID)", systemImage: "clock.arrow.circlepath")
+                .font(.subheadline.bold()).foregroundStyle(LoungeStyle.muted)
+                .accessibilityHidden(true)
+            Text(selected.assignment.agentID)
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityLabel(Text("Recorded review · \(page.key.deviceID) · \(selected.assignment.agentID)"))
+                .accessibilityFocused($reading)
+            let date = day.map { " · \($0) UTC" } ?? ""
+            Text("\(selected.cafeRole) · \(selected.assignment.assignmentID)\(date)").font(.subheadline)
+                .fixedSize(horizontal: false, vertical: true)
+            if page.retainedAfter > 0 {
+                Text("Records start after #\(page.retainedAfter).").foregroundStyle(LoungeStyle.muted)
+            }
+        }
+        if !voiceOver, !reduceMotion, !unavailable, let floor = Self.floor, let folder = Self.folder,
+           let step = selected.reviewStep, let motion = floor.reviewMotion(step) {
+            CafeReviewScene(floor: floor, folder: folder, discussion: record, motion: motion,
+                            current: { visit.discussion(for: selected) == record })
+                .id(record)
+                .frame(maxWidth: 390)
+                .frame(maxWidth: .infinity)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+
+        // Related positions inside this review are already selectable here.
+        // With VoiceOver or Reduce Motion this list is the entire presentation.
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(record.events, id: \.seq) { event in
+                if let part = event.reviewStep {
+                    let time = day == nil ? event.cafeTime : String(event.measuredAt.dropFirst(11).dropLast())
+                    reviewRow(event, time: time, part: part, selected: selected)
+                }
+            }
+        }
+        Text("These records don’t include the reply’s contents or any approval.")
+            .font(.subheadline).foregroundStyle(LoungeStyle.muted)
+    }
+
+    @ViewBuilder private func reviewRow(_ event: Event, time: String, part: CafeFloor.ReviewStep, selected: Event) -> some View {
+        if event == selected {
+            reviewLine(event, time: time, step: part, selected: true)
+                .accessibilityElement(children: voiceOver ? .combine : .contain)
+                .accessibilityAddTraits(.isSelected)
+        } else {
+            Button { visit.showDiscussionEvent(event, from: selected) } label: {
+                reviewLine(event, time: time, step: part, selected: false)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("cafe-related-\(event.seq)")
+        }
+    }
+
+    private func reviewLine(_ event: Event, time: String, step: CafeFloor.ReviewStep, selected: Bool) -> some View {
+        let details = VStack(alignment: .leading, spacing: 3) {
+            Text(event.cafeAction).font(.headline)
+            Text("\(event.cafeRole) · \(event.assignment.agentID) · #\(event.seq)").font(.subheadline)
+            if selected, let reference = event.cafeReference { Text(reference).font(.subheadline) }
+        }
+        let timestamp = Text(time).font(.caption.monospacedDigit())
+            .accessibilityLabel(Text(event.cafeTime))
+            .foregroundStyle(selected ? LoungeStyle.paper : LoungeStyle.muted)
+        let stacked = VStack(alignment: .leading, spacing: 6) {
+            details
+            timestamp
+        }
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: step.symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(LoungeStyle.ink)
+                .frame(width: 36, height: 36)
+                .background(selected ? step.tint : LoungeStyle.butter, in: Circle())
+                .accessibilityHidden(true)
+            if textSize.isAccessibilitySize {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        details.fixedSize()
+                        Spacer(minLength: 0)
+                        timestamp.fixedSize()
+                    }
+                    stacked
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .multilineTextAlignment(.leading)
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+        .foregroundStyle(selected ? LoungeStyle.paper : LoungeStyle.text)
+        .background(selected ? LoungeStyle.ink : LoungeStyle.surface, in: RoundedRectangle(cornerRadius: 17))
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 17).strokeBorder(step.tint, lineWidth: 2)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func otherEvidence(for selected: Event, excluding record: [Event]) -> some View {
         if let member = page.agents.first(where: { $0.id.agentID == selected.assignment.agentID }) {
             ForEach(member.assignments, id: \.assignment) { appointment in
-                let other = page.events.filter { $0.assignment == appointment.assignment && $0 != selected }
+                let other = page.events.filter {
+                    $0.assignment == appointment.assignment && $0 != selected && !record.contains($0)
+                }
                 if let first = other.first {
                     Divider()
                     Text("\(first.cafeRole) · \(first.assignment.assignmentID)")
@@ -316,4 +427,30 @@ extension CafeVisit {
 
 private extension CottageEvidenceIndex.Evidence {
     @MainActor var cafeTime: String { CafeView.utc(measuredAt) }
+    var reviewStep: CafeFloor.ReviewStep? {
+        switch action {
+        case .reviewRequested: .request
+        case .opinionRead: .read
+        case .replied: .reply
+        default: nil
+        }
+    }
+}
+
+extension CafeFloor.ReviewStep {
+    var symbol: String {
+        switch self {
+        case .request: "paperplane"
+        case .read: "book"
+        case .reply: "arrowshape.turn.up.left"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .request: LoungeStyle.lime
+        case .read: LoungeStyle.butter
+        case .reply: Color(red: 236 / 255, green: 207 / 255, blue: 1)
+        }
+    }
 }

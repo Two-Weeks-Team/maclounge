@@ -219,3 +219,126 @@ struct CafeScene: View {
         }
     }
 }
+
+private struct ReviewImages {
+    let background, researcher, reviewer: CGImage
+}
+
+private extension CafeDecoder {
+    // Flatten the overlapping plates inside the selected crop one at a time.
+    // The standard room cache never holds these images or the two active clips.
+    func reviewBackdrop(_ floor: CafeFloor, folder: URL) -> CGImage? {
+        let window = CafeFloor.ReviewMotion.window
+        guard let context = CGContext(data: nil, width: Int(window.width * 2), height: Int(window.height * 2),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x: 2, y: 2)
+        func local(_ rect: CGRect) -> CGRect {
+            CGRect(x: rect.minX - window.minX, y: window.maxY - rect.maxY, width: rect.width, height: rect.height)
+        }
+        // A fixed illustration for a past record, independent of the live room clock.
+        for layer in floor.layers("day") {
+            guard let plate = image(layer.name, in: folder),
+                  plate.width == Int(layer.rect.width * 2), plate.height == Int(layer.rect.height * 2)
+            else { return nil }
+            context.saveGState()
+            context.clip(to: local(layer.clip))
+            context.draw(plate, in: local(layer.rect))
+            context.restoreGState()
+        }
+        return context.makeImage()
+    }
+
+    func reviewImages(_ floor: CafeFloor, folder: URL, record: CottageEvidenceIndex.Discussion,
+                      motion: CafeFloor.ReviewMotion) -> ReviewImages? {
+        func clip(_ event: CottageEvidenceIndex.Evidence, pose: CafeFloor.Pose) -> CGImage? {
+            let pet = floor.appearance(device: event.key.deviceID, agent: event.assignment.agentID)
+            let suffix = pose.action == "sit" ? "@0" : ""
+            let frames = pose.action == "sit" ? 1 : pose.action == "carry" ? 16 : 8
+            guard let strip = image("cafe-\(pet)-\(pose.action)\(suffix)", in: folder),
+                  strip.width == frames * 400, strip.height == 320 else { return nil }
+            return strip
+        }
+        let poses = motion.poses(at: 0)
+        guard let backdrop = reviewBackdrop(floor, folder: folder),
+              let left = clip(record.request, pose: poses.researcher),
+              let right = clip(record.read, pose: poses.reviewer) else { return nil }
+        return ReviewImages(background: backdrop, researcher: left, reviewer: right)
+    }
+}
+
+struct CafeReviewScene: View {
+    let floor: CafeFloor
+    let folder: URL
+    let discussion: CottageEvidenceIndex.Discussion
+    let motion: CafeFloor.ReviewMotion
+    let current: () -> Bool
+    @State private var images: ReviewImages?
+    @State private var unavailable = false
+    @State private var tick = 0
+    private static let decoder = CafeDecoder()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let images {
+                Image(decorative: images.background, scale: 2)
+                    .resizable().scaledToFit()
+                    .overlay {
+                        GeometryReader { box in
+                            let scale = box.size.width / CafeFloor.ReviewMotion.width
+                            let poses = motion.poses(at: tick)
+                            let active = motion.step == .request ? poses.researcher : poses.reviewer
+                            let mark = active.highlight
+                            Ellipse().fill(LoungeStyle.lime)
+                                .overlay { Ellipse().strokeBorder(LoungeStyle.ink, lineWidth: 1.5) }
+                                .frame(width: mark.width * scale, height: mark.height * scale)
+                                .position(x: mark.midX * scale, y: mark.midY * scale)
+                            animal(poses.researcher, strip: images.researcher, scale: scale)
+                            animal(poses.reviewer, strip: images.reviewer, scale: scale)
+                            if motion.step != .request || tick == motion.frames {
+                                Image(systemName: motion.step.symbol)
+                                    .font(.system(size: 21 * scale, weight: .semibold))
+                                    .foregroundStyle(LoungeStyle.ink)
+                                    .frame(width: 60 * scale, height: 43 * scale)
+                                    .background(motion.step.tint, in: Capsule())
+                                    .overlay { Capsule().strokeBorder(LoungeStyle.ink, lineWidth: 2) }
+                                    .position(x: active.x * scale, y: (active.rect.minY - 29) * scale)
+                            }
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            } else if !unavailable {
+                // Keep the rows in place while the local WebP files are decoded.
+                Color.clear.aspectRatio(CafeFloor.ReviewMotion.window.size, contentMode: .fit)
+            }
+        }
+        .task {
+            guard current() else { unavailable = true; return }
+            let art = await Self.decoder.reviewImages(floor, folder: folder, record: discussion, motion: motion)
+            guard !Task.isCancelled else { return }
+            guard let art, current() else { unavailable = true; return }
+            images = art
+            let start = ContinuousClock.now
+            for frame in 1...motion.frames {
+                let time = motion.duration * Double(frame) / Double(motion.frames)
+                do { try await Task.sleep(until: start + .seconds(time), clock: .continuous) } catch { return }
+                guard !Task.isCancelled else { return }
+                tick = frame
+            }
+        }
+        .onDisappear { images = nil; tick = 0 }
+    }
+
+    @ViewBuilder private func animal(_ pose: CafeFloor.Pose, strip: CGImage, scale: Double) -> some View {
+        if let tile = strip.cropping(to: CGRect(x: pose.frame * 400, y: 0, width: 400, height: 320)) {
+            Ellipse().fill(Color(red: 57 / 255, green: 32 / 255, blue: 26 / 255).opacity(0.24))
+                .frame(width: 74 * scale, height: 9 * scale)
+                .blur(radius: 3 * scale)
+                .position(x: pose.x * scale, y: (pose.y - 3.54) * scale)
+            Image(decorative: tile, scale: 1).resizable()
+                .frame(width: pose.rect.width * scale, height: pose.rect.height * scale)
+                .scaleEffect(x: pose.mirrored ? -1 : 1)
+                .position(x: pose.rect.midX * scale, y: pose.rect.midY * scale)
+        }
+    }
+}

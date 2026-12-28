@@ -237,3 +237,33 @@ extension CottageEvidenceIndex.Evidence {
         }
     }
 }
+
+extension CafeVisit {
+    /// Only the selected detail may replay this history. Ask the authority again
+    /// and compare all three original references with the visible page.
+    func discussion(for event: Event) -> Index.Discussion? {
+        guard showing, active, live, detail, !inRoomReview, !checking,
+              selection == event, let page, !page.offline, page.key == event.key,
+              let source, let access = authorized(), self.source === source,
+              let record = source.index.discussion(containing: event, current: access.current),
+              record.events.allSatisfy(page.events.contains) else { return nil }
+        return record
+    }
+
+    // A delayed action from a former detail may not change a newer selection.
+    func showDiscussionEvent(_ next: Event, from event: Event) {
+        guard selection == event, detail, event != next else { return }
+        refresh()
+        guard discussion(for: event)?.events.contains(next) == true else { return }
+        select(next, detail: true)
+    }
+}
+
+extension CottageEvidenceIndex.Discussion {
+    /// CacheWorkView accepts only canonical YYYY-MM-DDTHH:MM:SSZ timestamps.
+    /// Do not fold two dates into one when a review crosses midnight.
+    var sharedUTCDate: String? {
+        let day = request.measuredAt.prefix(10)
+        return events.allSatisfy { $0.measuredAt.prefix(10) == day } ? String(day) : nil
+    }
+}

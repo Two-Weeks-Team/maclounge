@@ -455,3 +455,56 @@ extension CottageEvidenceIndex.Reader {
                           agents: members, events: events, offline: false)
   }
 }
+
+extension CottageEvidenceIndex {
+  /// A replay is a view of three currently visible public positions. It contains
+  /// neither the content of the reply nor a decision about the underlying work.
+  public struct Discussion: Hashable, Sendable {
+    public let request, read, reply: Evidence
+    public var events: [Evidence] { [request, read, reply] }
+
+    // Scope the lifetime of decoded pictures to these exact references. Two
+    // grants can publish identical positions, timestamps and public names.
+    public func hash(into hasher: inout Hasher) {
+      for event in events { hasher.combine(event.epoch) }
+    }
+  }
+
+  /// Follow the verified previous references, never neighboring positions or times.
+  /// The original cache reader consumes each predecessor once. A discussion is
+  /// projected only after both peer aliases and all three public citations pass.
+  public func discussion(containing selected: Evidence, current: Current?) -> Discussion? {
+    guard selected.key.stream == .cache, let reader = synchronize(selected.key, current),
+          reader.connection != nil, let page = reader.snapshot, !page.offline,
+          page.events.contains(selected), let source = reader.scope.sources[selected.caseID],
+          source.revision == selected.sourceRevision else { return nil }
+
+    let requestID: UInt64
+    switch selected.action {
+    case .reviewRequested: requestID = selected.seq
+    case .opinionRead(let request): requestID = request
+    case .replied(let read):
+      guard let prior = page.events.first(where: { $0.seq == read }),
+            case .opinionRead(let request) = prior.action else { return nil }
+      requestID = request
+    default: return nil
+    }
+
+    guard let request = page.events.first(where: { $0.seq == requestID && $0.action == .reviewRequested }),
+          let read = page.events.first(where: { $0.action == .opinionRead(request: request.seq) }),
+          let reply = page.events.first(where: { $0.action == .replied(read: read.seq) }),
+          request.seq < read.seq, read.seq < reply.seq,
+          request.assignment.role == .researcher, read.assignment.role == .reviewer,
+          read.assignment == reply.assignment, request.assignment.agentID != read.assignment.agentID,
+          source.consultations.contains(where: {
+            $0.researcher == request.assignment.agentID && $0.reviewer == read.assignment.agentID
+          }) else { return nil }
+
+    let result = Discussion(request: request, read: read, reply: reply)
+    guard result.events.contains(selected), result.events.allSatisfy({
+      $0.key == selected.key && $0.caseID == selected.caseID && $0.sourceRevision == source.revision &&
+        source.assignments.contains($0.assignment) && reader.visible[$0.seq] == $0.epoch
+    }) else { return nil }
+    return result
+  }
+}
