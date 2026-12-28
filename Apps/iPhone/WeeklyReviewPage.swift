@@ -194,7 +194,7 @@ private struct WeeklySheet: View {
 
     private func metric(_ line: WeeklyLine, query: WeeklyQuestion) -> some View {
         let moved = line.id == .moved
-        return disclosure(line.id, query: query, label: "\(line.title), \(line.spoken), \(line.caption)") {
+        return disclosure(line.id, query: query, label: line.accessibilityLabel) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if moved { Image(systemName: "trash") }
@@ -208,6 +208,7 @@ private struct WeeklySheet: View {
                 }
                 .monospacedDigit()
                 Text(line.caption).font(.footnote).foregroundStyle(LoungeStyle.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } detail: {
             Text(line.evidence)
@@ -256,7 +257,7 @@ private struct WeeklySheet: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button { record.toggle(id, for: query) } label: {
                 summary()
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.vertical, 10)
                     .contentShape(Rectangle())
             }

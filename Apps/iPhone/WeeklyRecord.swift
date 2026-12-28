@@ -10,6 +10,9 @@ struct WeeklyAccess: Equatable {
     var zone: TimeZone
     var fromUTC, asOfUTC: Int64
     var deadline: ContinuousClock.Instant
+    /// The authenticated source pins the format both peers chose for this question.
+    /// A new negotiation replaces the question, even for the same week.
+    var format: CacheMetricSummary.Format = .v1
 
     var end: Int64? {
         let (end, overflow) = fromUTC.addingReportingOverflow(604_800)
@@ -57,6 +60,7 @@ final class WeeklyRecord {
     private(set) var expanded = Set<WeeklyMeasure>()
     private var source: WeeklySource?
     @ObservationIgnored private var rejected: UUID?
+    @ObservationIgnored private var received: Data?
 
     func connect(_ next: WeeklySource?, paired: Bool, live: Bool, active: Bool) {
         close()
@@ -79,7 +83,12 @@ final class WeeklyRecord {
     private func clear() {
         phase = .unavailable
         question = nil
+        discardFigures()
+    }
+
+    private func discardFigures() {
         report = nil
+        received = nil
         expanded.removeAll()
     }
 
@@ -105,10 +114,22 @@ final class WeeklyRecord {
     }
 
     private func receive(_ answer: WeeklyAnswer?, for query: WeeklyQuestion) {
-        guard question == query, phase == .reading else { return }
+        guard question == query else { return }
+        // Repeated delivery of this exact reply is harmless. A different
+        // reply for the same read invalidates both the figures and details.
+        if phase == .ready {
+            guard current(query) else { if question == query { clear() }; return }
+            if answer?.question != query || answer?.data != received || answer?.decision != report?.decision {
+                discardFigures()
+                phase = .missing
+            }
+            return
+        }
+        guard phase == .reading else { return }
         guard let answer, answer.question == query,
               let summary = CacheMetricSummary.read(answer.data, fromUTC: query.access.fromUTC,
-                                                     asOfUTC: query.access.asOfUTC, current: { current(query) }) else {
+                                                     asOfUTC: query.access.asOfUTC, format: query.access.format,
+                                                     current: { current(query) }) else {
             guard question == query else { return }
             if current(query) { phase = .missing } else { clear() }
             return
@@ -117,6 +138,7 @@ final class WeeklyRecord {
         let rule = answer.decision.flatMap { note in
             note.question == query && note.original > 0 && note.trial > 0 && note.trial != note.original ? note : nil
         }
+        received = answer.data
         report = WeeklyReport(question: query, summary: summary, decision: rule)
         phase = .ready
     }
@@ -140,11 +162,16 @@ final class WeeklyRecord {
     }
 }
 
-enum WeeklyMeasure: String { case space, citations, requests, input, regenerated, moved, measurement, rule }
+enum WeeklyMeasure: String {
+    case space, citations, requests, input, reviewTime, outcomes, declined, regenerated, moved, measurement, rule
+}
 
 struct WeeklyLine: Identifiable, Equatable {
     let id: WeeklyMeasure
     let title, value, caption, evidence: String
+    var spokenValue: String? = nil
+
+    var accessibilityLabel: String { "\(title), \(spoken), \(caption)" }
 
     // Prefer a full-size exact integer. Narrow layouts may wrap at grouping
     // separators, keeping the last digits and the unit together.
@@ -158,6 +185,7 @@ struct WeeklyLine: Identifiable, Equatable {
     }
 
     var spoken: String {
+        if let spokenValue { return spokenValue }
         guard value.hasSuffix(" B") else { return value }
         let number = String(value.dropLast(2))
         let signed = number.replacingOccurrences(of: "+", with: "plus ").replacingOccurrences(of: "−", with: "minus ")
@@ -198,7 +226,37 @@ struct WeeklyReport: Equatable {
                                   evidence: "The request log measures the bytes sent as input. It gives no price or token count."))
             }
         }
-        if let mature = observed?.mature24h, let rebuilt = summary.spent?.regeneratedProposals {
+        let spent = summary.spent
+        if let seconds = spent?.iphoneSeconds, let answers = observed?.confirmedChoices {
+            let caption = seconds == 0 ? "Shown and saved in the same second" : "Across \(count(answers, "saved answer"))"
+            rows.append(.init(id: .reviewTime, title: "Review time", value: "\(number(seconds)) s",
+                              caption: caption,
+                              evidence: "Each interval starts when a suggestion first appears on this iPhone and ends when your answer is first saved. Your Mac confirmed \(count(answers, "answer")). The total uses whole seconds.",
+                              spokenValue: count(seconds, "second")))
+        }
+
+        let combined = spent?.badProposalsObserved
+        if let declined = spent?.rejectedProposals, let answered = observed?.answeredProposals {
+            let declines = "You declined \(number(declined)) of \(count(answered, "suggestion")) with saved answers. Only explicit declines confirmed by your Mac count."
+            let missing = spent?.iphoneSeconds == nil
+                ? " Review time is unavailable because some display or save times could not be verified to the second." : ""
+            if let combined, let rebuilt = spent?.regeneratedProposals, let moves = observed?.mature24h {
+                // The reader has checked both bounds. Avoid adding two Int64 counts.
+                let overlap = declined - (combined - rebuilt)
+                let rebuilds = "Across \(count(moves, "checked move")), the cache was rebuilt within 24 hours for \(count(rebuilt, "suggestion"))."
+                let both = overlap == 0 ? "The groups did not overlap."
+                    : "\(count(overlap, "suggestion")) \(overlap == 1 ? "appears" : "appear") in both groups. Each counts once."
+                rows.append(.init(id: .outcomes, title: "Declines or rebuilds", value: number(combined),
+                                  caption: "Distinct suggestions", evidence: "\(declines) \(rebuilds) \(both)\(missing)"))
+            } else {
+                let separate = spent?.regeneratedProposals == nil ? ""
+                    : " Declines and rebuilds can overlap. A combined count is unavailable."
+                rows.append(.init(id: .declined, title: "Suggestions declined", value: number(declined),
+                                  caption: "Of \(number(answered)) answered",
+                                  evidence: declines + " Repeated answers count once." + separate + missing))
+            }
+        }
+        if combined == nil, let mature = observed?.mature24h, let rebuilt = spent?.regeneratedProposals {
             rows.append(.init(id: .regenerated, title: "Suggestions with rebuilds", value: number(rebuilt),
                               caption: "Across \(count(mature, "checked move"))",
                               evidence: "Your Mac counted each suggestion once if the cache was created again within 24 hours of the move. Putting a folder back is a separate action. Only complete observations are included."))
@@ -260,10 +318,11 @@ struct WeeklyComparison {
 
     init(_ rows: [WeeklyLine], width: Double, largeType: Bool) {
         results = rows.filter { $0.id == .space || $0.id == .citations }
-        usage = rows.filter { $0.id == .requests || $0.id == .input || $0.id == .regenerated }
+        usage = rows.filter { [.requests, .input, .reviewTime, .outcomes, .declined, .regenerated].contains($0.id) }
         moves = rows.first { $0.id == .moved }
         showsArt = width > 352 && !largeType && !rows.isEmpty
-        sideBySide = showsArt && !results.isEmpty && !usage.isEmpty &&
+        let hasDecisions = usage.contains { [.reviewTime, .outcomes, .declined].contains($0.id) }
+        sideBySide = showsArt && (!hasDecisions || width > 390) && !results.isEmpty && !usage.isEmpty &&
             !(results + usage).contains { $0.value.count > 10 }
     }
 }

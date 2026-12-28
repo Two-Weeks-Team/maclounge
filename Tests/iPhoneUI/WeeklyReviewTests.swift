@@ -10,26 +10,28 @@ final class WeeklyReviewTests: XCTestCase {
     private let zero = #"{"asOfUTC":604800,"earned":{"emptyDeltaBytes":0},"fromUTC":0,"observed":{"emptyings":1,"movedBytes":800,"moves":1,"unknown24h":1},"untilUTC":604800,"version":1}"#
 
     private func input(_ reply: String?, start: Int64, asOf: Int64, shared: Bool, online: Bool,
-                       reduced: Bool, lifetime: Int) throws -> String {
+                       reduced: Bool, lifetime: Int, format: Int? = nil) throws -> String {
         var values: [String: Any] = ["name": "Test Mac", "zone": "Asia/Seoul", "fromUTC": start,
                                      "asOfUTC": asOf, "lifetime": lifetime, "paired": true, "live": online,
                                      "shared": shared, "reduced": reduced]
         for field in ["device", "registration", "reader", "sharing", "selection", "connection", "publication"] {
             values[field] = UUID().uuidString
         }
+        if let format { values["format"] = format }
         if let reply { values["reply"] = Data(reply.utf8).base64EncodedString() }
         return String(decoding: try JSONSerialization.data(withJSONObject: values), as: UTF8.self)
     }
 
     private func launch(_ reply: String?, from start: Int64 = 1_699_999_000, checked: Int64 = 1_700_603_800,
                         shared: Bool = true, live: Bool = true, large: Bool = false,
-                        reduced: Bool = false, lifetime: Int = 120) throws -> XCUIApplication {
+                        reduced: Bool = false, lifetime: Int = 120, format: Int? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestWeeklyReview", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
                                "-UIPreferredContentSizeCategoryName",
                                large ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
         app.launchEnvironment["MACLOUNGE_WEEK_TEST"] = try input(reply, start: start, asOf: checked, shared: shared,
-                                                                online: live, reduced: reduced, lifetime: lifetime)
+                                                                online: live, reduced: reduced, lifetime: lifetime,
+                                                                format: format)
         app.launch()
         XCTAssertTrue(app.scrollViews["weekly-record"].waitForExistence(timeout: 5))
         return app
@@ -119,6 +121,96 @@ final class WeeklyReviewTests: XCTestCase {
                 XCTAssertTrue(app.buttons["weekly-measurement"].exists)
             } else if !shared || !live {
                 XCTAssertFalse(app.buttons["weekly-measurement"].exists)
+            }
+            app.terminate()
+        }
+    }
+
+    private func launchUsage(_ sample: String, large: Bool = false, shared: Bool = true,
+                             format: Int? = 2) throws -> XCUIApplication {
+        try launch(sample, from: 1_893_456_000, checked: 1_894_060_800,
+                   shared: shared, large: large, reduced: large, format: format)
+    }
+
+    func testWeeklyUsageSpeaksSecondsAndCountsTheUnionOnce() throws {
+        let app = try launchUsage(WeeklyUsageSamples.complete)
+        let time = app.buttons["weekly-reviewTime"]
+        XCTAssertTrue(time.waitForExistence(timeout: 3))
+        XCTAssertEqual(time.label, "Review time, 17 seconds, Across 3 saved answers")
+        XCTAssertEqual(app.buttons["weekly-outcomes"].label, "Declines or rebuilds, 4, Distinct suggestions")
+        XCTAssertFalse(app.buttons["weekly-declined"].exists)
+        XCTAssertFalse(app.buttons["weekly-regenerated"].exists)
+        let expected = ["weekly-reviewTime", "weekly-outcomes", "weekly-moved", "weekly-measurement"]
+        let order = app.buttons.allElementsBoundByAccessibilityElement.map(\.identifier).filter(expected.contains)
+        XCTAssertEqual(order, expected)
+        XCTAssertTrue(try reveal("reviewTime", in: app).label.contains("first saved"))
+        let evidence = try reveal("outcomes", in: app).label
+        XCTAssertTrue(evidence.contains("declined 2"))
+        XCTAssertTrue(evidence.contains("24 hours for 2 suggestions"))
+        XCTAssertTrue(evidence.contains("did not overlap"))
+    }
+
+    func testWeeklyOverlapMissingIntervalAndMaximumType() throws {
+        let app = try launchUsage(WeeklyUsageSamples.overlap, large: true)
+        let combined = app.buttons["weekly-outcomes"]
+        XCTAssertTrue(combined.waitForExistence(timeout: 3))
+        XCTAssertTrue(combined.label.contains("3, Distinct suggestions"))
+        for suffix in ["reviewTime", "declined", "regenerated"] {
+            XCTAssertFalse(app.buttons["weekly-" + suffix].exists)
+        }
+        let text = try reveal("outcomes", in: app).label
+        XCTAssertTrue(text.contains("1 suggestion appears in both groups"))
+        XCTAssertTrue(text.contains("Review time is unavailable"))
+        _ = try reveal("moved", in: app)
+        _ = try reveal("measurement", in: app)
+    }
+
+    func testWeeklyMeasuredZeroAndSeparateRowsKeepTheirOwnLabels() throws {
+        let zero = try launchUsage(WeeklyUsageSamples.zeroTime, large: true)
+        XCTAssertTrue(zero.buttons["weekly-reviewTime"].waitForExistence(timeout: 3))
+        XCTAssertTrue(zero.buttons["weekly-reviewTime"].label.contains("0 seconds, Shown and saved in the same second"))
+        XCTAssertTrue(try reveal("reviewTime", in: zero).label.contains("whole seconds"))
+        _ = try reveal("declined", in: zero)
+        zero.terminate()
+
+        let app = try launchUsage(WeeklyUsageSamples.unlinked, large: true)
+        XCTAssertTrue(app.buttons["weekly-declined"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["weekly-outcomes"].exists)
+        XCTAssertTrue(try reveal("declined", in: app).label.contains("combined count is unavailable"))
+        XCTAssertTrue(try reveal("regenerated", in: app).label.contains("24 hours"))
+    }
+
+    func testWeeklyAccessAndFormatAreSeparateFromReply() throws {
+        for (data, shared, version) in [(WeeklyUsageSamples.complete, true, Optional<Int>.none),
+                                        (WeeklyUsageSamples.v1, true, 2),
+                                        (WeeklyUsageSamples.complete, false, 2)] {
+            let app = try launchUsage(data, shared: shared, format: version)
+            let title = shared ? "No verified figures" : "No weekly record"
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 3))
+            for id in ["reviewTime", "declined", "regenerated", "outcomes", "moved"] {
+                XCTAssertFalse(app.buttons["weekly-" + id].exists)
+            }
+            app.terminate()
+        }
+    }
+
+    func testWeeklyReviewLayoutKeepsResultsBeforeUsage() throws {
+        for large in [false, true] {
+            let app = try launchUsage(WeeklyUsageSamples.mixed, large: large)
+            let result = app.buttons["weekly-citations"]
+            let time = app.buttons["weekly-reviewTime"]
+            XCTAssertTrue(result.waitForExistence(timeout: 3))
+            XCTAssertTrue(time.exists)
+            if large || app.scrollViews["weekly-record"].frame.width <= 390 {
+                XCTAssertGreaterThanOrEqual(time.frame.minY, result.frame.maxY)
+            } else {
+                XCTAssertGreaterThanOrEqual(time.frame.minX, result.frame.maxX)
+            }
+            let order = app.buttons.allElementsBoundByAccessibilityElement.map(\.identifier)
+            XCTAssertLessThan(try XCTUnwrap(order.firstIndex(of: result.identifier)),
+                              try XCTUnwrap(order.firstIndex(of: time.identifier)))
+            for name in ["citations", "reviewTime", "outcomes", "moved", "measurement"] {
+                _ = try reveal(name, in: app)
             }
             app.terminate()
         }
