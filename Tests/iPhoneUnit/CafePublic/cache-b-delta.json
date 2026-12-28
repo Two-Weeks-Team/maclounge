@@ -1,0 +1,140 @@
+{
+  "agents": [
+    {
+      "agent_id": "actor-11",
+      "assignment_id": "assignment-51",
+      "evidence": [
+        {
+          "device_id": "mac-a",
+          "seq": 1,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 3,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 5,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 8,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 10,
+          "stream": "cache"
+        }
+      ],
+      "roles": [
+        "researcher"
+      ]
+    },
+    {
+      "agent_id": "actor-12",
+      "assignment_id": "assignment-52",
+      "evidence": [
+        {
+          "device_id": "mac-a",
+          "seq": 2,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 6,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 7,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 9,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 11,
+          "stream": "cache"
+        }
+      ],
+      "roles": [
+        "reviewer"
+      ]
+    }
+  ],
+  "device_id": "mac-a",
+  "events": [
+    {
+      "agent_id": "actor-11",
+      "case_id": "case-22",
+      "kind": "cache_read",
+      "measured_at": "2030-01-01T00:00:31Z",
+      "ref": {
+        "device_id": "mac-a",
+        "seq": 8,
+        "stream": "cache"
+      },
+      "role": "researcher",
+      "seq": 8,
+      "source_revision": 1
+    },
+    {
+      "agent_id": "actor-12",
+      "case_id": "case-22",
+      "kind": "cache_read",
+      "measured_at": "2030-01-01T00:00:31Z",
+      "ref": {
+        "device_id": "mac-a",
+        "seq": 9,
+        "stream": "cache"
+      },
+      "role": "reviewer",
+      "seq": 9,
+      "source_revision": 1
+    },
+    {
+      "agent_id": "actor-11",
+      "case_id": "case-22",
+      "kind": "cache_opinion",
+      "measured_at": "2030-01-01T00:00:32Z",
+      "ref": {
+        "device_id": "mac-a",
+        "seq": 10,
+        "stream": "cache"
+      },
+      "role": "researcher",
+      "seq": 10,
+      "source_revision": 1
+    },
+    {
+      "agent_id": "actor-12",
+      "case_id": "case-22",
+      "kind": "cache_review",
+      "measured_at": "2030-01-01T00:00:32Z",
+      "ref": {
+        "device_id": "mac-a",
+        "seq": 11,
+        "stream": "cache"
+      },
+      "review": {
+        "reason": "Candidate is still in use",
+        "vote": "disagree"
+      },
+      "role": "reviewer",
+      "seq": 11,
+      "source_revision": 1
+    }
+  ],
+  "measured_at": "2030-01-01T00:00:32Z",
+  "redacted": [],
+  "retained_after": 0,
+  "seq": 11,
+  "status": "delta"
+}

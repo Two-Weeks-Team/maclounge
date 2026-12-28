@@ -1,0 +1,97 @@
+#if DEBUG
+import MacLoungeKit
+import SwiftUI
+
+/// An isolated UI-test root. It creates neither PhoneLink nor a room decision.
+/// Only the UI test bundle owns sample grants, actors and recorded replies.
+struct CafeTestHost: View {
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visit = CafeVisit()
+    private let process = ProcessInfo.processInfo
+
+    var body: some View {
+        ZStack {
+            if visit.showing, let page = visit.page {
+                CafeView(visit: visit, page: page,
+                         reduceMotion: reduceMotion || process.arguments.contains("-MacLoungeUITestCafeReduceMotion"),
+                         current: { _ in false }, open: { _ in })
+            } else {
+                VStack {
+                    Text("Café UI Test").accessibilityIdentifier("cafe-test-host")
+                    CafeEntrance(visit: visit)
+                }
+            }
+        }
+        .onAppear {
+            if let input = process.environment["MACLOUNGE_CAFE_TEST"] {
+                visit.bind(Replay(input))
+            }
+        }
+        .onChange(of: phase, initial: true) { _, value in
+            visit.activate(paired: true, active: value == .active, live: true)
+        }
+        .task(id: visit.deadline) { await visit.waitForExpiry() }
+    }
+}
+
+@MainActor private final class Replay: CafeSource {
+    typealias Index = CottageEvidenceIndex
+    private struct Script: Decodable {
+        struct Grant: Decodable {
+            let agentID, assignmentID: String
+            let role: Index.Role
+        }
+        struct Source: Decodable {
+            let revision: Int64
+            let grants: [Grant]
+            let researcher, reviewer: String?
+        }
+        let device, reader: String
+        let since, now, expires: Int64
+        let stream: Index.Stream
+        let sources: [String: Source]
+        let replies: [Data]
+        let offline: Bool
+    }
+    let index = Index()
+    let key: Index.Key
+    var changed: (() -> Void)?
+    private var frame: UInt64 = 0
+    private let grant: CafeAccess
+
+    init?(_ input: String) {
+        guard let script = try? JSONDecoder().decode(Script.self, from: Data(input.utf8)) else { return nil }
+        key = .init(deviceID: script.device, stream: script.stream)
+        let sources = script.sources.mapValues { source -> Index.Source in
+            let members = Set(source.grants.map {
+                Index.Assignment(agentID: $0.agentID, assignmentID: $0.assignmentID, role: $0.role)
+            })
+            var pairs = Set<CacheWorkView.Pair>()
+            if let from = source.researcher, let to = source.reviewer {
+                pairs.insert(.init(researcher: from, reviewer: to, permission: UUID()))
+            }
+            return .init(publication: UUID(), revision: source.revision, assignments: members, consultations: pairs)
+        }
+        let agents = Set(script.sources.values.flatMap { $0.grants.map(\.agentID) })
+        let channel = DocumentReadbackView.Scope(source: script.device, reader: script.reader, registration: UUID(),
+                                                  roster: UUID(), consent: UUID(), since: script.since,
+                                                  actors: agents, cases: Set(sources.keys))
+        let feed: Index.Feed = script.stream == .document ? .document : .cache(setup: UUID(), grant: UUID())
+        let scope = Index.Scope(channel: channel, feed: feed, sources: sources, expires: script.expires)
+        let pipe = UUID()
+        let current = Index.Current(scope: scope, connection: pipe, now: script.now)
+        grant = .init(current: script.offline ? .init(scope: scope, connection: nil, now: script.now) : current,
+                      until: .now + .seconds(max(0, script.expires - script.now)))
+        for reply in script.replies {
+            guard let request = index.begin(key, frame: nextFrame(), current: current),
+                  index.receive(reply, for: request, current: current) == .updated else { return nil }
+        }
+    }
+
+    func access() -> CafeAccess? { grant }
+    func route(for evidence: Index.Evidence) -> CafeRoute? { nil }
+    func nextFrame() -> UInt64 { frame += 1; return frame }
+    func request(_ request: Index.Request, completion: @escaping (Data?) -> Void) { completion(nil) }
+}
+#endif

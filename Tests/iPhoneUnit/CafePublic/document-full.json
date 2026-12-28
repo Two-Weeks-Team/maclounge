@@ -1,0 +1,53 @@
+{
+  "agents": [
+    {
+      "agent_id": "actor-31",
+      "assignment_id": "assignment-71",
+      "evidence": [
+        {
+          "device_id": "mac-a",
+          "seq": 1,
+          "stream": "document"
+        }
+      ],
+      "roles": [
+        "executor"
+      ]
+    },
+    {
+      "agent_id": "actor-32",
+      "assignment_id": "assignment-72",
+      "evidence": [
+        {
+          "device_id": "mac-a",
+          "seq": 1,
+          "stream": "document"
+        }
+      ],
+      "roles": [
+        "observer"
+      ]
+    }
+  ],
+  "device_id": "mac-a",
+  "events": [
+    {
+      "case_id": "case-17",
+      "executor_id": "actor-31",
+      "kind": "readback",
+      "measured_at": "2030-01-01T00:00:01Z",
+      "observed_at": 24,
+      "observer_id": "actor-32",
+      "ref": {
+        "device_id": "mac-a",
+        "seq": 1
+      },
+      "seq": 1,
+      "source_revision": 2
+    }
+  ],
+  "measured_at": "2030-01-01T00:00:01Z",
+  "retained_after": 0,
+  "seq": 1,
+  "status": "full"
+}

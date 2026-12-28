@@ -1,0 +1,239 @@
+import Foundation
+import MacLoungeKit
+import Observation
+
+/// One authenticated channel. The owner reports every authority or display change,
+/// including a changed room binding, before delivering any more callbacks.
+@MainActor
+protocol CafeSource: AnyObject {
+    var index: CottageEvidenceIndex { get }
+    var key: CottageEvidenceIndex.Key { get }
+    var changed: (() -> Void)? { get set }
+    func access() -> CafeAccess?
+    func route(for evidence: CottageEvidenceIndex.Evidence) -> CafeRoute?
+    func nextFrame() -> UInt64
+    func request(_ request: CottageEvidenceIndex.Request, completion: @escaping (Data?) -> Void)
+}
+
+struct CafeAccess {
+    let current: CottageEvidenceIndex.Current
+    /// Earliest local deadline for showing this page, including consent and freshness.
+    let until: ContinuousClock.Instant
+}
+
+/// The independently verified link from one publication to a still-open living room card.
+/// A cache choice revision and a ledger source revision belong to separate records.
+struct CafeRoute: Equatable {
+    enum Card: Equatable {
+        case cache(CacheOffer)
+        case team(LoungeCard)
+    }
+    let registration, publication: UUID
+    let caseID: String
+    let revision: Int64
+    let card: Card
+}
+
+@Observable @MainActor
+final class CafeVisit {
+    typealias Index = CottageEvidenceIndex
+    typealias Event = Index.Evidence
+    private(set) var page: Index.Snapshot?
+    private(set) var selection: Event?
+    private(set) var detail = false
+    private(set) var showing = false
+    private(set) var inRoomReview = false
+    private(set) var deadline: ContinuousClock.Instant?
+    @ObservationIgnored var floorTime: TimeInterval = 0
+    private var pending: UUID?
+    private var source: CafeSource?
+    private var bound: Index.Key?
+    private var active = false
+    private var paired = false
+    private var live = false
+    private var route: CafeRoute?
+
+    var checking: Bool { pending != nil }
+    var textOnly: Bool { page?.offline != false || page?.agents.isEmpty != false }
+
+    func bind(_ next: CafeSource?) {
+        if let source {
+            source.changed = nil
+            if let bound, source !== next || bound != next?.key {
+                source.index.refresh(bound, current: nil)
+            }
+        }
+        clear()
+        source = next
+        bound = next?.key
+        next?.changed = { [weak self] in self?.refresh() }
+        refresh()
+    }
+
+    func activate(paired: Bool, active: Bool, live: Bool) {
+        self.paired = paired
+        self.active = active
+        self.live = live
+        if !paired { bind(nil) } else { refresh() }
+    }
+
+    private func clear() {
+        leave()
+        page = nil
+        deadline = nil
+    }
+
+    private func authorized() -> CafeAccess? {
+        guard let source, let bound else { return nil }
+        guard paired, source.key == bound, let access = source.access(), access.until > .now else {
+            source.index.refresh(bound, current: nil)
+            return nil
+        }
+        return access
+    }
+
+    func refresh() {
+        guard let source, let access = authorized(),
+              let fresh = source.index.snapshot(source.key, current: access.current) else { clear(); return }
+        guard live || fresh.offline else {
+            source.index.refresh(source.key, current: nil)
+            clear()
+            return
+        }
+        guard active else { clear(); return }
+        if page?.offline != fresh.offline || page?.key != fresh.key ||
+            selection.map({ !fresh.events.contains($0) }) == true {
+            dismissSelection()
+        }
+        page = fresh
+        deadline = access.until
+        let current = selection.flatMap { match($0, source: source, access: access) }
+        if current != route { pending = nil }
+        route = current
+    }
+
+    func waitForExpiry() async {
+        guard let deadline else { return }
+        do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+        guard !Task.isCancelled, self.deadline == deadline else { return }
+        refresh()
+    }
+
+    func enter() {
+        refresh()
+        showing = page != nil
+    }
+
+    func leave() {
+        dismissSelection()
+        inRoomReview = false
+        showing = false
+        floorTime = 0
+    }
+
+    func select(_ event: Event, detail: Bool) {
+        refresh()
+        guard showing, !inRoomReview, page?.events.contains(event) == true else { return }
+        pending = nil
+        selection = event
+        self.detail = detail
+        refresh()
+    }
+
+    func dismissSelection() {
+        pending = nil
+        selection = nil
+        detail = false
+        route = nil
+    }
+
+    func back() {
+        refresh()
+        if detail, let selection { select(selection, detail: false) }
+        else { dismissSelection() }
+    }
+
+    private func match(_ evidence: Event, source: CafeSource, access: CafeAccess) -> CafeRoute? {
+        guard live, page?.offline == false, let route = source.route(for: evidence),
+              source.index.matches(evidence, registration: route.registration, publication: route.publication,
+                                   caseID: route.caseID, revision: route.revision, current: access.current)
+        else { return nil }
+        switch (route.card, evidence.key.stream) {
+        case (.cache(let offer), .cache) where !offer.target.isEmpty && offer.revision > 0: return route
+        case (.team(let card), .document) where card.kind == "team.v1" && card.generation?.isEmpty == false &&
+            !card.digest.isEmpty && Int64(card.fields["Version"] ?? "") == evidence.sourceRevision: return route
+        default: return nil
+        }
+    }
+
+    func review(using current: (CafeRoute.Card) -> Bool) -> CafeRoute? {
+        guard showing, detail, !inRoomReview, let route, current(route.card) else { return nil }
+        return route
+    }
+
+    /// Ask for the exact position again. Only a fresh full response may open the
+    /// existing review. No answer or approval travels through this channel.
+    func check(_ intended: CafeRoute, using current: @escaping (CafeRoute.Card) -> Bool,
+               open: @escaping (CafeRoute.Card) -> Void) {
+        refresh()
+        guard !checking, let source, let selection, review(using: current) == intended,
+              let access = authorized(),
+              let request = source.index.begin(source.key, frame: source.nextFrame(),
+                                               current: access.current, checking: selection) else { return }
+        let token = UUID()
+        pending = token
+        source.request(request) { [weak self, weak source] data in
+            guard let self, let source, self.source === source else { return }
+            // Leaving a detail cancels navigation, never a newly received withdrawal.
+            // The receiver itself drops superseded requests and obsolete connections.
+            let result: Index.Update
+            if let data, let access = self.authorized() {
+                result = source.index.receive(data, for: request, current: access.current)
+            } else {
+                result = .ignored
+            }
+            self.refresh()
+            guard self.pending == token else { return }
+            self.pending = nil
+            guard result == .confirmed, self.selection == selection, self.review(using: current) == intended
+            else { return }
+            self.inRoomReview = true
+            open(intended.card)
+        }
+    }
+
+    func cancelCheck() { pending = nil }
+
+    func returned() {
+        guard inRoomReview else { return }
+        refresh()
+        inRoomReview = false
+    }
+}
+
+extension CottageEvidenceIndex.Evidence {
+    var cafeRole: String { assignment.role.rawValue.capitalized }
+    var cafeAction: String {
+        switch action {
+        case .read: "Read the build cache evidence"
+        case .opinion: "Recorded an opinion"
+        case .review(let vote, _): vote == .agree ? "Agreed" : "Disagreed"
+        case .reviewRequested: "Asked for a review"
+        case .opinionRead: "Read the opinion"
+        case .replied: "Replied to the review request"
+        case .readback: "Checked the result independently"
+        }
+    }
+    var cafeReason: String? {
+        guard case .review(_, let reason) = action else { return nil }
+        return reason.rawValue
+    }
+    var cafeReference: String? {
+        switch action {
+        case .opinionRead(let request): "Request #\(request)"
+        case .replied(let read): "Read #\(read)"
+        case .readback: "Executed by Your Mac"
+        default: nil
+        }
+    }
+}
