@@ -9,8 +9,9 @@ final class PhoneSharingRestartTests: XCTestCase {
   private let fm = FileManager.default
 
   override func setUpWithError() throws {
-    let temp = try XCTUnwrap(ProcessInfo.processInfo.environment["TMPDIR"])
-    folder = URL(fileURLWithPath: temp).appendingPathComponent("SharingRestart-\(UUID().uuidString)")
+    let temporary = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0) }
+      ?? fm.temporaryDirectory
+    folder = temporary.appendingPathComponent("SharingRestart-\(UUID().uuidString)")
     try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
   }
 
