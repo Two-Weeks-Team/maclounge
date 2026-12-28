@@ -221,7 +221,9 @@ public struct CacheRecord: Codable, Equatable, Sendable {
         return (hostSequence ?? 0) > 0 || phoneResults != nil || phoneReturns != nil || hostStamps != nil
     }
 
-    fileprivate var readable: Bool {
+    // Shared with receipt projections. CacheLedger also checks the original JSON
+    // for fields that Codable cannot preserve.
+    var readable: Bool {
         switch version {
         case 1: return protectedFields == nil
         case Self.extendedVersion: return hasEvidence && protectedFields == extensionsPresent

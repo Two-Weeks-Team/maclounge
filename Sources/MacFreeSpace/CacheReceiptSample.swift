@@ -10,7 +10,7 @@ public struct CacheReceiptSample: Encodable, Sendable {
     public let interrupted: Bool
 }
 
-/// Read from a committed v1 ledger. The stored times have whole-second
+/// Read from a committed ledger. The stored times have whole-second
 /// precision. Never infer order from a rounded time or from CacheReceipt.at.
 public struct CacheTrialReceipt: Encodable, Sendable {
     struct Stamp: Encodable, Sendable {
@@ -34,7 +34,7 @@ extension CacheRecord {
     /// Share one approved multi-folder receipt between C7 and C8. The current
     /// project binding must still be the one saved by this Mac.
     public func sample(offer: UUID, target: String, current: PhoneCacheOffer.Scope?) -> CacheReceiptSample? {
-        guard version == 1, let current, current.projectBinding?.isEmpty == false,
+        guard readable, let current, current.projectBinding?.isEmpty == false,
               !current.registration.isEmpty, current.revision >= 0, !target.isEmpty,
               let saved = PhoneCacheOffer.returnSource(in: self, id: offer, target: target,
                   revision: current.revision, registration: current.registration),
