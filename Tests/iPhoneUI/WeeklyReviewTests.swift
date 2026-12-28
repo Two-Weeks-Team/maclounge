@@ -84,7 +84,12 @@ final class WeeklyReviewTests: XCTestCase {
         XCTAssertTrue(try reveal("moved", in: app).label.contains("unverified"))
         let times = try reveal("measurement", in: app).label
         XCTAssertTrue(times.contains("Up to, but excluding"))
-        if !app.staticTexts["weekly-measurement-detail"].isHittable { app.swipeUp() }
+        let panel = app.descendants(matching: .any)["weekly-measurement-detail"]
+        if panel.frame.maxY > app.scrollViews["weekly-record"].frame.maxY - 8 { app.swipeUp() }
+        XCTAssertLessThanOrEqual(panel.frame.maxY, app.scrollViews["weekly-record"].frame.maxY + 1)
+        let citations = app.buttons["weekly-citations"]
+        let proof = app.descendants(matching: .any)["weekly-citations-detail"]
+        XCTAssertLessThanOrEqual(citations.frame.maxY, proof.frame.minY + 1)
         capture(app, "Week boundaries")
         XCTAssertTrue(times.contains("Asia/Seoul"))
         XCTAssertTrue(times.contains("6:56:40"))
@@ -190,7 +195,12 @@ final class WeeklyReviewTests: XCTestCase {
         XCTAssertTrue(text.contains("1 suggestion appears in both groups"))
         XCTAssertTrue(text.contains("Review time is unavailable"))
         _ = try reveal("moved", in: app)
-        _ = try reveal("measurement", in: app)
+        let panel = try reveal("measurement", in: app)
+        XCTAssertTrue(panel.label.contains("Up to, but excluding"))
+        XCTAssertEqual(app.buttons["weekly-measurement"].label, "Time range")
+        capture(app, "Large text measurement details")
+        app.swipeUp()
+        capture(app, "Large text times in the device zone")
     }
 
     func testWeeklyMeasuredZeroAndSeparateRowsKeepTheirOwnLabels() throws {

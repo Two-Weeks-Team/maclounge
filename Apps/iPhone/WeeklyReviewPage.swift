@@ -253,9 +253,10 @@ private struct WeeklySheet: View {
     }
 
     private func times(_ period: WeeklyPeriod, query: WeeklyQuestion) -> some View {
-        disclosure(.measurement, query: query, label: "Measurement times") {
+        let title = textSize.isAccessibilitySize ? "Time range" : "Measurement times"
+        return disclosure(.measurement, query: query, label: title) {
             HStack {
-                Label("Measurement times", systemImage: "clock").font(.headline)
+                Label(title, systemImage: "clock").font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 arrow(.measurement)
@@ -278,17 +279,20 @@ private struct WeeklySheet: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button { record.toggle(id, for: query) } label: {
                 summary()
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.vertical, 10)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel(Text(label))
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityHint(expanded ? "Hide details" : "Show details")
             .accessibilityIdentifier("weekly-\(id.rawValue)")
             if expanded {
                 detail()
+                    .padding(.top, 4)
                     .font(.subheadline)
                     .foregroundStyle(LoungeStyle.muted)
                     .fixedSize(horizontal: false, vertical: true)
