@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "tilePixels": [
+    400,
+    320
+  ],
+  "feetPixels": [
+    200,
+    302
+  ],
+  "appearances": [
+    "shiba",
+    "charcoal",
+    "tabby"
+  ],
+  "actions": {
+    "walk": {
+      "frames": 16,
+      "cyclic": true,
+      "durationMs": 610,
+      "advancePixels": 128
+    },
+    "sit": {
+      "frames": 8,
+      "cyclic": true,
+      "durationMs": 2100,
+      "advancePixels": 0
+    },
+    "carry": {
+      "frames": 16,
+      "cyclic": true,
+      "durationMs": 610,
+      "advancePixels": 128
+    },
+    "listen": {
+      "frames": 8,
+      "cyclic": true,
+      "durationMs": 1550,
+      "advancePixels": 0
+    },
+    "sleep": {
+      "frames": 8,
+      "cyclic": true,
+      "durationMs": 3200,
+      "advancePixels": 0
+    }
+  },
+  "strips": {
+    "cafe-shiba-walk": "c413dcc0319724c09a2d060dec682b133f204273d8eaf0fbdae5aa1c427f031e",
+    "cafe-shiba-sit": "109118ede2e0301bf133c93510f2fc1c85b6fc878e4db4fc61c223e36a718f0e",
+    "cafe-shiba-carry": "a9ee9e4ec6312c0eaab21d0be97bffbbba52bf1113e0c477ea251056067d2778",
+    "cafe-shiba-listen": "04a9ca12e8f811e307ca53a819b1571d1bd4191955db635e339714b1fb17b556",
+    "cafe-shiba-sleep": "39dc992ad98f937159250a627483847fad98be754493dffd883f6ca340dfabe1",
+    "cafe-charcoal-walk": "20ca7eeb3f79c551eda23287be3be64b94a51890c23865b86bf11396278338a1",
+    "cafe-charcoal-sit": "0d6a00892585bb11357ce3b727404fae25f9f6b702d13cf13235f52f72d540d9",
+    "cafe-charcoal-carry": "44ceb8038ad09ed8832ae6e28f3cffa5cf1fc76e534d9f894f91aaee6fcd6c1f",
+    "cafe-charcoal-listen": "14984bf621be2491d55f574e39344757a5b532b166544970dd6444e20ab89912",
+    "cafe-charcoal-sleep": "6708cdd4d62f75e90392a591e9592c6339f82cfe9784cd07895f276f1a5d72f3",
+    "cafe-tabby-walk": "c2081ac11dc47129093a2084f821e3dc98fe06b48dcba0a5ac4b95a977a19e53",
+    "cafe-tabby-sit": "1918af1f9bce4e29b29fac83093ff52a10619fc2685e8a6e0c97b85544f8c82d",
+    "cafe-tabby-carry": "64463873633094f754597b3d3532efffc64877284f1672893b7cfac6bd27a551",
+    "cafe-tabby-listen": "853e0c2becdaf2f4cfab1e67ccfe1d919bd5f62b84f35b9edc743ab741d71432",
+    "cafe-tabby-sleep": "cfc22713566f5c62a85564bfe81ab1becc5ee9b76a0df6b4e02aa2035ba1b35e"
+  }
+}
