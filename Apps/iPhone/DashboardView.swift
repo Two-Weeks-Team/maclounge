@@ -745,6 +745,12 @@ private struct MacSettingsView: View {
                     }
                 }
             }
+            if link.memoryUnsaved {
+                Section("Memory") {
+                    Text("Your Mac couldn’t save your last change to a line. Check the current line and choose again.")
+                        .accessibilityIdentifier("memory-unsaved")
+                }
+            }
             if let memory = link.memoryControls {
                 if !memory.kept.isEmpty {
                     Section("What MacLounge Understood") {
@@ -1016,29 +1022,35 @@ struct MemoryCardSheet: View {
                 } footer: {
                     Text("MacLounge uses a line only after you say it’s right. A deleted line isn’t suggested again.")
                 }
-                Section {
-                    Button("That’s Right") { answer(.confirm, nil) }.accessibilityIdentifier("memory-confirm")
-                    Button("Fix It") { fixing = true; text = entry.text }.accessibilityIdentifier("memory-fix")
-                    Button("Delete", role: .destructive) { answer(.delete, nil) }.accessibilityIdentifier("memory-delete")
-                }
                 if fixing {
                     Section("In Your Words") {
                         TextField("What is right", text: $text, axis: .vertical)
                             .accessibilityIdentifier("memory-fix-text")
-                        Button("Save") { answer(.correct, text.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .accessibilityIdentifier("memory-fix-save")
+                            .lineLimit(1...3)
+                    }
+                } else {
+                    Section {
+                        Button("That’s Right") { answer(.confirm, nil) }.accessibilityIdentifier("memory-confirm")
+                        Button("Fix It") { fixing = true; text = entry.text }.accessibilityIdentifier("memory-fix")
+                        Button("Delete", role: .destructive) { answer(.delete, nil) }.accessibilityIdentifier("memory-delete")
                     }
                 }
             }
             .disabled(!canAnswer)
-            .navigationTitle("Something I Noticed")
+            .navigationTitle(canAnswer ? (fixing ? "Edit Line" : "Something I Noticed") : "Reconnect to Answer")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { close() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("Back to the room")
                         .accessibilityIdentifier("memory-close")
+                }
+                if fixing {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { answer(.correct, text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                            .disabled(!canAnswer || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("memory-fix-save")
+                    }
                 }
             }
         }

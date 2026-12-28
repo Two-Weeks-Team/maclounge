@@ -1222,6 +1222,104 @@ final class DashboardTests: XCTestCase {
         return MemoryEntry(line)
     }
 
+    func testPausedProjectsRequireANewChoiceAndShowTheSavedRefusal() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let question = ProjectQuestion(id: UUID(), projects: [atlas, birch], reading: [], asking: [],
+                                       unsaved: true, paused: true)
+        let paused = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline, projectQuestion: question)
+        let summary = app.staticTexts["projects-summary"]
+        let notice = app.staticTexts["projects-paused"]
+        try withDashboardUpdates(paused, key: key, rejectLoungeReplies: true) {
+            openManagementPage("Settings", in: app)
+            XCTAssertTrue(summary.waitForExistence(timeout: 5))
+            XCTAssertEqual(summary.label, "MacLounge reads no projects.")
+            reveal(notice, in: app)
+            XCTAssertTrue(notice.label.contains("Read None"))
+            XCTAssertFalse(app.staticTexts["projects-unsaved"].exists)
+            saveScreenshot(app, named: "Reading paused after restart")
+            app.buttons["projects-choose"].tap()
+            let none = app.buttons["projects-none"]
+            XCTAssertTrue(none.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.switches.matching(identifier: "project-toggle").element(boundBy: 0).value as? String, "0")
+            none.tap()
+        }
+        let sent = try XCTUnwrap(try poll(paused, key: key).projectAnswer)
+        XCTAssertEqual(sent.question, question.id)
+        XCTAssertEqual(sent.reading, [])
+        let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                            projectQuestion: .init(id: UUID(), projects: [atlas, birch], reading: [], asking: [], unsaved: false),
+                            projectReceipt: .init(id: sent.id, saved: true))
+        XCTAssertNil(try poll(saved, key: key).projectAnswer)
+        try withDashboardUpdates(saved, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.navigationBars["Settings"].exists)
+            XCTAssertEqual(summary.label, "MacLounge reads no projects.")
+            XCTAssertFalse(app.staticTexts["projects-unsaved"].exists)
+            saveScreenshot(app, named: "Read None saved in the same Settings")
+        }
+    }
+
+    func testADraftWaitsForTheSameMacAndOneTapAtLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let card = memoryEntry()
+        let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                             memory: MemoryView(card: card, kept: [], deleted: []))
+        let field = app.descendants(matching: .any)["memory-fix-text"]
+        let save = app.buttons["memory-fix-save"]
+        let close = app.buttons["memory-close"]
+        var draft: String?
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            openWand("memory-review", app)
+            XCTAssertTrue(close.waitForExistence(timeout: 5))
+            XCTAssertEqual(close.label, "Back to the room")
+            XCTAssertEqual(app.staticTexts["memory-line"].label, card.text)
+            saveScreenshot(app, named: "Large text line before editing")
+            let fix = app.buttons["memory-fix"]
+            reveal(fix, in: app)
+            fix.tap()
+            if !app.keyboards.firstMatch.waitForExistence(timeout: 2) {
+                for _ in 0..<4 where !field.isHittable { app.swipeUp() }
+                field.tap()
+            }
+            field.typeText("Draft")
+            draft = field.value as? String
+            XCTAssertTrue(draft?.contains("Draft") == true)
+            saveScreenshot(app, named: "Large text draft and keyboard")
+        }
+        let paused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: save)
+        XCTAssertEqual(XCTWaiter.wait(for: [paused], timeout: 12), .completed)
+        XCTAssertEqual(field.value as? String, draft)
+        XCTAssertTrue(close.isHittable && close.isEnabled)
+        saveScreenshot(app, named: "Draft paused on the same Mac")
+        XCTAssertNil(try poll(asking, key: key).memoryAnswer)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: save)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+            XCTAssertEqual(field.value as? String, draft)
+            XCTAssertTrue(save.isHittable)
+            XCTAssertLessThanOrEqual(save.frame.maxY, keyboardTop(in: app))
+            saveScreenshot(app, named: "Draft reconnected before save")
+            save.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        }
+        let sent = try XCTUnwrap(try poll(asking, key: key).memoryAnswer)
+        XCTAssertEqual(sent.line, card.id)
+        XCTAssertEqual(sent.text, draft)
+        XCTAssertEqual(sent.action, .correct)
+        XCTAssertEqual(try poll(asking, key: key).memoryAnswer?.id, sent.id)
+        let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                            memory: MemoryView(card: nil, kept: [], deleted: []),
+                            memoryReceipt: SharingReceipt(id: sent.id, saved: true))
+        XCTAssertNil(try poll(saved, key: key).memoryAnswer)
+    }
+
     /// One line at a time, with how much it rests on; Fix sends the user's own words for the line as shown.
     func testALineIsFixedInTheUsersOwnWords() throws {
         let app = XCUIApplication()
