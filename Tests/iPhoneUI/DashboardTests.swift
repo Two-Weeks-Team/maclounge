@@ -5321,6 +5321,11 @@ final class DashboardTests: XCTestCase {
         try withVisitHost(host, update: update, key: key) {
             reveal(app.buttons["managementMenu"], in: app)
             openManagementMenu(in: app)
+            // At AX XXXL the fourth row is clipped by the system menu, even though
+            // XCTest reports its off-menu center as hittable. Scroll from a visible row.
+            let actions = app.buttons["Mac Actions"]
+            XCTAssertTrue(actions.waitForExistence(timeout: 5))
+            actions.swipeUp(velocity: .slow)
             tapMenuItem("Invite to Your Mac", in: app)
             reveal(cat, in: app)
             XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 15))
