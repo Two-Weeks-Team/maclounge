@@ -181,6 +181,45 @@ final class PhoneSharingRestartTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: file), before)
   }
 
+  func testNormalQuitAfterStorageRecoversDoesNotReopenAnUnsavedStop() throws {
+    var first = start()
+    XCTAssertTrue(first.choose(.receive))
+    XCTAssertTrue(first.finish())
+    var mac = PhoneSharingKeeper(startingMacWith: store)
+    try readOnly {
+      mac.use(registration: "P")
+      held(mac)
+      XCTAssertFalse(mac.choose(.decline))
+      XCTAssertTrue(mac.couldResumeAfterQuit)
+      XCTAssertTrue(mac.failed)
+      XCTAssertFalse(mac.value.sends)
+    }
+    // Storage is back at the ordinary quit boundary. Do not fabricate a saved decline.
+    XCTAssertFalse(mac.finish())
+    var reopened = start()
+    held(reopened)
+    XCTAssertTrue(reopened.choose(.decline))
+    XCTAssertTrue(reopened.finish())
+    XCTAssertEqual(start().value, .decline)
+  }
+
+  func testQuitCannotInvalidateAReplacementAfterAFailedStart() throws {
+    var mac = start()
+    XCTAssertTrue(mac.choose(.receive))
+    XCTAssertTrue(mac.finish())
+    var failed = PhoneSharingKeeper(startingMacWith: store)
+    try readOnly {
+      failed.use(registration: "P")
+      XCTAssertFalse(failed.choose(.decline))
+    }
+    var newer = start()
+    XCTAssertTrue(newer.finish())
+    let data = try Data(contentsOf: file)
+    XCTAssertFalse(failed.finish())
+    XCTAssertEqual(try Data(contentsOf: file), data)
+    XCTAssertTrue(start().value.sends)
+  }
+
   func testLegacyPermissionNeedsOneConfirmationButRefusalAndNewRegistrationDoNot() throws {
     let receipt = UUID()
     try store.save(.receive, for: "P", answer: receipt)
