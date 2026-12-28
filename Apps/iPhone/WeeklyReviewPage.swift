@@ -76,7 +76,7 @@ private struct WeeklySheet: View {
                     .id(query.id)
                     .padding(.horizontal, 16).padding(.vertical, 14)
                 } else {
-                    placeholder(paired && !live ? .offline : .unavailable).padding(.horizontal, 16)
+                    unavailable(paired && !live ? .offline : .unavailable, width: box.size.width)
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -90,6 +90,16 @@ private struct WeeklySheet: View {
         }
         .task(id: record.question?.id) { await record.waitForExpiry() }
         .onDisappear { record.close() }
+    }
+
+    private func unavailable(_ state: WeeklyRecord.Phase, width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            header("Your week in review", art: width > 352 && textSize <= .large)
+            placeholder(state)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 25, style: .continuous))
+        .printed(LoungeStyle.surface, radius: 25)
+        .padding(16)
     }
 
     private func device(_ access: WeeklyAccess, _ period: WeeklyPeriod) -> some View {
@@ -121,13 +131,20 @@ private struct WeeklySheet: View {
     }
 
     private func banner(_ period: WeeklyPeriod, art: Bool) -> some View {
+        header(period.complete ? "What changed?" : "Week in progress", art: art, dates: period.short)
+    }
+
+    private func header(_ title: String, art: Bool, dates: String? = nil) -> some View {
         HStack(alignment: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                Label(period.short, systemImage: "calendar")
-                    .font(.subheadline.bold())
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .printed(LoungeStyle.paper, radius: 18, depth: 0)
-                Text(period.complete ? "Your week in review" : "Week in progress")
+                if let dates {
+                    Label(dates, systemImage: "calendar")
+                        .font(.subheadline.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .printed(LoungeStyle.paper, radius: 18, depth: 0)
+                }
+                Text(title)
                     .font(.system(.title, design: .rounded, weight: .heavy))
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
@@ -239,6 +256,7 @@ private struct WeeklySheet: View {
         disclosure(.measurement, query: query, label: "Measurement times") {
             HStack {
                 Label("Measurement times", systemImage: "clock").font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 arrow(.measurement)
             }
@@ -300,8 +318,10 @@ private struct WeeklySheet: View {
         }
         return VStack(alignment: .leading, spacing: 10) {
             Label(content.title, systemImage: content.icon).font(.title3.bold())
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Text(content.explanation).foregroundStyle(LoungeStyle.muted)
+                .fixedSize(horizontal: false, vertical: true)
             if state == .missing {
                 Button("Check again", action: record.reload)
                     .buttonStyle(LoungeAction())

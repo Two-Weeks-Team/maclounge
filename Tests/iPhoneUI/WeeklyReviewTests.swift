@@ -83,6 +83,8 @@ final class WeeklyReviewTests: XCTestCase {
         XCTAssertTrue(try reveal("input", in: app).label.contains("bytes"))
         XCTAssertTrue(try reveal("moved", in: app).label.contains("unverified"))
         let times = try reveal("measurement", in: app).label
+        XCTAssertTrue(times.contains("Up to, but excluding"))
+        if !app.staticTexts["weekly-measurement-detail"].isHittable { app.swipeUp() }
         capture(app, "Week boundaries")
         XCTAssertTrue(times.contains("Asia/Seoul"))
         XCTAssertTrue(times.contains("6:56:40"))
@@ -98,6 +100,18 @@ final class WeeklyReviewTests: XCTestCase {
         for name in ["space", "citations", "requests", "input", "moved", "measurement"] {
             _ = try reveal(name, in: app)
         }
+    }
+
+    func testExpiryClearsTheDeviceAndOpenEvidenceWhileThePageStaysVisible() throws {
+        let app = try launch(full, lifetime: 15)
+        XCTAssertTrue(try reveal("space", in: app).label.contains("Other disk activity"))
+        XCTAssertTrue(app.staticTexts["No weekly record"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.buttons["weekly-space"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["weekly-space-detail"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["weekly-device"].exists)
+        XCTAssertFalse(app.buttons["weekly-measurement"].exists)
+        capture(app, "Expired review with details removed")
+        XCTAssertTrue(app.buttons["Done"].isHittable)
     }
 
     func testOnlyUsageAndNoInventedInput() throws {
@@ -126,6 +140,7 @@ final class WeeklyReviewTests: XCTestCase {
             let title = checked < 1_700_603_800 ? "Still measuring" :
                 !shared ? "No weekly record" : !live ? "Mac offline" : "No verified figures"
             XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 3), title)
+            capture(app, title)
             XCTAssertFalse(app.buttons["weekly-space"].exists)
             XCTAssertFalse(app.buttons["weekly-requests"].exists)
             if checked < 1_700_603_800 {
@@ -156,6 +171,7 @@ final class WeeklyReviewTests: XCTestCase {
         let order = app.buttons.allElementsBoundByAccessibilityElement.map(\.identifier).filter(expected.contains)
         XCTAssertEqual(order, expected)
         XCTAssertTrue(try reveal("reviewTime", in: app).label.contains("first saved"))
+        capture(app, "Saved answers and measured time")
         let evidence = try reveal("outcomes", in: app).label
         XCTAssertTrue(evidence.contains("declined 2"))
         XCTAssertTrue(evidence.contains("24 hours for 2 suggestions"))

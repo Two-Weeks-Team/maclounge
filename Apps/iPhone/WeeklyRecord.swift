@@ -305,8 +305,10 @@ struct WeeklyPeriod {
             dates.locale = locale
             dates.timeZone = access.zone
             dates.dateTemplate = "MMMd"
+            // The compact label covers only calendar dates with included seconds.
+            // The detail keeps the original, exclusive end instant.
             short = dates.string(from: Date(timeIntervalSince1970: Double(access.fromUTC)),
-                                 to: Date(timeIntervalSince1970: Double(until)))
+                                 to: Date(timeIntervalSince1970: Double(until - 1)))
         } else { short = "Measurement times" }
     }
 }
