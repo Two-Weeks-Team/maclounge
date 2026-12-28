@@ -106,7 +106,7 @@ final class PhoneLink: ObservableObject {
             && (lastReceivedAt.map { openedAt >= $0 } ?? false)
         var next = sharing
         next.receive(poll.phoneSharing, receipt: poll.sharingReceipt, registration: registration, continuous: continuous,
-                     revision: poll.sharingRevision)
+                     revision: poll.sharingRevision, stopPending: poll.sharingStopPending == true)
         if next != sharing { sharing = next }
     }
 

@@ -655,9 +655,6 @@ private struct MacSettingsView: View {
                             .accessibilityHint("Asks your Mac to save the off setting without turning it on.")
                             .accessibilityIdentifier("sharing-retry-stop")
                         }
-                    } else if saved == .unreadable {
-                        Text("Your Mac couldn’t read this setting. It’s not sending requests or updates right now.")
-                            .foregroundStyle(.secondary)
                     }
                     Text("Receiving a request doesn’t approve it.")
                         .font(.callout).foregroundStyle(.secondary)

@@ -165,4 +165,54 @@ final class PhoneSharingRetryTests: XCTestCase {
     XCTAssertEqual(phone.current, .decline)
     XCTAssertFalse(phone.unsaved)
   }
+
+  func testReopenedSettingsCanSaveAHoldWithoutInventingAnAnswer() throws {
+    let version = UUID()
+    phone.receive(.unreadable, receipt: nil, registration: "P", continuous: false, revision: version)
+    XCTAssertNil(phone.outbound(registration: "P"))
+    XCTAssertTrue(try XCTUnwrap(phone.problem).contains("paused"))
+    let ticket = try XCTUnwrap(phone.retryID)
+    phone.disconnect()
+    XCTAssertFalse(phone.retryStop(ticket, registration: "P"))
+    phone.receive(.unreadable, receipt: nil, registration: "P", continuous: false, revision: version)
+    XCTAssertTrue(phone.retryStop(try XCTUnwrap(phone.retryID), registration: "P"))
+    let answer = try XCTUnwrap(phone.outbound(registration: "P"))
+    XCTAssertEqual(answer.choice, .decline)
+    XCTAssertEqual(answer.revision, version)
+    XCTAssertNil(phone.outbound(registration: "P"))
+    phone.receive(.decline, receipt: .init(id: answer.id, saved: true), registration: "P", continuous: true, revision: UUID())
+    XCTAssertNil(phone.problem)
+    XCTAssertNil(phone.retryID)
+  }
+
+  func testRetryAfterAChangedMacChoiceUsesTheNewSettingOnlyOnAnExplicitTap() throws {
+    let initial = UUID(), latest = UUID()
+    phone.receive(.receive, receipt: nil, registration: "P", continuous: true, revision: initial)
+    XCTAssertTrue(phone.choose(.decline, registration: "P"))
+    let stop = try XCTUnwrap(phone.outbound(registration: "P"))
+    phone.disconnect()
+    let ticket = try XCTUnwrap(phone.retryID)
+    phone.receive(.receive, receipt: nil, registration: "P", continuous: false, revision: latest)
+    XCTAssertFalse(phone.retryStop(ticket, registration: "P"))
+    XCTAssertNil(phone.outbound(registration: "P"))
+    XCTAssertTrue(phone.retryStop(try XCTUnwrap(phone.retryID), registration: "P"))
+    let renewed = try XCTUnwrap(phone.outbound(registration: "P"))
+    XCTAssertEqual(renewed.choice, .decline)
+    XCTAssertNotEqual(stop.id, renewed.id)
+    XCTAssertEqual(renewed.revision, latest)
+  }
+
+  func testOpeningSettingsAfterAMacOnlyStopFailureDoesNotMistakeOffForSaved() throws {
+    let version = UUID()
+    phone.receive(.decline, receipt: nil, registration: "P", continuous: false, revision: version, stopPending: true)
+    let first = try XCTUnwrap(phone.retryID)
+    XCTAssertTrue(try XCTUnwrap(phone.problem).contains("couldn’t save Off"))
+    XCTAssertNil(phone.outbound(registration: "P"))
+    phone.receive(.decline, receipt: nil, registration: "P", continuous: true, revision: version, stopPending: true)
+    XCTAssertEqual(phone.retryID, first)
+    phone.receive(.decline, receipt: nil, registration: "P", continuous: true, revision: UUID())
+    XCTAssertNil(phone.problem)
+    XCTAssertFalse(phone.retryStop(first, registration: "P"))
+    XCTAssertNil(phone.outbound(registration: "P"))
+  }
 }

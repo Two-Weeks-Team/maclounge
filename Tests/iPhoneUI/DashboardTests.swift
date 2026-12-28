@@ -890,7 +890,7 @@ final class DashboardTests: XCTestCase {
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
         app.launch()
         let key = try registerTestMac(in: app)
-        let on = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive)
+        let on = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, sharingRevision: UUID())
         let toggle = app.switches["sharing-toggle"]
         try withDashboardUpdates(on, key: key, rejectLoungeReplies: true) {
             openManagementPage("Settings", in: app)
@@ -899,14 +899,17 @@ final class DashboardTests: XCTestCase {
         }
         let first = try XCTUnwrap(try poll(on, key: key).sharingAnswer)
         XCTAssertEqual(first.choice, .decline)
+        XCTAssertEqual(first.revision, on.sharingRevision)
         let off = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
-                          sharingReceipt: .init(id: first.id, saved: false))
+                          sharingReceipt: .init(id: first.id, saved: false), sharingRevision: UUID())
         let retry = app.buttons["sharing-retry-stop"]
         try withDashboardUpdates(off, key: key, rejectLoungeReplies: true) {
             XCTAssertTrue(retry.waitForExistence(timeout: 5))
             reveal(retry, in: app)
             XCTAssertEqual(toggle.value as? String, "0")
             XCTAssertTrue(app.staticTexts["sharing-unsaved"].label.contains("may resume"))
+            XCTAssertTrue(retry.isHittable)
+            XCTAssertEqual(retry.label, "Save the off setting for requests and updates")
             XCTAssertGreaterThanOrEqual(retry.frame.height, 43.99)
             saveScreenshot(app, named: "Requests stopped but not saved")
         }
@@ -914,13 +917,57 @@ final class DashboardTests: XCTestCase {
         let again = try XCTUnwrap(try poll(off, key: key).sharingAnswer)
         XCTAssertNotEqual(first.id, again.id)
         XCTAssertEqual(again.choice, .decline)
+        XCTAssertEqual(again.revision, off.sharingRevision)
         XCTAssertNil(try poll(off, key: key).sharingAnswer)
         let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
-                            sharingReceipt: .init(id: again.id, saved: true))
+                            sharingReceipt: .init(id: again.id, saved: true), sharingRevision: UUID())
         XCTAssertNil(try poll(saved, key: key).sharingAnswer)
         XCTAssertTrue(retry.waitForNonExistence(timeout: 3))
         XCTAssertFalse(app.staticTexts["sharing-unsaved"].exists)
         XCTAssertEqual(toggle.value as? String, "0")
+        saveScreenshot(app, named: "Off saved on this Mac")
+    }
+
+    func testHeldSharingCanBeSavedOffAtLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let held = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .unreadable, sharingRevision: UUID())
+        let retry = app.buttons["sharing-retry-stop"]
+        try withDashboardUpdates(held, key: key, rejectLoungeReplies: true) {
+            openManagementPage("Settings", in: app)
+            let toggle = app.switches["sharing-toggle"]
+            reveal(toggle, in: app)
+            XCTAssertEqual(toggle.value as? String, "0")
+            XCTAssertFalse(app.buttons["sharing-review"].exists)
+            let warning = app.staticTexts["sharing-unsaved"]
+            guard warning.exists else { return XCTFail("Missing explanation of the paused setting") }
+            reveal(warning, in: app)
+            XCTAssertTrue(warning.label.contains("paused"))
+            saveScreenshot(app, named: "Paused on reopening at largest text")
+            reveal(retry, in: app)
+            XCTAssertEqual(retry.label, "Save the off setting for requests and updates")
+            XCTAssertGreaterThanOrEqual(retry.frame.height, 43.99)
+            XCTAssertTrue(retry.isHittable)
+            let order = app.descendants(matching: .any).allElementsBoundByIndex.map(\.identifier)
+            XCTAssertEqual(order.filter { ["sharing-unsaved", "sharing-retry-stop"].contains($0) },
+                           ["sharing-unsaved", "sharing-retry-stop"])
+            saveScreenshot(app, named: "Choose Off at largest text")
+        }
+        XCTAssertNil(try poll(held, key: key).sharingAnswer)
+        retry.tap()
+        let answer = try XCTUnwrap(try poll(held, key: key).sharingAnswer)
+        XCTAssertEqual(answer.choice, .decline)
+        XCTAssertEqual(answer.revision, held.sharingRevision)
+        let saved = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .decline,
+                            sharingReceipt: .init(id: answer.id, saved: true), sharingRevision: UUID())
+        XCTAssertNil(try poll(saved, key: key).sharingAnswer)
+        XCTAssertTrue(retry.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["sharing-unsaved"].exists)
+        XCTAssertEqual(app.switches["sharing-toggle"].value as? String, "0")
+        saveScreenshot(app, named: "Off saved at largest text")
     }
 
     /// The question closes without an answer, with the same X as a decision. Nothing is sent and nothing is saved; the

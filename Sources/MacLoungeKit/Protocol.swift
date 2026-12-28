@@ -123,13 +123,15 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let sharingReceipt: SharingReceipt?
     /// Identifies the current setting, so an answer to a prior poll cannot undo a later choice.
     public let sharingRevision: UUID?
+    /// Off is in effect but isn't saved, even if this phone doesn't remember the request.
+    public let sharingStopPending: Bool?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
                 keepAwake: KeepAwakeStatus? = nil, roomCapabilities: [String]? = nil, room: RoomFrame? = nil,
                 loungeConfirm: LoungeConfirm? = nil, loungeRefused: String? = nil, loungeAccess: [String]? = nil,
                 phoneSharing: PhoneSharing? = nil, sharingReceipt: SharingReceipt? = nil,
-                sharingRevision: UUID? = nil) {
+                sharingRevision: UUID? = nil, sharingStopPending: Bool? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -147,13 +149,15 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.phoneSharing = phoneSharing
         self.sharingReceipt = sharingReceipt
         self.sharingRevision = sharingRevision
+        self.sharingStopPending = sharingStopPending
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         // A value from a newer app is not taken for any choice.
         phoneSharing = try? container.decodeIfPresent(PhoneSharing.self, forKey: .phoneSharing)
-        sharingRevision = try? container.decodeIfPresent(UUID.self, forKey: .sharingRevision)
+        sharingRevision = try container.decodeIfPresent(UUID.self, forKey: .sharingRevision)
+        sharingStopPending = try container.decodeIfPresent(Bool.self, forKey: .sharingStopPending)
         sharingReceipt = try? container.decodeIfPresent(SharingReceipt.self, forKey: .sharingReceipt)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
         room = try? container.decodeIfPresent(RoomFrame.self, forKey: .room)
@@ -301,6 +305,7 @@ extension MacPoll {
                        loungeCard: loungeCard, darkAppearance: darkAppearance, keepAwake: keepAwake,
                        roomCapabilities: roomCapabilities, room: nil, loungeConfirm: loungeConfirm,
                        loungeRefused: loungeRefused, loungeAccess: loungeAccess, phoneSharing: phoneSharing,
-                       sharingReceipt: sharingReceipt, sharingRevision: sharingRevision)
+                       sharingReceipt: sharingReceipt, sharingRevision: sharingRevision,
+                       sharingStopPending: sharingStopPending)
     }
 }
