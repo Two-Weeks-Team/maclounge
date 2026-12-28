@@ -133,7 +133,85 @@ final class ProjectStopTests: XCTestCase {
     return try JSONDecoder().decode(MacPoll.self, from: JSONEncoder().encode(poll))
   }
 
-  func testFailureIsTemporaryUntilExplicitChoice() throws {
+  private func reopen() {
+    keeper = ProjectReadingKeeper(store: store)
+    keeper.use(registration: "phone")
+    keeper.update(catalog: catalog)
+  }
+
+  func testFailedPhoneStopThenQuitKeepsBothProjectsOffUntilRetry() throws {
+    let old = try XCTUnwrap(keeper.question)
+    let stop = ProjectAnswer(question: old.id, reading: ["B"])
+    try withoutWrites {
+      XCTAssertEqual(keeper.receive(stop), .notSaved)
+      XCTAssertEqual(try roundTrip().projectReceipt, SharingReceipt(id: stop.id, saved: false))
+      keeper.finish()
+    }
+    reopen()
+    let paused = try XCTUnwrap(try roundTrip().projectQuestion)
+    XCTAssertEqual(paused.paused, true)
+    XCTAssertEqual(paused.reading, [])
+    XCTAssertNil(keeper.receipt)
+    XCTAssertEqual(keeper.receive(stop), .stale)
+    XCTAssertEqual(calls(), 0)
+    keeper.finish()
+    reopen()
+    XCTAssertEqual(calls(), 0)
+    let retry = ProjectAnswer(question: try XCTUnwrap(keeper.question).id, reading: [])
+    XCTAssertEqual(keeper.receive(retry), .saved)
+    keeper.finish()
+    reopen()
+    XCTAssertEqual(keeper.receipt, SharingReceipt(id: retry.id, saved: true))
+    XCTAssertFalse(keeper.choiceUnsaved)
+    XCTAssertEqual(keeper.asking, [])
+    XCTAssertEqual(calls(), 0)
+  }
+
+  func testNormalQuitPreservesGrantButRequiresTheSameSetup() throws {
+    let q = try XCTUnwrap(keeper.question)
+    let generation = keeper.generation
+    keeper.finish()
+    XCTAssertFalse(keeper.accepts(generation))
+    XCTAssertEqual(calls(), 0)
+    reopen()
+    XCTAssertEqual(keeper.question, q)
+    XCTAssertFalse(held)
+    XCTAssertTrue(keeper.confirm(project: "A", registration: binding))
+    XCTAssertTrue(held)
+    XCTAssertEqual(calls(), 1)
+    keeper.use(registration: "other")
+    XCTAssertEqual(calls(), 0)
+  }
+
+  func testFailureToOpenOrSealAGrantCannotSilentlyResumeIt() throws {
+    keeper.finish()
+    try withoutWrites {
+      reopen()
+      XCTAssertEqual(keeper.question?.paused, true)
+      XCTAssertEqual(calls(), 0)
+    }
+    keeper.finish() // Storage recovered before exit. Record a hold, not a successful decision.
+    reopen()
+    XCTAssertEqual(calls(), 0)
+    XCTAssertTrue(keeper.choose(reading: ["A"]))
+    try withoutWrites { keeper.finish() }
+    reopen()
+    XCTAssertEqual(calls(), 0)
+    XCTAssertEqual(keeper.question?.paused, true)
+  }
+
+  func testOlderProcessCannotSealOverANewerRefusal() throws {
+    var newer = ProjectReadingKeeper(store: store)
+    newer.use(registration: "phone")
+    newer.update(catalog: catalog)
+    XCTAssertTrue(newer.choose(reading: []))
+    keeper.finish()
+    reopen()
+    XCTAssertFalse(keeper.choiceUnsaved)
+    XCTAssertEqual(calls(), 0)
+  }
+
+  func testUnfinishedStopRequiresExplicitChoiceOnRestart() throws {
     let prior = try XCTUnwrap(store.saved(for: "phone"))
     try withoutWrites { XCTAssertFalse(keeper.choose(reading: [])) }
     keeper.use(registration: "phone")
@@ -144,8 +222,12 @@ final class ProjectStopTests: XCTestCase {
     var restarted = ProjectReadingKeeper(store: store)
     restarted.use(registration: "phone")
     restarted.update(catalog: catalog)
-    XCTAssertEqual(restarted.reading, ["A"])
-    XCTAssertFalse(restarted.choiceUnsaved)
+    XCTAssertTrue(restarted.reading.isEmpty)
+    XCTAssertTrue(restarted.choiceUnsaved)
+    XCTAssertFalse(restarted.confirm(project: "A", registration: binding))
+    XCTAssertEqual(restarted.receive(.init(question: prior.question, reading: ["A"])), .stale)
+    keeper = restarted
+    XCTAssertEqual(calls(), 0)
     XCTAssertTrue(memory.usable(projects: restarted).isEmpty)
     XCTAssertTrue(keeper.choose(reading: []))
     restarted = ProjectReadingKeeper(store: store)

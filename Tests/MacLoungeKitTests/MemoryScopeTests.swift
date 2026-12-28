@@ -16,6 +16,7 @@ final class MemoryScopeTests: XCTestCase {
   }
 
   func start(_ registration: String = "phone") {
+    projects?.finish()
     projects = ProjectReadingKeeper(store: .init(folder: folder))
     memory = UserMemoryKeeper(store: .init(folder: folder))
     projects.use(registration: registration)

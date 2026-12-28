@@ -736,8 +736,11 @@ private struct MacSettingsView: View {
                         .accessibilityIdentifier("projects-choose")
                     if link.projectAnswer != nil {
                         Text("Sending your choice to your Mac.").foregroundStyle(.secondary)
+                    } else if question.paused == true {
+                        Text("Reading paused. Your Mac couldn’t verify the last choice. Choose Projects again to save a choice, including Read None.")
+                            .accessibilityIdentifier("projects-paused")
                     } else if question.unsaved ?? link.projectsUnsaved {
-                        Text("Your Mac couldn’t save this choice. No new projects were added. Choose again before MacLounge restarts or your previous choice may return.")
+                        Text("Your Mac couldn’t save this choice. No new projects were added. Use Choose Projects to try again, or tap Read None there to stop all reading. If your Mac can’t write any changes, your previous choice may return on restart.")
                             .accessibilityIdentifier("projects-unsaved")
                     }
                 }

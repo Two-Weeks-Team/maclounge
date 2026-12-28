@@ -78,6 +78,7 @@ final class KnowingYouTests: XCTestCase {
       case "open", "reopen", "new_project":
         asked = keeper.update(projects: catalog)
       case "restart":
+        keeper.finish()
         keeper = ProjectReadingKeeper(store: store)
         keeper.use(registration: reg)
         asked = keeper.update(projects: catalog)

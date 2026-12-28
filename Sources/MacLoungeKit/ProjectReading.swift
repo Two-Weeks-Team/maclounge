@@ -27,15 +27,19 @@ public struct ProjectQuestion: Codable, Equatable, Sendable {
   public let reading: [String]
   /// Projects added since the user last chose, or all of them before the first choice.
   public let asking: [String]
-  /// The list is effective now but may change on restart. Older Macs omit this field.
+  /// The user needs to save a choice again. Older Macs omit this field.
   public let unsaved: Bool?
+  /// This Mac could not confirm the last run. Distinct from an answer that failed to save.
+  public let paused: Bool?
 
-  public init(id: UUID, projects: [ReadableProject], reading: [String], asking: [String], unsaved: Bool? = nil) {
+  public init(id: UUID, projects: [ReadableProject], reading: [String], asking: [String], unsaved: Bool? = nil,
+              paused: Bool? = nil) {
     self.id = id
     self.projects = projects
     self.reading = reading
     self.asking = asking
     self.unsaved = unsaved
+    self.paused = paused
   }
 }
 
@@ -86,6 +90,13 @@ public struct ProjectReadingStore: Sendable {
     /// What each chosen project resolved to in Orca the first time it was read after the choice. Local only.
     public var registrations: [String: String]? = nil
 
+    /// A grant can be resumed by a new process only after a clean quit. Old refusals need no marker.
+    struct Run: Codable, Equatable, Sendable {
+      let id: UUID
+      var finished: Bool
+    }
+    var run: Run?
+
     fileprivate mutating func replaceQuestion() {
       retired = Array(((retired ?? []) + [question]).suffix(8))
       question = UUID()
@@ -124,8 +135,12 @@ public struct ProjectReadingKeeper {
   private let store: ProjectReadingStore
   private var saved: ProjectReadingStore.Saved?
   private var registration: String?
+  private let run = UUID()
+  private var finished = false
+  private var openingFailure: ProjectReadingStore.Saved?
+  public private(set) var paused = false
   // A temporary loss of the live registration must not discard an unsaved stop.
-  private var suspended: (choice: ProjectReadingStore.Saved, receipt: SharingReceipt?)?
+  private var suspended: (choice: ProjectReadingStore.Saved, receipt: SharingReceipt?, paused: Bool)?
   // A stored choice alone does not prove the current setup after a restart.
   private var verified = Set<String>()
   /// A failed explicit choice can narrow the running selection, never widen it.
@@ -142,10 +157,12 @@ public struct ProjectReadingKeeper {
 
   /// The registration in use, or nil when none.
   public mutating func use(registration: String?) {
+    guard !finished else { return }
     verified = []
     generation += 1
-    if choiceUnsaved, let saved { suspended = (saved, receipt) }
+    if choiceUnsaved, let saved { suspended = (saved, receipt, paused) }
     choiceUnsaved = false
+    paused = false
     self.registration = registration
     receipt = nil
     projects = []
@@ -153,6 +170,7 @@ public struct ProjectReadingKeeper {
     if let suspended, suspended.choice.registration == registration {
       saved = suspended.choice
       receipt = suspended.receipt
+      paused = suspended.paused
       self.suspended = nil
       choiceUnsaved = true
       failed = false
@@ -165,7 +183,40 @@ public struct ProjectReadingKeeper {
       saved = nil
       failed = true
     }
+    if var current = saved, !current.reading.isEmpty, current.run?.id != run {
+      // Mark the run before any activity. Otherwise a later failed stop would look exactly
+      // like an uninterrupted grant on disk. Never turn a failed stop into a saved refusal.
+      if current.run?.finished != true || !write(current) {
+        if current.run?.finished == true { openingFailure = current }
+        if current.run == nil { current.answered.removeAll { current.reading.contains($0) } }
+        current.reading = []
+        current.replaceQuestion()
+        saved = current
+        choiceUnsaved = true
+        paused = true
+        return
+      }
+    }
     receipt = saved?.taken.last.map { SharingReceipt(id: $0, saved: true) }
+  }
+
+  /// Called only on final termination, after polling stops. Never seal a superseded choice.
+  public mutating func finish() {
+    guard !finished else { return }
+    finished = true
+    generation += 1
+    verified = []
+    defer { saved = nil; registration = nil }
+    if var prior = openingFailure, (try? store.saved(for: prior.registration)) == prior {
+      // Opening the run failed. If writes recovered, leave an unfinished marker, not a grant.
+      prior.run = .init(id: run, finished: false)
+      try? store.save(prior)
+      return
+    }
+    guard var current = saved, !failed, !choiceUnsaved, current.run?.id == run,
+          (try? store.saved(for: current.registration)) == current else { return }
+    current.run?.finished = true
+    try? store.save(current)
   }
 
   /// The registration was removed: its choice goes with it.
@@ -247,7 +298,7 @@ public struct ProjectReadingKeeper {
   public var question: ProjectQuestion? {
     guard registration != nil, !failed, let saved else { return nil }
     return ProjectQuestion(id: saved.question, projects: projects, reading: projects.map(\.id).filter(reading.contains),
-                           asking: asking, unsaved: choiceUnsaved)
+                           asking: asking, unsaved: choiceUnsaved, paused: paused ? true : nil)
   }
 
   /// What a chosen project resolved to in Orca, just before anything is read there. The first one after the choice
@@ -326,6 +377,7 @@ public struct ProjectReadingKeeper {
   }
 
   private mutating func saveChoice(_ proposed: ProjectReadingStore.Saved) -> Bool {
+    paused = false
     if write(proposed) {
       choiceUnsaved = false
       return true
@@ -348,6 +400,7 @@ public struct ProjectReadingKeeper {
 
   private mutating func write(_ proposed: ProjectReadingStore.Saved) -> Bool {
     var next = proposed
+    next.run = next.reading.isEmpty ? nil : .init(id: run, finished: false)
     // A registration is kept only with a choice to read: a new choice starts from what Orca says then.
     if let kept = next.registrations {
       let left = kept.filter { next.reading.contains($0.key) }
@@ -355,6 +408,7 @@ public struct ProjectReadingKeeper {
     }
     do {
       try store.save(next)
+      openingFailure = nil
       apply(next)
       return true
     } catch {

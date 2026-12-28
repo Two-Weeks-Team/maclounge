@@ -92,6 +92,7 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
         DiskSpaceWindow.cancelInspection()
         polling?.cancel()
         // The editor or a running inspection could still cancel an earlier quit request.
+        KnowingYou.shared.finish()
         PhoneSharingChoice.shared.finish()
     }
 
@@ -255,8 +256,11 @@ private struct MacView: View {
                     .disabled(knowing.reading.isEmpty && !knowing.projectChoiceUnsaved)
                     .help("Choose again on your iPhone in Settings. Code, changes, messages and conversations are never read.")
                 }
-                if knowing.projectChoiceUnsaved {
-                    Text("Project choice not saved. Your previous choice may return when MacLounge restarts. Stop reading here or choose again on your iPhone.")
+                if knowing.projectReadingPaused {
+                    Text("Reading paused. The last choice couldn’t be verified. Save “Read None” here or choose projects again on your iPhone.")
+                        .font(.callout)
+                } else if knowing.projectChoiceUnsaved {
+                    Text("Project choice not saved. No new projects were added. Save “Read None” or choose again on your iPhone before quitting.")
                         .font(.callout)
                 }
             }
