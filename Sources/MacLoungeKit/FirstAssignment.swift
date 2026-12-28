@@ -51,12 +51,14 @@ public struct PracticeRoomButton: View {
 
 #if os(iOS)
 /// Match the iPhone's LoungeStyle here. The kit also runs without the app or its assets.
-private enum PracticeInk {
+enum PracticeInk {
   static let ink = Color(red: 0.114, green: 0.098, blue: 0.09)
   static let paper = Color(red: 0.984, green: 0.973, blue: 0.941)
   static let butter = Color(red: 0.996, green: 0.945, blue: 0.808)
   static let sky = Color(red: 0.855, green: 0.918, blue: 1)
   static let lime = Color(red: 0.835, green: 0.98, blue: 0.447)
+  static let lilac = Color(red: 0.92, green: 0.882, blue: 1)
+  static let muted = paired(Color(white: 0.34), Color(white: 0.81))
   static let page = paired(paper, ink)
   static let title = paired(ink, paper)
   static let surface = paired(.white, Color(red: 0.20, green: 0.18, blue: 0.165))
@@ -66,7 +68,7 @@ private enum PracticeInk {
   }
 }
 
-private extension View {
+extension View {
   func practicePrint(_ fill: Color, line: Color = PracticeInk.ink, depth: CGFloat = 3) -> some View {
     let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
     return background {
@@ -75,7 +77,9 @@ private extension View {
     }
     .overlay { shape.strokeBorder(line, lineWidth: 1.7).allowsHitTesting(false) }
   }
+}
 
+private extension View {
   func practiceNote() -> some View {
     fixedSize(horizontal: false, vertical: true)
       .padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -103,10 +107,10 @@ private struct PracticeAction: ButtonStyle {
   @ViewBuilder func makeBody(configuration: Configuration) -> some View {
     if kind == .close {
       configuration.label.font(.system(size: 19, weight: .semibold))
-        .foregroundStyle(PracticeInk.ink)
+        .foregroundStyle(PracticeInk.title)
         .frame(width: 44, height: 44)
-        .background(configuration.isPressed ? PracticeInk.paper : .white, in: Circle())
-        .overlay { Circle().strokeBorder(PracticeInk.ink, lineWidth: 1.7).allowsHitTesting(false) }
+        .background(configuration.isPressed ? PracticeInk.page : PracticeInk.surface, in: Circle())
+        .overlay { Circle().strokeBorder(PracticeInk.title, lineWidth: 1.7).allowsHitTesting(false) }
         .contentShape(Circle())
     } else {
       configuration.label.practiceControl(primary: kind == .primary, pressed: configuration.isPressed)
@@ -233,8 +237,8 @@ struct FirstAssignment: View {
           .accessibilityIdentifier("practice-close")
       }.padding()
       #if os(iOS)
-      .foregroundStyle(PracticeInk.ink)
-      .background(PracticeInk.butter)
+      .foregroundStyle(PracticeInk.title)
+      .background(PracticeInk.page)
       #endif
       Divider()
       #if os(macOS)
@@ -272,12 +276,16 @@ struct FirstAssignment: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
         #if !os(macOS)
-        Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        Text(heading)
           #if os(iOS)
-          .fontDesign(.rounded)
+          .font(.system(.title, design: .rounded, weight: .bold))
+          .fixedSize(horizontal: false, vertical: true)
           // Each step receives focus below the persistent practice banner.
           .accessibilityValue("Practice room")
+          #else
+          .font(.title2.bold())
           #endif
+          .accessibilityAddTraits(.isHeader)
           .accessibilityFocused($headingFocused)
         #endif
         content
@@ -295,6 +303,10 @@ struct FirstAssignment: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding()
+      #if os(iOS)
+      .frame(maxWidth: 520)
+      .frame(maxWidth: .infinity)
+      #endif
     }
     #if !os(macOS)
     .id(room.step)
@@ -305,44 +317,83 @@ struct FirstAssignment: View {
   @ViewBuilder private var content: some View {
     switch room.step {
     case .welcome:
+      #if os(iOS)
+      PracticePanel(sample: nil, symbol: "person.2") {
+        Text("Try assigning a schedule review with two sample profiles. No permissions or real files are needed. Closing clears this practice session.")
+      }
+      Text(connection.guidance).foregroundStyle(PracticeInk.muted)
+      #else
       Text(connection.guidance)
-        #if os(iOS)
-        .practiceNote()
-        #endif
       Text("Try assigning a schedule review with two sample profiles. No permissions or real files are needed. Closing clears this practice session.")
+      #endif
       Button("Practice offline") { room.choose() }
         .practiceProminent().accessibilityIdentifier("practice-offline")
     case .choose:
       schedule
       Text("Assign one person to review the change. Only a reviewer can take this task.")
+      #if os(iOS)
+      PracticeProfileRow(sample: .alex) { room.selectReviewer(room.alex) }
+        .accessibilityIdentifier("practice-A")
+      PracticeProfileRow(sample: .blair) { room.selectReviewer(room.blair) }
+        .accessibilityIdentifier("practice-B")
+      #else
       Button("Alex · Profile A · Reviewer") { room.selectReviewer(room.alex) }
         .practiceTitle().accessibilityIdentifier("practice-A")
       Button("Blair · Profile B · Observer") { room.selectReviewer(room.blair) }
         .practiceTitle().accessibilityIdentifier("practice-B")
+      #endif
     case .unavailable:
+      #if os(iOS)
+      PracticePanel(sample: .blair, symbol: "eye") {
+        Text("Blair · Observer").font(.system(.title3, design: .rounded, weight: .bold))
+          .accessibilityLabel(Text(PracticeSample.blair.label))
+        Text("Blair can read back results only. No assignment or permission changed.")
+      }
+      Button("Back to practice") { room.choose() }
+        .practiceProminent().accessibilityIdentifier("practice-back")
+      #else
       Text("Blair can read back results only. No assignment or permission changed.")
-        #if os(iOS)
-        .practiceNote()
-        #endif
       Button("Back to practice") { room.choose() }
         .practiceTitle().accessibilityIdentifier("practice-back")
+      #endif
     case .review:
       schedule
+      #if os(iOS)
+      PracticePanel(sample: .alex, symbol: "eye") {
+        Text("Alex · Reviewer").font(.system(.title3, design: .rounded, weight: .bold))
+          .accessibilityLabel(Text(PracticeSample.alex.label))
+        Text("Review only · No approval or file changes")
+      }
+      #else
       Text("Alex · Profile A · Reviewer").font(.headline)
       Text("Review only · No approval or file changes")
+      #endif
       Button("Assign review to Alex") { room.confirm() }
         .practiceProminent().accessibilityIdentifier("practice-confirm")
       Button("Cancel") {
         room.choose()
       }.practiceTitle().accessibilityIdentifier("practice-cancel")
     case .result:
+      #if os(iOS)
+      PracticePanel(sample: .alex, symbol: "clock") {
+        (Text("Review pending.").font(.system(.title3, design: .rounded, weight: .bold))
+          + Text("\nNo approval or file changes."))
+          .accessibilityLabel("Review pending. No approval or file changes.")
+      }
+      schedule
+      #else
       schedule
       Text("Review pending. No approval or file changes.")
+      #endif
       Text(room.blair.name + (room.blair.assigned ? " · Assigned" : " · No assignments"))
       Divider()
       Text("Optional reviewer checklist · Version 1").font(.headline)
         #if os(iOS)
         .accessibilityAddTraits(.isHeader)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(PracticeInk.ink)
+        .background(PracticeInk.butter, in: RoundedRectangle(cornerRadius: 15))
         #endif
       Text("For Alex’s practice profile only. No added permissions.")
 
@@ -397,12 +448,13 @@ struct FirstAssignment: View {
   #endif
 
   private var schedule: some View {
+    #if os(iOS)
+    PracticeSchedule().practiceNote()
+    #else
     VStack(alignment: .leading, spacing: 4) {
       Text("Schedule change · Version 2").font(.headline)
       Text("Proposed deadline · Dec 22 to Dec 27, 2026")
     }
-    #if os(iOS)
-    .practiceNote()
     #endif
   }
 }
