@@ -294,7 +294,7 @@ public struct PhoneSharingKeeper {
   }
 
   /// An answer from the registered iPhone's authenticated status.
-  public mutating func receive(_ answer: SharingAnswer) {
+  public mutating func receive(_ answer: SharingAnswer, respondingTo pollRevision: UUID? = nil) {
     guard let registration, answer.choice.isAnswer else { return }
     if answer.id == refused[registration] {
       receipt = SharingReceipt(id: answer.id, saved: false)
@@ -311,6 +311,11 @@ public struct PhoneSharingKeeper {
         return
       }
     } else if !legacyAnswers[registration, default: []].insert(answer.id).inserted {
+      receipt = SharingReceipt(id: answer.id, saved: false)
+      return
+    }
+    // Even when the phone cannot echo a revision, the Mac knows which poll it answered.
+    if let pollRevision, pollRevision != revision {
       receipt = SharingReceipt(id: answer.id, saved: false)
       return
     }

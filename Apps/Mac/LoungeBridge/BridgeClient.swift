@@ -46,8 +46,8 @@ final class PhoneSharingChoice: ObservableObject {
   }
 
   /// The registered iPhone's answer, from its authenticated status. Each answer is taken once.
-  func receive(_ answer: SharingAnswer) {
-    keeper.receive(answer)
+  func receive(_ answer: SharingAnswer, respondingTo pollRevision: UUID?) {
+    keeper.receive(answer, respondingTo: pollRevision)
     publish()
   }
 

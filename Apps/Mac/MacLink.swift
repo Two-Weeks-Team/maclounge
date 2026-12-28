@@ -621,7 +621,9 @@ final class MacLink: ObservableObject {
         apply(commands, interactive: phoneStatus.visit?.interactive == true)
         agent.location = CatLocation(stage: phoneStatus.catStage, shown: visits.outbound?.phase == .arrived)
         // Only this registration's authenticated status gets here, so its answer is the user's choice on that iPhone.
-        if let answer = phoneStatus.sharingAnswer { PhoneSharingChoice.shared.receive(answer) }
+        if let answer = phoneStatus.sharingAnswer {
+            PhoneSharingChoice.shared.receive(answer, respondingTo: request.sharingRevision)
+        }
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
         phoneReadsRooms = RoomSync.supported(phoneStatus.roomCapabilities)
         if let lounge = BridgeClient.started, let room = phoneStatus.room { lounge.phone(room) }

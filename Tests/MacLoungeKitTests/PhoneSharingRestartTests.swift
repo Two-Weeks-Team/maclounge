@@ -372,4 +372,18 @@ final class PhoneSharingRestartTests: XCTestCase {
     XCTAssertFalse(mac.value.sends)
     XCTAssertEqual(try Data(contentsOf: file), off)
   }
+
+  func testOlderPhoneReplyToAPollBeforeTheLocalStopIsNotANewChoice() throws {
+    var mac = start()
+    let poll = mac.revision
+    let old = SharingAnswer(choice: .receive)
+    XCTAssertTrue(mac.choose(.decline))
+    mac.receive(old, respondingTo: poll)
+    XCTAssertEqual(mac.receipt, SharingReceipt(id: old.id, saved: false))
+    XCTAssertFalse(mac.value.sends)
+    mac.receive(old, respondingTo: mac.revision)
+    XCTAssertFalse(mac.value.sends)
+    mac.receive(SharingAnswer(choice: .receive), respondingTo: mac.revision)
+    XCTAssertTrue(mac.value.sends)
+  }
 }
