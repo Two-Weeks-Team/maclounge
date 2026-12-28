@@ -67,6 +67,13 @@ struct CafeFloor {
     let canvas = CGSize(width: 1170, height: 844)
     let center = 390.0
 
+    // Anchor the first viewport to the selected pet when returning from a
+    // full-screen view. Keep the usual composition when the pet already fits.
+    func entryOffset(for selection: Pose?) -> Double {
+        guard let selection, !(center + 70...center + 320).contains(selection.x) else { return center }
+        return min(canvas.width - 390, max(0, selection.x - 195))
+    }
+
     init?(folder: URL?) {
         guard let folder,
               let sceneData = try? Data(contentsOf: folder.appendingPathComponent("cafe-scene.json")),

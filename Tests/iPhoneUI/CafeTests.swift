@@ -53,11 +53,12 @@ final class CafeTests: XCTestCase {
 
     private func launch(_ names: [String], offline: Bool = false, reduced: Bool = false,
                         large: Bool = false, missing: Bool = false,
-                        layout: Bool = false, update: String? = nil) throws -> XCUIApplication {
+                        layout: Bool = false, update: String? = nil, floorSeconds: Double? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCafe", "-AppleLanguages", "(en)",
                                "-UIPreferredContentSizeCategoryName",
                                large ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
+        if let floorSeconds { app.launchEnvironment["MACLOUNGE_CAFE_FLOOR_SECONDS"] = String(floorSeconds) }
         if reduced { app.launchArguments.append("-MacLoungeUITestCafeReduceMotion") }
         if !missing { app.launchEnvironment["MACLOUNGE_CAFE_TEST"] = try plan(names, offline: offline, layout: layout) }
         if let update {
@@ -151,6 +152,97 @@ final class CafeTests: XCTestCase {
             XCTAssertFalse(app.buttons["cafe-review"].exists)
             app.terminate()
         }
+    }
+
+    func testRosterSwitchesBetweenBothEndsAndSurvivesRotation() throws {
+        let app = try launch(["cache-a-full"], layout: true, floorSeconds: 0)
+        try tap(app, "cafe-open")
+        let marker = app.buttons["cafe-marker"]
+        for actor in ["actor-16", "actor-17"] {
+            try tap(app, "cafe-roster")
+            try tap(app, "cafe-find-" + actor)
+            XCTAssertTrue(marker.waitForExistence(timeout: 3))
+            XCTAssertEqual(marker.label, "Show evidence for " + actor)
+            XCTAssertTrue(marker.isHittable)
+            XCTAssertTrue(app.frame.contains(marker.frame))
+            if actor == "actor-16" {
+                XCTAssertLessThan(marker.frame.midX, app.frame.width / 3)
+            } else {
+                XCTAssertGreaterThan(marker.frame.midX, app.frame.width * 2 / 3)
+            }
+            capture(app, "Roster edge " + actor)
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(waitForDisappearance(app.scrollViews["cafe-pan"]))
+        XCTAssertFalse(marker.exists)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(marker.waitForExistence(timeout: 3))
+        XCTAssertEqual(marker.label, "Show evidence for actor-17")
+        XCTAssertTrue(marker.isHittable)
+        capture(app, "Right edge after rotation")
+        try tap(app, "cafe-clear")
+        XCTAssertFalse(marker.exists)
+    }
+
+    func testRosterFindsClippedReviewer() throws {
+        try findReviewer(at: 4.95)
+    }
+
+    func testRosterFindsOffscreenReviewer() throws {
+        try findReviewer(at: 6)
+    }
+
+    private func findReviewer(at seconds: Double) throws {
+        let app = try launch(["cache-a-full"], floorSeconds: seconds)
+        try tap(app, "cafe-open")
+        XCTAssertTrue(app.buttons["cafe-animal-actor-11"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["cafe-animal-actor-12"].exists)
+        capture(app, "Before roster at \(seconds)")
+        let scene = app.scrollViews["cafe-pan"]
+        scene.swipeLeft()
+        try tap(app, "cafe-roster")
+        try tap(app, "cafe-find-actor-12")
+        let marker = app.buttons["cafe-marker"]
+        let located = marker.waitForExistence(timeout: 3)
+        capture(app, "Reviewer from roster at \(seconds)")
+        let card = app.buttons["cafe-evidence"]
+        XCTAssertTrue(card.isHittable)
+        XCTAssertTrue(card.label.contains("actor-12"))
+        guard located else { return XCTFail("Reviewer has a card but no floor target at \(seconds)") }
+        XCTAssertEqual(marker.label, "Show evidence for actor-12")
+        let visible = scene.frame.intersection(app.frame).intersection(marker.frame)
+        print("Reviewer", seconds, scene.frame, marker.frame, visible)
+        XCTAssertGreaterThanOrEqual(visible.width, 44)
+        XCTAssertGreaterThanOrEqual(visible.height, 44)
+        XCTAssertTrue(marker.isHittable)
+        XCTAssertEqual(marker.frame.midX, scene.frame.midX, accuracy: 1)
+        marker.tap()
+        XCTAssertTrue(app.staticTexts["Replied to the review request"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Read #6"].exists)
+        XCTAssertTrue(app.staticTexts["Recorded review · mac-a · actor-12"].exists)
+        XCTAssertTrue(app.staticTexts["Reviewer · actor-12 · #7"].exists)
+        capture(app, "Reviewer reply from animal at \(seconds)")
+        try tap(app, "cafe-back")
+        XCTAssertTrue(marker.waitForExistence(timeout: 3))
+        XCTAssertTrue(marker.isHittable)
+        XCTAssertEqual(marker.label, "Show evidence for actor-12")
+        capture(app, "Reviewer back from detail at \(seconds)")
+        scene.swipeLeft()
+        XCTAssertTrue(waitForDisappearance(marker))
+        XCTAssertTrue(card.isHittable)
+        capture(app, "Pan away after locating reviewer at \(seconds)")
+        try tap(app, "cafe-clear")
+        XCTAssertFalse(card.exists)
+        try tap(app, "cafe-back")
+        XCTAssertTrue(app.buttons["cafe-open"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["cafe-open"].label, "Team Café")
+        capture(app, "Back to host at \(seconds)")
+    }
+
+    private func waitForDisappearance(_ element: XCUIElement) -> Bool {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        return XCTWaiter.wait(for: [gone], timeout: 3) == .completed
     }
 
     func testSelectPanFindAndReturn() throws {

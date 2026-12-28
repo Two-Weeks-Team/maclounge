@@ -108,6 +108,41 @@ final class CafeFloorTests: XCTestCase {
         XCTAssertNil(CafeFloor(folder: nil))
     }
 
+    func testRosterNeedsAUsableInitialPositionEvenWhenOnlyTheHighlightIsVisible() throws {
+        let floor = try floor()
+        for seconds in [4.95, 6.0] {
+            let pose = floor.pose(slot: 1, count: 2, elapsed: seconds, still: true)
+            XCTAssertEqual(pose.visible(at: floor.center), seconds == 4.95)
+            XCTAssertEqual(pose.highlight.maxX > floor.center, seconds == 4.95)
+            XCTAssertEqual(pose.x, floor.pose(slot: 1, count: 2, elapsed: seconds, still: false).x)
+            for width in [390.0, 393.0] {
+                let scale = width / 390
+                XCTAssertNil(pose.target(at: floor.center, scale: scale))
+                let initial = floor.entryOffset(for: pose)
+                print("Roster", seconds, pose.x, initial, pose.highlight.maxX - initial)
+                XCTAssertNotNil(pose.target(at: initial, scale: scale))
+            }
+        }
+    }
+
+    func testRosterPlacementClampsBothEndsAndKeepsTheDefaultWithoutASelection() throws {
+        let floor = try floor()
+        XCTAssertEqual(floor.entryOffset(for: nil), floor.center)
+        for (slot, expected) in [(0, 390.0), (5, 0.0), (6, 780.0)] {
+            let pose = floor.pose(slot: slot, count: 7, elapsed: 0, still: true)
+            let initial = floor.entryOffset(for: pose)
+            XCTAssertEqual(initial, expected)
+            for width in [320.0, 390, 393, 430] {
+                let scale = width / 390
+                let target = try XCTUnwrap(pose.target(at: initial, scale: scale))
+                XCTAssertGreaterThanOrEqual(target.width, 44)
+                XCTAssertGreaterThanOrEqual(target.height, 44)
+                XCTAssertGreaterThanOrEqual(target.minX, initial * scale)
+                XCTAssertLessThanOrEqual(target.maxX, (initial + 390) * scale)
+            }
+        }
+    }
+
     func testFrontSelectionLeavesTheRightMemberReachableAtTwoSeconds() throws {
         let floor = try floor()
         let poses = (0..<3).map { floor.pose(slot: $0, count: 3, elapsed: 2, still: true) }
@@ -140,7 +175,7 @@ final class CafeFloorTests: XCTestCase {
                         XCTAssertGreaterThanOrEqual(pose.hit.height * width / 390, 44)
                     }
                     // The roster scrolls to the member, clamped at the outer edges.
-                    let left = min(780, max(0, pose.x - 195))
+                    let left = floor.entryOffset(for: pose)
                     XCTAssertGreaterThanOrEqual(pose.rect.minX, left)
                     XCTAssertLessThanOrEqual(pose.rect.maxX, left + 390)
                 }
