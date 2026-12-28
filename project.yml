@@ -95,7 +95,8 @@ targets:
     platform: iOS
     sources:
       - Tests/iPhoneUI
-      - path: Tests/iPhoneUnit/CafePublic
+      - path: Tests/iPhoneUnit
+        includes: ["CafePublic/*.json"]
         buildPhase: resources
     dependencies:
       - target: MacLoungePhone
