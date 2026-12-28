@@ -30,6 +30,7 @@ struct CafeView: View {
     @Environment(\.verticalSizeClass) private var height
     @State private var list = false
     @State private var roster = false
+    @State private var onScreen = 0
     @State private var unavailable = false
     @AccessibilityFocusState private var focusedEvent: UInt64?
     @AccessibilityFocusState private var reading: Bool
@@ -38,11 +39,13 @@ struct CafeView: View {
     private static let floor = CafeFloor(folder: folder)
 
     private var requiresList: Bool {
-        visit.textOnly || unavailable || Self.floor == nil || page.agents.count > CafeFloor.capacity ||
+        visit.textOnly || unavailable || Self.floor == nil ||
         reduceMotion || voiceOver || textSize > .large || height == .compact
     }
 
     private var showList: Bool { list || requiresList }
+    private var hasRoster: Bool { !page.offline && !page.agents.isEmpty }
+    private var largeTeam: Bool { page.agents.count > CafeFloor.capacity }
 
     var body: some View {
         ZStack {
@@ -54,7 +57,7 @@ struct CafeView: View {
                 header
                 if let event = visit.selection, visit.detail {
                     detail(event).id(event.seq)
-                } else if roster && !page.offline {
+                } else if roster && hasRoster {
                     team
                 } else if showList {
                     history
@@ -68,7 +71,8 @@ struct CafeView: View {
         .buttonStyle(.plain)
         .foregroundStyle(LoungeStyle.text)
         .fontDesign(.rounded)
-        .onChange(of: page.offline) { _, offline in if offline { roster = false } }
+        .onPreferenceChange(CafeScene.OnScreenCount.self) { onScreen = $0 }
+        .onChange(of: hasRoster) { _, available in if !available { roster = false } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cafe")
     }
@@ -93,12 +97,7 @@ struct CafeView: View {
                         list.toggle()
                     }
                 }
-                if !page.offline && !page.agents.isEmpty {
-                    icon("person.2.fill", label: "Find a team member", id: "cafe-roster") {
-                        visit.refresh()
-                        roster = true
-                    }
-                }
+                if hasRoster { rosterButton }
             }
         }
         .padding(.horizontal, 6).padding(.vertical, 2)
@@ -117,6 +116,33 @@ struct CafeView: View {
         .accessibilityIdentifier(id)
     }
 
+    private var rosterButton: some View {
+        let total = page.agents.count
+        let showCounts = !showList && largeTeam
+        return Button {
+            visit.refresh()
+            roster = true
+        } label: {
+            HStack(spacing: 4) {
+                if showCounts {
+                    Image(systemName: "eye")
+                    Text(onScreen > 0 ? "\(onScreen)" : "–")
+                        .frame(minWidth: 11).padding(.trailing, 6)
+                }
+                Image(systemName: "person.2.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                if showCounts { Text("\(total)") }
+            }
+            .font(.subheadline.bold().monospacedDigit())
+            .padding(.horizontal, showCounts ? 6 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Find a team member")
+        .accessibilityValue(showCounts && onScreen > 0 ? "\(onScreen) on screen, \(total) total" : "\(total) total")
+        .accessibilityIdentifier("cafe-roster")
+    }
+
     private var team: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
@@ -128,13 +154,23 @@ struct CafeView: View {
                             visit.select(last, detail: showList)
                         } label: {
                             HStack {
-                                Text(agent.id.agentID).font(.headline)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(agent.id.agentID).font(.headline)
+                                    if largeTeam {
+                                        Text("\(last.cafeRole) · \(last.cafeAction)")
+                                            .font(.subheadline).foregroundStyle(LoungeStyle.muted)
+                                    }
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
                                 Spacer()
                                 Image(systemName: "chevron.right")
                             }
                             .frame(minHeight: 52)
                             .contentShape(Rectangle())
                         }
+                        .accessibilityLabel(Text(agent.id.agentID))
+                        .accessibilityValue(Text("\(last.cafeRole) · \(last.cafeAction) · \(last.cafeTime)"))
                         .accessibilityIdentifier("cafe-find-\(agent.id.agentID)")
                         Divider()
                     }
@@ -154,7 +190,10 @@ struct CafeView: View {
                         .frame(width: 34, height: 34)
                         .background(LoungeStyle.lime, in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(event.assignment.agentID) · \(event.cafeAction)").font(.subheadline.bold()).lineLimit(2)
+                        Text("\(event.assignment.agentID) · \(event.cafeAction)")
+                            .font(.subheadline.bold())
+                            .lineLimit(largeTeam ? 3 : 2)
+                            .minimumScaleFactor(largeTeam ? 0.9 : 1)
                         Text(event.cafeTime).font(.caption).foregroundStyle(LoungeStyle.muted)
                     }
                     Spacer(minLength: 0)

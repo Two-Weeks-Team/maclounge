@@ -45,7 +45,12 @@ struct CafeScene: View {
     @State private var images = [String: CGImage]()
     @State private var decoder = CafeDecoder()
 
-    private struct Resident: Identifiable {
+    struct OnScreenCount: PreferenceKey {
+        static let defaultValue = 0
+        static func reduce(value: inout Int, nextValue: () -> Int) { value += nextValue() }
+    }
+
+    private struct Resident: Identifiable, Equatable {
         let id: Index.AgentID
         let evidence: Index.Evidence
         let strip: String
@@ -57,9 +62,14 @@ struct CafeScene: View {
     }
 
     private var residents: [Resident] {
-        page.agents.enumerated().compactMap { i, agent in
+        let focus = visit.selection.flatMap { event in
+            page.agents.firstIndex { $0.id.agentID == event.assignment.agentID }
+        }
+        let occupants = CafeFloor.occupants(count: page.agents.count, selected: focus)
+        return occupants.enumerated().compactMap { slot, index in
+            let agent = page.agents[index]
             guard let event = page.events.last(where: { $0.assignment.agentID == agent.id.agentID }) else { return nil }
-            let pose = floor.pose(slot: i, count: page.agents.count, elapsed: elapsed ?? visit.floorTime, still: visit.selection != nil)
+            let pose = floor.pose(slot: slot, count: occupants.count, elapsed: elapsed ?? visit.floorTime, still: visit.selection != nil)
             let pet = floor.appearance(device: agent.id.deviceID, agent: agent.id.agentID)
             let strip = "cafe-\(pet)-\(pose.action)" + (visit.selection == nil ? "" : "@0")
             return Resident(id: agent.id, evidence: event, strip: strip, pose: pose)
@@ -119,7 +129,7 @@ struct CafeScene: View {
                 .environment(\.layoutDirection, .leftToRight)
                 .accessibilityIdentifier("cafe-pan")
                 .onPreferenceChange(CafeOrigin.self) { offset = min(780, max(0, -$0)) }
-                .task(id: selected?.id) {
+                .task(id: selected) {
                     guard let selected, !(offset + 70...offset + 320).contains(selected.pose.x) else { return }
                     await Task.yield()
                     guard !Task.isCancelled else { return }
@@ -205,15 +215,16 @@ struct CafeScene: View {
         }
         // A selected pet and the name below open the same event. The floor
         // highlight never adds a second tap area over another member.
-        if cel != nil || preview != nil {
+        if cel != nil, let target = pose.target(at: offset, scale: scale) {
             Button {
                 if let preview { visit.openPreview(preview) }
                 else { visit.select(resident.evidence, detail: false) }
             } label: {
-                Color.clear.frame(width: max(44, pose.hit.width * scale), height: max(44, pose.hit.height * scale))
+                Color.clear.frame(width: target.width, height: target.height)
                     .contentShape(Rectangle())
             }
-            .position(x: pose.hit.midX * scale, y: pose.hit.midY * scale)
+            .position(x: target.midX, y: target.midY)
+            .preference(key: OnScreenCount.self, value: page.agents.count > CafeFloor.capacity ? 1 : 0)
             .accessibilityLabel(preview == nil ? "Team member \(resident.id.agentID)" : "Show evidence for \(resident.id.agentID)")
             .accessibilityIdentifier(preview == nil ? "cafe-animal-\(resident.id.agentID)" : "cafe-marker")
         }

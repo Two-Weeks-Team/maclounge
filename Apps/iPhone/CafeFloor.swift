@@ -35,7 +35,7 @@ struct CafeFloor {
         let rect, clip: CGRect
     }
 
-    struct Pose {
+    struct Pose: Equatable {
         let x, y: Double
         let action: String
         let frame: Int
@@ -45,6 +45,20 @@ struct CafeFloor {
         // The highlight sits inside this member’s existing target, even in the back row.
         var highlight: CGRect { CGRect(x: x - 48, y: y - 14, width: 96, height: 14) }
         func visible(at offset: Double) -> Bool { x + 64 > offset && x - 64 < offset + 390 }
+
+        // Keep partial artwork at the sides of the viewport, but never offer a
+        // sliver as a button. Return the usable rect in scaled canvas points.
+        func target(at offset: Double, scale: Double) -> CGRect? {
+            let left = max(hit.minX, offset)
+            let right = min(hit.maxX, offset + 390)
+            let width = (right - left) * scale
+            // On narrow phones half the hit area can be just under 44 pt.
+            // Only extend inward while the centre and half a tile still fit.
+            let canWiden = (offset...offset + 390).contains(x) && rect.width * scale / 2 >= 44
+            guard hit.height * scale >= 44, width >= 44 || canWiden else { return nil }
+            let origin = min(left * scale, (offset + 390) * scale - 44)
+            return CGRect(x: origin, y: hit.minY * scale, width: max(44, width), height: hit.height * scale)
+        }
     }
 
     private let scene: Scene
@@ -106,8 +120,17 @@ struct CafeFloor {
     }
 
     // Seven independent routes, never more than four visible even at the panel seams.
-    // Keep every position in the full text view when the roster outgrows this floor.
     static let capacity = 7
+
+    // Indices into the current roster only. A member outside the usual seven
+    // takes the centre while selected. The other six keep their original paths.
+    static func occupants(count: Int, selected: Int?) -> [Int] {
+        var slots = Array(0..<min(count, capacity))
+        if let selected, selected >= capacity, selected < count {
+            slots[0] = selected
+        }
+        return slots
+    }
 
     func pose(slot: Int, count: Int, elapsed: Double, still: Bool) -> Pose {
         let path: (start: Double, y: Double, steps: Double, delay: Double)
