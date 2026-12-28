@@ -121,6 +121,9 @@ final class CafeTests: XCTestCase {
             let event = app.buttons["cafe-event-5"]
             XCTAssertTrue(event.waitForExistence(timeout: 3))
             XCTAssertTrue(event.label.contains("Asked for a review"))
+            let actions = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'cafe-event-'"))
+            let order = actions.allElementsBoundByAccessibilityElement.map(\.identifier)
+            XCTAssertEqual(order, [1, 2, 3, 5, 6, 7].map { "cafe-event-\($0)" })
             try tap(app, "cafe-event-5")
             XCTAssertTrue(app.staticTexts["Asked for a review"].waitForExistence(timeout: 3))
             try tap(app, "cafe-test-update")
@@ -153,6 +156,8 @@ final class CafeTests: XCTestCase {
     func testSelectPanFindAndReturn() throws {
         let app = try launch(["cache-a-full"])
         try tap(app, "cafe-open")
+        XCTAssertEqual(app.buttons["cafe-back"].label, "Back to the living room")
+        XCTAssertEqual(app.buttons["cafe-mode"].label, "Show activity in order")
         let member = app.buttons["cafe-animal-actor-11"]
         XCTAssertTrue(member.waitForExistence(timeout: 4))
         capture(app, "Two public team members")
@@ -179,6 +184,7 @@ final class CafeTests: XCTestCase {
         try tap(app, "cafe-back")
         try tap(app, "cafe-back")
         XCTAssertTrue(app.buttons["cafe-open"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons["cafe-open"].label, "Team Café")
         capture(app, "Return to test host")
         XCTAssertFalse(app.buttons["cafe-marker"].exists)
     }

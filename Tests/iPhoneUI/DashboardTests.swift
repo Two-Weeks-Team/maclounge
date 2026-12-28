@@ -4616,6 +4616,7 @@ final class DashboardTests: XCTestCase {
         }
         try withDashboardUpdates(frame(0), key: key) {
             XCTAssertTrue(reading("now 0 percent"))
+            XCTAssertFalse(app.buttons["cafe-open"].exists, "Metrics do not supply public team activity")
             saveScreenshot(app, named: "Room measured zero CPU")
             openManagementMenu(in: app)
             tapMenuItem("Weekly Review", in: app, screenshot: "Room menu with Weekly Review")
