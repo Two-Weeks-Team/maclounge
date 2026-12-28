@@ -9,29 +9,61 @@ final class CafeTests: XCTestCase {
     private let research = ["agentID": "actor-11", "assignmentID": "assignment-51", "role": "researcher"]
     private let review = ["agentID": "actor-12", "assignmentID": "assignment-52", "role": "reviewer"]
 
-    private func plan(_ names: [String], offline: Bool) throws -> String {
+    private func plan(_ names: [String], offline: Bool, layout: Bool) throws -> String {
         let bundle = Bundle(for: Self.self)
-        let replies = try names.map { name in
+        var replies = try names.map { name in
             let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: "json"))
             return try Data(contentsOf: url).base64EncodedString()
         }
-        let sources: [String: Any] = [
+        var sources: [String: Any] = [
             "case-21": ["revision": 2, "grants": [research, review], "researcher": "actor-11", "reviewer": "actor-12"],
             "case-22": ["revision": 1, "grants": [research, review]]
         ]
+        if layout {
+            // Layout only. Eight public readings in a sequence of ten, no extra JSON resource.
+            let data = try XCTUnwrap(Data(base64Encoded: replies[0]))
+            var page = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let sample = try XCTUnwrap((page["events"] as? [[String: Any]])?.first)
+            var grants = [[String: String]](), agents = [[String: Any]](), events = [[String: Any]]()
+            for n in 1...10 {
+                let id = "actor-\(10 + n)", assignment = "assignment-\(50 + n)"
+                let point: [String: Any] = ["device_id": "mac-a", "stream": "cache", "seq": n]
+                var event = sample
+                event["agent_id"] = id
+                event["seq"] = n
+                event["ref"] = point
+                events.append(event)
+                grants.append(["agentID": id, "assignmentID": assignment, "role": "researcher"])
+                // The independent scope covers ten. Only eight have a public roster reference.
+                guard n <= 8 else { continue }
+                agents.append(["agent_id": id, "assignment_id": assignment, "roles": ["researcher"], "evidence": [point]])
+            }
+            page["agents"] = agents
+            page["events"] = events
+            page["seq"] = 10
+            page["redacted"] = [Int]()
+            page["measured_at"] = sample["measured_at"]
+            replies = [try JSONSerialization.data(withJSONObject: page).base64EncodedString()]
+            sources = ["case-21": ["revision": 2, "grants": grants]]
+        }
         let plan: [String: Any] = ["device": "mac-a", "reader": "phone", "stream": "cache", "since": 9,
                                    "now": 65, "expires": 300, "sources": sources, "replies": replies, "offline": offline]
         return String(decoding: try JSONSerialization.data(withJSONObject: plan), as: UTF8.self)
     }
 
     private func launch(_ names: [String], offline: Bool = false, reduced: Bool = false,
-                        large: Bool = false, missing: Bool = false) throws -> XCUIApplication {
+                        large: Bool = false, missing: Bool = false,
+                        layout: Bool = false, update: String? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCafe", "-AppleLanguages", "(en)",
                                "-UIPreferredContentSizeCategoryName",
                                large ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
         if reduced { app.launchArguments.append("-MacLoungeUITestCafeReduceMotion") }
-        if !missing { app.launchEnvironment["MACLOUNGE_CAFE_TEST"] = try plan(names, offline: offline) }
+        if !missing { app.launchEnvironment["MACLOUNGE_CAFE_TEST"] = try plan(names, offline: offline, layout: layout) }
+        if let update {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: update, withExtension: "json"))
+            app.launchEnvironment["MACLOUNGE_CAFE_UPDATE"] = try Data(contentsOf: url).base64EncodedString()
+        }
         app.launch()
         XCTAssertTrue(app.staticTexts["cafe-test-host"].waitForExistence(timeout: 5))
         return app
@@ -52,6 +84,61 @@ final class CafeTests: XCTestCase {
         XCTAssertTrue(control.isHittable, name)
         XCTAssertGreaterThanOrEqual(control.frame.height, 44, name)
         control.tap()
+    }
+
+    func testRosterFindsTheEighthMemberAndShowsOnlyPublicPositions() throws {
+        let app = try launch(["cache-a-full"], layout: true)
+        try tap(app, "cafe-open")
+        let roster = app.buttons["cafe-roster"]
+        let count = NSPredicate(format: "value ENDSWITH %@", "on screen, 8 total")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: count, object: roster)],
+                                      timeout: 6), .completed)
+        XCTAssertEqual(roster.label, "Find a team member")
+        capture(app, "Layout only - eight members")
+        try tap(app, "cafe-roster")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'cafe-find-'")).count, 8)
+        XCTAssertFalse(app.buttons["cafe-find-actor-19"].exists)
+        capture(app, "Eight member roster")
+        try tap(app, "cafe-find-actor-18")
+        XCTAssertTrue(app.buttons["cafe-marker"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.buttons["cafe-marker"].label, "Show evidence for actor-18")
+        capture(app, "Last team member selected")
+        try tap(app, "cafe-evidence")
+        XCTAssertTrue(app.staticTexts["actor-18"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["cafe-review"].exists)
+        capture(app, "Only reading eight")
+        try tap(app, "cafe-back")
+        try tap(app, "cafe-mode")
+        XCTAssertTrue(app.buttons["cafe-event-8"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["cafe-event-9"].exists)
+        XCTAssertFalse(app.buttons["cafe-event-10"].exists)
+    }
+
+    func testLaterPublicationClearsOpenEvidenceAndRevocationClosesTheCafe() throws {
+        for change in ["cache-source-replaced", "cache-revoked"] {
+            let app = try launch(["cache-a-full"], reduced: true, update: change)
+            try tap(app, "cafe-open")
+            let event = app.buttons["cafe-event-5"]
+            XCTAssertTrue(event.waitForExistence(timeout: 3))
+            XCTAssertTrue(event.label.contains("Asked for a review"))
+            try tap(app, "cafe-event-5")
+            XCTAssertTrue(app.staticTexts["Asked for a review"].waitForExistence(timeout: 3))
+            try tap(app, "cafe-test-update")
+            XCTAssertTrue(app.scrollViews["cafe-detail"].waitForNonExistence(timeout: 3))
+            XCTAssertFalse(app.staticTexts["Asked for a review"].exists)
+            XCTAssertFalse(app.buttons["cafe-evidence"].exists)
+            XCTAssertFalse(app.buttons["cafe-review"].exists)
+            XCTAssertFalse(event.exists)
+            if change == "cache-revoked" {
+                XCTAssertTrue(app.staticTexts["cafe-test-host"].waitForExistence(timeout: 3))
+                XCTAssertFalse(app.buttons["cafe-open"].exists)
+            } else {
+                XCTAssertTrue(app.buttons["cafe-event-10"].waitForExistence(timeout: 3))
+                XCTAssertFalse(app.buttons["cafe-event-7"].exists)
+            }
+            capture(app, change)
+            app.terminate()
+        }
     }
 
     func testNoGrantNoSnapshotAndRevocationHideEntry() throws {

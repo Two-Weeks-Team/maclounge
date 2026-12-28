@@ -9,6 +9,7 @@ struct CafeTestHost: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visit = CafeVisit()
     @State private var started = false
+    @State private var replay: Replay?
     private let process = ProcessInfo.processInfo
 
     var body: some View {
@@ -24,13 +25,26 @@ struct CafeTestHost: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if let replay, visit.showing, let encoded = process.environment["MACLOUNGE_CAFE_UPDATE"],
+               let data = Data(base64Encoded: encoded) {
+                Button {
+                    replay.update(data)
+                    self.replay = nil
+                } label: {
+                    Text("Apply test update").frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("cafe-test-update")
+            }
+        }
         .onChange(of: phase, initial: true) { _, value in
             visit.activate(paired: true, active: value == .active, live: true)
             // A preloaded feed bound before pairing is correctly purged by the reader.
             guard value == .active, !started else { return }
             started = true
             if let input = process.environment["MACLOUNGE_CAFE_TEST"] {
-                visit.bind(Replay(input))
+                replay = Replay(input)
+                visit.bind(replay)
             }
         }
         .task(id: visit.deadline) { await visit.waitForExpiry() }
@@ -89,6 +103,14 @@ struct CafeTestHost: View {
             guard let request = index.begin(key, frame: nextFrame(), current: current),
                   index.receive(reply, for: request, current: current) == .updated else { return nil }
         }
+    }
+
+    // Apply a later public snapshot through the original reader, with no new grant.
+    func update(_ data: Data) {
+        let current = grant.current
+        guard let request = index.begin(key, frame: nextFrame(), current: current, full: true) else { return }
+        _ = index.receive(data, for: request, current: current)
+        changed?()
     }
 
     func access() -> CafeAccess? { grant }
