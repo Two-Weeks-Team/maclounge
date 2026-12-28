@@ -215,10 +215,11 @@ public struct CacheRecord: Codable, Equatable, Sendable {
     }
 
     private var hasEvidence: Bool {
+        if let hostSequence, hostSequence <= 0 { return false }
         guard phoneReturns?.isEmpty != true, hostStamps?.isEmpty != true,
               phoneResults?.isEmpty != true, phoneResults?.values.contains(where: { $0.isEmpty }) != true
         else { return false }
-        return (hostSequence ?? 0) > 0 || phoneResults != nil || phoneReturns != nil || hostStamps != nil
+        return hostSequence != nil || phoneResults != nil || phoneReturns != nil || hostStamps != nil
     }
 
     // Shared with receipt projections. CacheLedger also checks the original JSON

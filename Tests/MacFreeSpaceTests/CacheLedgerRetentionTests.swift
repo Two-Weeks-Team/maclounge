@@ -60,6 +60,16 @@ final class CacheLedgerRetentionTests: XCTestCase {
         XCTAssertEqual(try ledger.read().hostSequence, 2)
     }
 
+    func testAReceiptCannotMakeAnInvalidCounterValid() throws {
+        for counter in [0, -1] {
+            let record: [String: Any] = [
+                "version": 3, "cleaned": [], "protectedFields": ["phoneResults", "hostSequence"],
+                "phoneResults": ["key": "AQ=="], "hostSequence": counter
+            ]
+            try assertRetained(JSONSerialization.data(withJSONObject: record))
+        }
+    }
+
     func testAVersionNumberAloneCannotMakeAnUnsupportedLedgerValid() throws {
         for raw in [
             #"{"version":2,"cleaned":[]}"#,
