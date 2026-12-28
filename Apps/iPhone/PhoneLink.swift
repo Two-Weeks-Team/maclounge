@@ -318,6 +318,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func pauseCacheForSettings() {
+        breakCacheDisplay()
         let previous = cache.saved
         cacheChoice.pause(now: now())
         if previous != cache.saved { saveCache() }
@@ -384,13 +385,187 @@ final class PhoneLink: ObservableObject {
         currentCacheSession ? cacheChoice.currentOffer(for: review, now: now()) : nil
     }
 
+    /// One owner-supplied registration for an original C4 offer. There is no default provider.
+    /// The owner authenticates the phone, current clock/sequence, grant and retention on every read.
+    /// It retains the probe for later independent receipt checks, and retires it on withdrawal/expiry
+    /// even after a successful save or when the app leaves this sheet.
+    struct CacheTiming {
+        let probe: PhoneCacheTime
+        let current: @MainActor () -> PhoneCacheTime.Access?
+        let watch: @MainActor (@escaping @MainActor () -> Void) -> (() -> Void)?
+    }
+
+    var cacheTimeSource: (@MainActor (UUID) -> CacheTiming?)? {
+        didSet {
+            cacheSourceGeneration &+= 1
+            endCacheDisplay()
+        }
+    }
+
+    /// A sheet owns a single chance to witness the original question. Reopening or replacing
+    /// its source cannot move the first timestamp. Keep only process-local suppression hashes,
+    /// never the names, identifiers, timestamps or answers. The owner handles relaunches.
+    private var attemptedCacheOffers = Set<Int>()
+    private var cacheSourceGeneration: UInt = 0
+    @Published private(set) var cacheDisplayTicket: UUID?
+    private var canMeasureCache = false
+    // This gate belongs to the currently offered sheet. A late grant cannot establish
+    // the first opening. Without authorization it keeps no ID, display fact or clock.
+    private var canStartCacheDisplay = true
+    private var cacheDisplay: CacheDisplay?
+
+    @MainActor
+    private final class CacheDisplay {
+        let ticket = UUID()
+        let input: CacheTiming
+        let signature: Int
+        var shown = false
+        var stop: (() -> Void)?
+        var expiry: Task<Void, Never>?
+        var expiresAt: Int64?
+
+        init(_ input: CacheTiming, offer: CacheOffer) {
+            self.input = input
+            signature = Self.signature(of: offer)
+        }
+
+        /// Detect a change and return before the next frame, including A → B → A.
+        /// This in-process value is never a substitute for the authenticated offer and target.
+        static func signature(of offer: CacheOffer) -> Int {
+            var h = Hasher()
+            h.combine(offer.id)
+            h.combine(offer.target)
+            h.combine(offer.revision)
+            h.combine(Data(offer.project.utf8))
+            h.combine(Data(offer.kind.utf8))
+            h.combine(offer.allocated)
+            h.combine(offer.expires)
+            return h.finalize()
+        }
+    }
+
+    private func endCacheDisplay(saved: Bool = false) {
+        guard let old = cacheDisplay else { return }
+        cacheDisplay = nil
+        if cacheDisplayTicket != nil { cacheDisplayTicket = nil }
+        old.expiry?.cancel()
+        if !saved { old.input.probe.invalidate() }
+        old.stop?()
+    }
+
+    private func breakCacheDisplay() {
+        canMeasureCache = false
+        endCacheDisplay()
+    }
+
+    private func updateCacheDisplay(permitted: Bool, next: PhoneCacheChoice) {
+        if next.cache.offer?.id != cacheChoice.cache.offer?.id { canStartCacheDisplay = true }
+        canMeasureCache = permitted
+        guard let display = cacheDisplay else { return }
+        guard permitted, let latest = next.cache.offer, !next.waiting,
+              next.registration == cacheChoice.registration,
+              next.cache.canAnswer(latest, now: now()), latest.secondsLeft.isFinite, latest.secondsLeft > 0,
+              CacheDisplay.signature(of: latest) == display.signature else {
+            endCacheDisplay()
+            return
+        }
+    }
+
+    private func cacheAccess(_ display: CacheDisplay, review: PhoneCacheChoice.Review) -> PhoneCacheTime.Access? {
+        let offer = review.offer
+        guard cacheDisplay === display, canMeasureCache, currentCacheSession, canAnswerCache(review),
+              let current = display.input.current(), cacheDisplay === display, canMeasureCache,
+              currentCacheSession, canAnswerCache(review), current.card.scope.tag == cacheChoice.registration,
+              current.card.offer == offer.id, current.card.target == offer.target,
+              current.card.scope.selection == offer.revision,
+              CacheDisplay.signature(of: offer) == display.signature else { return nil }
+        return current
+    }
+
+    /// Only arm a pending display. No time is counted until UIKit has confirmed both labels.
+    func watchCacheDisplay(_ review: PhoneCacheChoice.Review) -> UUID? {
+        let offer = review.offer
+        guard canStartCacheDisplay, cacheDisplay == nil, cacheChoice.cache.offer?.id == offer.id else { return nil }
+        canStartCacheDisplay = false
+        guard let source = cacheTimeSource, canMeasureCache,
+              currentCacheSession, canAnswerCache(review), !attemptedCacheOffers.contains(offer.id.hashValue) else { return nil }
+        let generation = cacheSourceGeneration
+        guard let input = source(offer.id) else { return nil }
+        guard cacheSourceGeneration == generation, cacheDisplay == nil else {
+            input.probe.invalidate()
+            return nil
+        }
+        let display = CacheDisplay(input, offer: offer)
+        cacheDisplay = display
+        guard let current = cacheAccess(display, review: review), input.probe.refresh(current),
+              let end = Int64(exactly: (offer.expires.timeIntervalSince1970 * 1_000).rounded(.down)),
+              current.point.utcMS < end else {
+            if cacheDisplay === display { endCacheDisplay() }
+            return nil
+        }
+        expireCacheDisplay(display, access: current, offerEnd: end)
+        // The installation service must signal any change, including revocation or a shorter window.
+        let stop = input.watch { [weak self, weak display] in
+            guard let self, let display, self.cacheDisplay === display else { return }
+            self.endCacheDisplay()
+        }
+        guard cacheDisplay === display else { stop?(); return nil }
+        guard let stop else { endCacheDisplay(); return nil }
+        display.stop = stop
+        attemptedCacheOffers.insert(offer.id.hashValue)
+        cacheDisplayTicket = display.ticket
+        return display.ticket
+    }
+
+    private func expireCacheDisplay(_ display: CacheDisplay, access: PhoneCacheTime.Access, offerEnd: Int64) {
+        let end = min(offerEnd, access.authorizedUntil, access.retainedUntil)
+        if let old = display.expiresAt, old <= end { return }
+        display.expiresAt = end
+        display.expiry?.cancel()
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(end - access.point.utcMS))
+        display.expiry = Task { [weak self, weak display] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard let self, let display, self.cacheDisplay === display else { return }
+            self.endCacheDisplay()
+        }
+    }
+
+    func closeCacheDisplay(_ ticket: UUID?) {
+        guard let ticket, cacheDisplay?.ticket == ticket else { return }
+        endCacheDisplay()
+    }
+
+    /// The frame witness belongs to the original sheet. Repaints and late callbacks do nothing.
+    func sawCacheDisplay(_ review: PhoneCacheChoice.Review, ticket: UUID) {
+        let offer = review.offer
+        guard let display = cacheDisplay, display.ticket == ticket, !display.shown else { return }
+        guard let current = cacheAccess(display, review: review), let end = display.expiresAt,
+              current.point.utcMS < end else { closeCacheDisplay(ticket); return }
+        display.input.probe.displayed(offer, on: cacheChoice, folder: offer.project,
+                                      bytes: offer.allocated, current: current)
+        guard display.input.probe.refresh(current) else { closeCacheDisplay(ticket); return }
+        display.shown = true
+        expireCacheDisplay(display, access: current, offerEnd: end)
+    }
+
     /// Records the user's choice on the offer as opened. Nothing moves here: the Mac checks it all again first.
     @discardableResult
-    func answerCache(_ review: PhoneCacheChoice.Review, approve: Bool) -> Bool {
+    func answerCache(_ review: PhoneCacheChoice.Review, approve: Bool, display ticket: UUID? = nil) -> Bool {
         guard canAnswerCache(review) else { return false }
         var next = cacheChoice
-        let saved = next.answer(review.offer, approve: approve, now: now()) { self.saveCache($0) }
+        let offer = review.offer
+        let display = cacheDisplay.flatMap { $0.ticket == ticket && $0.shown ? $0 : nil }
+        let saved = next.answer(offer, approve: approve, now: now(), timing: display?.input.probe, observed: {
+            guard let display else { return nil }
+            return self.cacheAccess(display, review: review)
+        }, persist: { self.saveCache($0) })
         cacheChoice = next
+        if saved {
+            endCacheDisplay(saved: display != nil)
+        } else if display == nil, next.answerUnsaved(offer) != nil {
+            // A frame after the first failed tap cannot establish the first display time.
+            closeCacheDisplay(ticket)
+        }
         return saved
     }
 
@@ -424,6 +599,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func loadCache(_ registration: String) {
+        breakCacheDisplay()
         let saved = (try? cacheLocation.read()).flatMap { try? JSONDecoder().decode(SavedCache.self, from: $0) }
         cacheChoice = PhoneCacheChoice(registration: registration,
                                       restoring: saved?.registration == registration ? saved!.saved : .init())
@@ -823,6 +999,7 @@ final class PhoneLink: ObservableObject {
     func setForeground(_ active: Bool) {
         guard active != foreground else { return }
         foreground = active
+        if !active { breakCacheDisplay() }
         if active {
             do {
                 let storedKey = try store.load()
@@ -872,6 +1049,7 @@ final class PhoneLink: ObservableObject {
         guard foreground else { return }
         startListeners()
         if displayedGap != nil, readGap == nil { interruptReadGap() }
+        if cacheDisplay != nil, cacheOffer == nil { endCacheDisplay() }
         let time = now()
         if let challenge, !challenge.isAvailable(now: time) {
             self.challenge = nil
@@ -883,6 +1061,7 @@ final class PhoneLink: ObservableObject {
             status = next
             if next == .stale {
                 sharing.disconnect()
+                breakCacheDisplay()
                 cacheChoice.interrupt()
                 endTeamSession()
                 activeRoute = nil
@@ -945,6 +1124,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func resetReadings() {
+        breakCacheDisplay()
         interruptReadGap()
         offeredReadGap = nil
         retiredReadGapReminder = nil
@@ -1151,7 +1331,10 @@ final class PhoneLink: ObservableObject {
 
     private func closeConnections(on route: ConnectionRoute) {
         if activeRoute == route { interruptReadGap() }
-        if activeRoute == route { cacheChoice.interrupt() }
+        if activeRoute == route {
+            breakCacheDisplay()
+            cacheChoice.interrupt()
+        }
         let matching = connections.values.filter { $0.route == route }
         for entry in matching { finish(entry.connection) }
     }
@@ -1260,6 +1443,7 @@ final class PhoneLink: ObservableObject {
             actionQueue.expire(now: time)
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
+                breakCacheDisplay()
                 interruptReadGap()
                 cacheChoice.interrupt()
                 endTeamSession()
@@ -1280,7 +1464,10 @@ final class PhoneLink: ObservableObject {
             // A new card says where the request is now; what this iPhone confirmed was about the card before it.
             if let confirmed = confirmedTeam, confirmed != loungeCard { confirmedTeam = nil }
             receiveSharing(poll, registration: VisitRegistration.tag(for: key), route: route, openedAt: openedAt)
-            if macProjects != poll.projectQuestion { macProjects = poll.projectQuestion }
+            if macProjects != poll.projectQuestion {
+                breakCacheDisplay()
+                macProjects = poll.projectQuestion
+            }
             if let answer = projectAnswer, let receipt = poll.projectReceipt, receipt.id == answer.id {
                 projectAnswer = nil
                 projectsUnsaved = !receipt.saved
@@ -1307,6 +1494,8 @@ final class PhoneLink: ObservableObject {
             }
             if lastWork != work { lastWork = work }
             nextCache.receive(poll, now: now(), continuous: continuous, settingsSettled: cacheSettingsSettled)
+            updateCacheDisplay(permitted: continuous && cacheSettingsSettled && poll.phoneSharing?.sends == true
+                && poll.cacheShared == true && !storage.withheld, next: nextCache)
             if nextCache != cacheChoice {
                 let changed = nextCache.cache.saved != cache.saved
                 cacheChoice = nextCache

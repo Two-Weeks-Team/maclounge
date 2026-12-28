@@ -1287,6 +1287,198 @@ struct MemoryCardSheet: View {
     }
 }
 
+/// Two measured label bounds from a single preference pass, in the decision sheet's coordinates.
+/// A footer outside the viewport is fine. A clipped label or an uncertain pinned control is not.
+struct CacheLabelFrame: Equatable {
+    let project, amount: CGRect
+
+    static func matches(_ offer: CacheOffer, project: String, amount: String) -> Bool {
+        let formatted = ByteCountFormatter.string(fromByteCount: offer.allocated, countStyle: .file)
+        return project.utf8.elementsEqual(offer.project.utf8) && amount.utf8.elementsEqual(formatted.utf8)
+    }
+
+    init?(project: CGRect, amount: CGRect, viewport: CGRect, controls: CGRect?, inline: Bool) {
+        func valid(_ rect: CGRect) -> Bool {
+            rect.size.width > 0 && rect.size.height > 0 && !rect.isNull && !rect.isInfinite
+                && [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy(\.isFinite)
+        }
+        guard valid(viewport), valid(project), valid(amount), project.maxY <= amount.minY,
+              viewport.contains(project), viewport.contains(amount) else { return nil }
+        if !inline {
+            guard let controls, valid(controls), amount.maxY <= controls.minY else { return nil }
+        } else if controls != nil { return nil }
+        self.project = project
+        self.amount = amount
+    }
+}
+
+/// An inert overlay on an opted-in question. At most two refreshes per changed geometry.
+/// The existing timeline, a layout pass or a sheet appearance alone can never report a frame.
+private struct CacheFrameWitness: UIViewRepresentable {
+    /// Link the witness to this poster inside the scroll view. Another sheet cannot stand in for it.
+    @MainActor final class Mount { weak var panel: UIView? }
+    struct Marker: UIViewRepresentable {
+        let mount: Mount
+
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            view.accessibilityElementsHidden = true
+            return view
+        }
+
+        func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
+            proposal.replacingUnspecifiedDimensions(by: .zero)
+        }
+
+        func updateUIView(_ view: UIView, context: Context) { mount.panel = view }
+    }
+
+    let mount: Mount
+    let ticket: UUID
+    let frame: CacheLabelFrame
+    let witnessed: @MainActor () -> Void
+
+    func makeUIView(context: Context) -> Witness {
+        let view = Witness()
+        view.isUserInteractionEnabled = false
+        view.accessibilityElementsHidden = true
+        return view
+    }
+
+    func updateUIView(_ view: Witness, context: Context) {
+        view.mount = mount
+        view.update(ticket: ticket, frame: frame, witnessed: witnessed)
+    }
+
+    static func dismantleUIView(_ view: Witness, coordinator: ()) { view.cancel() }
+
+    final class Witness: UIView {
+        weak var mount: Mount?
+        private var watchingTransition = false
+        private var ticket: UUID?
+        private var labels: CacheLabelFrame?
+        private var report: (@MainActor () -> Void)?
+        private var refresh: CADisplayLink?
+        private var prior: [CGRect]?
+
+        func update(ticket: UUID, frame: CacheLabelFrame, witnessed: @escaping @MainActor () -> Void) {
+            report = witnessed
+            guard ticket != self.ticket || frame != labels else { return }
+            self.ticket = ticket
+            labels = frame
+            arm()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            arm()
+        }
+
+        func cancel() {
+            refresh?.invalidate()
+            refresh = nil
+            prior = nil
+            report = nil
+            ticket = nil
+            labels = nil
+        }
+
+        private var controller: UIViewController? {
+            var responder: UIResponder? = self
+            while let next = responder?.next {
+                if let owner = next as? UIViewController { return owner }
+                responder = next
+            }
+            return nil
+        }
+
+        private func arm() {
+            refresh?.invalidate()
+            refresh = nil
+            prior = nil
+            guard window != nil, let ticket, report != nil else { return }
+            if let transition = controller?.transitionCoordinator, transition.isAnimated {
+                guard !watchingTransition else { return }
+                watchingTransition = transition.animate(alongsideTransition: nil) { [weak self] context in
+                    guard let self else { return }
+                    self.watchingTransition = false
+                    guard self.ticket == ticket, !context.isCancelled else { return }
+                    self.schedule()
+                }
+            } else {
+                schedule()
+            }
+        }
+
+        private func schedule() {
+            guard window != nil, report != nil, refresh == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(check(_:)))
+            refresh = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        /// The same scroll surface must be frontmost across both labels. Use only geometry and
+        /// view identity. Never inspect another view's text, take a screenshot or synthesize a tap.
+        private func visibleRects() -> [CGRect]? {
+            guard let labels, let window, window.isKeyWindow,
+                  let scene = window.windowScene, scene.activationState == .foregroundActive,
+                  UIApplication.shared.applicationState == .active,
+                  let owner = controller, !owner.isBeingPresented, !owner.isBeingDismissed,
+                  owner.transitionCoordinator == nil, owner.presentedViewController == nil,
+                  let panel = mount?.panel, panel.window === window, panel.isDescendant(of: owner.view) else { return nil }
+            let safe = window.bounds.inset(by: window.safeAreaInsets)
+            let rects = [labels.project, labels.amount].map { convert($0, to: window) }
+            guard rects.allSatisfy(safe.contains) else { return nil }
+            for other in scene.windows where other !== window && !other.isHidden
+                && other.alpha > 0 && other.windowLevel >= window.windowLevel {
+                if rects.contains(where: { other.convert($0, from: window).intersects(other.bounds) }) {
+                    return nil
+                }
+            }
+            var ancestor: UIView? = panel
+            var surface: UIScrollView?
+            while let view = ancestor {
+                guard !view.isHidden, view.alpha == 1, view.transform.isIdentity else { return nil }
+                if (view === panel || view.clipsToBounds)
+                    && !rects.allSatisfy({ view.bounds.contains(view.convert($0, from: window)) }) {
+                    return nil
+                }
+                if let scroll = view as? UIScrollView {
+                    guard !scroll.isDragging, !scroll.isDecelerating, !scroll.isTracking,
+                          rects.allSatisfy({ scroll.bounds.inset(by: scroll.adjustedContentInset)
+                            .contains(scroll.convert($0, from: window)) }) else { return nil }
+                    if surface == nil { surface = scroll }
+                }
+                ancestor = view.superview
+            }
+            guard let surface else { return nil }
+            for rect in rects {
+                for x in [rect.minX + 0.5, rect.midX, rect.maxX - 0.5] {
+                    for y in [rect.minY + 0.5, rect.midY, rect.maxY - 0.5] {
+                        guard let front = window.hitTest(CGPoint(x: x, y: y), with: nil),
+                              front === surface || (front.isDescendant(of: surface) && panel.isDescendant(of: front))
+                        else { return nil }
+                    }
+                }
+            }
+            return rects
+        }
+
+        @objc private func check(_ link: CADisplayLink) {
+            guard link === refresh else { link.invalidate(); return }
+            if controller?.transitionCoordinator?.isAnimated == true { arm(); return }
+            let current = visibleRects()
+            if prior == nil, let current { prior = current; return }
+            link.invalidate()
+            refresh = nil
+            guard let current, prior == current, let report else { return }
+            cancel()
+            report()
+        }
+    }
+}
+
 /// The one build cache the Mac offers, as it was opened. The choice goes to the Mac, which checks the cache again before
 /// anything moves; after the Mac stopped taking an answer for it, there is nothing to choose.
 struct CacheOfferSheet: View {
@@ -1301,6 +1493,31 @@ struct CacheOfferSheet: View {
     @Environment(\.verticalSizeClass) private var height
 
     private var inline: Bool { type > .xLarge || height == .compact }
+
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.layoutDirection) private var direction
+    @State private var ticket: UUID?
+    @State private var witnessed = false
+    @State private var mount = CacheFrameWitness.Mount()
+
+    private func stopTiming() {
+        link.closeCacheDisplay(ticket)
+        ticket = nil
+    }
+
+    private func frame(_ labels: [CachePosterLabels.LabelBounds], in geometry: GeometryProxy) -> CacheLabelFrame? {
+        guard labels.count == (inline ? 2 : 3),
+              let project = labels.first(where: { $0.field == .project }),
+              let amount = labels.first(where: { $0.field == .amount }),
+              CacheLabelFrame.matches(offer, project: project.text, amount: amount.text) else { return nil }
+        let inset = geometry.safeAreaInsets
+        let viewport = CGRect(x: direction == .leftToRight ? inset.leading : inset.trailing, y: inset.top,
+                              width: geometry.size.width - inset.leading - inset.trailing,
+                              height: geometry.size.height - inset.top - inset.bottom)
+        let controls = labels.first(where: { $0.field == .controls }).map { geometry[$0.bounds] }
+        return CacheLabelFrame(project: geometry[project.bounds], amount: geometry[amount.bounds],
+                               viewport: viewport, controls: controls, inline: inline)
+    }
 
     var body: some View {
         NavigationStack {
@@ -1330,6 +1547,13 @@ struct CacheOfferSheet: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(16)
                         }
+                        .background {
+                            if let ticket, link.cacheDisplayTicket == ticket, !witnessed {
+                                CacheFrameWitness.Marker(mount: mount)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                         Text("Your Mac can rebuild this cache. It checks again and skips anything that changed. Moving it frees no space until the Trash is emptied.")
                             .fixedSize(horizontal: false, vertical: true)
                         if let kept = current?.keptByActivity, !kept.isEmpty {
@@ -1352,6 +1576,27 @@ struct CacheOfferSheet: View {
                     if !inline {
                         decision(open).padding(.horizontal, 19).padding(.vertical, 14)
                             .background(LoungeStyle.page)
+                            .anchorPreference(key: CachePosterLabels.self, value: .bounds) {
+                                [.init(field: .controls, text: "", bounds: $0)]
+                            }
+                    }
+                }
+                .overlayPreferenceValue(CachePosterLabels.self) { labels in
+                    if let ticket, link.cacheDisplayTicket == ticket, open, !witnessed, phase == .active {
+                        GeometryReader { geometry in
+                            if let frame = frame(labels, in: geometry) {
+                                CacheFrameWitness(mount: mount, ticket: ticket, frame: frame) {
+                                    guard self.ticket == ticket, phase == .active else { return }
+                                    witnessed = true
+                                    link.sawCacheDisplay(review, ticket: ticket)
+                                }
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                            }
+                        }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
                 }
                 .foregroundStyle(LoungeStyle.text)
@@ -1361,12 +1606,17 @@ struct CacheOfferSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { close() } label: { Image(systemName: "xmark") }
+                    Button { stopTiming(); close() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("Back to the room")
                         .accessibilityIdentifier("cache-close")
                 }
             }
         }
+        .onAppear {
+            if ticket == nil, phase == .active { ticket = link.watchCacheDisplay(review) }
+        }
+        .onChange(of: phase) { _, next in if next != .active { stopTiming() } }
+        .onDisappear { stopTiming() }
         .accessibilityIdentifier("cacheBoard")
     }
 
@@ -1385,13 +1635,13 @@ struct CacheOfferSheet: View {
                 let layout = inline ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 12))
                 layout {
                     Button("Keep") {
-                        if link.answerCache(review, approve: false) { close() }
+                        if link.answerCache(review, approve: false, display: ticket) { close() }
                     }
                     .buttonStyle(LoungeAction(fill: LoungeStyle.ink, ink: LoungeStyle.lime, line: LoungeStyle.text))
                     .frame(maxWidth: inline ? .infinity : 108)
                     .accessibilityIdentifier("cache-keep")
                     Button(role: .destructive) {
-                        if link.answerCache(review, approve: true) { close() }
+                        if link.answerCache(review, approve: true, display: ticket) { close() }
                     } label: { Label("Move to Trash", systemImage: "trash") }
                     .buttonStyle(LoungeAction(fill: LoungeStyle.paper, ink: LoungeStyle.brick, line: LoungeStyle.brick))
                     .accessibilityIdentifier("cache-approve")
