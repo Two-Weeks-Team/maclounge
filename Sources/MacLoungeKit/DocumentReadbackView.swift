@@ -111,6 +111,12 @@ public final class DocumentReadbackView {
   }
 
   public func receive(_ data: Data, for request: Request, current: Scope?) -> Update {
+    receive(data, for: request, current: current) { _ in true }
+  }
+
+  // Validate optional appointment evidence before advancing the event watermark.
+  func receive(_ data: Data, for request: Request, current: Scope?,
+               validating: (Snapshot) -> Bool) -> Update {
     // A superseded callback cannot reset a newer registration or invalidate its pending read.
     guard pending == request else { return .ignored }
     updateScope(current)
@@ -127,7 +133,7 @@ public final class DocumentReadbackView {
     }
     guard status == (request.afterSeq == nil ? "full" : "delta"),
           let wire = try? decoder.decode(Page.self, from: data),
-          let next = validated(wire, request, scope) else {
+          let next = validated(wire, request, scope), validating(next) else {
       discard()
       return .needsFull
     }

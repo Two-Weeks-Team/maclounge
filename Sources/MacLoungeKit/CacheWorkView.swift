@@ -139,6 +139,12 @@ public final class CacheWorkView {
   }
 
   public func receive(_ data: Data, for request: Request, current: Scope?) -> Update {
+    receive(data, for: request, current: current) { _ in true }
+  }
+
+  // Validate optional appointment evidence before advancing the event watermark.
+  func receive(_ data: Data, for request: Request, current: Scope?,
+               validating: (Snapshot) -> Bool) -> Update {
     guard pending == request else { return .ignored }
     updateScope(current)
     guard let scope, pending == request else { return .ignored }
@@ -162,10 +168,12 @@ public final class CacheWorkView {
       discard()
       return .needsFull
     }
+    let next = Snapshot(deviceID: deviceID, measuredAt: page.measured_at, seq: page.seq,
+                        retainedAfter: page.retained_after, items: items, offline: false)
+    guard validating(next) else { discard(); return .needsFull }
     rows = merged
     watermark = (page.seq, page.retained_after, page.measured_at)
-    snapshot = Snapshot(deviceID: deviceID, measuredAt: page.measured_at, seq: page.seq,
-                        retainedAfter: page.retained_after, items: items, offline: false)
+    snapshot = next
     guard let prior = request.reference else { return .updated }
     return items.contains(prior) ? .resolved(prior) : .noLongerVisible
   }
