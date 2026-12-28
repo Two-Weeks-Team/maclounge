@@ -1,7 +1,7 @@
 // Standalone, read-only compatibility rehearsal. Build this file separately
 // against each recorded MacFreeSpace module. The sole argument is an explicit
 // SyntheticRetentionInputs directory with the pinned .sample copies below.
-// No installed ledger, writer, approval, device or C10-rehearsal.patch needed.
+// Run rehearse.py to build this tool and the path-free sample set.
 import CryptoKit
 import Foundation
 import MacFreeSpace
@@ -22,26 +22,26 @@ private typealias Fixture = (name: String, shape: Shape, sha: String)
 private let fixtures: [Fixture] = [
     ("plain", .plain, "bb7b1ea1a70586f14c44eb90c49341c71c0070950f832fa7b65a209830388b5b"),
     ("plain-roundtrip", .plain, "bb7b1ea1a70586f14c44eb90c49341c71c0070950f832fa7b65a209830388b5b"),
-    ("refusal", .extended, "720eedb793a571ecc28dda739102165e6411f8d1454a8678310ddc2849c9e343"),
+    ("refusal", .extended, "e69361e75ed0fa09332cbe2bb123e9ceacc48b9c74966a9d04f1234a7c7335ad"),
     ("refusal-stripped", .plain, "bb7b1ea1a70586f14c44eb90c49341c71c0070950f832fa7b65a209830388b5b"),
-    ("returned", .extended, "1d86dd5790732a1221246d33845881ca0bf832931def4a34ec7d832f91fb59c5"),
-    ("returned-stripped", .plain, "33f13e023689af3ca73968ee7689ffd354648573379885c47d76d59bf318541c"),
-    ("in-progress", .extended, "25f3e990337b2648b0b7e123a98cf5ff0381dcf5304466ffe98131186efdf74c"),
-    ("protected-progress", .protected, "18cfcbcbff0f00ce5f86cbea97aac2edcc7ff539299a0634a1874071ec997884"),
-    ("protected-refusal", .protected, "8178d71fe8c173eca1ab9fda3f0e011bf94fbbe3084b6eafc3e33c0732db19db"),
-    ("protected-after-attempt", .protected, "8178d71fe8c173eca1ab9fda3f0e011bf94fbbe3084b6eafc3e33c0732db19db"),
-    ("proposal-only", .protected, "9496106eb76af556d36589f4fec73a08fbd907aef9c7786f9823a478ecddfc41"),
-    ("move", .extended, "c8706af7e4877d094b5488b756836e992226bb215a3518b27006947476d227eb"),
-    ("protected-move", .protected, "d6f195132335cce44a033662323bcd39412e487f11c77d6709ee9a0e4423e82a"),
-    ("partial-move", .protected, "21ed4fe9f4b4d7e1d8bab62d99da17b1c9a99de28ab8719e2ec038b7e6703898"),
-    ("no-completion", .protected, "0ddb98b810e06ad28e6434c6611911105ad6d2121642e00de98d1a819f9c0fc4"),
-    ("v1-future", .unknownV1, "1189047aad484695fee13f1c88937c06e4b7d9eb78910bf28d9f5dcfd8871fb2"),
-    ("v3-future", .hold, "345719a53ebd05bff6a8d887f4fae66a6f20a6902891d8258b13a9f4de816893"),
-    ("v2", .hold, "7589ad971ae165668c8e8746338e9458ddf0ef3b1a21fd095546ab28f014cc75"),
-    ("v4", .hold, "b0c2f61682458e3db644cbb765cf325d34a2912ca9bbfbcc3dd09ca37fcdb0aa"),
-    ("v3-partial", .hold, "39cb7ce0ce92796afbf0f43007451c16129bb9f49a967e2db6011c2857c9d9fe"),
-    ("v3-missing", .hold, "374e5d7825086c756afd3a64b827007842acf1ed10617bb6e3fea8105fd679eb"),
-    ("v3-empty", .hold, "12f07034d4ffee714759f0f1e6b4c17ace7bd7cf9f9b68723f979e9b957807c5"),
+    ("returned", .extended, "7e5cc8d7f7a542006a0ff18433db1e2f34689a016cdf7c8687d784c543a43f06"),
+    ("returned-stripped", .plain, "bec67d94cedfec669854ced6ecfdd844a7fd33e391842e36a0f1af0b049b15f6"),
+    ("in-progress", .extended, "430d228487cbbf1d20d8e210eb43728abe870dc6132cd6f84a2d939317ac7797"),
+    ("protected-progress", .protected, "0c5e07bc63ef5ca8d210d0b98d322da3a087a4d786127d6d7684555d1fe44491"),
+    ("protected-refusal", .protected, "a71c116f63f6dfeb7ed2018153fff98093ced48a4eda1c622d8621f42c18acfc"),
+    ("protected-after-attempt", .protected, "a71c116f63f6dfeb7ed2018153fff98093ced48a4eda1c622d8621f42c18acfc"),
+    ("proposal-only", .protected, "723fa5c899be724a5605236eef763ee03d8f8d58be897642b9540ff1909824ec"),
+    ("move", .extended, "fe7c62d9b0b194dbad9cbfe6125189c548867d5aec7fd1b1eefb7a93c8910130"),
+    ("protected-move", .protected, "ddc97992eea197e53cc8390d83563e7404a0db7eb29e1268d5aab603d537da7b"),
+    ("partial-move", .protected, "fe7d7c5a18f520df74a213fba9da6535701e63661f4be1f11c065da84cde8b6e"),
+    ("no-completion", .protected, "9c2874362d8cf2eee216bf6dea11fbec1faa7b3f9c63dd57fc76b11ca256e55a"),
+    ("v1-future", .unknownV1, "1946cf131216785f3723f7adb89f6f2214521a08851254bff5104a834539e165"),
+    ("v3-future", .hold, "c0bd88632b103a143161151600561972f4e12c5d1fdd21da1eb1b484ec83a738"),
+    ("v2", .hold, "ab792f46423bfe428066dff59fdfb8a625c38a76de5f1fe6c62abf22f5da2a2f"),
+    ("v4", .hold, "70a1fa4039b88b934817dc0a52812e4d73d492ac784eeef19227fd7a9026355a"),
+    ("v3-partial", .hold, "49643b7c58a6c481c488e24efefd619fdf59e178d178ab14a89c6175de337eef"),
+    ("v3-missing", .hold, "cdb0e7707db62d4cb63010a7167416a7899e5a120870c295c64b75a3d15a3226"),
+    ("v3-empty", .hold, "36219b75be4fbd8268264d62aecd4e3b4dc1295095155ed9d389cb716cdc7ed5"),
     ("damaged", .hold, "021fb596db81e6d02bf3d2586ee3981fe519f275c0ac9ca76bbcf2ebb4097d96"),
 ]
 
@@ -91,6 +91,22 @@ private enum Reading: Equatable {
     }
 }
 
+// ReturnProgress uses sets. Compare all indices, including duplicates in the
+// raw input, without depending on per-process Swift hash iteration order.
+private func comparable(_ raw: Object) -> NSDictionary {
+    var copy = raw
+    if var progress = copy["phoneReturns"] as? [String: Object] {
+        for (id, var row) in progress {
+            for name in ["inFlight", "finished"] {
+                if let values = row[name] as? [Int] { row[name] = values.sorted() }
+            }
+            progress[id] = row
+        }
+        copy["phoneReturns"] = progress
+    }
+    return copy as NSDictionary
+}
+
 private func inspect(_ file: URL, _ raw: Object?, oldSnapshot: Data?) throws -> Reading {
     let book: CacheRecord
     do { book = try CacheLedger(url: file).read() }
@@ -109,7 +125,7 @@ private func inspect(_ file: URL, _ raw: Object?, oldSnapshot: Data?) throws -> 
     }
     let lost = Set(original.keys).subtracting(projected.keys)
     for field in lost { original.removeValue(forKey: field) }
-    try require((original as NSDictionary).isEqual(projected), "changed values or dropped nested data")
+    try require(comparable(original).isEqual(comparable(projected)), "changed values or dropped nested data")
     return lost.isEmpty ? .equalValues : .drops(lost)
 }
 
