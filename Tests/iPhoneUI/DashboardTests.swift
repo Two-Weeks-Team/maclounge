@@ -949,13 +949,25 @@ final class DashboardTests: XCTestCase {
     /// The Mac could not save the answer: the iPhone stops sending it, shows what is saved, off, and says so. It sends a
     /// new answer only when the user chooses again.
     func testAnAnswerTheMacCouldNotSaveIsNotShownAsOn() throws {
+        try checkUnsavedChoice(largest: false)
+    }
+
+    func testAnUnsavedChoiceAtTheLargestText() throws {
+        try checkUnsavedChoice(largest: true)
+    }
+
+    private func checkUnsavedChoice(largest: Bool) throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        if largest {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
         app.launch()
         let key = try registerTestMac(in: app)
         let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
         try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
             openSharingQuestion(app)
+            if largest { reveal(app.buttons["team-approve"], in: app) }
             app.buttons["team-approve"].tap()
         }
         let sent = try XCTUnwrap(try poll(asking, key: key).sharingAnswer)
@@ -966,11 +978,18 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(failed, key: key, rejectLoungeReplies: true) {
             openManagementPage("Settings", in: app)
             let toggle = app.switches["sharing-toggle"]
+            if largest { reveal(toggle, in: app) }
             XCTAssertTrue(toggle.waitForExistence(timeout: 5))
             XCTAssertEqual(toggle.value as? String, "0", "Not shown as on.")
-            XCTAssertTrue(app.staticTexts["sharing-unsaved"].label.contains("to receive requests and updates"))
+            let notice = app.staticTexts["sharing-unsaved"]
+            if largest { reveal(notice, in: app) }
+            XCTAssertTrue(notice.exists)
+            XCTAssertTrue(notice.label.contains("to receive requests and updates"))
+            XCTAssertTrue(notice.isHittable)
             XCTAssertFalse(app.buttons["sharing-retry-stop"].exists)
-            saveScreenshot(app, named: "Requests not saved")
+            saveScreenshot(app, named: largest ? "Requests not saved at largest text" : "Requests not saved")
+            if largest { reveal(toggle, in: app) }
+            XCTAssertTrue(toggle.switches.firstMatch.isHittable)
             toggle.switches.firstMatch.tap()
         }
         let again = try XCTUnwrap(try poll(failed, key: key).sharingAnswer)
@@ -7027,6 +7046,7 @@ extension DashboardTests {
         app.terminate()
         app.launch()
         XCTAssertTrue(waitFor(room, value: "Dark, Terracotta", timeout: 8), "the last look before the Mac answers")
+        saveScreenshot(app, named: "Room after relaunch before the Mac answers")
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
@@ -7036,7 +7056,11 @@ extension DashboardTests {
         let cat = app.buttons["loungeCat"]
         reveal(cat, in: app)
         XCTAssertTrue(cat.isHittable)
-        saveScreenshot(app, named: "Landscape before the Mac answers")
+        // The application crop can retain the portrait bounds after rotation.
+        let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        landscape.name = "Landscape before the Mac answers"
+        landscape.lifetime = .keepAlways
+        add(landscape)
     }
 
     func testMenuOpenedBeforeTheMacConnectsStillOpensMacAgent() throws {
