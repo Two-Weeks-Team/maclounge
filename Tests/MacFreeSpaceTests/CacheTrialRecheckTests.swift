@@ -150,7 +150,16 @@ final class CacheTrialRecheckTests: XCTestCase {
         let alien = UUID()
         try Data(contentsOf: f.local(card.id)).write(to: f.local(alien))
         XCTAssertEqual(f.reason(alien), .changed)
-        try f.ledger.update { $0.hostStamps?[card.id.uuidString] = nil }
+        let saved = try Data(contentsOf: f.ledger.url)
+        XCTAssertThrowsError(try f.ledger.update { $0.hostStamps?[card.id.uuidString] = nil })
+        XCTAssertEqual(try Data(contentsOf: f.ledger.url), saved)
+        XCTAssertNil(f.reason(card.id))
+        // Reproduce the older writer's missing stamp without weakening v3.
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        legacy["version"] = 1
+        legacy.removeValue(forKey: "protectedFields")
+        legacy["hostStamps"] = [String: Any]()
+        try JSONSerialization.data(withJSONObject: legacy).write(to: f.ledger.url)
         XCTAssertEqual(f.reason(card.id), .noCompleteMove)
     }
 }

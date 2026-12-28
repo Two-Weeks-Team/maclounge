@@ -41,6 +41,15 @@ final class CacheTrialFixture: @unchecked Sendable {
     var entries: [String: String] = [:]
     var folder: URL { base.appendingPathComponent("local-trial") }
     var ledger: CacheLedger { .init(url: base.appendingPathComponent("book")) }
+    // A legacy writer could persist zero. The protected writer must reject
+    // that mutation, but a reader can still encounter the old bytes.
+    func loadLegacyZeroSequence() throws {
+        XCTAssertThrowsError(try ledger.update { $0.hostSequence = 0 })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ledger.url.path))
+        try Data(#"{"version":1,"cleaned":[],"hostSequence":0}"#.utf8).write(to: ledger.url)
+        XCTAssertEqual(try ledger.read().hostSequence, 0)
+    }
+
     var tick: Int { Int(now.timeIntervalSince1970.rounded(.down)) }
     var id: String { live.folders.keys.sorted()[0] }
 

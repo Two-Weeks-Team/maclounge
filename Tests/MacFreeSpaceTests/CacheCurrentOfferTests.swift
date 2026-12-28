@@ -219,7 +219,7 @@ final class CacheCurrentOfferTests: XCTestCase {
     func testUnstoredProposalNumberOrTrialFactCannotReachTheTeam() throws {
         for trial in [false, true] {
             let r = try Run(trial: trial)
-            try r.f.ledger.update { $0.hostSequence = 0 }
+            try r.f.loadLegacyZeroSequence()
             XCTAssertEqual(r.f.search() == nil, trial)
             XCTAssertTrue(r.keys.isEmpty)
         }
