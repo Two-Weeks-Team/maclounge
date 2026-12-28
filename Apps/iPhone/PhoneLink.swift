@@ -97,6 +97,8 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var loungeAccess: [String] = []
     private var askedHandoffs: Set<String> = []
     @Published private(set) var metricsHistory = MetricsHistory()
+    /// Compare sample ages on the same monotonic clock used by metricsHistory.record.
+    var metricsNow: TimeInterval { now() }
     @Published private(set) var status: ConnectionStatus = .waiting
     @Published private(set) var activeRoute: ConnectionRoute?
     @Published private(set) var actionQueue = ActionQueue()

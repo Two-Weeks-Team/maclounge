@@ -434,9 +434,8 @@ struct LivingRoomView<Header: View>: View {
                 }
             } }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let now = ProcessInfo.processInfo.systemUptime
                 let history = UsageHistory(history: link.metricsHistory, range: range, memory: memory,
-                                           now: now, status: link.status)
+                                           now: link.metricsNow, status: link.status)
                 VStack(spacing: 0) {
                     UsageGraph(history: history, tint: LoungeStyle.lime)
                         .frame(maxWidth: .infinity)
