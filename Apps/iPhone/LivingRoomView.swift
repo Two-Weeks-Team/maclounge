@@ -435,26 +435,18 @@ struct LivingRoomView<Header: View>: View {
             } }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 let now = ProcessInfo.processInfo.systemUptime
-                let samples = link.metricsHistory.samples(in: range, at: now)
-                HStack(spacing: 6) {
-                    UsageGraph(samples: samples, start: now - range.seconds, range: range,
-                               memory: memory, highlightLatest: true)
-                        .overlay(alignment: .leading) {
-                            if samples.count < 2 { Text("Collecting readings…") }
-                        }
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text("100%")
-                        Spacer()
-                        Text("50%")
-                        Spacer()
-                        Text("0%")
-                    }
+                let history = UsageHistory(history: link.metricsHistory, range: range, memory: memory,
+                                           now: now, status: link.status)
+                VStack(spacing: 0) {
+                    UsageGraph(history: history, tint: LoungeStyle.lime)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 78)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(memory ? "Memory Usage History" : "CPU Usage History")
+                        .accessibilityValue(history.accessibilityValue)
+                        .accessibilityIdentifier("metricsHistory")
+                    memoryStatus(history.recent)
                 }
-                .frame(height: 70)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(memory ? "Memory Usage History" : "CPU Usage History")
-                .accessibilityValue(historyValue(samples))
-                .accessibilityIdentifier("metricsHistory")
             }
             .task(id: "\(display) \(scenePhase == .active)") {
                 // Automatic turns between the two every five seconds while the app is in front.
@@ -465,25 +457,6 @@ struct LivingRoomView<Header: View>: View {
                     rotated.toggle()
                 }
             }
-            HStack {
-                Text("\(range.displayName) ago")
-                Spacer()
-                Text("Now")
-            }
-            .padding(.trailing, 36)
-            HStack(spacing: 5) {
-                let pressure = link.metrics?.memoryPressure
-                Image(systemName: pressure.map { $0 == .normal ? "circle.fill" : "exclamationmark.triangle.fill" } ?? "circle")
-                    .foregroundStyle(pressure?.displayColor ?? .gray)
-                    .accessibilityLabel("Memory Pressure")
-                    .accessibilityValue(pressure?.displayName ?? "Unavailable")
-                    .accessibilityIdentifier("pressureStatus")
-                Text("Memory used")
-                Spacer()
-                Text(memoryText).fontWeight(.semibold)
-            }
-            .font(.system(size: 12))
-            .padding(.top, 6)
         }
         .frame(width: 278)
         .font(.system(size: 10, weight: .medium))
@@ -493,11 +466,20 @@ struct LivingRoomView<Header: View>: View {
         .minimumScaleFactor(0.8)
     }
 
-    private func historyValue(_ samples: [MetricsHistory.Sample]) -> String {
-        let latest = samples.last.flatMap { memory ? $0.usage : $0.cpuPercent.map { $0 / 100 } }
-        let now = latest.map { "now \(Int(($0 * 100).rounded())) percent" } ?? "no reading yet"
-        let count = samples.count == 1 ? "1 reading" : "\(samples.count) readings"
-        return "\(range.displayName), 0 to 100 percent, \(count), \(now)"
+    private func memoryStatus(_ sample: MetricsHistory.Sample?) -> some View {
+        HStack(spacing: 5) {
+            let pressure = sample?.pressure
+            Image(systemName: pressure.map { $0 == .normal ? "circle.fill" : "exclamationmark.triangle.fill" } ?? "circle")
+                .foregroundStyle(pressure?.displayColor ?? .gray)
+                .accessibilityLabel("Memory Pressure")
+                .accessibilityValue(pressure?.displayName ?? "Unavailable")
+                .accessibilityIdentifier("pressureStatus")
+            Text("Memory used")
+            Spacer()
+            Text(sample?.usage == nil ? "—" : memoryText).fontWeight(.semibold)
+        }
+        .font(.system(size: 12))
+        .frame(height: 18)
     }
 
     @ViewBuilder private var drive: some View {

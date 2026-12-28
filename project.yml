@@ -74,6 +74,7 @@ targets:
     sources:
       - Tests/iPhoneUnit
       - path: Apps/iPhone/PhoneCacheChoice.swift
+      - path: Apps/iPhone/UsageGraph.swift
     dependencies:
       - package: MacLoungeKit
     settings:
