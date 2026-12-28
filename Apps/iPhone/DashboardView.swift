@@ -3,11 +3,16 @@ import SwiftUI
 
 struct DashboardView: View {
     @ObservedObject var link: PhoneLink
+    var weeklySource: WeeklySource? = nil
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @StateObject private var motion = MotionPreference()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var historyRange = HistoryRange.defaultRange
+    #if DEBUG
+    @State private var page: ManagementPage? = WeeklyPreviewSource.requested ? .weekly : nil
+    #else
     @State private var page: ManagementPage?
+    #endif
     @State private var selectedFile: String?
     @State private var approval: StorageFile?
     /// Whether the decision screen is open over the room.
@@ -41,7 +46,7 @@ struct DashboardView: View {
     private var reduceMotion: Bool { systemReduceMotion || motion.appReduceMotion }
 
     fileprivate enum ManagementPage: String, Identifiable {
-        case decorate, settings, connectionHelp, agent, storage
+        case decorate, settings, connectionHelp, agent, weekly, storage
 
         var id: Self { self }
 
@@ -51,6 +56,7 @@ struct DashboardView: View {
             case .settings: "Settings"
             case .connectionHelp: "Connection Help"
             case .agent: "Mac Agent"
+            case .weekly: "Weekly Review"
             case .storage: "Mac Storage"
             }
         }
@@ -179,6 +185,7 @@ struct DashboardView: View {
                     case .settings: MacSettingsView(link: link)
                     case .connectionHelp: ConnectionHelpView(link: link)
                     case .agent: PhoneAgentView(link: link)
+                    case .weekly: WeeklyReviewPage(link: link, source: weeklySource, reduceMotion: reduceMotion)
                     case .storage: storagePage
                     }
                 }
@@ -190,7 +197,7 @@ struct DashboardView: View {
                     }
                 }
             }
-            .preferredColorScheme(current == .storage && roomDark ? .dark : .light)
+            .preferredColorScheme(current == .weekly ? nil : (current == .storage && roomDark ? .dark : .light))
         }
     }
 
@@ -1081,6 +1088,7 @@ private struct ManagementMenu: UIViewRepresentable {
             let actionsOff = !now.live || now.actionPending
             var out: [UIMenuElement] = [
                 item("Mac Agent", "sparkles", .page(.agent)),
+                item("Weekly Review", "calendar", .page(.weekly)),
                 UIMenu(title: "Mac Actions", image: UIImage(systemName: "macwindow"),
                        children: MacAction.allCases.map { item($0.title, $0.icon, disabled: actionsOff, .action($0)) }),
                 item("Invite to Your Mac", "pawprint", disabled: !now.canInviteCat, .invite),
