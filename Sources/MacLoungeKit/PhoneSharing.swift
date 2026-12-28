@@ -58,12 +58,25 @@ public struct PhoneSharingStore: Sendable {
 
   private var file: DurableFile { DurableFile(url: folder.appendingPathComponent(Self.fileName)) }
 
+  /// While this Mac is allowed to send, the file cannot by itself authorize another launch.
+  /// An older Mac also understands the outer unreadable choice as a hold.
+  private struct Receiving: Codable {
+    let id: UUID
+    let completed: Bool
+  }
+
   private struct Saved: Codable {
     let registration: String
     let choice: PhoneSharing
     /// The last answer from the iPhone that the Mac took, kept with the choice so a copy of it is not taken again,
     /// also after the Mac app restarts.
     let answer: UUID?
+    var receiving: Receiving?
+
+    var valid: Bool {
+      guard let receiving else { return choice.isAnswer }
+      return choice == (receiving.completed ? .receive : .unreadable)
+    }
   }
 
   /// What was chosen for this registration: `notAsked` when nothing is saved or the file belongs to another
@@ -72,25 +85,70 @@ public struct PhoneSharingStore: Sendable {
 
   /// The choice and the ID of the last iPhone answer taken for this registration.
   public func saved(for registration: String) -> (choice: PhoneSharing, answer: UUID?) {
+    let state = load(for: registration, opening: nil)
+    return (state.choice, state.answer)
+  }
+
+  /// A start I/O error leaves no guarantee that this launch changed the old file.
+  fileprivate func load(for registration: String, opening run: UUID?)
+    -> (choice: PhoneSharing, answer: UUID?, unavailable: Bool) {
     let data: Data?
-    do { data = try file.read() } catch { return (.unreadable, nil) }
-    guard let data else { return (.notAsked, nil) }
-    guard let saved = try? JSONDecoder().decode(Saved.self, from: data), saved.choice.isAnswer else {
-      return (.unreadable, nil)
+    do { data = try file.read() } catch { return (.unreadable, nil, true) }
+    guard let data else { return (.notAsked, nil, false) }
+    guard let saved = try? JSONDecoder().decode(Saved.self, from: data), saved.valid else {
+      return (.unreadable, nil, false)
     }
-    return saved.registration == registration ? (saved.choice, saved.answer) : (.notAsked, nil)
+    guard saved.registration == registration else { return (.notAsked, nil, false) }
+    guard let run, saved.choice != .decline else { return (saved.choice, saved.answer, false) }
+    // Pre-guard receive and an unsaved stop left identical bytes. Preserve them for confirmation.
+    guard let previous = saved.receiving else { return (.unreadable, saved.answer, false) }
+    if !previous.completed {
+      // A second connection in this run may continue. A different run needs a new choice.
+      return (previous.id == run ? .receive : .unreadable, saved.answer, false)
+    }
+    do {
+      try save(.receive, for: registration, answer: saved.answer, running: run)
+      return (.receive, saved.answer, false)
+    } catch { return (.unreadable, saved.answer, true) }
   }
 
   /// Saves the user's answer for this registration, replacing any other registration's, with the ID of the last
   /// iPhone answer taken. Throws when it could not be saved; the earlier file stays as it was, so nothing reads as
   /// receive that was not saved. The file is the owner's only before it takes the earlier one's place.
   public func save(_ choice: PhoneSharing, for registration: String, answer: UUID? = nil) throws {
+    try save(choice, for: registration, answer: answer, running: nil)
+  }
+
+  fileprivate func save(_ choice: PhoneSharing, for registration: String, answer: UUID?, running run: UUID?) throws {
     guard choice.isAnswer else { throw CocoaError(.coderInvalidValue) }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                             attributes: [.posixPermissions: 0o700])
+    let record: Data
+    if let run, choice == .receive {
+      record = try receiving(registration, answer, run, completed: false)
+    } else {
+      record = try encode(Saved(registration: registration, choice: choice, answer: answer))
+    }
+    try file.write(record, permissions: 0o600)
+  }
+
+  /// Only the lock owner in applicationWillTerminate can finish its own active setting.
+  fileprivate func finish(_ registration: String, answer: UUID?, run: UUID) throws {
+    guard try file.read() == receiving(registration, answer, run, completed: false) else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    try file.write(receiving(registration, answer, run, completed: true), permissions: 0o600)
+  }
+
+  private func receiving(_ registration: String, _ answer: UUID?, _ run: UUID, completed: Bool) throws -> Data {
+    try encode(Saved(registration: registration, choice: completed ? .receive : .unreadable, answer: answer,
+                     receiving: Receiving(id: run, completed: completed)))
+  }
+
+  private func encode(_ saved: Saved) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
-    try file.write(encoder.encode(Saved(registration: registration, choice: choice, answer: answer)), permissions: 0o600)
+    return try encoder.encode(saved)
   }
 
   /// The registration was removed: its choice goes with it.
@@ -107,6 +165,17 @@ public struct PhoneSharingKeeper {
   /// The last write failed. The effective choice can be off while the file still says receive.
   public private(set) var failed = false
   private let store: PhoneSharingStore
+  private let run: UUID?
+  private var finished = false
+  private struct Pause {
+    var id = UUID()
+    let unavailable: Bool
+  }
+  private var paused: [String: Pause] = [:]
+  /// Even the first marker could not be saved. There may still be a clean choice on disk.
+  public var couldResumeAfterQuit: Bool {
+    registration.flatMap { paused[$0]?.unavailable } ?? false
+  }
   private var registration: String?
   /// The last iPhone answer taken, as saved.
   private var taken: UUID?
@@ -117,27 +186,64 @@ public struct PhoneSharingKeeper {
     let taken: UUID?
   }
   private var failures: [String: Failure] = [:]
-  /// Only a stop that is still in memory can be saved by the stop-only button.
-  public var stopRetryID: UUID? { registration.flatMap { failures[$0]?.stop } }
+  /// Saving Off is an explicit choice even when the previous run's intent is unknown.
+  public var stopRetryID: UUID? { registration.flatMap { failures[$0]?.stop ?? paused[$0]?.id } }
 
   // A later change on the Mac does not turn a failed iPhone answer into a saved answer.
   private var refused: [String: UUID] = [:]
 
   public init(store: PhoneSharingStore) {
     self.store = store
+    run = nil
+  }
+
+  /// Use once under the Mac app lock, before the first registration can send.
+  public init(startingMacWith store: PhoneSharingStore) {
+    self.store = store
+    run = UUID()
+  }
+
+  /// Never call from a cancellable quit request. No write on a failed stop or an uncertain start.
+  @discardableResult
+  public mutating func finish() -> Bool {
+    guard let run, !finished else { return false }
+    defer {
+      finished = true
+      registration = nil
+      value = .unreadable
+      receipt = nil
+      failed = false
+    }
+    guard let registration, !failed else { return false }
+    guard value.sends else { return value == .decline && store.choice(for: registration) == .decline }
+    do {
+      try store.finish(registration, answer: taken, run: run)
+      return true
+    } catch { return false }
   }
 
   /// The registration in use, or nil when none. A new registration has its own choice, so a choice made for one
   /// iPhone never goes to another.
   public mutating func use(registration: String?) {
-    if let registration, self.registration != registration, failures[registration]?.stop != nil {
+    guard !finished else { return }
+    let changed = self.registration != registration
+    if let registration, changed, failures[registration]?.stop != nil {
       failures[registration]?.stop = UUID()
     }
     self.registration = registration
-    let saved = registration.map(store.saved(for:)) ?? (.notAsked, nil)
     let failure = registration.flatMap { failures[$0] }
     let rejected = registration.flatMap { refused[$0] }
-    value = failure?.stop != nil ? .decline : saved.choice
+    let saved = registration.map { tag in
+      store.load(for: tag, opening: paused[tag] == nil && failure?.stop == nil ? run : nil)
+    } ?? (.notAsked, nil, false)
+    if let registration, run != nil, failure?.stop == nil,
+       saved.choice == .unreadable || paused[registration] != nil {
+      if paused[registration] == nil { paused[registration] = Pause(unavailable: saved.unavailable) }
+      else if changed { paused[registration]?.id = UUID() }
+      value = .unreadable
+    } else {
+      value = failure?.stop != nil ? .decline : saved.choice
+    }
     taken = saved.answer ?? failure?.taken
     receipt = rejected.map { SharingReceipt(id: $0, saved: false) }
       ?? saved.answer.map { SharingReceipt(id: $0, saved: true) }
@@ -146,7 +252,9 @@ public struct PhoneSharingKeeper {
 
   /// The registration was removed: its choice goes with it.
   public mutating func forget() {
+    guard !finished else { return }
     if (try? store.forget()) != nil {
+      paused.removeAll()
       failures.removeAll()
       refused.removeAll()
     }
@@ -178,7 +286,8 @@ public struct PhoneSharingKeeper {
 
   private mutating func save(_ choice: PhoneSharing, for registration: String, answering id: UUID? = nil) -> Bool {
     do {
-      try store.save(choice, for: registration, answer: id ?? taken)
+      try store.save(choice, for: registration, answer: id ?? taken, running: run)
+      paused[registration] = nil
       value = choice
       failures[registration] = nil
       failed = false
@@ -189,10 +298,17 @@ public struct PhoneSharingKeeper {
       }
       return true
     } catch {
-      let stopped = choice == .decline || stopRetryID != nil
+      let stopped = choice == .decline || failures[registration]?.stop != nil
       failures[registration] = Failure(stop: stopped ? UUID() : nil, taken: taken)
       if stopped { value = .decline }
-      else if value.sends { value = store.choice(for: registration) }
+      else if value.sends {
+        if run != nil {
+          paused[registration] = Pause(unavailable: false)
+          value = .unreadable
+        } else {
+          value = store.choice(for: registration)
+        }
+      }
       failed = true
       if let id {
         refused[registration] = id

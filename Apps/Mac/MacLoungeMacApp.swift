@@ -89,6 +89,8 @@ final class MacLoungeAppDelegate: NSObject, NSApplicationDelegate {
         link.agent.cancel()
         DiskSpaceWindow.cancelInspection()
         polling?.cancel()
+        // The editor or a running inspection could still cancel an earlier quit request.
+        PhoneSharingChoice.shared.finish()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

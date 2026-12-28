@@ -16,7 +16,8 @@ final class PhoneSharingChoice: ObservableObject {
   private var keeper: PhoneSharingKeeper
 
   init(store: PhoneSharingStore) {
-    keeper = PhoneSharingKeeper(store: store)
+    // MacLink loads its registration before applicationDidFinishLaunching.
+    keeper = PhoneSharingKeeper(startingMacWith: store)
   }
 
   /// The registration in use, or nil when none. A new registration has its own choice, so a choice made for one
@@ -49,12 +50,26 @@ final class PhoneSharingChoice: ObservableObject {
     publish()
   }
 
+  func finish() {
+    keeper.finish()
+    publish()
+  }
+
   private func publish() {
     if value != keeper.value { value = keeper.value }
     if stopRetryID != keeper.stopRetryID { stopRetryID = keeper.stopRetryID }
-    let problem = stopRetryID != nil
-      ? "Requests and updates are off for now. MacLounge couldn’t save this change. They may resume when MacLounge restarts."
-      : (keeper.failed ? "MacLounge couldn’t save your choice to send requests and updates." : nil)
+    let problem: String?
+    if keeper.couldResumeAfterQuit || (value == .unreadable && stopRetryID != nil) {
+      let issue = keeper.failed ? "MacLounge couldn’t save your choice." : "MacLounge couldn’t confirm this setting."
+      let next = keeper.couldResumeAfterQuit
+        ? "The earlier setting may return on restart. Choose again before quitting."
+        : "Turn sharing on or save the off setting."
+      problem = "Requests and updates are paused. \(issue) \(next)"
+    } else if keeper.failed && value == .decline && stopRetryID != nil {
+      problem = "Requests and updates are off for now. MacLounge couldn’t save this change. Try saving it again."
+    } else {
+      problem = keeper.failed ? "MacLounge couldn’t save your choice to send requests and updates." : nil
+    }
     if self.problem != problem { self.problem = problem }
     receipt = keeper.receipt
   }
