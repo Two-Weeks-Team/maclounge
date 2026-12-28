@@ -15,6 +15,7 @@ from uuid import UUID
 
 from . import cache_followup, cache_metric_receipts as receipt, cache_trial_host
 from .cache_host import CacheHost
+from .cache_metric_choices import Review, Source
 from .cache_metric_citations import Assignment, Citation, counts
 from .cache_metric_journal import Journal, journal_stamp as journal_stamp, requests
 from .cache_parent import _hold
@@ -252,7 +253,7 @@ def _records(book, live, src, as_of, start):
     return feed, (cited, attempts, proof, digest)
 
 
-def _wire(result, cited, attempts):
+def _wire(result, cited, attempts, *, version=1, choices=None):
     # Allowlist only measurements. Counts bound each reported subset.
     # Other C4 moves and incomplete days never become measured zeroes.
     earned, spent, observed = {}, {}, {}
@@ -280,8 +281,12 @@ def _wire(result, cited, attempts):
             spent["regeneratedProposals"] = result["spent"][
                 "regenerated_proposals_observed"
             ]
+    if choices is not None:
+        require(version == 2)
+        observed.update(choices[0])
+        spent.update(choices[1])
     data = dict(
-        version=1,
+        version=version,
         fromUTC=result["start"],
         untilUTC=result["end"],
         asOfUTC=result["as_of"],
@@ -302,13 +307,30 @@ def _wire(result, cited, attempts):
 
 
 @_hold
-def summary(host, *, scope, start, as_of, current, read):
-    """Return one seven-day UTF-8 JSON projection or None. All times UTC seconds."""
+def summary(
+    host,
+    *,
+    scope,
+    start,
+    as_of,
+    current,
+    read,
+    format_version=1,
+    choices: Source | None = None,
+):
+    """Return one seven-day UTF-8 JSON projection or None. All times UTC seconds.
+
+    Select v2 only after both paired endpoints agree for this exact request.
+    A v1 request never opens a choice source. A missing or interrupted v2
+    source suppresses the extension, never the independently verified core.
+    """
     book = host.book
     require(
         isinstance(host, CacheHost)
         and book.cache_host is host
         and host._input_thread == get_ident()
+        and type(format_version) is int
+        and format_version in (1, 2)
         and type(scope) is Scope
         and _number(scope.selection)
         and all(
@@ -321,20 +343,37 @@ def summary(host, *, scope, start, as_of, current, read):
     )
     with book.tx():
         require(book.depth == 1)
-        live = deepcopy(current())
-        _authorize(live, scope)
+        extension = choices if format_version == 2 and type(choices) is Source else None
+
+        def grant(previous=None):
+            try:
+                require(book.cache_host is host and host._input_thread == get_ident())
+                fresh = deepcopy(current()) if previous is None else current()
+                _authorize(fresh, scope)
+                if previous is not None:
+                    require(receipt._same(asdict(fresh), asdict(previous)))
+                return fresh
+            except Exception:
+                if extension is not None:
+                    extension.invalidate()
+                raise
+
+        live = grant()
+        review = Review(extension, live, start, as_of)
 
         def check():
-            require(book.cache_host is host and host._input_thread == get_ident())
-            fresh = current()
-            _authorize(fresh, scope)
-            require(receipt._same(asdict(fresh), asdict(live)))
+            valid = review.check()
+            grant(live)
+            return valid and extension.expected is not None
 
         readings = []
 
         def source():
             check()
             feed, detail = _records(book, live, deepcopy(read()), as_of, start)
+            if extension is not None:
+                grant(live)
+                review.capture(feed)
             readings.append(detail)
             check()
             return feed
@@ -350,6 +389,8 @@ def summary(host, *, scope, start, as_of, current, read):
         require(
             result is not None and len(readings) == 2 and readings[0] == readings[1]
         )
-        data = _wire(result, *readings[0][:2])
-        check()
+        extra = review.measurements(result)
+        data = _wire(result, *readings[0][:2], version=format_version, choices=extra)
+        if not check() and extra is not None:
+            data = _wire(result, *readings[0][:2], version=format_version)
     return data

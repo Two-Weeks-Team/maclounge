@@ -7,6 +7,9 @@ import Foundation
 public struct CacheMetricSummary: Sendable, Equatable {
     public static let maximumBytes = 1_024
 
+    /// Pin this to the format agreed by the paired endpoints for this request.
+    public enum Format: Int, Sendable { case v1 = 1, v2 = 2 }
+
     public struct Earned: Codable, Equatable, Sendable {
         /// Signed volume change for independently approved, measured emptyings.
         public let emptyDeltaBytes: Int64?
@@ -18,6 +21,14 @@ public struct CacheMetricSummary: Sendable, Equatable {
         public let modelRequests, modelInputBytes: Int64?
         /// Distinct proposals observed to regenerate among mature24h only.
         public let regeneratedProposals: Int64?
+        /// Whole elapsed seconds from first verified display to local save for
+        /// every confirmed choice. Missing if even one interval is unknown.
+        public let iphoneSeconds: Int64?
+        /// Distinct proposals with a confirmed explicit rejection.
+        public let rejectedProposals: Int64?
+        /// Union of rejections and observed 24-hour regenerations by original
+        /// proposal. Absent without both populations and their verified links.
+        public let badProposalsObserved: Int64?
     }
 
     public struct Observed: Codable, Equatable, Sendable {
@@ -25,6 +36,8 @@ public struct CacheMetricSummary: Sendable, Equatable {
         public let moves, movedBytes: Int64?
         public let emptyings, checkedProposals: Int64?
         public let mature24h, pending24h, unknown24h: Int64?
+        /// Distinct first saved choices and the original proposals they cover.
+        public let confirmedChoices, answeredProposals: Int64?
     }
 
     public let fromUTC, untilUTC, asOfUTC: Int64
@@ -39,14 +52,32 @@ public struct CacheMetricSummary: Sendable, Equatable {
         let spent: Spent?
         let observed: Observed?
 
+        private var validChoices: Bool {
+            let choices = observed?.confirmedChoices
+            let proposals = observed?.answeredProposals
+            let rejected = spent?.rejectedProposals
+            let seconds = spent?.iphoneSeconds
+            let union = spent?.badProposalsObserved
+            if choices == nil, proposals == nil, rejected == nil, seconds == nil, union == nil { return true }
+            guard version == Format.v2.rawValue, let choices, let proposals, let rejected,
+                  choices > 0, proposals > 0, proposals <= choices, rejected >= 0, rejected <= proposals,
+                  seconds.map({ $0 >= 0 }) ?? true else { return false }
+            if let union {
+                guard let regenerated = spent?.regeneratedProposals, regenerated >= 0,
+                      union >= rejected, union >= regenerated, union - rejected <= regenerated else { return false }
+            }
+            return true
+        }
+
         var consistent: Bool {
-            guard version == 1, fromUTC >= 0, untilUTC > fromUTC, untilUTC - fromUTC == 604_800,
+            guard validChoices, fromUTC >= 0, untilUTC > fromUTC, untilUTC - fromUTC == 604_800,
                   asOfUTC >= untilUTC, asOfUTC < Int64.max,
                   earned != nil || spent != nil || observed != nil else { return false }
 
             if let earned, earned.emptyDeltaBytes == nil && earned.citingProposals == nil { return false }
-            if let spent, spent.modelRequests == nil && spent.regeneratedProposals == nil { return false }
-            if let observed, observed.moves == nil && observed.emptyings == nil && observed.checkedProposals == nil {
+            if let spent, spent.modelRequests == nil && spent.regeneratedProposals == nil && spent.rejectedProposals == nil { return false }
+            if let observed, observed.moves == nil && observed.emptyings == nil && observed.checkedProposals == nil
+                && observed.confirmedChoices == nil {
                 return false
             }
 
@@ -79,9 +110,15 @@ public struct CacheMetricSummary: Sendable, Equatable {
     /// Only the exact, canonical payload is admitted. Omitted rows stay absent.
     public static func read(_ data: Data, fromUTC: Int64, asOfUTC: Int64,
                             current: () -> Bool) -> Self? {
+        read(data, fromUTC: fromUTC, asOfUTC: asOfUTC, format: .v1, current: current)
+    }
+
+    /// The caller supplies the negotiated format. Never infer it from received bytes.
+    public static func read(_ data: Data, fromUTC: Int64, asOfUTC: Int64, format: Format,
+                            current: () -> Bool) -> Self? {
         guard !data.isEmpty, data.count <= maximumBytes, current(),
               let value = try? JSONDecoder().decode(Payload.self, from: data),
-              value.fromUTC == fromUTC, value.asOfUTC == asOfUTC, value.consistent else { return nil }
+              value.version == format.rawValue, value.fromUTC == fromUTC, value.asOfUTC == asOfUTC, value.consistent else { return nil }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard (try? encoder.encode(value)) == data, current() else { return nil }
