@@ -107,6 +107,7 @@ final class MacLink: ObservableObject {
         let pressure: StoragePressure
     }
     private let diskStateFile = DurableFile.applicationSupport("StorageDisk.json", folder: "org.maclounge.mac")
+    @Published private(set) var diskSettingsSave = DiskSettingsSave.unreadable
     private var diskSavePending = false
     private var diskStateReadable = true
     private var storageWatch = StorageWatch()
@@ -260,6 +261,9 @@ final class MacLink: ObservableObject {
         lowSpaceThreshold = storageWatch.threshold
         storageAlert = Self.shown(storagePressure.alert)
         storageTarget = storagePressure.policy.target
+        if diskStateReadable {
+            diskSettingsSave = .current(goal: storageTarget, threshold: lowSpaceThreshold)
+        }
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
         BridgeClient.shared.storageState = { [weak self] body in self?.cleanupHost(body) }
         // An error naming the frame that carries the current choice makes it sendable again; others change nothing.
@@ -602,13 +606,17 @@ final class MacLink: ObservableObject {
 
     private func saveDiskState() {
         guard diskStateReadable else { return }
+        let status: DiskSettingsSave
         do {
             try diskStateFile.write(JSONEncoder().encode(DiskState(watch: storageWatch, pressure: storagePressure)))
             diskSavePending = false
+            status = .current(goal: storageTarget, threshold: lowSpaceThreshold)
         } catch {
             diskSavePending = true
+            status = diskSettingsSave.afterFailure(goal: storageTarget, threshold: lowSpaceThreshold)
             logger.error("Could not save the disk state.")
         }
+        if diskSettingsSave != status { diskSettingsSave = status }
     }
 
     private func logStorage(_ request: StorageRequest, _ reply: StorageReply) {
