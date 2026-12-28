@@ -604,8 +604,19 @@ private struct MacSettingsView: View {
     @ObservedObject var link: PhoneLink
     @Environment(\.dismiss) private var dismiss
     @State private var confirmReset = false
+    @AccessibilityFocusState(for: .voiceOver) private var sharingFailureFocused: Bool
 
     var body: some View {
+        ScrollViewReader { reader in
+            settings.onChange(of: link.sharingUnsaved, initial: true) { _, failed in
+                if failed { reader.scrollTo("sharing-unsaved", anchor: .center) }
+                sharingFailureFocused = failed
+            }
+        }
+        .onDisappear { link.dismissSharingRetry() }
+    }
+
+    private var settings: some View {
         List {
             Section("Connection") {
                 if let error = link.errorMessage {
@@ -617,7 +628,7 @@ private struct MacSettingsView: View {
                 }
                 Button("Remove Registered Mac", role: .destructive) { confirmReset = true }
             }
-            // Only a Mac that keeps the choice shows it; an earlier Mac has only its own switch.
+            // The Mac reports the current setting. Saving it may still have failed.
             if let saved = link.macSharing {
                 Section("Requests") {
                     Toggle("Receive requests and updates from your Mac",
@@ -625,15 +636,31 @@ private struct MacSettingsView: View {
                                          set: { link.chooseSharing($0 ? .receive : .decline) }))
                         .disabled(link.status != .live)
                         .accessibilityIdentifier("sharing-toggle")
+                        .accessibilityHint("Turn off to stop receiving requests and updates on this iPhone.")
                     if link.sharingAnswer != nil {
-                        Text("Sending your choice to your Mac.").foregroundStyle(.secondary)
-                    } else if link.sharingUnsaved {
-                        Text("Your Mac couldn’t save this choice, so it kept the earlier one.")
-                            .foregroundStyle(.secondary)
+                        Text("Waiting for your Mac to confirm this choice.").foregroundStyle(.secondary)
+                            .accessibilityIdentifier("sharing-waiting")
+                    } else if let problem = link.sharingProblem {
+                        Text(problem).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("sharing-unsaved")
+                            .accessibilityFocused($sharingFailureFocused)
+                            .id("sharing-unsaved")
+                        if let id = link.sharingRetryID {
+                            Button { link.retrySharingStop(id) } label: {
+                                Text("Save the Off Setting").frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Save the off setting for requests and updates")
+                            .accessibilityHint("Asks your Mac to save the off setting without turning it on.")
+                            .accessibilityIdentifier("sharing-retry-stop")
+                        }
                     } else if saved == .unreadable {
-                        Text("Your Mac couldn’t read this choice, so it sends nothing until you choose again.")
+                        Text("Your Mac couldn’t read this setting. It’s not sending requests or updates right now.")
                             .foregroundStyle(.secondary)
                     }
+                    Text("Receiving a request doesn’t approve it.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
         }
