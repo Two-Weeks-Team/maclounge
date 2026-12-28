@@ -146,7 +146,7 @@ struct CafeView: View {
 
     private func preview(_ event: Event) -> some View {
         HStack(spacing: 4) {
-            Button { visit.select(event, detail: true) } label: {
+            Button { visit.openPreview(event) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "doc.text.magnifyingglass")
                         .font(.headline)
@@ -302,6 +302,15 @@ struct CafeView: View {
     static func utc(_ value: String) -> String {
         guard value.last == "Z" else { return value }
         return value.dropLast().replacingOccurrences(of: "T", with: " ") + " UTC"
+    }
+}
+
+extension CafeVisit {
+    // A delayed tap on an old preview must not replace a newer choice, even
+    // when the two events share an agent name.
+    func openPreview(_ event: Event) {
+        guard !detail, selection == event else { return }
+        select(event, detail: true)
     }
 }
 

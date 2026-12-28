@@ -73,7 +73,8 @@ struct CafeScene: View {
             let visible = everyone.filter { $0.pose.visible(at: offset) }.sorted { $0.pose.y < $1.pose.y }
             let layers = floor.visibleLayers(light, x: offset)
             let required = Set(layers.map(\.name) + visible.map(\.strip))
-            let selected = everyone.first { $0.id.agentID == visit.selection?.assignment.agentID }
+            let selection = visit.selection
+            let selected = everyone.first { $0.id.agentID == selection?.assignment.agentID }
             let moving = !visible.isEmpty && selected == nil && !reduceMotion
             let interval = visible.contains { $0.pose.action == "walk" } ? 33 : 120
             ScrollViewReader { scroller in
@@ -83,11 +84,17 @@ struct CafeScene: View {
                             ForEach(layers, id: \.name) { layer in
                                 plate(layer, scale: scale)
                             }
-                            ForEach(visible) { resident in
-                                animal(resident, scale: scale)
-                            }
                             if let selected, selected.pose.visible(at: offset) {
-                                marker(selected, scale: scale)
+                                let mark = selected.pose.highlight
+                                Ellipse().fill(LoungeStyle.lime)
+                                    .overlay(Ellipse().strokeBorder(LoungeStyle.ink, lineWidth: 1.5))
+                                    .frame(width: mark.width * scale, height: mark.height * scale)
+                                    .position(x: mark.midX * scale, y: mark.midY * scale)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                            ForEach(visible) { resident in
+                                animal(resident, scale: scale, preview: resident.id == selected?.id ? selection : nil)
                             }
                         }
                         // Anchors for the roster exist even where no image is decoded.
@@ -179,10 +186,12 @@ struct CafeScene: View {
         ((x - offset) * scale * displayScale).rounded() / displayScale + offset * scale
     }
 
-    @ViewBuilder private func animal(_ resident: Resident, scale: Double) -> some View {
+    @ViewBuilder private func animal(_ resident: Resident, scale: Double,
+                                     preview: Index.Evidence?) -> some View {
         let pose = resident.pose
         let tile = CGRect(x: pose.frame * 400, y: 0, width: 400, height: 320)
-        if let cel = images[resident.strip]?.cropping(to: tile) {
+        let cel = images[resident.strip]?.cropping(to: tile)
+        if let cel {
             Ellipse().fill(Color(red: 57 / 255, green: 32 / 255, blue: 26 / 255).opacity(0.24))
                 .frame(width: 74 * scale, height: 9 * scale)
                 .blur(radius: 3 * scale)
@@ -193,33 +202,20 @@ struct CafeScene: View {
                 .scaleEffect(x: pose.mirrored ? -1 : 1)
                 .position(x: pose.rect.midX * scale, y: pose.rect.midY * scale)
                 .allowsHitTesting(false)
-            Button { visit.select(resident.evidence, detail: false) } label: {
+        }
+        // A selected pet and the name below open the same event. The floor
+        // highlight never adds a second tap area over another member.
+        if cel != nil || preview != nil {
+            Button {
+                if let preview { visit.openPreview(preview) }
+                else { visit.select(resident.evidence, detail: false) }
+            } label: {
                 Color.clear.frame(width: max(44, pose.hit.width * scale), height: max(44, pose.hit.height * scale))
                     .contentShape(Rectangle())
             }
             .position(x: pose.hit.midX * scale, y: pose.hit.midY * scale)
-            .accessibilityLabel("Team member \(resident.id.agentID)")
-            .accessibilityIdentifier("cafe-animal-\(resident.id.agentID)")
+            .accessibilityLabel(preview == nil ? "Team member \(resident.id.agentID)" : "Show evidence for \(resident.id.agentID)")
+            .accessibilityIdentifier(preview == nil ? "cafe-animal-\(resident.id.agentID)" : "cafe-marker")
         }
-    }
-
-    private func marker(_ resident: Resident, scale: Double) -> some View {
-        Button {
-            if let event = visit.selection { visit.select(event, detail: true) }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "pawprint.fill")
-                Text(resident.id.agentID).lineLimit(1).minimumScaleFactor(0.7)
-            }
-            .font(.subheadline.bold())
-            .foregroundStyle(LoungeStyle.ink)
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .printed(LoungeStyle.lime, radius: 18, depth: 2)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .frame(maxWidth: 136 * scale)
-        .position(x: resident.pose.x * scale, y: (resident.pose.y - 116) * scale)
-        .accessibilityIdentifier("cafe-marker")
     }
 }

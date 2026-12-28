@@ -107,4 +107,44 @@ final class CafeFloorTests: XCTestCase {
         XCTAssertTrue(stopped.visible(at: 390))
         XCTAssertNil(CafeFloor(folder: nil))
     }
+
+    func testFrontSelectionLeavesTheRightMemberReachableAtTwoSeconds() throws {
+        let floor = try floor()
+        let poses = (0..<3).map { floor.pose(slot: $0, count: 3, elapsed: 2, still: true) }
+        let front = poses[0]
+        let formerlyBlocked = CGPoint(x: front.x, y: front.y - 116)
+        XCTAssertEqual(formerlyBlocked.x - floor.center, 276.92, accuracy: 0.001)
+        XCTAssertEqual(formerlyBlocked.y, 585)
+        XCTAssertEqual(poses.indices.filter { poses[$0].hit.contains(formerlyBlocked) }, [2])
+        XCTAssertFalse(front.highlight.contains(formerlyBlocked))
+        let feet = CGPoint(x: front.highlight.midX, y: front.highlight.midY)
+        XCTAssertEqual(poses.indices.filter { poses[$0].hit.contains(feet) }, [0])
+        XCTAssertTrue(front.rect.contains(front.highlight))
+    }
+
+    func testFloorHighlightStaysWithOnePetAtEveryScaleAndScrollTarget() throws {
+        let floor = try floor()
+        XCTAssertEqual(CafeFloor.capacity, 7)
+        for count in 1...CafeFloor.capacity {
+            for step in 0..<720 {
+                let poses = (0..<count).map { floor.pose(slot: $0, count: count, elapsed: Double(step) / 12, still: false) }
+                for (index, pose) in poses.enumerated() {
+                    XCTAssertTrue(pose.rect.contains(pose.highlight))
+                    XCTAssertTrue(pose.hit.contains(pose.highlight))
+                    XCTAssertEqual(pose.highlight.midX, pose.x, accuracy: 0.001)
+                    for (i, other) in poses.enumerated() where index != i {
+                        XCTAssertFalse(pose.highlight.intersects(other.hit))
+                    }
+                    for width in [320.0, 375, 390, 430] {
+                        XCTAssertGreaterThanOrEqual(pose.hit.width * width / 390, 44)
+                        XCTAssertGreaterThanOrEqual(pose.hit.height * width / 390, 44)
+                    }
+                    // The roster scrolls to the member, clamped at the outer edges.
+                    let left = min(780, max(0, pose.x - 195))
+                    XCTAssertGreaterThanOrEqual(pose.rect.minX, left)
+                    XCTAssertLessThanOrEqual(pose.rect.maxX, left + 390)
+                }
+            }
+        }
+    }
 }

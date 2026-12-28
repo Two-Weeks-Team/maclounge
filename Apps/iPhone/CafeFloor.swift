@@ -42,6 +42,8 @@ struct CafeFloor {
         let mirrored: Bool
         var rect: CGRect { CGRect(x: x - 64, y: y - 302 * 128.0 / 400, width: 128, height: 102.4) }
         var hit: CGRect { CGRect(x: x - 52, y: y - 77, width: 104, height: 78) }
+        // The highlight sits inside this member’s existing target, even in the back row.
+        var highlight: CGRect { CGRect(x: x - 48, y: y - 14, width: 96, height: 14) }
         func visible(at offset: Double) -> Bool { x + 64 > offset && x - 64 < offset + 390 }
     }
 
