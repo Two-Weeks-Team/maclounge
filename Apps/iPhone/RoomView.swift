@@ -20,28 +20,10 @@ struct RoomsSection: View {
     @ViewBuilder private var roomsAndDecisions: some View {
         if link.status == .live, let card = link.loungeCard, card.kind == "team.v1" {
             Section("Shared document") {
-                // The same conditions PhoneLink sends by: no button that would send nothing.
-                if TeamDecisionScreen.allows(.approve, on: card) {
-                    Button("Approve change") { link.chooseTeam("approve", on: card) }
-                        .accessibilityIdentifier("team-approve")
-                    Button("Reject change", role: .destructive) { link.chooseTeam("reject", on: card) }
-                        .accessibilityIdentifier("team-reject")
-                } else if TeamDecisionScreen.allows(.revoke, on: card, confirmed: link.confirmedTeam == card) {
-                    Button("Revoke approval", role: .destructive) { link.chooseTeam("revoke", on: card) }
-                        .accessibilityIdentifier("team-revoke")
-                } else if card.fields["State"] == "awaiting_decision", let refusal = TeamDecisionScreen.refusal(for: card) {
-                    Label(refusal, systemImage: "exclamationmark.circle")
-                        .accessibilityIdentifier("team-cannot-decide")
-                } else if link.confirmedTeam == card {
-                    Label("Your iPhone confirmed your approval. It is not known yet whether the change started.",
-                          systemImage: "hourglass")
-                        .accessibilityIdentifier("team-confirmed")
-                } else if card.fields["State"] == "verified" {
-                    Label("Independent readback confirmed", systemImage: "checkmark.seal")
-                        .accessibilityIdentifier("team-readback")
-                } else if let reason = card.fields["Reason"] {
-                    Label(reason, systemImage: "pause.circle")
-                        .accessibilityIdentifier("team-hold")
+                // The same conditions PhoneLink sends by: no button that would send nothing. Read again each second,
+                // so a deadline passing while the page is open takes the buttons away.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    teamChoices(card, now: context.date)
                 }
             }
             .disabled(link.loungeReply != nil)
@@ -57,6 +39,37 @@ struct RoomsSection: View {
         #else
         liveRooms
         #endif
+    }
+
+    /// What the page offers on the shared document: the conditions PhoneLink sends by, at the time shown.
+    @ViewBuilder private func teamChoices(_ card: LoungeCard, now: Date) -> some View {
+        if TeamDecisionScreen.allows(.approve, on: card, now: now) {
+            Button("Approve change") { link.chooseTeam("approve", on: card) }
+                .accessibilityIdentifier("team-approve")
+            Button("Reject change", role: .destructive) { link.chooseTeam("reject", on: card) }
+                .accessibilityIdentifier("team-reject")
+        } else if TeamDecisionScreen.allows(.revoke, on: card, confirmed: link.confirmedTeam == card, now: now) {
+            Button("Revoke approval", role: .destructive) { link.chooseTeam("revoke", on: card) }
+                .accessibilityIdentifier("team-revoke")
+        } else if card.fields["State"] == "awaiting_decision", let refusal = TeamDecisionScreen.refusal(for: card) {
+            Label(refusal, systemImage: "exclamationmark.circle")
+                .accessibilityIdentifier("team-cannot-decide")
+        } else if card.fields["State"] == "awaiting_decision", TeamDecisionScreen.passed(card, now: now) {
+            // As the decision board says it: nothing can be chosen any more, so nothing is offered.
+            Label("The time to decide has passed", systemImage: "clock")
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("team-expired")
+        } else if link.confirmedTeam == card {
+            Label("Your iPhone confirmed your approval. It is not known yet whether the change started.",
+                  systemImage: "hourglass")
+                .accessibilityIdentifier("team-confirmed")
+        } else if card.fields["State"] == "verified" {
+            Label("Independent readback confirmed", systemImage: "checkmark.seal")
+                .accessibilityIdentifier("team-readback")
+        } else if let reason = card.fields["Reason"] {
+            Label(reason, systemImage: "pause.circle")
+                .accessibilityIdentifier("team-hold")
+        }
     }
 
     @ViewBuilder private var liveRooms: some View {

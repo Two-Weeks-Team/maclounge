@@ -11,6 +11,9 @@ struct CatCall: Equatable {
     var title: String? = nil
     var actionTitle = "Review"
     var actionID = "team-review"
+    /// When space is short the sentence stays and the title goes: for a request this iPhone can't decide, the sentence
+    /// is all the cat has to say.
+    var keepsText = false
     let act: (() -> Void)?
 
     static func == (a: CatCall, b: CatCall) -> Bool {
@@ -28,31 +31,37 @@ struct CatBubble: View {
     var expanded = false
     /// Which side the tail is on, toward the cat. Nil leaves it out, as while the cat visits the Mac.
     var tail: Edge? = nil
+    /// How far a bottom tail sits from the bubble's middle, so it points at the cat below.
+    var tailShift: CGFloat = 0
 
     /// In the room the bubble keeps to the space it has; a long request title leaves out the opening sentence first,
-    /// as the signal's own name still says what it means.
+    /// as the signal's own name still says what it means, unless the call keeps its sentence.
     var maxHeight: CGFloat? = nil
 
     var body: some View {
         if let maxHeight, !expanded {
             ViewThatFits(in: .vertical) {
-                content(opening: true)
-                content(opening: false)
+                content(opening: true, titled: true)
+                if call.keepsText {
+                    content(opening: true, titled: false)
+                } else {
+                    content(opening: false, titled: true)
+                }
             }
             .frame(maxHeight: maxHeight, alignment: .top)
         } else {
-            content(opening: true)
+            content(opening: true, titled: true)
         }
     }
 
-    private func content(opening: Bool) -> some View {
+    private func content(opening: Bool, titled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if opening || call.title == nil {
                 Text(verbatim: call.text)
                     .font(expanded ? .body : .system(size: 15, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let title = call.title {
+            if titled, let title = call.title {
                 Text(verbatim: title)
                     .font(expanded ? .headline : .system(size: 17, weight: .bold))
                     .fixedSize(horizontal: false, vertical: true)
@@ -84,7 +93,7 @@ struct CatBubble: View {
                             .fill(TeamPalette.bubble)
                             .frame(width: 18, height: 14)
                             .rotationEffect(.degrees(tail == .leading ? 90 : 0))
-                            .offset(x: tail == .leading ? -14 : 0, y: tail == .leading ? -26 : 13)
+                            .offset(x: tail == .leading ? -14 : tailShift, y: tail == .leading ? -26 : 13)
                     }
                 }
                 .compositingGroup()
@@ -338,18 +347,35 @@ struct TeamDrawer: View {
     let dark: Bool
 
     var body: some View {
-        HStack {
+        Group {
             if let drawer {
-                Text(verbatim: drawer.label).font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text(verbatim: drawer.value).font(.system(size: 17, weight: .bold)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.7)
+                // On one line when it fits, else the value under its label: never cut short.
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        label(drawer)
+                        Spacer(minLength: 8)
+                        value(drawer)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        label(drawer)
+                        value(drawer).minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .frame(width: 190, height: 46)
         .foregroundStyle(dark ? Color.white : DeviceFinish.caseInk)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("teamDrawer")
+    }
+
+    private func label(_ drawer: TeamDecisionScreen.Drawer) -> some View {
+        Text(verbatim: drawer.label).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+    }
+
+    private func value(_ drawer: TeamDecisionScreen.Drawer) -> some View {
+        Text(verbatim: drawer.value).font(.system(size: 17, weight: .bold)).monospacedDigit().lineLimit(1)
     }
 }
 
@@ -432,8 +458,13 @@ struct TeamBoard: View {
         }
     }
 
-    private var reject: some View { choice("Reject", role: .reject, fill: TeamPalette.quiet, ink: .white) }
-    private var approve: some View { choice("Approve", role: .approve, fill: TeamPalette.approve, ink: .black) }
+    // The sharing question uses the same two buttons for its answers.
+    private var reject: some View {
+        choice(screen.phase == .sharing ? "Don’t Receive" : "Reject", role: .reject, fill: TeamPalette.quiet, ink: .white)
+    }
+    private var approve: some View {
+        choice(screen.phase == .sharing ? "Receive" : "Approve", role: .approve, fill: TeamPalette.approve, ink: .black)
+    }
 
     private func choice(_ title: String, role: TeamDecisionScreen.Action, fill: Color, ink: Color) -> some View {
         Button { decision.decide(role) } label: { label(title, fill: fill, ink: ink) }

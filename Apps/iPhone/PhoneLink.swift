@@ -63,9 +63,64 @@ final class PhoneLink: ObservableObject {
     /// A team approval is scoped to one exact card on this foreground connection.
     private var teamApproval: LoungeCard?
     /// The exact card whose approval this iPhone confirmed in a reply to the Mac. From then on the Mac may be making
-    /// the change and an undo would be refused, so nothing offers Undo for it. The next card, a lost connection or
-    /// a reset clears it, so it never applies to another card.
+    /// the change and an undo would be refused, so nothing offers Undo for it. It stays through a lost connection, so
+    /// coming back to the same card does not offer Undo again. The next card or a reset clears it, so it never applies
+    /// to another card.
     @Published private(set) var confirmedTeam: LoungeCard?
+    @Published private var sharing = PhoneSharingRetry()
+    var macSharing: PhoneSharing? { sharing.current }
+    var sharingAnswer: SharingAnswer? { sharing.answer }
+    var sharingUnsaved: Bool { sharing.unsaved }
+    var sharingRetryID: UUID? { liveSharingRegistration == nil ? nil : sharing.retryID }
+    var sharingProblem: String? {
+        guard sharing.unsaved else { return nil }
+        return liveSharingRegistration == nil
+            ? "Reconnect to check your Mac’s current setting. Your last change may not be saved."
+            : sharing.problem
+    }
+
+    /// Whether the cat should ask the user, once, whether to receive requests and updates.
+    var asksAboutSharing: Bool { isPaired && status == .live && macSharing?.asks == true && sharingAnswer == nil }
+
+    private var liveSharingRegistration: String? {
+        guard foreground, UIApplication.shared.applicationState == .active, isPaired, storageAvailable,
+              let key, activeRoute != nil, status == .live,
+              ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: now()) == .live else { return nil }
+        return VisitRegistration.tag(for: key)
+    }
+
+    var canChooseSharing: Bool { liveSharingRegistration != nil }
+
+    @discardableResult
+    func chooseSharing(_ choice: PhoneSharing) -> Bool {
+        guard let tag = liveSharingRegistration else { return false }
+        return sharing.choose(choice, registration: tag)
+    }
+
+    func retrySharingStop(_ id: UUID) {
+        guard let tag = liveSharingRegistration else { return }
+        _ = sharing.retryStop(id, registration: tag)
+    }
+
+    func dismissSharingRetry() { sharing.dismiss() }
+
+    private func receiveSharing(_ poll: MacPoll, registration: String, route: ConnectionRoute, openedAt: TimeInterval) {
+        let continuous = liveSharingRegistration == registration && activeRoute == route
+            && (lastReceivedAt.map { openedAt >= $0 } ?? false)
+        var next = sharing
+        next.receive(poll.phoneSharing, receipt: poll.sharingReceipt, registration: registration, continuous: continuous,
+                     revision: poll.sharingRevision, stopPending: poll.sharingStopPending)
+        if next != sharing { sharing = next }
+    }
+
+    private func outboundSharing(for registration: String) -> SharingAnswer? {
+        guard sharing.answer != nil else { return nil }
+        guard liveSharingRegistration == registration else { sharing.disconnect(); return nil }
+        var next = sharing
+        let answer = next.outbound(registration: registration)
+        if next != sharing { sharing = next }
+        return answer
+    }
 
     /// Sends the choice when `TeamDecisionScreen.allows` does on this exact card, live. Returns whether it did.
     @discardableResult
@@ -80,9 +135,11 @@ final class PhoneLink: ObservableObject {
         return true
     }
 
+    /// A lost connection ends what this iPhone may still send on the card. It keeps which card it confirmed, so coming
+    /// back to the same card does not offer Undo again; that is no reason to send a confirmation (`teamApproval` is
+    /// cleared). A different card, or removing the registration, clears it.
     private func endTeamSession() {
         teamApproval = nil
-        confirmedTeam = nil
         if loungeCard?.kind == "team.v1" {
             loungeReply = nil
             loungeConfirmed = nil
@@ -377,6 +434,7 @@ final class PhoneLink: ObservableObject {
             }
             startListeners()
         } else {
+            sharing.disconnect()
             endTeamSession()
             stopListener(on: .usb)
             stopListener(on: .wifi)
@@ -407,6 +465,7 @@ final class PhoneLink: ObservableObject {
         if next != status {
             status = next
             if next == .stale {
+                sharing.disconnect()
                 endTeamSession()
                 activeRoute = nil
                 actionQueue.disconnected()
@@ -476,6 +535,7 @@ final class PhoneLink: ObservableObject {
         loungeCard = nil
         loungeReply = nil
         loungeAccess = []
+        sharing = PhoneSharingRetry()
         rooms = RoomInbox()
         macSendsRooms = false
         askedHandoffs = []
@@ -777,6 +837,7 @@ final class PhoneLink: ObservableObject {
             if loungeCard != poll.loungeCard { loungeReply = nil; loungeCard = poll.loungeCard }
             // A new card says where the request is now; what this iPhone confirmed was about the card before it.
             if let confirmed = confirmedTeam, confirmed != loungeCard { confirmedTeam = nil }
+            receiveSharing(poll, registration: VisitRegistration.tag(for: key), route: route, openedAt: openedAt)
             macSendsRooms = RoomSync.supported(poll.roomCapabilities)
             if loungeRefused != poll.loungeRefused { loungeRefused = poll.loungeRefused }
             if loungeAccess != (poll.loungeAccess ?? []) { loungeAccess = poll.loungeAccess ?? [] }
@@ -862,7 +923,8 @@ final class PhoneLink: ObservableObject {
                                      loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: switchingReply ?? loungeReply, catStage: visit.stage,
                                      keepAwakeStop: keepAwakeStop, roomCapabilities: [RoomSync.capability],
                                      room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
-                                     wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil)
+                                     wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil,
+                                     sharingAnswer: outboundSharing(for: registration))
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,

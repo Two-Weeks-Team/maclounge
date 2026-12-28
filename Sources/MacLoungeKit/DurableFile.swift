@@ -29,8 +29,10 @@ public struct DurableFile: Sendable {
         }
     }
 
-    /// Replaces the file in one step: a restart sees either the earlier bytes or these, never a mix.
-    public func write(_ data: Data) throws {
+    /// Replaces the file in one step: a restart sees either the earlier bytes or these, never a mix. With
+    /// `permissions`, the new bytes have that mode before they take the file's place, so a failure leaves the earlier
+    /// file as it was; without, the file gets the default mode for new files, as before.
+    public func write(_ data: Data, permissions: Int? = nil) throws {
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let draft = folder.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
@@ -38,6 +40,9 @@ public struct DurableFile: Sendable {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: draft.path])
         }
         do {
+            if let permissions {
+                try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: draft.path)
+            }
             let handle = try FileHandle(forWritingTo: draft)
             defer { try? handle.close() }
             try handle.write(contentsOf: data)

@@ -106,7 +106,11 @@ struct PhoneAgentView: View {
                     Text("Open Mac Agent in MacLounge on your Mac and turn on Allow iPhone requests.")
                     Text("Both devices need a version with Mac Agent.").foregroundStyle(.secondary)
                     if link.loungeCard == nil {
-                        Text("Lounge cards appear here once you turn on sending to this iPhone in the lounge on your Mac.")
+                        // A Mac that keeps the choice takes it from this iPhone's Settings; an earlier one only has
+                        // its own switch.
+                        Text(link.macSharing == nil
+                             ? "Requests and updates from your Mac appear here once you turn on sending to this iPhone in Lounge on your Mac."
+                             : "Requests and updates from your Mac appear here once you turn on Requests in Settings.")
                             .foregroundStyle(.secondary)
                     }
                 }

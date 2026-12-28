@@ -2,6 +2,80 @@ import AppKit
 import MacLoungeKit
 import Network
 
+/// Whether requests and updates go to the registered iPhone, as chosen there once or on this Mac, saved per
+/// registration. It lives apart from `BridgeClient`, which starts only with the Lounge window, so the Mac can ask the
+/// iPhone without opening Lounge files or the socket.
+@MainActor
+final class PhoneSharingChoice: ObservableObject {
+  static let shared = PhoneSharingChoice(store: .applicationSupport())
+  @Published private(set) var value: PhoneSharing = .notAsked
+  @Published private(set) var stopRetryID: UUID?
+  @Published private(set) var problem: String?
+  /// What the Mac tells the iPhone about its latest answer.
+  private(set) var receipt: SharingReceipt?
+  var revision: UUID { keeper.revision }
+  private var keeper: PhoneSharingKeeper
+
+  init(store: PhoneSharingStore) {
+    // MacLink loads its registration before applicationDidFinishLaunching.
+    keeper = PhoneSharingKeeper(startingMacWith: store)
+  }
+
+  /// The registration in use, or nil when none. A new registration has its own choice, so a choice made for one
+  /// iPhone never goes to another (the reason pairing used to turn sharing off).
+  func use(registration: String?) {
+    keeper.use(registration: registration)
+    publish()
+  }
+
+  /// The registration was removed: its choice goes with it.
+  func forget() {
+    keeper.forget()
+    publish()
+  }
+
+  /// The user's change on this Mac's switch.
+  func choose(_ choice: PhoneSharing) {
+    keeper.choose(choice)
+    publish()
+  }
+
+  func retryStop(_ id: UUID) {
+    guard id == keeper.stopRetryID else { return }
+    choose(.decline)
+  }
+
+  /// The registered iPhone's answer, from its authenticated status. Each answer is taken once.
+  func receive(_ answer: SharingAnswer, respondingTo pollRevision: UUID?) {
+    keeper.receive(answer, respondingTo: pollRevision)
+    publish()
+  }
+
+  func finish() {
+    keeper.finish()
+    publish()
+  }
+
+  private func publish() {
+    if value != keeper.value { value = keeper.value }
+    if stopRetryID != keeper.stopRetryID { stopRetryID = keeper.stopRetryID }
+    let problem: String?
+    if keeper.couldResumeAfterQuit || (value == .unreadable && stopRetryID != nil) {
+      let issue = keeper.failed ? "MacLounge couldn’t save your choice." : "MacLounge couldn’t confirm this setting."
+      let next = keeper.couldResumeAfterQuit
+        ? "The earlier setting may return on restart. Choose again before quitting."
+        : "Turn sharing on or save the off setting."
+      problem = "Requests and updates are paused. \(issue) \(next)"
+    } else if keeper.failed && value == .decline && stopRetryID != nil {
+      problem = "Requests and updates are off for now. MacLounge couldn’t save this change. Try saving it again."
+    } else {
+      problem = keeper.failed ? "MacLounge couldn’t save your choice to send requests and updates." : nil
+    }
+    if self.problem != problem { self.problem = problem }
+    receipt = keeper.receipt
+  }
+}
+
 @MainActor
 final class BridgeClient: ObservableObject {
   /// Created when the Lounge window first opens, so the Mac app never touches Lounge files or the socket before.
@@ -20,7 +94,8 @@ final class BridgeClient: ObservableObject {
   @Published var state = "sleep"
   /// Lounge tasks for Keep Awake, by event.
   private(set) var tasks = LoungeTasks()
-  @Published var shareWithPhone = false
+  /// Requests and updates go to the iPhone only after it chose to receive them.
+  var shareWithPhone: Bool { PhoneSharingChoice.shared.value.sends }
   /// The rooms the host sent, for the Mac window. The phone gets them through `outbox`, one frame per poll.
   @Published private(set) var rooms: [RoomOutbox.Room] = []
   /// The newest handoff text the user asked for in this run, already on the clipboard.

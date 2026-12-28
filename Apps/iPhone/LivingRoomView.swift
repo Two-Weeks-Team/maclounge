@@ -32,8 +32,8 @@ struct LivingRoomView<Header: View>: View {
     /// What VoiceOver was told, in order, for UI tests. A line said under a page is marked, so a test sees it.
     @State private var announced: [String] = []
     /// Set by -MacLoungeUITestVoiceOverAfter <seconds>: VoiceOver turns on that long after the cat reaches its spot,
-    /// for UI tests that change the setting while the bubble is open.
-    @State private var voiceOverLater = false
+    /// for UI tests that change the setting while the bubble is open. -MacLoungeUITestVoiceOverOn has it on from launch.
+    @State private var voiceOverLater = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestVoiceOverOn")
     #endif
 
     private var cpu: BowlReading? { BowlReading(percent: link.metrics?.cpuPercent) }
@@ -92,15 +92,9 @@ struct LivingRoomView<Header: View>: View {
                     closedCalls.insert(id)
                 } catch { return }
             }
-            .onChange(of: speech) { _, speech in
-                // The same words of the same signal are said once, whenever they first can be.
-                guard let speech, saidSpeech.insert(speech).inserted, let words = speech.split(separator: "\u{1F}").last
-                else { return }
-                AccessibilityNotification.Announcement(String(words)).post()
-                #if DEBUG
-                announced.append((covered ? "[covered] " : "") + words)
-                #endif
-            }
+            .onChange(of: speech) { _, speech in announce(speech) }
+            // Words shown while VoiceOver was off were not heard: VoiceOver coming on says them.
+            .onChange(of: voiceOverOn) { _, on in if on { announce(speech) } }
             #if DEBUG
             .task(id: arrived) {
                 let after = UserDefaults.standard.double(forKey: "MacLoungeUITestVoiceOverAfter")
@@ -166,6 +160,17 @@ struct LivingRoomView<Header: View>: View {
         guard let lead, bubbleShown, Date().timeIntervalSince(signalTapAt) > 0.5 else { return }
         closedCalls.insert(lead.id)
     }
+    /// The same words of the same signal are said once, whenever they first can be heard: only with VoiceOver on, so
+    /// words shown while it is off are not counted as said.
+    private func announce(_ speech: String?) {
+        guard voiceOverOn, let speech, let words = speech.split(separator: "\u{1F}").last,
+              saidSpeech.insert(speech).inserted else { return }
+        AccessibilityNotification.Announcement(String(words)).post()
+        #if DEBUG
+        announced.append((covered ? "[covered] " : "") + words)
+        #endif
+    }
+
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     private var voiceOverOn: Bool {
         #if DEBUG
@@ -251,12 +256,19 @@ struct LivingRoomView<Header: View>: View {
                     .frame(width: 390, height: 844, alignment: .topLeading)
                     .offset(x: 219, y: 104)
             } else {
-                // In the space the notice line used to take, over the window and the wall: between the TV and the box
-                // are the TV, its Disk Free drawer and the floor's toys, which stay in reach.
-                CatBubble(call: lead, tail: nil, maxHeight: 118)
-                    .frame(width: 330)
+                // Just above the box, its tail at the cat in it and clear of the box's tag at its right. It may cover
+                // the Disk Free drawer while it is open; the drawer is back in reach once it closes. The bowls below
+                // keep their numbers in view.
+                let boxX = floorSpots.box
+                let width: CGFloat = 300
+                let left = min(max(boxX - width / 2, 16), 390 - 16 - width)
+                CatBubble(call: lead, tail: home ? .bottom : nil, tailShift: boxX - 12 - (left + width / 2),
+                          maxHeight: 118)
+                    .frame(width: width)
+                    .offset(x: left)
+                    // Its tail ends just above the cat's ears in the box.
+                    .frame(width: 390, height: RoomMotion.Floor.floorY - 136, alignment: .bottomLeading)
                     .frame(width: 390, height: 844, alignment: .top)
-                    .offset(y: 148)
             }
         }
     }
