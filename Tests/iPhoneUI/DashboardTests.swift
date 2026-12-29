@@ -4195,7 +4195,9 @@ final class DashboardTests: XCTestCase {
         capture("Waiting portrait")
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
-        XCTAssertTrue(wait { app.frame.width > app.frame.height && help.isHittable })
+        XCTAssertTrue(wait { app.frame.width > app.frame.height && app.frame.contains(help.frame) })
+        XCTAssertNotNil(settledCenter(of: help, in: app))
+        XCTAssertTrue(help.isHittable)
         let status = app.descendants(matching: .any)["linkStatus"]
         XCTAssertEqual(status.label, "Waiting for USB or Wi-Fi")
         capture("Waiting landscape")
@@ -4216,6 +4218,10 @@ final class DashboardTests: XCTestCase {
         capture("Paused landscape")
         XCTAssertFalse(stale.frame.intersects(disk.frame))
         XCTAssertFalse(status.frame.intersects(disk.frame))
+        let tv = app.descendants(matching: .any)["metricsHistory"]
+        XCTAssertTrue(tv.exists)
+        XCTAssertFalse(stale.frame.intersects(tv.frame))
+        XCTAssertFalse(status.frame.intersects(tv.frame))
         let staleName = stale.label
         help.tap()
         XCTAssertTrue(app.navigationBars["Connection Help"].waitForExistence(timeout: 5))
