@@ -865,12 +865,9 @@ final class MacLink: ObservableObject {
     private func observation(_ selected: PhoneCacheDesk.Live?, offer: CacheOffer?) -> WorkNotice? {
         guard let selected, !selected.folders.isEmpty else { return nil }
         let at = Int64(Date().timeIntervalSince1970)
-        for project in selected.folders.keys.sorted() {
-            guard let path = selected.folders[project], let scope = survey.jobScope(project: project) else { continue }
-            if let notice = projectJobs.notice(scope: scope, path: path, at: at, jobs: runningJobs?.jobs,
-                current: { self.survey.jobScope(project: project) },
-                reread: { try? self.storageJobs.recorded() }) { return notice }
-        }
+        if let notice = projectJobs.notice(folders: selected.folders, at: at, jobs: runningJobs?.jobs,
+            current: { self.survey.jobScope(project: $0) },
+            reread: { try? self.storageJobs.recorded() }) { return notice }
         guard let notice = survey.current(at: Date()), selected.folders[notice.project] != nil,
               case let .buildFiles(_, _, match) = notice.detail, match == nil || match == offer?.id
         else { return nil }

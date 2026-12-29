@@ -1114,7 +1114,7 @@ final class DashboardTests: XCTestCase {
         let box = app.buttons["signalBox"]
         let details = app.descendants(matching: .any)["work-details"]
         let sharingRevision = UUID()
-        let question = projectQuestion(reading: [atlas.id], asking: [])
+        var question = projectQuestion(reading: [atlas.id, birch.id], asking: [])
         let runner = WorkNotice(id: UUID(), project: atlas.id, detail: .runner)
         func update(_ note: WorkNotice? = nil, shared: Bool = true, pressure: StorageAlert? = nil,
                     offer: CacheOffer? = nil) -> MacPoll {
@@ -1162,6 +1162,23 @@ final class DashboardTests: XCTestCase {
         }
         let parent = WorkNotice(id: UUID(), project: atlas.id, detail: .parent(children: 2, since: Int64(Date().timeIntervalSince1970) - 120))
         try withDashboardUpdates(update(parent), key: key) { review("C6 parent only", "2 finished") }
+        let second = WorkNotice(id: UUID(), project: birch.id,
+                                detail: .parent(children: 1, since: Int64(Date().timeIntervalSince1970) - 121))
+        try withDashboardUpdates(update(second), key: key) {
+            openBox("work-review", app)
+            XCTAssertTrue(details.waitForExistence(timeout: 5))
+            XCTAssertTrue(details.label.contains("Birch") && details.label.contains("one finished child"), details.label)
+            XCTAssertFalse(details.label.contains("Atlas"))
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            saveScreenshot(app, named: "C6 Birch after Atlas")
+            closeManagementPage("Mac Storage", in: app)
+        }
+        question = projectQuestion(reading: [atlas.id], asking: [])
+        try withDashboardUpdates(update(second), key: key) {
+            XCTAssertTrue(box.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["work-review"].exists)
+            saveScreenshot(app, named: "C6 Birch no longer selected")
+        }
         try withDashboardUpdates(update(runner), key: key) { review("C6 runner", "3 hours") }
         XCTAssertTrue(box.waitForNonExistence(timeout: 20), "The last poll no longer proves idleness.")
         saveScreenshot(app, named: "C6 disconnected")

@@ -97,73 +97,107 @@ public final class ProjectJobMonitor {
         self.processes = processes
     }
 
-    /// Called only for a verified selection. The ledger is the existing local
-    /// reading. Reread it at the decision boundary, never reuse the five-second
-    /// estimate used by the space forecast.
     public func notice(scope: Scope, path: String, at: Int64, jobs: StorageJobs?,
                        current: () -> Scope?, reread: () -> StorageJobs?) -> WorkNotice? {
-        guard current() == scope, at >= 0, !path.isEmpty else { return nil }
+        guard current() == scope else { return nil }
+        return observe([scope.project: path], at: at, jobs: jobs, completeSelection: false,
+                       current: { _ in current() == scope ? scope : nil }, reread: reread)
+    }
+
+    /// Advance every selected project before choosing the first visible notice.
+    /// The sorted order decides presentation only, never which samples count.
+    public func notice(folders: [String: String], at: Int64, jobs: StorageJobs?,
+                       current: (String) -> Scope?, reread: () -> StorageJobs?) -> WorkNotice? {
+        observe(folders, at: at, jobs: jobs, completeSelection: true, current: current, reread: reread)
+    }
+
+    private func observe(_ folders: [String: String], at: Int64, jobs: StorageJobs?, completeSelection: Bool,
+                         current: (String) -> Scope?, reread: () -> StorageJobs?) -> WorkNotice? {
+        guard at >= 0 else { return nil }
         do {
-            var records = try file.read().map { try JSONDecoder().decode([String: Stream].self, from: $0) } ?? [:]
-            var stream = records[scope.project].flatMap { $0.scope == scope ? $0 : nil }
-                ?? Stream(scope: scope, source: .init(scope: scope))
-            if inventory == nil, jobs?.running.contains(where: {
-                $0.key.project == scope.project && $0.key.path == path
-            }) != true {
-                if records.removeValue(forKey: scope.project) != nil {
-                    try file.write(JSONEncoder().encode(records), permissions: 0o600)
+            let saved = try file.read().map { try JSONDecoder().decode([String: Stream].self, from: $0) } ?? [:]
+            var records = completeSelection ? [:] : saved
+            var pending: [(Stream, String, JobStateSource.Reading)] = []
+            lazy var initial = inventory == nil ? jobs : reread()
+            for (project, path) in folders.sorted(by: { $0.key < $1.key }) {
+                records[project] = nil
+                guard !path.isEmpty, let scope = current(project), scope.project == project else { continue }
+                guard inventory != nil || jobs?.running.contains(where: {
+                    $0.key.project == project && $0.key.path == path
+                }) == true else { continue }
+                var stream = saved[project].flatMap { $0.scope == scope ? $0 : nil }
+                    ?? Stream(scope: scope, source: .init(scope: scope))
+                guard stream.poll < UInt64.max / 2 - 2 else { continue }
+                // A missed sample or backwards clock breaks continuity.
+                let gap = stream.at.map { at <= $0 || at - $0 > Int64(StorageLimits.longestSampleGap) } ?? false
+                stream.poll += gap ? 2 : 1
+                let sample = JobStateAdvice.Sample(deviceID: scope.deviceID, sequence: stream.poll, at: at)
+                let first = reading(initial, scope: scope, path: path, sample: sample, serial: 2 * stream.poll)
+                pending.append((stream, path, first))
+            }
+
+            // All initial samples precede one fresh ledger read. Process identity
+            // and any authorized runner queue are rechecked per project.
+            lazy var checked = reread()
+            var firstNotice: (Scope, WorkNotice)?
+            for (var stream, path, first) in pending {
+                let scope = stream.scope
+                let verdict = stream.source.advice(first, current: { current(scope.project) }) {
+                    guard current(scope.project) == scope else { return nil }
+                    return reading(checked, scope: scope, path: path, sample: first.frame.sample, serial: first.read + 1)
                 }
-                return nil
+                guard current(scope.project) == scope else { continue }
+                let note = update(&stream, at: at, first: first, verdict: verdict)
+                records[scope.project] = stream
+                if firstNotice == nil, let note { firstNotice = (scope, note) }
             }
-            guard stream.poll < UInt64.max / 2 - 2 else { return nil }
-            // A missed scheduled sample (or a backwards clock) breaks continuity.
-            let gap = stream.at.map { at <= $0 || at - $0 > Int64(StorageLimits.longestSampleGap) } ?? false
-            stream.poll += gap ? 2 : 1
-            let poll = stream.poll
-            let sample = JobStateAdvice.Sample(deviceID: scope.deviceID, sequence: poll, at: at)
-            func reading(_ ledger: StorageJobs?, serial: UInt64) -> JobStateSource.Reading {
-                let view = processes.snapshot(ledger, project: scope.project, path: path, sample: sample)
-                var local = inventory?(scope) ?? .unavailable
-                if case let .runner(_, _, _, last?, _, _) = local,
-                   ledger?.done.first(where: { $0.id == last })?.key.path != path {
-                    local = .unavailable
-                }
-                return .init(scope: scope, read: serial, frame: view.frame, ownedStarts: view.owners,
-                             jobs: ledger, local: local)
+            if !pending.isEmpty || records.count != saved.count {
+                try file.write(JSONEncoder().encode(records), permissions: 0o600)
             }
-            let first = reading(inventory == nil ? jobs : reread(), serial: 2 * poll)
-            let verdict = stream.source.advice(first, current: current) {
-                guard current() == scope else { return nil }
-                return reading(reread(), serial: 2 * poll + 1)
-            }
-            guard current() == scope else { return nil }
-            let forward = stream.at.map { at > $0 } ?? true
-            stream.at = max(stream.at ?? at, at)
-            // A second parent can appear while the first is still visible.
-            // Never change the first parent's ID because of that other episode.
-            func identity(_ note: JobStateAdvice.ParentNote) -> String {
-                "\(note.parent.pid):\(note.parent.birthMicros ?? note.parent.start)"
-            }
-            if case let .parents(notes) = verdict {
-                for note in notes { stream.parentIDs[identity(note)] = UUID() }
-                let visible = Set(stream.source.activeParents.map(identity))
-                stream.parentIDs = stream.parentIDs.filter { visible.contains($0.key) }
-            }
-            if case .askRunner = verdict, case let .runner(_, _, _, last, _, _) = first.local {
-                stream.runnerID = UUID()
-                stream.lastRun = last
-            }
-            records[scope.project] = stream
-            try file.write(JSONEncoder().encode(records), permissions: 0o600)
-            guard current() == scope, forward else { return nil }
-            if let parent = stream.source.activeParents.first, let id = stream.parentIDs[identity(parent)] {
-                return .init(id: id, project: scope.project, detail: .parent(children: parent.count, since: parent.firstSeen))
-            }
-            if stream.source.idleConfirmed, let id = stream.runnerID,
-               case let .runner(_, _, _, last?, _, _) = first.local, stream.lastRun == last {
-                return .init(id: id, project: scope.project, detail: .runner)
-            }
+            guard let (scope, note) = firstNotice, current(scope.project) == scope else { return nil }
+            return note
         } catch { return nil }
+    }
+
+    private func reading(_ ledger: StorageJobs?, scope: Scope, path: String, sample: JobStateAdvice.Sample,
+                         serial: UInt64) -> JobStateSource.Reading {
+        let view = processes.snapshot(ledger, project: scope.project, path: path, sample: sample)
+        var local = inventory?(scope) ?? .unavailable
+        if case let .runner(_, _, _, last?, _, _) = local,
+           ledger?.done.first(where: { $0.id == last })?.key.path != path {
+            local = .unavailable
+        }
+        return .init(scope: scope, read: serial, frame: view.frame, ownedStarts: view.owners,
+                     jobs: ledger, local: local)
+    }
+
+    private func update(_ stream: inout Stream, at: Int64, first: JobStateSource.Reading,
+                        verdict: JobStateSource.Advice) -> WorkNotice? {
+        let scope = stream.scope
+        let forward = stream.at.map { at > $0 } ?? true
+        stream.at = max(stream.at ?? at, at)
+        // A second parent can appear while the first is still visible.
+        // Never change the first parent's ID because of that other episode.
+        func identity(_ note: JobStateAdvice.ParentNote) -> String {
+            "\(note.parent.pid):\(note.parent.birthMicros ?? note.parent.start)"
+        }
+        if case let .parents(notes) = verdict {
+            for note in notes { stream.parentIDs[identity(note)] = UUID() }
+            let visible = Set(stream.source.activeParents.map(identity))
+            stream.parentIDs = stream.parentIDs.filter { visible.contains($0.key) }
+        }
+        if case .askRunner = verdict, case let .runner(_, _, _, last, _, _) = first.local {
+            stream.runnerID = UUID()
+            stream.lastRun = last
+        }
+        guard forward else { return nil }
+        if let parent = stream.source.activeParents.first, let id = stream.parentIDs[identity(parent)] {
+            return .init(id: id, project: scope.project, detail: .parent(children: parent.count, since: parent.firstSeen))
+        }
+        if stream.source.idleConfirmed, let id = stream.runnerID,
+           case let .runner(_, _, _, last?, _, _) = first.local, stream.lastRun == last {
+            return .init(id: id, project: scope.project, detail: .runner)
+        }
         return nil
     }
 }
