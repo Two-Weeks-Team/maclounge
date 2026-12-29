@@ -28,7 +28,7 @@ final class CacheTeamNoteTests: XCTestCase {
     let note = try JSONDecoder().decode(CacheTeamNote.self, from: Data(built.utf8))
     XCTAssertEqual(note.lines(bytes: bytes), [
       "viewer predicted 100 bytes of free space after the move.",
-      "advisor reviewed it on its own: disagreed, and expected it to move.",
+      "advisor reviewed the cache: disagreed, and expected it to move.",
       "8388625 B moved to the Trash. watch checked the move. Total free space is unknown. Change: +16 bytes. "
         + "Counted as freed: 0 bytes.",
       "Next cache task: viewer leads, from its checked forecast, 7 bytes off the measured free space.",
@@ -55,9 +55,24 @@ final class CacheTeamNoteTests: XCTestCase {
     let asked = CacheTeamNote(parts: [.init(agent: "advisor", role: .reviewer, answered: "viewer", vote: "agree")],
                               reading: nil, owner: nil, advisor: nil)
     XCTAssertEqual(asked.lines(bytes: bytes).first, "advisor answered viewer’s request: agreed.")
-    let alone = CacheTeamNote(parts: [.init(agent: "advisor", role: .reviewer, vote: "agree")],
+    let review = CacheTeamNote(parts: [.init(agent: "advisor", role: .reviewer, vote: "agree")],
                               reading: nil, owner: nil, advisor: nil)
-    XCTAssertEqual(alone.lines(bytes: bytes).first, "advisor reviewed it on its own: agreed.")
+    XCTAssertEqual(review.lines(bytes: bytes).first, "advisor reviewed the cache: agreed.")
+  }
+
+  // test_cache_live_row's reviewer case: A really had a consultation, but only
+  // the reviewer's contribution is reusable for B. The phone gets no requester.
+  func testReviewWithoutACitableRequesterOnlyExplainsTheVerifiedReview() throws {
+    let json = #"""
+    {"advisor": {"agent": "advisor", "reason": "reviewMatched"}, "owner": {"agent": null, "reason": "noExperience"}, "parts": [{"agent": "advisor", "prediction": "moved", "role": "reviewer", "vote": "disagree"}], "reading": {"agent": "watch", "changeBytes": 16, "creditedBytes": 0, "freeBytes": 107, "movedBytes": 8388625}}
+    """#
+    let note = try JSONDecoder().decode(CacheTeamNote.self, from: Data(json.utf8))
+    XCTAssertEqual(note.lines(bytes: bytes), [
+      "advisor reviewed the cache: disagreed, and expected it to move.",
+      "8388625 B moved to the Trash. watch independently measured 107 bytes free. Change: +16 bytes. Counted as freed: 0 bytes.",
+      "Next cache task: no one leads yet. No verified experience is available for this role.",
+      "Next cache task: advisor advises, because its review matched what happened.",
+    ])
   }
 
   func testNoExperienceAndAHeldTaskSayDifferentThings() {

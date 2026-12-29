@@ -84,7 +84,8 @@ public struct CacheTeamNote: Codable, Equatable, Sendable {
         guard let forecast = part.forecastBytes else { return "\(part.agent) investigated without a forecast." }
         return "\(part.agent) predicted \(Self.exact(forecast)) of free space after the move."
       case .reviewer:
-        let how = part.answered.map { "answered \($0)’s request" } ?? "reviewed it on its own"
+        // A requester outside the current citation scope is omitted, even for a real reply.
+        let how = part.answered.map { "answered \($0)’s request" } ?? "reviewed the cache"
         let vote = part.vote == "agree" ? "agreed" : part.vote == "disagree" ? "disagreed" : "gave no vote"
         let expected = part.prediction == "moved" ? ", and expected it to move" : ""
         return "\(part.agent) \(how): \(vote)\(expected)."
@@ -119,7 +120,7 @@ public struct CacheTeamNote: Codable, Equatable, Sendable {
     case (.reviewMatched, let agent?):
       return "Next cache task: \(agent) \(task), because its review matched what happened."
     case (.noExperience, _):
-      return "Next cache task: no one \(task) yet. No agent has checked experience for it."
+      return "Next cache task: no one \(task) yet. No verified experience is available for this role."
     default:
       return "The next cache task waits: an earlier result can’t be confirmed now."
     }

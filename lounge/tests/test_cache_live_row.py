@@ -158,7 +158,7 @@ def run(stage, src, workspace):
             dict(vote="disagree", reason="Candidate is still in use", prediction="moved"),
         )
         f.answer = None
-        if case == "next":
+        if case in ("next", "reviewer"):
             req = p.consult(reads, {"kind": "request"})
             key = req["receipt"]["id"]
             f.clock = 14
@@ -184,7 +184,7 @@ def run(stage, src, workspace):
             return True
 
         service.resolve = lambda offer: Task(p, proposal, reads=reads, reopen=closed)
-        if case == "next":
+        if case in ("next", "reviewer"):
             # Lost local acknowledgement after the AC seal and ML commit.
             assert p.commit(reads)
             p = f.reopen()
@@ -377,7 +377,7 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
         after = stats(f)
         assert len(after[0]["evidence"]) == 3 and after[0]["signals"] == original[0]["signals"]
         return dict(read_calls=1, imported=1, read_back=0)
-    if case == "next":
+    if case in ("next", "reviewer"):
         task = Task(
             p,
             f.proposal,
@@ -415,7 +415,7 @@ def check(f, p, call, receipt, original, ac, case, outcome, pin):
     p.current = current
     before = stats(f)
     assert observe() is None and len(reader.calls) == 3 and before == stats(f)
-    if case in ("next", "empty", "unavailable"):
+    if case in ("next", "reviewer", "empty", "unavailable"):
         return check_next(f, p, call, pin, receipt, d, reader, case, current, access)
     b = call("next")
     service = following_service(f, p, call, pin, b, case)
@@ -568,16 +568,17 @@ def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
     assert b and b["seq"] == receipt["through"] + 1 == 3
     assert b["pinned"] or os.environ.get("C5_CITE") == "strict"
     assert b["at"] > d["measuredAt"] and call("read") is None
-    if case == "empty":
-        base = p.current
 
-        def nobody(action, role):
-            s = base(action, role)
-            if action == "citations":
-                s["authors"] = []
-            return s
+    # Only the parent's permission to reuse contributions changes. The child
+    # still verifies the actual publication, appointments and consultation.
+    def limited(action, role):
+        live = current(action, role)
+        if action == "citations":
+            live["authors"] = [] if case == "empty" else ["advisor"]
+        return live
 
-        p.current = nobody
+    if case in ("empty", "reviewer"):
+        p.current = limited
     service = following_service(f, p, call, pin, b, case)
     before = stats(f)
     if case == "unavailable":
@@ -585,7 +586,7 @@ def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
         f.replaced(p, "republished", service.propose)
         assert stats(f) == before and call("counts") == [0, 0]
         return dict(b_seq=b["seq"], unavailable="held", proposals=0)
-    if case in ("next", "empty"):
+    if case in ("next", "reviewer", "empty"):
         key = dict(b, index=0)
         del key["pinned"]
 
@@ -605,6 +606,14 @@ def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
                 and not bnote["note"]["parts"]
                 and bnote["note"]["owner"]["reason"] == "noExperience"
             )
+        elif case == "reviewer":
+            assert bnote and bnote["note"]["parts"] == [
+                dict(agent="advisor", role="reviewer", vote="disagree", prediction="moved")
+            ]
+            assert bnote["note"]["owner"] == dict(agent=None, reason="noExperience")
+            assert bnote["note"]["advisor"] == dict(agent="advisor", reason="reviewMatched")
+            assert bnote["note"]["reading"]["agent"] == "watch"
+            assert '"viewer"' not in json.dumps(bnote)
         else:
             assert bnote and bnote["note"]["owner"]["agent"] == "viewer"
         assert bdesk.lookup("team", key) == bnote
@@ -616,6 +625,15 @@ def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
         assert detail["proposalsUsingExperience"] == 0
         assert service.recipients(saved["id"]) == {}
         return dict(b_seq=b["seq"], citations="ok-empty", owner=None, advisor=None)
+    if case == "reviewer":
+        assert service.recipients(saved["id"]) == dict(advisor="advisor")
+        refs = p.citations()
+        assert [ref["author"] for ref in refs] == ["advisor"]
+        (f.folder / "reviewer-refs.json").write_text(json.dumps(refs, sort_keys=True))
+        assert call("counts") == [0, 0] and len(reader.calls) == 3
+        (f.folder / "next-note.json").write_text(json.dumps(bnote["note"], sort_keys=True))
+        return dict(b_seq=b["seq"], advisor="advisor", consultation=f.answer["stage"], owner=None)
+
     owner, advisor = detail["owner"], detail["advisor"]
     assert (owner["selected"], owner["reason"], owner["errorBytes"]) == (
         "viewer",
@@ -645,6 +663,17 @@ def check_next(f, p, call, pin, receipt, d, reader, case, current, access):
     # Citing reads neither the volume nor A's row again and moves nothing.
     assert len(reader.calls) == 3 and call("counts") == [0, 0]
     assert service.propose() == saved
+    # Narrow the same B before restoring A or changing either source. Do not
+    # display or rewrite the previous two-role selection.
+    unchanged = stats(f)
+    with patch.object(p, "current", limited):
+        refs = p.citations()
+        assert [ref["author"] for ref in refs] == ["advisor"]
+        (f.folder / "reviewer-refs.json").write_text(json.dumps(refs, sort_keys=True))
+        assert service.recipients(saved["id"]) is None
+        assert bdesk.lookup("team", key) is None
+        assert stats(f) == unchanged and call("counts") == [0, 0]
+    assert bdesk.lookup("team", key) == bnote
     # Another model name for the same agents keeps the same subjects and evidence.
     service.following["models"] = dict(viewer="model-9", advisor="model-8")
     assert service.propose() == saved and service.recipients(saved["id"]) == dict(
