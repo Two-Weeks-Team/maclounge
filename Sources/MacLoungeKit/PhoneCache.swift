@@ -372,10 +372,26 @@ public struct CacheReturnView: Codable, Equatable, Sendable {
 /// The iPhone side of a cache offer: the offer the Mac shows now, and the user's answer until the Mac's final outcome
 /// for it. An answer is given once per offer and never for an offer that is gone or past its time.
 public struct CacheDecision: Equatable, Sendable {
+  /// Local continuity proof for a queued answer, never a grant or part of PhoneStatus.
+  public struct Scope: Codable, Equatable, Sendable {
+    private let revision: UUID
+    private let question: UUID
+    private let projects: [String]
+
+    public init(revision: UUID, question: ProjectQuestion) {
+      self.revision = revision
+      self.question = question.id
+      projects = question.reading.sorted()
+    }
+  }
+
+  public var scope: Scope?
+
   /// What a relaunch keeps: the answer still on its way, and the latest outcome.
   public struct Saved: Codable, Equatable, Sendable {
     public var answer: CacheAnswer?
     public var outcome: CacheOutcome?
+    public var scope: Scope?
     public var returning: Returning?
     public init(answer: CacheAnswer? = nil, outcome: CacheOutcome? = nil, returning: Returning? = nil) {
       self.answer = answer
@@ -430,12 +446,17 @@ public struct CacheDecision: Equatable, Sendable {
   public private(set) var returned: CacheReturnView?
 
   public init(restoring saved: Saved = Saved()) {
+    scope = saved.scope
     answer = saved.answer
     recorded = saved.outcome
     if !hasRecovery { returning = saved.returning }
   }
 
-  public var saved: Saved { Saved(answer: answer, outcome: recorded, returning: returning) }
+  public var saved: Saved {
+    var snapshot = Saved(answer: answer, outcome: recorded, returning: returning)
+    if answer != nil || returning?.choice != nil { snapshot.scope = scope }
+    return snapshot
+  }
 
   /// Sent with every status while a moved cache's folders are shown or a put back is on its way.
   public var returnRequest: CacheReturnRequest? {

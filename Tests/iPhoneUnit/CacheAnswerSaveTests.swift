@@ -173,4 +173,67 @@ final class CacheAnswerSaveTests: XCTestCase {
     XCTAssertNil(phone.question(now: 5))
     XCTAssertNil(try reply(&phone, now: 5).cacheReturn?.second)
   }
+  private func settings(_ question: UUID, reading: [String], paused: Bool = false, unsaved: Bool = false,
+                        stop: Bool = false, share: PhoneSharing = .receive,
+                        offer: CacheOffer? = nil, view: CacheReturnView? = nil) -> MacPoll {
+    MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+            receipt: nil, phoneSharing: share, sharingRevision: look, sharingStopPending: stop,
+            projectQuestion: .init(id: question, projects: [.init(id: "a", name: "A"), .init(id: "b", name: "B")],
+                                   reading: reading, asking: [], unsaved: unsaved, paused: paused),
+            cacheOffer: offer, cacheShared: true, cacheReturn: view)
+  }
+
+  func testOnlyCurrentSettingsCanCarryAnUnconfirmedMoveAfterRelaunch() throws {
+    let question = UUID()
+    let offered = settings(question, reading: ["a"], offer: offer())
+    var first = PhoneCacheChoice(registration: "P")
+    first.receive(offered, now: 1, continuous: true)
+    var saved: CacheDecision.Saved?
+    XCTAssertTrue(first.answer(offer(), approve: true, now: 2) { saved = $0; return true })
+    let checkpoint = try roundTrip(try XCTUnwrap(saved))
+    for poll in [settings(question, reading: [], offer: offer()),
+                 settings(question, reading: ["a"], paused: true, offer: offer()),
+                 settings(question, reading: ["a"], unsaved: true, offer: offer()),
+                 settings(question, reading: ["a"], stop: true, offer: offer()),
+                 settings(question, reading: ["a"], share: .decline, offer: offer()),
+                 settings(question, reading: ["a"], share: .unreadable, offer: offer())] {
+      var phone = PhoneCacheChoice(registration: "P", restoring: checkpoint)
+      phone.receive(poll, now: 3, continuous: true)
+      XCTAssertNil(phone.cache.offer)
+      let off = try reply(&phone, now: 3)
+      XCTAssertNil(off.cacheAnswer)
+      XCTAssertNil(off.cacheReturn)
+      phone.receive(offered, now: 4, continuous: true)
+      XCTAssertNil(try reply(&phone, now: 4).cacheAnswer)
+    }
+    for changed in [settings(UUID(), reading: ["a"]), settings(question, reading: ["b"])] {
+      var phone = PhoneCacheChoice(registration: "P", restoring: checkpoint)
+      phone.receive(changed, now: 3, continuous: true)
+      XCTAssertNil(try reply(&phone, now: 3).cacheAnswer)
+    }
+    var same = PhoneCacheChoice(registration: "P", restoring: checkpoint)
+    same.receive(offered, now: 3, continuous: true)
+    XCTAssertEqual(try reply(&same, now: 3).cacheAnswer, first.cache.answer)
+  }
+
+  func testReadPauseRetiresPutBackAndTheOpenConfirmationEvenOnTheSameLook() throws {
+    let view = CacheReturnView(offer: id, look: look, generation: 0, inFlight: false, folders: rows)
+    let q = UUID()
+    for saveFirst in [false, true] {
+      var phone = try movedWithLook()
+      phone.receive(settings(q, reading: ["a"], view: view), now: 5, continuous: true)
+      let ask = try XCTUnwrap(phone.askPutBack(1))
+      if saveFirst { XCTAssertTrue(phone.putBack(ask) { _ in true }) }
+      phone.receive(settings(q, reading: [], unsaved: true, view: view), now: 6, continuous: true)
+      XCTAssertNil(try reply(&phone, now: 6).cacheReturn)
+      XCTAssertNil(phone.cache.returned)
+      phone.receive(settings(UUID(), reading: ["a"], view: view), now: 7, continuous: true)
+      XCTAssertNil(try reply(&phone, now: 7).cacheReturn?.choice)
+      XCTAssertFalse(phone.putBack(ask) { _ in XCTFail("An old confirmation must not write"); return true })
+      let fresh = try XCTUnwrap(phone.askPutBack(1))
+      XCTAssertTrue(phone.putBack(fresh) { _ in true })
+      XCTAssertEqual(try reply(&phone, now: 8).cacheReturn?.choice?.indices, [1])
+    }
+  }
+
 }

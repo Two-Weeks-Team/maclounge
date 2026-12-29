@@ -1712,6 +1712,50 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(stopped, key: key).projectAnswer)
     }
 
+    func testAnOpenCacheOfferCannotSurviveAPausedProjectChoice() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = cacheOffer()
+        let token = UUID()
+        func update(_ reading: Bool, _ question: UUID, _ card: CacheOffer?) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, sharingRevision: token,
+                    projectQuestion: .init(id: question, projects: [atlas], reading: reading ? [atlas.id] : [],
+                                           asking: [], unsaved: !reading, paused: !reading),
+                    cacheOffer: card, cacheShared: true)
+        }
+        try withDashboardUpdates(update(true, UUID(), offer), key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Cache offer before reading paused")
+        }
+        // Even a leftover card in this poll cannot override the Mac's paused state.
+        let paused = update(false, UUID(), offer)
+        try withDashboardUpdates(paused, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.staticTexts["cache-closed"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            saveScreenshot(app, named: "Project paused with earlier offer open")
+        }
+        XCTAssertNil(try poll(paused, key: key).cacheAnswer)
+        let fresh = cacheOffer()
+        let next = update(true, UUID(), fresh)
+        try withDashboardUpdates(next, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.staticTexts["cache-closed"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            app.buttons["cache-close"].tap()
+        }
+        XCTAssertNil(try poll(next, key: key).cacheAnswer)
+        try withDashboardUpdates(next, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-keep"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Fresh offer after choosing projects again")
+            app.buttons["cache-keep"].tap()
+        }
+        XCTAssertEqual(try poll(next, key: key).cacheAnswer,
+                       CacheAnswer(offer: fresh.id, target: fresh.target, revision: fresh.revision, approve: false))
+    }
+
     /// The Mac could not save a choice. Settings says what is read now and that it is not saved, and the user chooses
     /// again for the Mac's new question.
     func testAnUnsavedProjectChoiceIsShownAndCanBeChosenAgain() throws {

@@ -149,9 +149,20 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var cacheChoice = PhoneCacheChoice()
     var cache: CacheDecision { cacheChoice.cache }
 
+    private var cacheSettingsSettled: Bool {
+        sharingAnswer == nil && projectAnswer == nil && !sharingUnsaved && !(macProjects?.unsaved ?? projectsUnsaved)
+            && macProjects?.paused != true
+    }
+
+    private func pauseCacheForSettings() {
+        let previous = cache.saved
+        cacheChoice.pause(now: now())
+        if previous != cache.saved { saveCache() }
+    }
+
     private var currentCacheSession: Bool {
         guard foreground, UIApplication.shared.applicationState == .active, isPaired, storageAvailable, status == .live, let key,
-              sharingAnswer == nil, projectAnswer == nil, !sharingUnsaved, !projectsUnsaved,
+              cacheSettingsSettled,
               ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: now()) == .live else { return false }
         return cacheChoice.registration == VisitRegistration.tag(for: key)
     }
@@ -188,35 +199,36 @@ final class PhoneLink: ObservableObject {
 
     /// The cache the cat tells about now, while the Mac shows it and it can still be answered here.
     var cacheOffer: CacheOffer? {
-        guard !cacheChoice.waiting, isPaired, status == .live, let offer = cache.offer, cache.canAnswer(offer, now: now()) else { return nil }
+        guard !cacheChoice.waiting, currentCacheSession, let offer = cache.offer, cache.canAnswer(offer, now: now()) else { return nil }
         return offer
     }
 
     /// Whether the user can still answer this offer as it was opened.
-    func canAnswerCache(_ offer: CacheOffer) -> Bool {
-        !cacheChoice.waiting && isPaired && status == .live && cache.canAnswer(offer, now: now())
+    func canAnswerCache(_ review: PhoneCacheChoice.Review) -> Bool {
+        currentCacheSession && !cacheChoice.waiting && cacheChoice.session == review.session
+            && cache.canAnswer(review.offer, now: now())
     }
 
     /// Records the user's choice on the offer as opened. Nothing moves here: the Mac checks it all again first.
     @discardableResult
-    func answerCache(_ offer: CacheOffer, approve: Bool) -> Bool {
-        guard !cacheChoice.waiting, isPaired, status == .live else { return false }
+    func answerCache(_ review: PhoneCacheChoice.Review, approve: Bool) -> Bool {
+        guard canAnswerCache(review) else { return false }
         var next = cacheChoice
-        let saved = next.answer(offer, approve: approve, now: now()) { self.saveCache($0) }
+        let saved = next.answer(review.offer, approve: approve, now: now()) { self.saveCache($0) }
         cacheChoice = next
         return saved
     }
 
     /// The question for putting back one folder, on the Mac's latest look.
     func askPutBack(_ index: Int) -> PhoneCacheChoice.PutBackAsk? {
-        guard !cacheChoice.waiting, isPaired, status == .live else { return nil }
+        guard !cacheChoice.waiting, currentCacheSession else { return nil }
         return cacheChoice.askPutBack(index)
     }
 
     /// Asks the Mac to put back the folder the question showed. The Mac checks it all again.
     @discardableResult
     func putBackCache(_ ask: PhoneCacheChoice.PutBackAsk) -> Bool {
-        guard !cacheChoice.waiting, isPaired, status == .live else {
+        guard !cacheChoice.waiting, currentCacheSession else {
             cacheChoice.changedWhileAsked(ask)
             return false
         }
@@ -277,7 +289,7 @@ final class PhoneLink: ObservableObject {
     func chooseProjects(_ reading: [String], for id: UUID) {
         guard isPaired, let question = macProjects, question.id == id else { return }
         let known = Set(question.projects.map(\.id))
-        cacheChoice.interrupt()
+        pauseCacheForSettings()
         projectAnswer = ProjectAnswer(question: question.id, reading: reading.filter(known.contains))
         projectsUnsaved = false
     }
@@ -312,13 +324,13 @@ final class PhoneLink: ObservableObject {
     func chooseSharing(_ choice: PhoneSharing) -> Bool {
         guard let tag = liveSharingRegistration else { return false }
         guard sharing.choose(choice, registration: tag) else { return false }
-        cacheChoice.interrupt()
+        pauseCacheForSettings()
         return true
     }
 
     func retrySharingStop(_ id: UUID) {
         guard let tag = liveSharingRegistration else { return }
-        if sharing.retryStop(id, registration: tag) { cacheChoice.interrupt() }
+        if sharing.retryStop(id, registration: tag) { pauseCacheForSettings() }
     }
 
     func dismissSharingRetry() { sharing.dismiss() }
@@ -1088,8 +1100,7 @@ final class PhoneLink: ObservableObject {
             // Never carry an unsent decision across routes, an older exchange or a local scope change.
             let continuous = foreground && (activeRoute == nil || activeRoute == route)
                 && (lastReceivedAt.map { openedAt >= $0 } ?? true)
-                && sharingAnswer == nil && projectAnswer == nil && !sharingUnsaved && !projectsUnsaved
-            nextCache.receive(poll, now: now(), continuous: continuous)
+            nextCache.receive(poll, now: now(), continuous: continuous, settingsSettled: cacheSettingsSettled)
             if nextCache != cacheChoice {
                 let changed = nextCache.cache.saved != cache.saved
                 cacheChoice = nextCache
@@ -1176,7 +1187,8 @@ final class PhoneLink: ObservableObject {
             let acknowledgement = loungeKeeper.acknowledgement(registration: registration, offered: poll.lounge != nil,
                                                                earlierTheme: earlierTheme)
             var outgoing = cacheChoice
-            if !currentCacheSession { outgoing.interrupt() }
+            let canReply = currentCacheSession
+            if !canReply { outgoing.interrupt() }
             let lookup = outgoing.outbound(registration: cacheTag, now: now) { self.saveCache($0) }
             if outgoing != cacheChoice { cacheChoice = outgoing }
             let status = PhoneStatus(action: action, visit: visitSignal,
@@ -1186,8 +1198,8 @@ final class PhoneLink: ObservableObject {
                                      room: macSendsRooms ? rooms.reply() : nil, loungeConfirmed: loungeConfirmed,
                                      wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil,
                                      sharingAnswer: outboundSharing(for: registration), projectAnswer: projectAnswer,
-                                     memoryAnswer: memoryAnswer, cacheAnswer: cache.answer,
-                                     cacheReturn: lookup)
+                                     memoryAnswer: memoryAnswer, cacheAnswer: canReply ? cache.answer : nil,
+                                     cacheReturn: canReply ? lookup : nil)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,

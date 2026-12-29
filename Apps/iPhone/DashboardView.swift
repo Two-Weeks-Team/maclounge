@@ -22,7 +22,7 @@ struct DashboardView: View {
     @State private var reviewingMemory: MemoryReview?
     /// The cache offer the user opened, kept as opened: a choice goes only to it, and it still says what it was after
     /// the Mac took it back.
-    @State private var reviewingCache: CacheOffer?
+    @State private var reviewingCache: PhoneCacheChoice.Review?
     /// The Mac's outcome for the user's cache answer, open over the room.
     @State private var readingCacheOutcome = false
     /// Questions the user closed without answering: the wand stays, the bubble does not come up again for them.
@@ -131,10 +131,13 @@ struct DashboardView: View {
                     .id(review.id)
             }
         }
-        .sheet(item: $reviewingCache, onDismiss: {
-            if let offer = link.cacheOffer { closedCalls.insert("cache:\(offer.id)") }
-        }) { offer in
-            CacheOfferSheet(link: link, offer: offer, close: { reviewingCache = nil })
+        .onChange(of: reviewingCache) { previous, current in
+            if current == nil, let previous, link.canAnswerCache(previous) {
+                closedCalls.insert("cache:\(previous.id)")
+            }
+        }
+        .sheet(item: $reviewingCache) { review in
+            CacheOfferSheet(link: link, review: review, close: { reviewingCache = nil })
         }
         .sheet(isPresented: $readingCacheOutcome, onDismiss: {
             guard let outcome = link.cache.outcome else { return }
@@ -242,10 +245,11 @@ struct DashboardView: View {
         }
         // One build cache in a folder the user chose, while it can still be answered.
         if let offer = link.cacheOffer {
+            let review = PhoneCacheChoice.Review(offer: offer, session: link.cacheChoice.session)
             calls.append(CatCall(signal: .box, id: "cache:\(offer.id)",
                                  text: "I found build files in \(offer.project) you can move to the Trash. Take a look?",
                                  title: "Build Files", actionTitle: "Review", actionID: "cache-review",
-                                 act: { reviewingCache = offer }))
+                                 act: { reviewingCache = review }))
         }
         let storage = link.storage
         if let alert = storage.pressure {
@@ -1093,7 +1097,8 @@ struct MemoryCardSheet: View {
 /// anything moves; after the Mac stopped taking an answer for it, there is nothing to choose.
 struct CacheOfferSheet: View {
     @ObservedObject var link: PhoneLink
-    let offer: CacheOffer
+    let review: PhoneCacheChoice.Review
+    private var offer: CacheOffer { review.offer }
     let close: () -> Void
 
     private var size: String { ByteCountFormatter.string(fromByteCount: offer.allocated, countStyle: .file) }
@@ -1102,7 +1107,7 @@ struct CacheOfferSheet: View {
         NavigationStack {
             // Counted again each second, so the buttons go when the time to decide runs out.
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let open = link.canAnswerCache(offer)
+                let open = link.canAnswerCache(review)
                 List {
                     Section {
                         LabeledContent("Project", value: offer.project).accessibilityIdentifier("cache-project")
@@ -1131,11 +1136,11 @@ struct CacheOfferSheet: View {
                                     .accessibilityIdentifier("cache-unsaved")
                             }
                             Button("Move to Trash", role: .destructive) {
-                                if link.answerCache(offer, approve: true) { close() }
+                                if link.answerCache(review, approve: true) { close() }
                             }
                             .accessibilityIdentifier("cache-approve")
                             Button("Keep") {
-                                if link.answerCache(offer, approve: false) { close() }
+                                if link.answerCache(review, approve: false) { close() }
                             }
                             .accessibilityIdentifier("cache-keep")
                         }

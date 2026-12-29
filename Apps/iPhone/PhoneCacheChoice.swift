@@ -16,6 +16,15 @@ struct PhoneCacheChoice: Equatable {
         }
     }
 
+    // A sheet stays tied to the settings it opened under, even if the same offer reappears.
+    struct Review: Identifiable, Equatable {
+        let offer: CacheOffer
+        let session: UUID
+        var id: UUID { offer.id }
+    }
+
+    private(set) var session = UUID()
+
     private struct Selection: Equatable {
         let prompt: Prompt
         let choice: CacheSecondReply.Choice
@@ -147,8 +156,36 @@ struct PhoneCacheChoice: Equatable {
         cache.dismissSecond()
     }
 
-    mutating func receive(_ poll: MacPoll, now: TimeInterval, continuous: Bool) {
-        mayQuery = poll.phoneSharing?.sends == true && poll.cacheShared == true
+    /// Retire actions and open confirmations but keep the key for a later read-only lookup.
+    mutating func pause(now: TimeInterval) {
+        if mayQuery || cache.offer != nil || cache.returned != nil {
+            session = UUID()
+            link += 1
+        }
+        interrupt()
+        mayQuery = false
+        unsaved = nil
+        cache.receive(offer: nil, outcome: nil, now: now, shared: false)
+        cache.scope = nil
+    }
+
+    mutating func receive(_ poll: MacPoll, now: TimeInterval, continuous: Bool, settingsSettled: Bool = true) {
+        guard settingsSettled, poll.phoneSharing?.sends == true, poll.sharingStopPending != true,
+              poll.cacheShared != false else { pause(now: now); return }
+        var scope: CacheDecision.Scope?
+        // Only older frames omit both settings. Never downgrade a partially supplied selection.
+        if poll.sharingRevision != nil || poll.projectQuestion != nil {
+            guard let revision = poll.sharingRevision, let question = poll.projectQuestion,
+                  poll.cacheShared == true, question.paused != true, question.unsaved != true,
+                  !question.reading.isEmpty,
+                  Set(question.reading).isSubset(of: question.projects.map(\.id)) else { pause(now: now); return }
+            scope = .init(revision: revision, question: question)
+        }
+        if cache.scope != scope {
+            pause(now: now)
+            cache.scope = scope
+        }
+        mayQuery = poll.cacheShared == true
         if !continuous {
             interrupt()
             link += 1
@@ -190,7 +227,7 @@ struct PhoneCacheChoice: Equatable {
     /// Called immediately before constructing PhoneStatus. The saved form contains the lookup key only.
     mutating func outbound(registration tag: String, now: () -> TimeInterval,
                            persist: (CacheDecision.Saved) -> Bool) -> CacheReturnRequest? {
-        guard tag == registration, !tag.isEmpty else { interrupt(); return nil }
+        guard mayQuery, tag == registration, !tag.isEmpty else { interrupt(); return nil }
         guard let selected else {
             if cache.secondResult?.state == .unknown {
                 // Recovery may retry storage of a lookup, never storage or transmission of an answer.
