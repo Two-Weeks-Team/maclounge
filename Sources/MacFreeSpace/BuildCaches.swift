@@ -327,6 +327,47 @@ public struct CacheLedger: Sendable, CacheRecordUpdating {
     }
 }
 
+/// Discover still returns the safe subset on a partial walk. Only a completed
+/// walk can be evidence that an accumulation has cleared. Scoped to one
+/// synchronous C4 classification, including the existing per-folder stat walk.
+enum CacheScan {
+    final class Audit: @unchecked Sendable {
+        private let lock = NSLock()
+        private var failed = false
+        func fail() { lock.withLock { failed = true } }
+        var complete: Bool { lock.withLock { !failed } }
+    }
+
+    @TaskLocal static var audit: Audit?
+    static func failed() { audit?.fail() }
+
+    static func list(_ directory: URL) -> [URL] {
+        do { return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) }
+        catch {
+            failed()
+            return []
+        }
+    }
+
+    static func exists(_ path: String) -> Bool {
+        let found = FileManager.default.fileExists(atPath: path)
+        if !found, audit != nil {
+            var s = stat()
+            if lstat(path, &s) == 0 || errno != ENOENT { failed() }
+        }
+        return found
+    }
+
+    static func directory(_ path: String, optional: Bool = false) -> Bool {
+        var info = stat()
+        if lstat(path, &info) != 0 {
+            if !optional || errno != ENOENT { failed() }
+            return false
+        }
+        return info.st_mode & S_IFMT == S_IFDIR
+    }
+}
+
 public enum BuildCaches {
     static let skip: Set<String> = [".git", "node_modules", ".venv", "venv", "__pycache__", "Pods"]
 
@@ -335,11 +376,10 @@ public enum BuildCaches {
     public static func discover(in root: URL, depth: Int = 4) -> [BuildCache] {
         var out: [BuildCache] = []
         func isDir(_ u: URL) -> Bool {
-            var s = stat()
-            return lstat(u.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR
+            CacheScan.directory(u.path)
         }
         func children(_ u: URL) -> [URL] {
-            ((try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [])
+            CacheScan.list(u)
                 .filter(isDir).sorted { $0.path < $1.path }
         }
         func walk(_ u: URL, _ level: Int) {
@@ -395,7 +435,7 @@ public enum BuildCaches {
     /// Test results anywhere inside, found without following links.
     static func holdsResults(_ folder: String) -> Bool {
         guard let e = FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil,
-                                                     options: [], errorHandler: { _, _ in true }) else { return true }
+                                                     options: [], errorHandler: { _, _ in CacheScan.failed(); return true }) else { CacheScan.failed(); return true }
         for case let u as URL in e where u.pathExtension == "xcresult" { return true }
         return false
     }
@@ -404,16 +444,15 @@ public enum BuildCaches {
     static func checkouts(_ c: BuildCache) -> [URL] {
         guard c.part == .packageDownloads else { return [] }
         return c.folders.filter { $0.hasSuffix("/checkouts") }.flatMap { f in
-            ((try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: f), includingPropertiesForKeys: nil)) ?? [])
-                .filter { u in var s = stat(); return lstat(u.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR }
+            CacheScan.list(URL(fileURLWithPath: f))
+                .filter { u in CacheScan.directory(u.path) }
         }
     }
 
     static func make(_ home: URL, _ project: URL, _ tool: BuildCache.Tool, _ part: BuildCache.Part,
                      _ folders: [URL]) -> BuildCache? {
         let present = folders.filter { u in
-            var s = stat()
-            return lstat(u.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR
+            CacheScan.directory(u.path, optional: true)
         }
         guard !present.isEmpty else { return nil }
         return BuildCache(home: home.path, project: project.path, tool: tool, part: part,
@@ -422,16 +461,20 @@ public enum BuildCaches {
 
     /// Cargo: a `target` folder with Cargo's CACHEDIR.TAG; each profile folder holds a `.fingerprint`.
     static func cargo(_ u: URL) -> [BuildCache]? {
-        guard let tag = try? String(contentsOf: u.appendingPathComponent("CACHEDIR.TAG"), encoding: .utf8),
-              tag.hasPrefix("Signature: 8a477f597d28d172789f06886806bc55"),
-              FileManager.default.fileExists(atPath: u.appendingPathComponent(".rustc_info.json").path)
+        let marker = u.appendingPathComponent("CACHEDIR.TAG")
+        guard let tag = try? String(contentsOf: marker, encoding: .utf8) else {
+            if CacheScan.audit != nil, CacheScan.exists(marker.path) { CacheScan.failed() }
+            return nil
+        }
+        guard tag.hasPrefix("Signature: 8a477f597d28d172789f06886806bc55"),
+              CacheScan.exists(u.appendingPathComponent(".rustc_info.json").path)
         else { return nil }
         var profiles: [URL] = []
-        for c in (try? FileManager.default.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] {
-            if FileManager.default.fileExists(atPath: c.appendingPathComponent(".fingerprint").path) { profiles.append(c) }
+        for c in CacheScan.list(u) where CacheScan.directory(c.path) {
+            if CacheScan.exists(c.appendingPathComponent(".fingerprint").path) { profiles.append(c) }
             // A cross-compiled build keeps its profiles one level down, under the target triple.
-            for d in (try? FileManager.default.contentsOfDirectory(at: c, includingPropertiesForKeys: nil)) ?? []
-            where FileManager.default.fileExists(atPath: d.appendingPathComponent(".fingerprint").path) { profiles.append(d) }
+            for d in CacheScan.list(c)
+            where CacheScan.directory(d.path) && CacheScan.exists(d.appendingPathComponent(".fingerprint").path) { profiles.append(d) }
         }
         let project = u.deletingLastPathComponent()
         return profiles.sorted { $0.path < $1.path }.flatMap { p in
@@ -445,18 +488,16 @@ public enum BuildCaches {
     /// debug/release links) with description.json holds intermediates (`*.build`), the index and module cache.
     static func swiftPM(_ u: URL) -> [BuildCache]? {
         guard u.lastPathComponent == ".build",
-              FileManager.default.fileExists(atPath: u.appendingPathComponent("workspace-state.json").path) else { return nil }
-        let fm = FileManager.default
+              CacheScan.exists(u.appendingPathComponent("workspace-state.json").path) else { return nil }
         let project = u.deletingLastPathComponent()
         var out: [BuildCache] = []
         func realDirs(_ d: URL) -> [URL] {
-            ((try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []).filter { c in
-                var s = stat()
-                return lstat(c.path, &s) == 0 && (s.st_mode & S_IFMT) == S_IFDIR
+            CacheScan.list(d).filter { c in
+                CacheScan.directory(c.path)
             }.sorted { $0.path < $1.path }
         }
         for triple in realDirs(u) {
-            for config in realDirs(triple) where fm.fileExists(atPath: config.appendingPathComponent("description.json").path) {
+            for config in realDirs(triple) where CacheScan.exists(config.appendingPathComponent("description.json").path) {
                 let objects = realDirs(config).filter { $0.pathExtension == "build" }
                 out += [make(u, project, .swiftPM, .intermediates, objects),
                         make(u, project, .swiftPM, .index, [config.appendingPathComponent("index")]),
@@ -465,7 +506,7 @@ public enum BuildCaches {
         }
         // The Swift Build layout keeps one Xcode-like `out` folder: products stay, the rest is made again.
         let swiftBuild = u.appendingPathComponent("out")
-        if fm.fileExists(atPath: swiftBuild.appendingPathComponent("Intermediates.noindex").path) {
+        if CacheScan.exists(swiftBuild.appendingPathComponent("Intermediates.noindex").path) {
             out += [make(u, project, .swiftPM, .intermediates, [swiftBuild.appendingPathComponent("Intermediates.noindex")]),
                     make(u, project, .swiftPM, .index, [swiftBuild.appendingPathComponent("v5"),
                                                         swiftBuild.appendingPathComponent("Index.noindex")]),
@@ -484,10 +525,14 @@ public enum BuildCaches {
     /// Xcode: a DerivedData folder, whose info.plist names the workspace. Products and Logs (where results are)
     /// stay out.
     static func xcode(_ u: URL) -> [BuildCache]? {
-        guard let data = try? Data(contentsOf: u.appendingPathComponent("info.plist")),
-              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+        let marker = u.appendingPathComponent("info.plist")
+        guard let data = try? Data(contentsOf: marker) else {
+            if CacheScan.audit != nil, CacheScan.exists(marker.path) { CacheScan.failed() }
+            return nil
+        }
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let workspace = plist["WorkspacePath"] as? String,
-              FileManager.default.fileExists(atPath: u.appendingPathComponent("Build").path)
+              CacheScan.exists(u.appendingPathComponent("Build").path)
         else { return nil }
         let project = URL(fileURLWithPath: workspace).deletingLastPathComponent()
         return [make(u, project, .xcode, .intermediates, [u.appendingPathComponent("Build/Intermediates.noindex")]),
@@ -508,10 +553,10 @@ public enum BuildCaches {
             if now.timeIntervalSince(c.modified) < quiet { why.append(.recentlyChanged) }
             let open = c.folders.map { activity.openFiles(URL(fileURLWithPath: $0)) }
             if open.contains(where: { $0 == true }) { why.append(.openFiles) }
-            else if open.contains(where: { $0 == nil }) { why.append(.unchecked) }
+            else if open.contains(where: { $0 == nil }) { why.append(.unchecked); CacheScan.failed() }
             if working[c.project] == nil && !unknown.contains(c.project) {
                 if let answer = activity.working(URL(fileURLWithPath: c.project)) { working[c.project] = answer }
-                else { unknown.insert(c.project) }
+                else { unknown.insert(c.project); CacheScan.failed() }
             }
             if working[c.project] != false { why.append(.activeWork) }
             if c.items.contains(where: \.shared) { why.append(.shared) }
@@ -622,12 +667,14 @@ public struct PhoneCacheOffer: Sendable {
     /// ready was kept only because the user confirmed recent activity in the project. Nothing is said about a
     /// project without such a line: no line is not "no recent activity".
     public static func look(scope: Scope, now: Date, activity: CacheActivity = .system, ledger: CacheLedger = .standard,
+                            observed: (([CacheCandidate]) -> Void)? = nil,
                             eligible: @escaping @Sendable (BuildCache) -> Bool)
         -> (offer: PhoneCacheOffer?, keptByActivity: Bool) {
         guard !scope.registration.isEmpty, let root = Root(scope.root), let record = try? ledger.read() else {
             return (nil, false)
         }
         let rows = CacheReview.candidates(in: scope.root, now: now, activity: activity, record: record, eligible: eligible)
+        if observed != nil, Root(scope.root) == root { observed?(rows) }
         let kept = rows.contains { $0.status == .keep([.confirmedActivity]) }
         return (PhoneCacheOffer(scope: scope, root: root, rows: rows, now: now, eligible: eligible), kept)
     }

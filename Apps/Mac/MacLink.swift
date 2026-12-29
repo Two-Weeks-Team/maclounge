@@ -32,8 +32,12 @@ final class MacLink: ObservableObject {
             // A request that arrives after sharing stopped is refused, even while a poll is under way.
             storageSession.sharing = sharesDiskSpace
             // Turned off here: the cache offer and any question about a moved item end now, not at the next poll.
-            if !sharesDiskSpace { cacheTeam.reset(); cacheDesk.update(nil) }
-            if !sharesDiskSpace { endFileVisit() }
+            if !sharesDiskSpace {
+                cacheTeam.reset()
+                cacheDesk.update(nil)
+                storageRaisedAt = nil
+                endFileVisit()
+            }
         }
     }
     /// The open or last resolved low-space suggestion.
@@ -89,6 +93,14 @@ final class MacLink: ObservableObject {
     private var visits = MacVisitLedger(file: .applicationSupport("CatVisitHistory.json", folder: "org.maclounge.mac"))
     private var lounge = MacLoungeKeeper(file: .applicationSupport("Lounge.json", folder: "org.maclounge.mac"))
     private let overlay = VisitOverlay()
+    // A poll must never restore a notice from one volume with another volume's pressure.
+    private struct DiskState: Codable {
+        let watch: StorageWatch
+        let pressure: StoragePressure
+    }
+    private let diskStateFile = DurableFile.applicationSupport("StorageDisk.json", folder: "org.maclounge.mac")
+    private var diskSavePending = false
+    private var diskStateReadable = true
     private var storageWatch = StorageWatch()
     /// Counted test simulators for the phone, read every ten minutes off the main thread; nil when the list or the
     /// job record could not be read.
@@ -124,12 +136,16 @@ final class MacLink: ObservableObject {
     // Orca names the chosen project again just before anything moves out of or back into its folder.
     // One owner for the offer, its result, the lookup of a moved item and any separate choice. Without a handler that
     // can act on one exact item, the separate choice is never asked; moves still keep their same-volume readings.
+    private let survey = CacheSurvey(
+        file: .applicationSupport("SurveySequence.json", folder: "org.maclounge.mac"),
+        windows: .applicationSupport("SurveyWindows.json", folder: "org.maclounge.mac"))
     private let cacheDesk: PhoneCacheExactItem
     private let cacheTeam: CacheTeamLink
     private var cacheWatch: [AnyCancellable] = []
     private var storageTrend = StorageTrend()
     /// Jobs started through maclounge-job; read every few seconds, never written by the app.
     private let storageJobs = StorageJobLedger.standard
+    private let projectJobs: ProjectJobMonitor
     private var runningJobs: (read: TimeInterval, jobs: StorageJobs)?
     private let storagePressureFile = DurableFile.applicationSupport("StoragePressure.json", folder: "org.maclounge.mac")
     private var storageAssistant: StorageAssistant
@@ -150,7 +166,9 @@ final class MacLink: ObservableObject {
         let key: Data
     }
 
-    init() {
+    init(inventory: ProjectJobMonitor.Inventory? = nil) {
+        projectJobs = ProjectJobMonitor(file: .applicationSupport("WorkAdvice.json", folder: "org.maclounge.mac"),
+                                        inventory: inventory)
         // A change of sharing or of the chosen projects ends the cache offer and any question about a moved item at
         // once, so turning one off and on again between two polls is never taken for no change.
         let team = CacheTeamLink { action, key, reply in
@@ -165,6 +183,7 @@ final class MacLink: ObservableObject {
             }
         }
         var tools = PhoneCacheDesk.Tools(confirm: { ActionGate.shared.confirms($0) })
+        tools.survey = survey
         team.attach(to: &tools)
         cacheTeam = team
         cacheDesk = PhoneCacheExactItem(tools: tools)
@@ -186,15 +205,25 @@ final class MacLink: ObservableObject {
         let assistant = StorageAssistant(folder: { actions.folder })
         storageAssistant = assistant
         storageSession = StorageSession(assistant: assistant)
-        if let saved = try? storageWatchFile.read(), let watch = try? JSONDecoder().decode(StorageWatch.self, from: saved) {
-            storageWatch = watch
+        do {
+            let decoder = JSONDecoder()
+            if let data = try diskStateFile.read() {
+                let state = try decoder.decode(DiskState.self, from: data)
+                storageWatch = state.watch
+                storagePressure = state.pressure
+            } else {
+                // Only a missing checkpoint permits migration. Never replay stale v2 files on a read error.
+                let watch = try storageWatchFile.read().map { try decoder.decode(StorageWatch.self, from: $0) }
+                let pressure = try storagePressureFile.read().map { try decoder.decode(StoragePressure.self, from: $0) }
+                storageWatch = watch ?? StorageWatch()
+                storagePressure = pressure ?? StoragePressure()
+            }
+        } catch {
+            diskStateReadable = false
+            logger.error("Could not read disk state. Changes will stay in memory until relaunch.")
         }
         storageNotice = storageWatch.notice
         lowSpaceThreshold = storageWatch.threshold
-        if let saved = try? storagePressureFile.read(),
-           let pressure = try? JSONDecoder().decode(StoragePressure.self, from: saved) {
-            storagePressure = pressure
-        }
         storageAlert = Self.shown(storagePressure.alert)
         storageTarget = storagePressure.policy.target
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
@@ -380,28 +409,18 @@ final class MacLink: ObservableObject {
         storageWatch.setThreshold(value)
         lowSpaceThreshold = storageWatch.threshold
         storageNotice = storageWatch.notice
-        saveStorageWatch()
+        saveDiskState()
     }
 
     /// Checks the disk reading once a second, whether or not an iPhone is connected.
     private func watchStorage(_ metrics: Metrics) {
         let now = ProcessInfo.processInfo.systemUptime
-        if let change = storageWatch.observe(free: metrics.diskFree, now: now) {
-            storageNotice = storageWatch.notice
-            saveStorageWatch()
-            switch change {
-            case let .opened(id):
-                logger.notice("Low disk space suggestion opened: \(id.uuidString, privacy: .public), level \(self.storageWatch.threshold, privacy: .public) bytes")
-            case let .resolved(id):
-                logger.notice("Low disk space suggestion resolved: \(id.uuidString, privacy: .public)")
-            }
-        }
         // The share of the disk, the trend and the user's own level, judged here whatever the phone or the model do.
         let sample = StorageSample(volume: sampler.volume, total: metrics.diskTotal, free: metrics.diskFree, now: now)
         storageTrend.add(sample)
         var runsOut: TimeInterval?
-        if case let .runsOut(seconds, _, _) = storageTrend.outlook(now: now) { runsOut = seconds }
-        let absolute = storageWatch.openSuggestion == nil ? nil : storageWatch.threshold
+        let outlook = storageTrend.outlook(now: now)
+        if case let .runsOut(seconds, _, _) = outlook { runsOut = seconds }
         if runningJobs.map({ now - $0.read >= 5 }) ?? true {
             // A jobs file that cannot be read gives no job reason; the share, the trend and the level still apply.
             runningJobs = (try? storageJobs.read()).map { (now, $0) }
@@ -412,14 +431,34 @@ final class MacLink: ObservableObject {
         if let jobs = runningJobs?.jobs, !jobs.running.isEmpty {
             job = jobs.reserved > 0 ? .some(jobs.reserved) : (jobs.runningUnknown ? .some(nil) : nil)
         }
-        let change = storagePressure.observe(sample, absolute: absolute, runsOut: runsOut, job: job)
-        // The menu follows every reading; only a change is saved and logged.
+        let disk = storagePressure.observeDisk(sample, watch: &storageWatch, runsOut: runsOut, job: job)
+        if storageNotice != storageWatch.notice { storageNotice = storageWatch.notice }
         storageAlert = Self.shown(storagePressure.alert)
-        guard let change else { return }
+        if disk.needsSave || diskSavePending { saveDiskState() }
+        switch disk.watch {
+        case let .opened(id):
+            logger.notice("Low disk space suggestion opened: \(id.uuidString, privacy: .public), level \(self.storageWatch.threshold, privacy: .public) bytes")
+        case let .resolved(id):
+            logger.notice("Low disk space suggestion resolved: \(id.uuidString, privacy: .public)")
+        case nil: break
+        }
+        if let old = disk.replacedEpisode {
+            storageRaisedAt = nil
+            logger.notice("Disk pressure withdrawn on volume change: \(old.uuidString, privacy: .public)")
+        }
+        if disk.investigate {
+            // A local assessment of existing readings only. Never open a review, scan files or ask the agent.
+            let review = StorageAnswer.make(trend: storageTrend, now: now, free: sample.free, total: sample.total,
+                                            target: storagePressure.policy.target, jobs: runningJobs?.jobs,
+                                            volume: sample.volume, reserve: storagePressure.policy.jobReserve)
+            let summary = review.lines(korean: false).joined(separator: " ")
+            logger.info("Quiet disk assessment: \(summary, privacy: .private)")
+        }
+        guard let change = disk.pressure else { return }
         switch change {
         case let .raised(alert):
-            storageRaisedAt = now
-            tellLounge(alert, outlook: storageTrend.outlook(now: now))
+            storageRaisedAt = sharesDiskSpace ? now : nil
+            tellLounge(alert, outlook: outlook)
             logger.notice("Disk pressure raised to \(String(describing: alert.stage), privacy: .public): free \(alert.free, privacy: .public) of \(alert.total ?? 0, privacy: .public) bytes, \(alert.why.joined(separator: "; "), privacy: .public), episode \(alert.episode.uuidString, privacy: .public), policy \(alert.policy, privacy: .public)")
         case .updated, .lowered:
             break
@@ -427,22 +466,17 @@ final class MacLink: ObservableObject {
             storageRaisedAt = nil
             logger.notice("Disk pressure ended: episode \(episode.uuidString, privacy: .public)")
         }
-        do {
-            try storagePressureFile.write(JSONEncoder().encode(storagePressure))
-        } catch {
-            logger.error("Could not save the disk pressure state.")
-        }
     }
 
-    /// Tells the lounge once per stage raised, so its agent can look into why; the warning above does not wait for it.
+    /// Use the phone cue stage for identity. Two different cues can both display as warning.
     /// Numbers and reasons only, no paths.
     private func tellLounge(_ alert: StorageAlert, outlook: StorageTrend.Outlook) {
-        let record = try? storageJobs.read()
+        let record = runningJobs?.jobs
         let jobs = record.map { StorageEvidence.jobs($0) } ?? StorageEvidence.jobsUnknown
         let event: [String: Any] = [
             "source": "mac_storage", "kind": "storage_pressure", "subject": alert.title,
             "payload": [
-                "external_id": "storage:\(alert.episode.uuidString):\(alert.stage.rawValue)",
+                "external_id": "storage:\(alert.episode.uuidString):\(alert.cueStage.rawValue)",
                 "stage": alert.stage.rawValue,
                 "read_disk_pressure": StorageEvidence.pressure(alert, outlook: outlook),
                 "read_storage_jobs": jobs,
@@ -520,11 +554,7 @@ final class MacLink: ObservableObject {
     func setStorageTarget(_ value: UInt64?) {
         storagePressure.policy.target = value
         storageTarget = value
-        do {
-            try storagePressureFile.write(JSONEncoder().encode(storagePressure))
-        } catch {
-            logger.error("Could not save the disk pressure state.")
-        }
+        saveDiskState()
     }
 
     /// The menu shows pressure from caution up; attention alone stays quiet.
@@ -532,11 +562,14 @@ final class MacLink: ObservableObject {
         alert.flatMap { $0.stage >= .caution ? $0 : nil }
     }
 
-    private func saveStorageWatch() {
+    private func saveDiskState() {
+        guard diskStateReadable else { return }
         do {
-            try storageWatchFile.write(JSONEncoder().encode(storageWatch))
+            try diskStateFile.write(JSONEncoder().encode(DiskState(watch: storageWatch, pressure: storagePressure)))
+            diskSavePending = false
         } catch {
-            logger.error("Could not save the low disk space state.")
+            diskSavePending = true
+            logger.error("Could not save the disk state.")
         }
     }
 
@@ -584,6 +617,7 @@ final class MacLink: ObservableObject {
         let live = cacheLive(current)
         let cacheShared = live != nil
         cacheDesk.update(live)
+        survey.sample(volume: UUID(uuidString: sampler.volume), capacity: metrics.diskFree == nil ? nil : metrics.diskTotal)
         if cacheShared, storagePressure.confirmedAlert != nil { cacheDesk.searchIfNeeded() }
         // Checks, off the main thread, whether the move this connection just made may be asked about once more.
         cacheDesk.prepareInvitation()
@@ -606,7 +640,8 @@ final class MacLink: ObservableObject {
                               memory: KnowingYou.shared.view,
                               memoryReceipt: KnowingYou.shared.memoryReceipt,
                               cacheOffer: cacheCard, cacheOutcome: cacheDesk.cacheOutcome,
-                              cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn)
+                              cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn,
+                              workNotice: observation(live, offer: cacheCard))
             .fittingRoom()
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -823,6 +858,20 @@ final class MacLink: ObservableObject {
         return .current(registration: VisitRegistration.tag(for: current.key),
                         folders: KnowingYou.shared.chosenFolders, diskShared: sharesDiskSpace,
                         sharing: PhoneSharingChoice.shared.value, reply: reply)
+    }
+
+    /// Only the current phone selection, using the existing job reading and
+    /// a local recheck. A missing runner inventory supplies no queue counts.
+    private func observation(_ selected: PhoneCacheDesk.Live?, offer: CacheOffer?) -> WorkNotice? {
+        guard let selected, !selected.folders.isEmpty else { return nil }
+        let at = Int64(Date().timeIntervalSince1970)
+        if let notice = projectJobs.notice(folders: selected.folders, at: at, jobs: runningJobs?.jobs,
+            current: { self.survey.jobScope(project: $0) },
+            reread: { try? self.storageJobs.recorded() }) { return notice }
+        guard let notice = survey.current(at: Date()), selected.folders[notice.project] != nil,
+              case let .buildFiles(_, _, match) = notice.detail, match == nil || match == offer?.id
+        else { return nil }
+        return notice
     }
 
     private func markDisconnected() {

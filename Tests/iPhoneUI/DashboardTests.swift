@@ -1106,6 +1106,107 @@ final class DashboardTests: XCTestCase {
         if review.waitForExistence(timeout: 3) { review.tap() }
     }
 
+    func testObservationQuestionsStayReadOnly() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let box = app.buttons["signalBox"]
+        let details = app.descendants(matching: .any)["work-details"]
+        let sharingRevision = UUID()
+        var question = projectQuestion(reading: [atlas.id, birch.id], asking: [])
+        let runner = WorkNotice(id: UUID(), project: atlas.id, detail: .runner)
+        func update(_ note: WorkNotice? = nil, shared: Bool = true, pressure: StorageAlert? = nil,
+                    offer: CacheOffer? = nil) -> MacPoll {
+            let disk = MacStorage(notice: nil, reply: nil, withheld: !shared, reviewID: shared ? question.id : nil,
+                                  pressure: pressure, pressureAge: 3600)
+            let metrics = Metrics(cpuPercent: 3, memoryUsed: 10, memoryTotal: 100,
+                                  diskFree: shared ? pressure?.free ?? 30_000_000_000 : nil,
+                                  diskTotal: shared ? 100_000_000_000 : nil)
+            return MacPoll(metrics: metrics, receipt: nil, storage: disk, phoneSharing: .receive, sharingRevision: sharingRevision,
+                           projectQuestion: question, cacheOffer: offer, cacheShared: shared, workNotice: note)
+        }
+        func review(_ title: String, _ expected: String) {
+            openBox("work-review", app)
+            guard details.waitForExistence(timeout: 5) else { return XCTFail(title) }
+            XCTAssertTrue(details.label.contains("Atlas") && details.label.contains(expected), details.label)
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            saveScreenshot(app, named: title)
+            closeManagementPage("Mac Storage", in: app)
+        }
+        var pressure = StoragePressure(), watch = StorageWatch()
+        func disk(_ t: Double, _ free: UInt64) -> StoragePressure.DiskChange {
+            pressure.observeDisk(.init(volume: "fixture", total: 100_000_000_000, free: free, now: t), watch: &watch)
+        }
+        XCTAssertTrue(disk(0, 30_000_000_000).investigate)
+        try withDashboardUpdates(update(pressure: pressure.confirmedAlert), key: key) {
+            XCTAssertTrue(app.buttons["loungeCat"].waitForExistence(timeout: 5))
+            XCTAssertFalse(box.exists)
+            saveScreenshot(app, named: "C6 quiet 70")
+        }
+        _ = disk(1, 10_000_000_000)
+        let alert = try XCTUnwrap(pressure.confirmedAlert)
+        try withDashboardUpdates(update(pressure: alert), key: key) {
+            XCTAssertTrue(app.buttons["boxReview"].waitForExistence(timeout: 22))
+            saveScreenshot(app, named: "C6 first 90")
+            app.buttons["boxReview"].tap()
+            let summary = app.descendants(matching: .any)["storageSummary"]
+            XCTAssertTrue(summary.waitForExistence(timeout: 5))
+            XCTAssertTrue(summary.label.contains("10.0%"), summary.label)
+            saveScreenshot(app, named: "C6 pressure reason")
+            closeManagementPage("Mac Storage", in: app)
+        }
+        try withDashboardUpdates(update(shared: false), key: key) {
+            XCTAssertTrue(box.waitForNonExistence(timeout: 5))
+            saveScreenshot(app, named: "C6 sharing stopped")
+        }
+        let parent = WorkNotice(id: UUID(), project: atlas.id, detail: .parent(children: 2, since: Int64(Date().timeIntervalSince1970) - 120))
+        try withDashboardUpdates(update(parent), key: key) { review("C6 parent only", "2 finished") }
+        let second = WorkNotice(id: UUID(), project: birch.id,
+                                detail: .parent(children: 1, since: Int64(Date().timeIntervalSince1970) - 121))
+        try withDashboardUpdates(update(second), key: key) {
+            openBox("work-review", app)
+            XCTAssertTrue(details.waitForExistence(timeout: 5))
+            XCTAssertTrue(details.label.contains("Birch") && details.label.contains("one finished child"), details.label)
+            XCTAssertFalse(details.label.contains("Atlas"))
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            saveScreenshot(app, named: "C6 Birch after Atlas")
+            closeManagementPage("Mac Storage", in: app)
+        }
+        question = projectQuestion(reading: [atlas.id], asking: [])
+        try withDashboardUpdates(update(second), key: key) {
+            XCTAssertTrue(box.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["work-review"].exists)
+            saveScreenshot(app, named: "C6 Birch no longer selected")
+        }
+        try withDashboardUpdates(update(runner), key: key) { review("C6 runner", "3 hours") }
+        XCTAssertTrue(box.waitForNonExistence(timeout: 20), "The last poll no longer proves idleness.")
+        saveScreenshot(app, named: "C6 disconnected")
+        try withDashboardUpdates(update(runner), key: key) {
+            XCTAssertTrue(box.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["work-review"].exists)
+            saveScreenshot(app, named: "C6 same item after reconnect")
+            box.tap()
+            XCTAssertTrue(details.waitForExistence(timeout: 5))
+            XCTAssertTrue(details.label.contains("3 hours"))
+            closeManagementPage("Mac Storage", in: app)
+        }
+        try withDashboardUpdates(update(runner, shared: false), key: key) {
+            XCTAssertTrue(box.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(details.exists)
+        }
+        let offer = cacheOffer()
+        let group = WorkNotice(id: UUID(), project: atlas.id,
+                               detail: .buildFiles(count: 2, bytes: 2_000_000_000, offer: offer.id))
+        try withDashboardUpdates(update(group, offer: offer), key: key) {
+            openBox("cache-review", app)
+            XCTAssertTrue(details.waitForExistence(timeout: 5))
+            XCTAssertTrue(details.label.contains("15 minutes"), details.label)
+            XCTAssertFalse(app.buttons["work-review"].exists)
+            saveScreenshot(app, named: "C6 evidence on one C4 offer")
+        }
+    }
+
     func testIndependentCacheReadingAndNextAssignment() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]

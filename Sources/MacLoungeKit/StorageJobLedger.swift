@@ -31,6 +31,13 @@ public struct StorageJobLedger: Sendable {
     /// The jobs as saved, without runs whose process is gone; none when nothing was saved yet. Reading takes no lock: a
     /// save replaces the file whole.
     public func read() throws -> StorageJobs {
+        var jobs = try recorded()
+        jobs.prune(alive: Self.alive)
+        return jobs
+    }
+
+    /// No liveness probe or write. Stale reservations can only suppress advice.
+    public func recorded() throws -> StorageJobs {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -41,13 +48,12 @@ public struct StorageJobLedger: Sendable {
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        var jobs: StorageJobs
+        let jobs: StorageJobs
         do {
             jobs = try decoder.decode(StorageJobs.self, from: data)
         } catch {
             throw Unreadable(url: url, reason: "not a jobs file this version reads")
         }
-        jobs.prune(alive: Self.alive)
         return jobs
     }
 

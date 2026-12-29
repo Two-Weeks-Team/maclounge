@@ -207,7 +207,13 @@ struct DashboardView: View {
     private var leadCall: CatCall? {
         guard !reviewingTeam, !reviewingSharing, !reviewingProjects, reviewingMemory == nil, reviewingCache == nil,
               !readingCacheOutcome else { return nil }
-        return catCalls.first { !(sharingClosed && $0.id == "sharing") && !closedCalls.contains($0.id) }
+        return catCalls.first { call in
+            // Seen episodes stay on the box for manual review, without a second bubble.
+            if let work = link.workNotice, call.id == "work:\(work.id)", link.announcingWork != work.id { return false }
+            if let alert = link.storage.pressure, alert.policy == 3, call.id == "box:\(alert.cueID)",
+               link.announcingPressure != alert.cueID { return false }
+            return !(sharingClosed && call.id == "sharing") && !closedCalls.contains(call.id)
+        }
     }
 
     /// What the cat tells about, in the order of `CatSignal`: a waiting decision first, then something to clean up. Each
@@ -252,16 +258,21 @@ struct DashboardView: View {
                                  act: { reviewingCache = review }))
         }
         let storage = link.storage
-        if let alert = storage.pressure {
+        if let alert = storage.pressure, alert.policy != 3 || link.status == .live {
             calls.append(CatCall(signal: .box, id: "box:\(alert.cueID.uuidString)",
                                  text: "\(alert.name) on your Mac. Review what takes the space.",
                                  actionTitle: "Review Files", actionID: "boxReview",
                                  act: keepsStoragePage ? { page = .storage } : nil))
-        } else if let notice = storage.openSuggestion {
+        } else if storage.pressure == nil, let notice = storage.openSuggestion {
             calls.append(CatCall(signal: .box, id: "box:\(notice.id.uuidString)",
                                  text: "Your Mac is low on disk space. Review what takes the space.",
                                  actionTitle: "Review Files", actionID: "boxReview",
                                  act: keepsStoragePage ? { page = .storage } : nil))
+        }
+        if let note = link.workNotice, !note.attachedToOffer {
+            calls.append(CatCall(signal: .box, id: "work:\(note.id)", text: note.question,
+                                 actionTitle: "View Details", actionID: "work-review",
+                                 act: { page = .storage }))
         }
         // What the Mac did with the answer, until the user read it; low disk space is told first.
         if link.cacheOffer == nil, let outcome = link.cache.outcome {
@@ -345,6 +356,9 @@ struct DashboardView: View {
     /// Disk space and the storage suggestion, opened from the drive in the room or the storage signal.
     private var storagePage: some View {
         ScrollView {
+            if let note = link.workNotice, !note.attachedToOffer {
+                workDetails(note, link: link).padding([.top, .horizontal], 16)
+            }
             StorageCard(flow: link.storage, diskFree: link.metrics?.diskFree, isLive: link.status == .live,
                         selected: $selectedFile, request: { link.requestStorage($0) },
                         reviewMove: { approval = $0 }, checkAgain: { link.checkMoveAgain() },
@@ -1122,6 +1136,9 @@ struct CacheOfferSheet: View {
                     } footer: {
                         Text("The build tool makes these files again when it needs them. Moving them to the Trash frees no space until the Trash is emptied. Your Mac checks them again first and moves nothing that changed.")
                     }
+                    if open, let note = link.workNotice, case let .buildFiles(_, _, id) = note.detail, id == offer.id {
+                        Section("Build Files") { workDetails(note, link: link) }
+                    }
                     if open, let current = link.cacheOffer, current.id == offer.id,
                        let previous = current.experience {
                         Section(previous.reading == nil ? "Team experience" : "Based on a previous move") {
@@ -1413,5 +1430,44 @@ private struct CacheDeletionReview: View {
                 }
             }
         }
+    }
+}
+
+private extension WorkNotice {
+    var attachedToOffer: Bool {
+        if case .buildFiles(_, _, .some) = detail { return true }
+        return false
+    }
+
+    var question: String {
+        switch detail {
+        case .buildFiles: "Build files have piled up. Review them?"
+        case .parent: "A Mac job still has finished children."
+        case .runner: "Stop the idle CI runner on this Mac?"
+        }
+    }
+}
+
+@MainActor @ViewBuilder
+private func workDetails(_ note: WorkNotice, link: PhoneLink) -> some View {
+    if let project = link.macProjects?.projects.first(where: { $0.id == note.project }) {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: project.name).font(.headline)
+            switch note.detail {
+            case let .buildFiles(count, bytes, offer):
+                let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                Text("Rebuildable caches (\(count)) occupy \(size). Two checks at least 15 minutes apart found at least 1% of the disk in use by caches.")
+                Text(offer == nil ? "This check moved no files." : "Only the item above is up for review. This total shows space in use.")
+            case let .parent(count, since):
+                Text(count == 1 ? "A parent process still has one finished child to collect." : "One parent process still has \(count) finished children to collect.")
+                Text("First observed \(Date(timeIntervalSince1970: Double(since)).formatted()). The parent may still be in use. Nothing was stopped.")
+            case .runner:
+                Text("The last job finished at least 3 hours ago. No jobs are running or waiting for this runner.")
+                Text("Decide on your Mac whether to stop it. Nothing stops from this screen.")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("work-details")
     }
 }

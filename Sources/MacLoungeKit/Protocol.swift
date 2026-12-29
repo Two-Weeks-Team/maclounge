@@ -143,6 +143,8 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let cacheShared: Bool?
     /// Where the folders of the phone's moved cache are now, for its `cacheReturn` request.
     public let cacheReturn: CacheReturnView?
+    /// Optional read-only observation. No corresponding PhoneStatus action.
+    public let workNotice: WorkNotice?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
@@ -152,7 +154,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
                 sharingRevision: UUID? = nil, sharingStopPending: Bool? = nil,
                 projectQuestion: ProjectQuestion? = nil, projectReceipt: SharingReceipt? = nil, memory: MemoryView? = nil,
                 memoryReceipt: SharingReceipt? = nil, cacheOffer: CacheOffer? = nil, cacheOutcome: CacheOutcome? = nil,
-                cacheShared: Bool? = nil, cacheReturn: CacheReturnView? = nil) {
+                cacheShared: Bool? = nil, cacheReturn: CacheReturnView? = nil, workNotice: WorkNotice? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -179,6 +181,8 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.cacheOutcome = cacheOutcome
         self.cacheShared = cacheShared
         self.cacheReturn = cacheReturn
+        self.workNotice = workNotice?.checked(shared: cacheShared, sharing: phoneSharing, storage: storage,
+                                              selection: projectQuestion, offerID: cacheOffer?.id)
     }
 
     public init(from decoder: Decoder) throws {
@@ -187,6 +191,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
         cacheOutcome = try? container.decodeIfPresent(CacheOutcome.self, forKey: .cacheOutcome)
         cacheShared = try? container.decodeIfPresent(Bool.self, forKey: .cacheShared)
         cacheReturn = try? container.decodeIfPresent(CacheReturnView.self, forKey: .cacheReturn)
+        workNotice = try? container.decodeIfPresent(WorkNotice.self, forKey: .workNotice)
         projectQuestion = try? container.decodeIfPresent(ProjectQuestion.self, forKey: .projectQuestion)
         projectReceipt = try? container.decodeIfPresent(SharingReceipt.self, forKey: .projectReceipt)
         memory = try? container.decodeIfPresent(MemoryView.self, forKey: .memory)
@@ -365,6 +370,6 @@ extension MacPoll {
                        sharingStopPending: sharingStopPending,
                        projectQuestion: projectQuestion, projectReceipt: projectReceipt,
                        memory: memory, memoryReceipt: memoryReceipt, cacheOffer: cacheOffer, cacheOutcome: cacheOutcome,
-                       cacheShared: cacheShared, cacheReturn: cacheReturn)
+                       cacheShared: cacheShared, cacheReturn: cacheReturn, workNotice: visibleWork)
     }
 }

@@ -37,6 +37,8 @@ public enum StorageReason: Codable, Hashable, Sendable {
 /// The starting policy. Each value can be changed; the version goes with every judgement it made.
 public struct StoragePolicy: Codable, Equatable, Sendable {
     public var version = 2
+    /// Free share that starts a local investigation in the combined disk policy.
+    public static let quiet = 0.30
     public var attention = 0.15
     public var caution = 0.10
     public var warning = 0.05
@@ -117,13 +119,20 @@ public struct StorageAlert: Codable, Equatable, Sendable {
 }
 
 extension StorageAlert {
-    /// One id per episode and stage, so a phone announces each raised stage once and never the same one twice.
-    public var cueID: UUID { Self.cueID(episode: episode, stage: stage) }
+    // In v3 the first question covers 90%, the absolute watch and the forecast.
+    // A confirmed 5% ratio or an urgent stage still has its own escalation.
+    public var cueStage: StorageStage {
+        guard policy == 3, stage == .warning else { return stage }
+        for case .ratio(let level, _) in reasons where level >= .warning { return stage }
+        return .caution
+    }
+
+    public var cueID: UUID { Self.cueID(episode: episode, stage: cueStage) }
 
     /// The cues of the stages above this one in the same episode: one already announced means this lower stage
     /// is the episode easing off, which updates the card and brings no visit.
     public var higherCueIDs: [UUID] {
-        StorageStage.allCases.filter { $0 > stage }.map { Self.cueID(episode: episode, stage: $0) }
+        StorageStage.allCases.filter { $0 > cueStage }.map { Self.cueID(episode: episode, stage: $0) }
     }
 
     public static func cueID(episode: UUID, stage: StorageStage) -> UUID {
@@ -202,6 +211,9 @@ public struct StoragePressure: Codable, Equatable, Sendable {
     private var lastAt: TimeInterval?
     private var lastClearAt: TimeInterval?
     private var dropSince: TimeInterval?
+    // Optional so saved v1/v2 pressure still decodes.
+    private var investigating: Bool?
+    private var quietRecovery: TimeInterval?
 
     /// A sudden drop is visible on the Mac at once. Do not consume the phone's
     /// once-per-stage cue until the drop is confirmed.
@@ -224,6 +236,79 @@ public struct StoragePressure: Codable, Equatable, Sendable {
         recoveredSince = nil
         lastClearAt = nil
         dropSince = nil
+    }
+
+    public struct DiskChange: Sendable {
+        /// Start a local investigation only. This grants no authority to change files.
+        public let investigate: Bool
+        /// Housekeeping only. Deliver only a raised pressure change, never a second watch cue.
+        public let watch: StorageWatch.Change?
+        public let pressure: Change?
+        /// Withdraw the previous volume's episode even if this reading raises a new one.
+        public let replacedEpisode: UUID?
+        /// Includes silent start/rearm and a new volume even if neither has a visible stage.
+        public let needsSave: Bool
+    }
+
+    /// v3 entry point. Feed each sample once and save both states, including quiet-only changes.
+    public mutating func observeDisk(
+        _ sample: StorageSample, watch: inout StorageWatch, runsOut: TimeInterval? = nil, job: UInt64?? = nil
+    ) -> DiskChange {
+        let previousVolume = volume
+        let previousQuiet = investigating
+        let previousVersion = policy.version
+        var replaced: UUID?
+        if let volume, volume != sample.volume {
+            replaced = episode
+            self = StoragePressure(policy: policy)
+            // A nil notice means "no update" to StorageFlow. Retire the old ID until
+            // another notice supersedes it, including across a missed poll or relaunch.
+            let retired = watch.notice.map {
+                StorageNotice(id: $0.id, threshold: $0.threshold, resolved: true, openedAt: $0.openedAt)
+            }
+            watch = StorageWatch(threshold: watch.threshold, notice: retired)
+        }
+        if policy.version < 3 {
+            if delivered.contains(StorageStage.warning.rawValue) { delivered.insert(StorageStage.caution.rawValue) }
+            policy.version = 3
+        }
+        let investigate = beginInvestigation(sample)
+        let watched = watch.observe(free: sample.free, now: sample.now, date: sample.date)
+        let change = observe(sample, absolute: watch.openSuggestion == nil ? nil : watch.threshold,
+                             runsOut: runsOut, job: job)
+        let quiet = investigate && stage < .caution
+        let save = watched != nil || change != nil || previousQuiet != investigating
+            || previousVolume != volume || previousVersion != policy.version
+        return DiskChange(investigate: quiet, watch: watched, pressure: change,
+                          replacedEpisode: replaced, needsSave: save)
+    }
+
+    private mutating func beginInvestigation(_ sample: StorageSample) -> Bool {
+        if let last = lastAt, sample.now < last || sample.now - last > StorageLimits.longestSampleGap {
+            quietRecovery = nil
+        }
+        guard let ratio = sample.ratio, ratio <= 1 else {
+            quietRecovery = nil
+            return false
+        }
+        if ratio <= StoragePolicy.quiet {
+            quietRecovery = nil
+            guard investigating != true else { return false }
+            investigating = true
+            return true
+        }
+        // Reuse the configured recovery margin and duration, not a separate timer policy.
+        if investigating == true, ratio >= StoragePolicy.quiet + policy.recoveryMargin {
+            let start = quietRecovery ?? sample.now
+            quietRecovery = start
+            if sample.now - start >= policy.recoveryHold {
+                investigating = nil
+                quietRecovery = nil
+            }
+        } else {
+            quietRecovery = nil
+        }
+        return false
     }
 
     /// Handles one reading. `absolute` is whether the user's alert level (the old 15 GB / 120 s watch) holds now;
@@ -258,16 +343,22 @@ public struct StoragePressure: Codable, Equatable, Sendable {
             let forecast = runsOut.map { $0 <= policy.runsOutWithin } ?? false
             // Two similar warning readings still confirm a stable low-water mark.
             // An urgent trough can have a flat bottom before temporary space returns.
-            let stableWarning = raw == .warning && stage == .warning && lastWarning != nil &&
+            let confirmingDrop = policy.version == 3 && dropSince != nil
+            let stableWarning = raw == .warning && (stage == .warning || confirmingDrop) && lastWarning != nil &&
                 alert.map { abs(Double($0.free) - Double(free)) <= Double(free) * 0.01 } == true
-            if raw >= .warning, ratioLevel < .caution, delivered.isEmpty, free > 10_000_000_000,
+            if raw >= .warning, (ratioLevel < .caution && delivered.isEmpty) || confirmingDrop, free > 10_000_000_000,
                absolute == nil, !forecast, job == nil, !stableWarning, sudden || dropSince != nil {
                 dropSince = dropSince ?? sample.now
             } else {
                 dropSince = nil
             }
             if let start = dropSince, sample.now - start < 45 {
-                visibleLevel = raw
+                // Ask at 90% now. Keep the existing confirmation window for a higher sudden drop.
+                if policy.version == 3 {
+                    ratioLevel = .caution
+                    recoveredSince = nil
+                }
+                visibleLevel = policy.version == 3 ? ratioLevel : raw
                 lastWarning = sample.now
             } else {
                 dropSince = nil
@@ -306,9 +397,11 @@ public struct StoragePressure: Codable, Equatable, Sendable {
         if episode == nil { episode = UUID() }
         let current = StorageAlert(episode: episode!, volume: sample.volume, stage: next, reasons: reasons,
                                    policy: policy.version, free: free, total: sample.total, date: sample.date)
+        let previousCue = alert?.cueStage ?? .clear
         alert = current
-        if dropSince == nil, next >= .caution, (next > before || wasProvisional || delivered.isEmpty),
-           delivered.insert(next.rawValue).inserted { return .raised(current) }
+        if dropSince == nil || policy.version == 3, next >= .caution,
+           current.cueStage > previousCue || wasProvisional || delivered.isEmpty,
+           delivered.insert(current.cueStage.rawValue).inserted { return .raised(current) }
         if next < before { return .lowered(current) }
         if next != before || Set(reasons) != Set(reasonsBefore) { return .updated(current) }
         return nil
@@ -319,7 +412,7 @@ public struct StoragePressure: Codable, Equatable, Sendable {
     private mutating func judgeRatio(_ ratio: Double, now: TimeInterval) {
         let raw = ratioStage(ratio)
         cautionSince = raw >= .caution ? (cautionSince ?? now) : nil
-        let heldLong = cautionSince.map { now - $0 >= policy.cautionHold } ?? false
+        let heldLong = policy.version == 3 || (cautionSince.map { now - $0 >= policy.cautionHold } ?? false)
         var held = raw
         switch raw {
         case .urgent:
