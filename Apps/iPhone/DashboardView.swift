@@ -426,17 +426,18 @@ struct DashboardView: View {
     @ViewBuilder private var connection: some View {
         if link.status == .live {
             Button { page = .connectionHelp } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: link.activeRoute == .wifi ? "wifi" : link.activeRoute == .usb ? "cable.connector" : "laptopcomputer")
-                    Text("Mac").fontWeight(.heavy)
-                    if let route = link.activeRoute {
-                        Text(route.displayName).font(.system(.caption, design: .rounded, weight: .bold))
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .foregroundStyle(LoungeStyle.ink).background(LoungeStyle.lime, in: Capsule())
-                    }
+                HStack(spacing: 6) {
+                    Image(systemName: statusIcon)
+                        .font(.system(size: 19, weight: .semibold))
+                        .frame(width: 22)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .heavy))
+                        .frame(width: 22, height: 22)
+                        .foregroundStyle(LoungeStyle.ink)
+                        .background(LoungeStyle.lime, in: Circle())
                 }
-                .padding(.leading, 13).padding(.trailing, 9)
-                .frame(minHeight: 44)
+                .padding(.horizontal, 11)
+                .frame(height: 44)
                 .printed(LoungeStyle.page, radius: 23, depth: 2, line: LoungeStyle.text)
                 .contentShape(Capsule())
             }
@@ -697,8 +698,11 @@ struct DashboardView: View {
     }
 
     private var statusIcon: String {
-        guard link.status == .live else { return "clock" }
-        return link.activeRoute == .wifi ? "wifi" : "cable.connector"
+        switch link.activeRoute {
+        case .usb: "cable.connector"
+        case .wifi: "wifi"
+        case nil: "laptopcomputer"
+        }
     }
 
     private var statusTitle: String {
@@ -738,7 +742,7 @@ private struct ConnectionHelpView: View {
         SettingsPage {
             VStack(alignment: .leading, spacing: 10) {
                 if link.status == .live {
-                    Text("Connected via \(link.activeRoute?.displayName ?? "MacLounge")")
+                    Text(link.activeRoute.map { "Connected via \($0.displayName)" } ?? "Connected")
                         .font(.system(.title2, design: .rounded, weight: .bold))
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("recoveredConnection")

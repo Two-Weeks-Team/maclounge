@@ -46,7 +46,8 @@ struct LivingRoomView<Header: View>: View {
         GeometryReader { viewport in
             // The room is drawn for a portrait iPhone. Wider screens and landscape keep its proportions and scroll
             // instead of cropping the floor, the bowls or the cat.
-            let scale = min(viewport.size.width / 390, 1.4)
+            // Turning the phone should not magnify the TV beyond the space available for its readings.
+            let scale = min(min(viewport.size.width, viewport.size.height) / 390, 1.4)
             // A scrolling landscape room can move the TV and disk underneath an overlay.
             let landscape = viewport.size.width > viewport.size.height
             let separateHeader = headerAbove || landscape
@@ -75,7 +76,7 @@ struct LivingRoomView<Header: View>: View {
                             .environment(\.roomScale, scale)
                             .frame(width: 390, height: 844)
                             .scaleEffect(scale, anchor: .top)
-                            .frame(width: 390 * scale, height: 844 * scale)
+                            .frame(width: 390 * scale, height: 844 * scale, alignment: .top)
                     }
                     .frame(maxWidth: .infinity)
                 }

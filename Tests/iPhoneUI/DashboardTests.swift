@@ -4209,7 +4209,15 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(wait { status.label.contains("Connected via USB") })
             XCTAssertTrue(status.isHittable)
             XCTAssertGreaterThanOrEqual(status.frame.height, 43.99)
+            XCTAssertGreaterThanOrEqual(status.frame.width, 43.99)
+            XCTAssertEqual(status.label, "Connected via USB")
             capture("USB landscape")
+            status.tap()
+            let connected = app.staticTexts["recoveredConnection"]
+            XCTAssertTrue(connected.waitForExistence(timeout: 5))
+            XCTAssertEqual(connected.label, "Connected via USB")
+            capture("USB connection details")
+            closeManagementPage("Connection Help", in: app)
             reveal(disk, in: app)
             XCTAssertTrue(disk.isHittable)
             capture("Disk landscape")
@@ -4223,6 +4231,8 @@ final class DashboardTests: XCTestCase {
         XCTAssertFalse(status.frame.intersects(disk.frame))
         let tv = app.descendants(matching: .any)["metricsHistory"]
         XCTAssertTrue(tv.exists)
+        print("Paused room: status \(status.frame), time \(stale.frame), TV \(tv.frame), disk \(disk.frame)")
+        XCTAssertTrue(tv.isHittable)
         XCTAssertFalse(stale.frame.intersects(tv.frame))
         XCTAssertFalse(status.frame.intersects(tv.frame))
         let staleName = stale.label
