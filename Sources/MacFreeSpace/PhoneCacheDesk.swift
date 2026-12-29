@@ -80,6 +80,16 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     }
   }
 
+  /// An offer as this Mac saved it just before the iPhone can see it. Local only: no paths leave the Mac.
+  public struct Proposal: Sendable {
+    public let offer: UUID
+    public let scope: PhoneCacheOffer.Scope
+    public let target: String
+    public let cache: BuildCache
+    /// The proposal's own saved number and time. A later task pins these; it never works them out afterwards.
+    public let stamp: CacheHostStamp
+  }
+
   /// What reads and moves files. Tests give synthetic folders and a stand-in for the Trash.
   public struct Tools: @unchecked Sendable {
     public var now: @Sendable () -> Date
@@ -89,6 +99,15 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     public var free: (URL) -> Int64?
     public var restoreIO: ResultCleanup.RestoreIO
     public var second: SecondIO?
+    /// Local lookup only. Return nil unless the current executor, grants and exact
+    /// item aliases still match a committed C5 close. Never send these inputs to the phone.
+    public var closedRow: (@Sendable (UUID, PhoneCacheOffer.Scope, String, BuildCache) -> CacheMoveBridge.PlanRow?)?
+    /// Called once per offer, before the card can be shown, only when the ledger saved its proposal number. It cannot
+    /// hold, change or answer the offer. Without a saved number it is not called, so C5 holds for that offer.
+    public var proposed: (@Sendable (Proposal) -> Void)?
+    /// What the agents on this Mac did for a finished answer, from their own records. Local lookup only; nil when
+    /// nothing can be stood behind. It never changes the result or what moves.
+    public var team: (@Sendable (UUID) -> CacheTeamNote?)?
     /// Reads the moved object before and after a move, on the same volume, for the receipt only. Separate from D3:
     /// with no second choice the reading still stays with the receipt and grants nothing.
     public var volume: CacheReceipt.VolumeReader?
@@ -188,10 +207,18 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     return Self.card(offer, now: now, kept: kept)
   }
 
-  /// What the Mac did with the latest answer, for the registration it came from.
-  public var cacheOutcome: CacheOutcome? {
-    lock.lock(); defer { lock.unlock() }
+  /// Internal checks compare only the receipt. They must not consume the next phone explanation.
+  var receiptOutcome: CacheOutcome? {
+    lock.lock()
+    defer { lock.unlock() }
     return live == nil ? nil : outcome
+  }
+
+  /// Outbound poll only. Read the single-use explanation outside the lock.
+  public var cacheOutcome: CacheOutcome? {
+    let shown = receiptOutcome
+    guard let shown, shown.isFinal, let lookup = tools.team else { return shown }
+    return shown.with(team: lookup(shown.offer))
   }
 
   /// Looks for the one cache to offer, in the background, when no offer or answer is under way and the last look was
@@ -228,6 +255,10 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     }
     // The offer is made now, at the time its approval starts. A stamp the ledger cannot keep stays unknown.
     if best != nil, lockedLive(key) != nil { best?.proposed = tools.ledger.stampProposal(at: now) }
+    // The host keeps its own copy first. An offer taken back below is simply never answered.
+    if let best, let stamp = best.proposed, let pin = tools.proposed {
+      pin(Proposal(offer: best.id, scope: best.scope, target: best.target, cache: best.cache, stamp: stamp))
+    }
     lock.lock(); defer { lock.unlock() }
     searching = false
     // A choice that changed while the folders were read takes the offer back before it is shown.
@@ -519,11 +550,31 @@ public final class PhoneCacheDesk: @unchecked Sendable {
     return look == key ? current(scope) : nil
   }
 
+  // C5 evidence only. A missing or stale close must not change C4's decision.
+  static func pendingRow(_ answer: CacheAnswer, offer: UUID, scope: PhoneCacheOffer.Scope,
+                         target: String, count: Int, current: () -> Bool,
+                         lookup: () -> CacheMoveBridge.PlanRow?) -> CacheMoveBridge.PlanRow? {
+    guard answer.approve, answer.offer == offer, answer.target == target,
+          answer.revision == scope.revision, current(), let row = lookup(), current(),
+          row.offer == offer, row.index >= 0, row.index < count,
+          row.selection == CacheMoveBridge.selectionKey(offer: offer, scope: scope, target: target, index: row.index)
+    else { return nil }
+    return row
+  }
+
   private func respond(_ offer: PhoneCacheOffer, _ answer: CacheAnswer, look key: UUID) -> CacheOutcome {
     var rows: [PhoneCacheOffer.Recovery]?
     var calls = 0
     let mover = tools.mover
-    let result = offer.respond(id: answer.offer, target: answer.target, registration: offer.scope.registration,
+    // Capture once on the live offer, before C4 consumes the answer. Replay never binds.
+    var pending = offer
+    if let lookup = tools.closedRow {
+      pending.closedPlan = Self.pendingRow(answer, offer: offer.id, scope: offer.scope,
+        target: offer.target, count: offer.cache.folders.count,
+        current: { self.lockedCurrent(offer.scope, look: key) != nil },
+        lookup: { lookup(offer.id, offer.scope, offer.target, offer.cache) })
+    }
+    let result = pending.respond(id: answer.offer, target: answer.target, registration: offer.scope.registration,
                                revision: answer.revision, approve: answer.approve,
                                current: { self.lockedCurrent(offer.scope, look: key) }, now: tools.now,
                                activity: tools.activity, ledger: tools.ledger, spent: tools.spent, free: tools.free,

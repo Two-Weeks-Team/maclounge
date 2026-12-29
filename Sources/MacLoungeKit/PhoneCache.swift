@@ -24,6 +24,7 @@ public struct CacheOffer: Codable, Equatable, Identifiable, Sendable {
   /// The names of chosen folders where a cache was not offered only because the user confirmed recent activity in
   /// that project, for this registration. Older Macs omit it. A folder not named here says nothing about activity.
   public let keptByActivity: [String]?
+  public var experience: CacheTeamNote?
 
   public init(id: UUID, target: String, revision: Int, project: String, kind: String, allocated: Int64,
               lastChanged: Date?, expires: Date, secondsLeft: Double, keptByActivity: [String]? = nil) {
@@ -94,9 +95,12 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
   public let freeAfter: Int64?
   public let at: Date?
   public let folders: [Folder]?
+  /// The agents' part, kept apart from the person's answer. Absent when the Mac has nothing it can stand behind.
+  public let team: CacheTeamNote?
 
   public init(offer: UUID, state: State, reason: String? = nil, planned: Int? = nil, moved: Int? = nil,
-              freeBefore: Int64? = nil, freeAfter: Int64? = nil, at: Date? = nil, folders: [Folder]? = nil) {
+              freeBefore: Int64? = nil, freeAfter: Int64? = nil, at: Date? = nil, folders: [Folder]? = nil,
+              team: CacheTeamNote? = nil) {
     self.offer = offer
     self.state = state
     self.reason = reason
@@ -106,6 +110,12 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
     self.freeAfter = freeAfter
     self.at = at
     self.folders = folders
+    self.team = team
+  }
+
+  public func with(team: CacheTeamNote?) -> CacheOutcome {
+    CacheOutcome(offer: offer, state: state, reason: reason, planned: planned, moved: moved, freeBefore: freeBefore,
+                 freeAfter: freeAfter, at: at, folders: folders, team: team)
   }
 
   public var isFinal: Bool { state != .working }
@@ -455,12 +465,12 @@ public struct CacheDecision: Equatable, Sendable {
   public init(restoring saved: Saved = Saved()) {
     scope = saved.scope
     answer = saved.answer
-    recorded = saved.outcome
+    recorded = saved.outcome?.with(team: nil)
     if !hasRecovery { returning = saved.returning }
   }
 
   public var saved: Saved {
-    var snapshot = Saved(answer: answer, outcome: recorded, returning: returning)
+    var snapshot = Saved(answer: answer, outcome: recorded?.with(team: nil), returning: returning)
     if answer != nil || returning?.choice != nil { snapshot.scope = scope }
     return snapshot
   }
@@ -603,6 +613,7 @@ public struct CacheDecision: Equatable, Sendable {
     let activeMove = answer?.offer ?? visibleMove
     visibleMove = nil
     if !secondShared || view == nil || view?.offer != returning?.offer { dismissSecond() }
+    if recorded?.team != nil { recorded = recorded?.with(team: nil) }
     if shared == false {
       // Sharing stopped: nothing chosen before goes on to the Mac, now or when it comes back, and nothing is guessed.
       if let answer {
@@ -620,7 +631,7 @@ public struct CacheDecision: Equatable, Sendable {
     if let outcome {
       // Only the outcome of what this iPhone answered counts; a newer one for the same answer replaces it.
       if let answer, outcome.offer == answer.offer {
-        recorded = outcome
+        recorded = outcome.with(team: nil)
         if outcome.isFinal {
           if outcome.state == .moved, answer.approve {
             returning = Returning(offer: answer.offer, target: answer.target, revision: answer.revision, choice: nil)
@@ -628,7 +639,7 @@ public struct CacheDecision: Equatable, Sendable {
           self.answer = nil
         }
       } else if answer == nil, recorded?.offer == outcome.offer, recorded?.state != .moved, !hasRecovery {
-        recorded = outcome
+        recorded = outcome.with(team: nil)
       }
     }
     if hasRecovery {
@@ -658,12 +669,24 @@ public struct CacheDecision: Equatable, Sendable {
         visibleMove = saved.offer
       }
     }
-    guard let view, let current = returning, view.offer == current.offer else { return }
     // An older look, or an unfinished one of the same number, never replaces a newer one.
-    let stale = returned.map { old in
+    let stale = if let view, let old = returned {
       old.offer == view.offer && old.look == view.look && old.folders != nil && view.folders != nil
         && (view.generation < old.generation || (view.generation == old.generation && view.inFlight && !old.inFlight))
-    } ?? false
+    } else { false }
+    // The original move can explain itself until we have a look for this receipt.
+    // After that, only a current, settled look at the moved row supports the note.
+    let supportsNote = if let view {
+      !stale && view.offer == recorded?.offer && !view.inFlight && view.folders?.first?.state == .moved
+    } else {
+      returned?.offer != recorded?.offer
+    }
+    if secondShared, supportsNote, let saved = recorded, saved.state == .moved, visibleMove == saved.offer,
+       let outcome, outcome.state == .moved, saved.with(team: nil) == outcome.with(team: nil),
+       saved.planned == 1, saved.moved == 1, saved.folders?.count == 1, saved.folders?.first?.state == .moved {
+      recorded = saved.with(team: outcome.team)
+    }
+    guard let view, let current = returning, view.offer == current.offer else { return }
     if stale {
       // D2 may keep showing its settled look, but never send a queued irreversible answer on it.
       dismissSecond()

@@ -196,7 +196,7 @@ public final class PhoneCacheExactItem: @unchecked Sendable {
     public func prepareInvitation() {
         gate.lock.withLock {
             guard let move = gate.move, move.readings.count == 2,
-                  let result = host.cacheOutcome, result.offer == move.card.id,
+                  let result = host.receiptOutcome, result.offer == move.card.id,
                   result.state == .moved, result.planned == 1, result.moved == 1 else { return }
             gate.move?.checking = true
             host.prepareInvitation()

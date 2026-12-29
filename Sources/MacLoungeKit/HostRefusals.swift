@@ -30,7 +30,7 @@ public struct HostRefusals: Equatable, Sendable {
   /// serving another generation refuses them. The same list as `generation_bound` in lounge/schemas/host-frames.json.
   public static let generationBound: Set<String> = [
     "approval_decision", "proposal_decision", "correct", "cancel", "amend", "choose_recipient", "phone_confirm",
-    "room_paste", "room_stop",
+    "room_paste", "room_stop", "cache_work",
   ]
 
   /// Takes the acknowledged frame out of the queue, and keeps it here when the host refused it. An ack without ok

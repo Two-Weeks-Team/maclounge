@@ -1122,6 +1122,15 @@ struct CacheOfferSheet: View {
                     } footer: {
                         Text("The build tool makes these files again when it needs them. Moving them to the Trash frees no space until the Trash is emptied. Your Mac checks them again first and moves nothing that changed.")
                     }
+                    if open, let current = link.cacheOffer, current.id == offer.id,
+                       let previous = current.experience {
+                        Section(previous.reading == nil ? "Team experience" : "Based on a previous move") {
+                            ForEach(Array(previous.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                                .enumerated()), id: \.offset) { item in
+                                Text(item.element).accessibilityIdentifier("cache-prior-\(item.offset)")
+                            }
+                        }
+                    }
                     if let kept = offer.keptByActivity, !kept.isEmpty {
                         Section {
                             Text("Not offered from " + kept.joined(separator: ", ")
@@ -1250,8 +1259,27 @@ struct CacheOutcomeSheet: View {
                             }
                         }
                     }
+                    if let team = outcome.team {
+                        Section {
+                            ForEach(Array(team.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+                                .enumerated()), id: \.offset) { item in
+                                Text(item.element).accessibilityIdentifier("cache-team-\(item.offset)")
+                            }
+                        } header: {
+                            Text("Agents on your Mac")
+                        } footer: {
+                            Text("The agents only gave advice. Your answer decided what moved.")
+                                .accessibilityIdentifier("cache-team-footer")
+                        }
+                    }
                     if latest?.inFlight == true {
                         Text("Your Mac hasn’t confirmed the result yet.")
+                    } else if latest == nil, outcome.state == .moved, link.cache.secondResult == nil,
+                              let previous = link.cache.returned, previous.offer == outcome.offer,
+                              !previous.inFlight, previous.folders?.count == 1, let row = previous.folders?.first {
+                        // Don't let the original receipt overwrite a later check. Only a fresh check can offer Put Back.
+                        Text("Last check: \(row.state.title). Current location unconfirmed.")
+                            .accessibilityIdentifier("cache-previous-check")
                     } else if let folders = checked ?? outcome.folders, !folders.isEmpty {
                         Section {
                             ForEach(Array(folders.enumerated()), id: \.offset) { item in

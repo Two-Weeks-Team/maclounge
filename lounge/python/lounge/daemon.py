@@ -185,6 +185,20 @@ def drained(c):
                     c.enqueue_bridge("error", dict(ref=id, error="old_generation"))
                     c.q("UPDATE inbox SET data='' WHERE id=?", id)
             continue
+        if kind == "cache_work":
+            # Like rooms, AC seals and Core commits cannot share an outer transaction.
+            # Every operation can resume by the exact offer, never from a spool of grants.
+            from .cache_work import respond
+
+            try:
+                reply = respond(c, json.loads(data), current)
+                with c.tx():
+                    if reply:
+                        c.enqueue_bridge("cache_work_reply", reply)
+                    c.q("UPDATE inbox SET data='' WHERE id=?", id)
+            except Exception:
+                unreadable(c, id)
+            continue
         if kind in ROOM_FRAMES:
             room_frame(c, id, data)
             continue
