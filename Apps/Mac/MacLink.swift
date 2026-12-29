@@ -658,9 +658,8 @@ final class MacLink: ObservableObject {
                               memoryReceipt: KnowingYou.shared.memoryReceipt,
                               cacheOffer: cacheCard, cacheOutcome: cacheDesk.cacheOutcome,
                               cacheShared: cacheShared, cacheReturn: cacheDesk.cacheReturn,
-                              workNotice: observation(live, offer: cacheCard),
-                              readGap: gapFrame?.card, readGapReceipt: gapFrame?.receipt)
-            .fittingRoom()
+                              workNotice: observation(live, offer: cacheCard))
+            .withReadGap(gapFrame).fittingRoom()
         let requestAtSend: @MainActor @Sendable () -> MacPoll = { [weak self] in
             guard let gapFrame else { return request }
             guard let self else { return request.withoutReadGap() }

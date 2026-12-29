@@ -74,6 +74,52 @@ final class ReadGapHostTests: XCTestCase {
         try host.receive(status, from: paired.registration, for: frame) { self.live }
     }
 
+    func testIndependentDiskFrameRequiresSharedStorageAndSettledReceivingEvenWithoutRoomSpace() throws {
+        let frame = try offer()
+        let storage = MacStorage(notice: nil, reply: nil)
+        let revision = UUID()
+        func poll(_ sharing: PhoneSharing?, _ disk: MacStorage?, stopping: Bool = false,
+                  room: RoomFrame? = nil) -> MacPoll {
+            MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+                    receipt: nil, storage: disk, room: room, phoneSharing: sharing, sharingRevision: revision,
+                    sharingStopPending: stopping, cacheShared: false).withReadGap(frame)
+        }
+        for withheld in [poll(.receive, nil), poll(.receive, storage, stopping: true),
+                         poll(.receive, .init(notice: nil, reply: nil, withheld: true)),
+                         poll(.unreadable, storage), poll(.notAsked, storage), poll(.decline, storage), poll(nil, storage)] {
+            XCTAssertNil(withheld.readGap)
+            XCTAssertNil(withheld.readGapReceipt)
+        }
+        let room = RoomFrame(sessionID: "s", kind: .delta, roomID: "r",
+                             lines: [.init(seq: 1, author: "a", text: String(repeating: "a", count: Wire.maximumBodyLength))])
+        let trimmed = poll(.receive, storage, room: room).fittingRoom()
+        XCTAssertNil(trimmed.room)
+        XCTAssertEqual(trimmed.sharingRevision, revision)
+        XCTAssertEqual(trimmed.readGap, frame.card)
+        XCTAssertEqual(trimmed.cacheShared, false)
+        let cleared = trimmed.withoutReadGap()
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(cleared)) as? [String: Any]
+        XCTAssertNil(try XCTUnwrap(body)["readGapShared"])
+        XCTAssertNil(cleared.readGap)
+        XCTAssertEqual(cleared.cacheShared, false)
+        var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(trimmed)) as? [String: Any])
+        func decode() throws -> MacPoll {
+            try JSONDecoder().decode(MacPoll.self, from: JSONSerialization.data(withJSONObject: raw))
+        }
+        XCTAssertEqual(try decode(), trimmed)
+        raw["sharingStopPending"] = true
+        XCTAssertNil(try decode().readGap)
+        raw["sharingStopPending"] = false
+        raw["readGapShared"] = nil
+        XCTAssertNil(try decode().readGap)
+        raw["cacheShared"] = true
+        XCTAssertEqual(try decode().readGap, frame.card, "Older senders required both settings.")
+        for unknown in [false, NSNull(), "yes"] as [Any] {
+            raw["readGapShared"] = unknown
+            XCTAssertNil(try decode().readGap)
+        }
+    }
+
     func testOneBellExplicitAcceptanceThenRecoveryAndCountedRecurrence() throws {
         let first = try offer()
         try show(first)

@@ -1243,6 +1243,90 @@ final class DashboardTests: XCTestCase {
             XCTAssertNil(status.cacheAnswer)
             XCTAssertNil(status.cacheReturn?.choice)
             XCTAssertNil(status.cacheReturn?.second)
+            if mac.selection?.reading.isEmpty == true {
+                XCTAssertNil(status.cacheReturn, "An independent disk check cannot ask for a folder lookup.")
+                XCTAssertNil(status.projectAnswer)
+            }
+        }
+    }
+
+    func testReadGapBellWithNoSelectedProjects() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let mac = ReadGapMac(key: key)
+        mac.selection = projectQuestion(reading: [], asking: [])
+        try withReadGapUpdates(mac, key: key) {
+            let review = app.buttons["gap-review"]
+            let offered = review.waitForExistence(timeout: 6)
+            saveScreenshot(app, named: "No projects selected, disk bell")
+            guard offered else { return XCTFail("Missing independent disk suggestion") }
+            XCTAssertTrue(app.buttons["signalBell"].isHittable)
+            review.tap()
+            XCTAssertTrue(app.buttons["gap-accept"].waitForExistence(timeout: 4))
+            saveScreenshot(app, named: "No projects selected, review only")
+            app.buttons["gap-close"].tap()
+        }
+        let closed = try poll(mac.update(), key: key)
+        XCTAssertNil(closed.readGapAnswer)
+        XCTAssertNil(closed.cacheReturn)
+    }
+
+    func testReadGapCanStopAfterLastProjectIsRemovedAtLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let mac = ReadGapMac(key: key)
+        mac.darkAppearance = true
+        mac.selection = projectQuestion(reading: [atlas.id], asking: [])
+        try withReadGapUpdates(mac, key: key, allowing: .accept) {
+            let review = app.buttons["gap-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 6))
+            reveal(review, in: app)
+            review.tap()
+            let accept = app.buttons["gap-accept"]
+            XCTAssertTrue(accept.waitForExistence(timeout: 4))
+            reveal(accept, in: app)
+            accept.tap()
+        }
+        let accepted = try poll(mac.update(), key: key)
+        let id = try XCTUnwrap(accepted.readGapAnswer?.id)
+        try mac.save(accepted)
+        let stop = app.buttons["gap-revoke"]
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertTrue(stop.waitForExistence(timeout: 5))
+            app.buttons["gap-close"].tap()
+            openManagementPage("Settings", in: app)
+            reveal(stop, in: app)
+            saveScreenshot(app, named: "Watching before last project removed")
+        }
+        mac.selection = projectQuestion(reading: [], asking: [])
+        let removed = try mac.update()
+        XCTAssertEqual(removed.cacheShared, false)
+        XCTAssertNil(try poll(removed, key: key).readGapAnswer)
+        try withReadGapUpdates(mac, key: key, allowing: .revoke) {
+            let available = stop.waitForExistence(timeout: 5)
+            if available { reveal(stop, in: app) }
+            saveScreenshot(app, named: "Settings after last project removed")
+            guard available else { return XCTFail("Missing Stop Watching after removing the last project") }
+            XCTAssertTrue(stop.isHittable)
+            XCTAssertGreaterThanOrEqual(stop.frame.height, 43.99)
+            stop.tap()
+        }
+        let stopping = try poll(mac.update(), key: key)
+        XCTAssertEqual(stopping.readGapAnswer?.choice, .revoke)
+        XCTAssertEqual(stopping.readGapAnswer?.revoking, id)
+        XCTAssertNil(stopping.cacheReturn)
+        try mac.save(stopping)
+        try withReadGapUpdates(mac, key: key) {
+            XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
+            let status = app.staticTexts["gap-list-status"]
+            XCTAssertEqual(status.label, "Watching turned off")
+            reveal(status, in: app)
+            saveScreenshot(app, named: "Stop saved without project access")
         }
     }
 

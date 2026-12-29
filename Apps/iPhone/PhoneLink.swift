@@ -247,10 +247,10 @@ final class PhoneLink: ObservableObject {
     /// Called only after authenticating this poll. No saved or queued answer crosses a break in the exchange.
     private func readGapResponse(to poll: MacPoll, registration tag: String, continuous: Bool) -> ReadGapAnswer? {
         if continuous, readGapRegistration == tag,
-           poll.phoneSharing == .decline || poll.cacheShared == false || poll.storage?.withheld == true {
+           poll.phoneSharing == .decline || poll.sharingStopPending == true || poll.storage?.withheld == true {
             retiredReadGapReminder = offeredReadGap?.proposal
         }
-        guard continuous, canUseReadGap(tag), poll.phoneSharing == .receive, poll.cacheShared == true,
+        guard continuous, canUseReadGap(tag), poll.phoneSharing == .receive, poll.sharingStopPending != true,
               let storage = poll.storage, storage.withheld != true, poll.readGap != nil else {
             interruptReadGap()
             return nil

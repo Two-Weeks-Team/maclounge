@@ -131,6 +131,68 @@ final class ProjectReceiptTests: XCTestCase {
         }
     }
 
+    func testDiskReadingConsentAfterRemovingTheLastVerifiedFolder() throws {
+        let f = try Fixture()
+        let tag = "phone"
+        let disk = f.volume
+        let source = ReadGapHost.Live(registration: tag, diskShared: true, sharing: .receive,
+            grant: .init(phone: .init(mac: "mac", registration: tag, generation: "first"),
+                         epoch: "grant", volume: disk, agent: "reader", agentMac: "mac",
+                         canRead: true, canPropose: true, alreadyListed: false, validFrom: 0, validUntil: 600))
+        var time = ReadGapHost.Time(now: 0, uptime: 1)
+        let host = ReadGapHost(folder: f.root, clock: { time })
+        var phone = ReadGapPhone(registration: tag)
+        let desk = f.desk(f.live())
+        var bells = 0
+        func current() -> Live? {
+            Live.current(registration: tag, folders: f.keeper.cacheFolders(in: f.rows),
+                         diskShared: true, sharing: .receive)
+        }
+        func sample(_ second: Int) throws -> ReadGapHost.Frame? {
+            time = .init(now: Double(second), uptime: Double(second + 1))
+            let failure = DiskReading.read(volume: { disk.uuidString }, capacity: { throw CocoaError(.fileReadUnknown) })
+            return try host.observe(failure, at: time, connected: true) { source }
+        }
+        func exchange(_ second: Int, expecting phase: ReadGapConsent.Phase) throws -> ReadGapHost.Frame {
+            let live = current()
+            desk.update(live)
+            let frame = try XCTUnwrap(sample(second))
+            let poll = MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+                               receipt: nil, storage: .init(notice: nil, reply: nil), phoneSharing: .receive,
+                               projectQuestion: f.keeper.question, cacheOffer: desk.cacheOffer,
+                               cacheShared: live != nil, cacheReturn: desk.cacheReturn)
+                .withReadGap(frame).fittingRoom()
+            XCTAssertTrue(try host.maySend(frame) { source })
+            let sent = try Wire.decode(MacPoll.self, body: Wire.encode(poll).dropFirst(4))
+            XCTAssertEqual(sent.cacheShared, live != nil)
+            XCTAssertNil(sent.cacheOffer)
+            XCTAssertNil(sent.cacheReturn)
+            XCTAssertEqual(sent.readGap?.phase, phase)
+            XCTAssertEqual(sent.readGapReceipt, frame.receipt)
+            if phone.receive(sent, registration: tag, now: time.now, markNew: { _ in true }) == .bell { bells += 1 }
+            return frame
+        }
+        func decide(_ choice: ReadGapConsent.Choice, on frame: ReadGapHost.Frame) throws {
+            XCTAssertTrue(phone.choose(choice, for: try XCTUnwrap(phone.card), now: time.now))
+            let answer = try XCTUnwrap(phone.outbound(registration: tag, now: time.now))
+            let status = PhoneStatus(action: nil, readGapAnswer: answer)
+            let saved = try XCTUnwrap(host.receive(status, from: tag, for: frame) { source })
+            XCTAssertTrue(saved.saved)
+            XCTAssertEqual(saved.id, answer.id)
+            desk.receive(status.cacheAnswer, status.cacheReturn, live: current(), registration: tag)
+        }
+        XCTAssertNotNil(current())
+        for t in stride(from: 0, to: 120, by: 5) { XCTAssertNil(try sample(t)) }
+        try decide(.accept, on: exchange(120, expecting: .pending))
+        _ = try exchange(121, expecting: .accepted)
+        XCTAssertTrue(f.keeper.choose(reading: []))
+        XCTAssertNil(current())
+        try decide(.revoke, on: exchange(122, expecting: .accepted))
+        _ = try exchange(123, expecting: .revoked)
+        XCTAssertEqual(bells, 1)
+        XCTAssertEqual(f.moves + f.restores + f.actions, 0)
+    }
+
     func testRemoteOnly() throws { try replacement(remote: "beta", setup: "local-1", label: "remote") }
     func testSetupOnly() throws { try replacement(remote: "alpha", setup: "local-2", label: "setup") }
 

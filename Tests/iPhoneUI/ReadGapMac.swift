@@ -13,6 +13,8 @@ final class ReadGapMac {
     private(set) var latest: ReadGapHost.Frame?
     var failed = true
     var receipt: SharingReceipt?
+    private let revision = UUID()
+    var selection: ProjectQuestion?
     var team: LoungeCard?
     var cache: CacheOffer?
     var darkAppearance = false
@@ -106,9 +108,14 @@ final class ReadGapMac {
     func poll(_ frame: ReadGapHost.Frame?, receipt: SharingReceipt? = nil, sharing: PhoneSharing = .receive,
               shared: Bool = true, storage: MacStorage? = .init(notice: nil, reply: nil),
               team: LoungeCard? = nil) -> MacPoll {
-        MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
+        let request = MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 1, diskFree: nil),
                 receipt: nil, storage: storage, loungeCard: team, darkAppearance: darkAppearance,
-                phoneSharing: sharing, cacheOffer: cache, cacheShared: shared,
+                phoneSharing: sharing, sharingRevision: selection == nil ? nil : revision,
+                projectQuestion: selection, cacheOffer: cache,
+                cacheShared: shared && selection?.reading.isEmpty != true,
                 readGap: frame?.card, readGapReceipt: receipt)
+        // Preserve the legacy and fault-injection polls, including failed receipts.
+        guard shared, receipt == frame?.receipt else { return request }
+        return request.withReadGap(frame).fittingRoom()
     }
 }

@@ -108,7 +108,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
     /// What this Mac can sync beyond the single card, such as `RoomSync.capability`. Earlier apps omit it.
     public let roomCapabilities: [String]?
     /// One room frame, sent only to a phone that said it reads rooms and while the user shares the lounge.
-    public let room: RoomFrame?
+    public private(set) var room: RoomFrame?
     /// A run this phone approved, waiting for its confirmation after the cancel wait.
     public let loungeConfirm: LoungeConfirm?
     /// Requests the Mac's lounge host refused, said for the phone, while the user shares the lounge. Earlier apps omit it.
@@ -138,13 +138,16 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let cacheOffer: CacheOffer?
     /// What this Mac did with the phone's latest cache answer, by its offer.
     public let cacheOutcome: CacheOutcome?
-    /// Whether this Mac shares disk space and requests with this phone now. False ends any cache answer or put back
+    /// Whether this Mac has a current cache scope. False ends any cache answer or put back
     /// still being sent. Earlier apps omit it.
     public let cacheShared: Bool?
     /// Where the folders of the phone's moved cache are now, for its `cacheReturn` request.
     public let cacheReturn: CacheReturnView?
     /// Optional read-only observation. No corresponding PhoneStatus action.
-    public let workNotice: WorkNotice?
+    public private(set) var workNotice: WorkNotice?
+    // Older Macs used cacheShared for disk sharing and receiving together. New Macs
+    // also require selected folders for caches, but not for a verified disk frame.
+    private var readGapShared: Bool?
     /// A saved suggestion and its current status, never the Mac's observation log.
     public private(set) var readGap: ReadGapCard?
     public private(set) var readGapReceipt: SharingReceipt?
@@ -187,7 +190,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.cacheReturn = cacheReturn
         self.workNotice = workNotice?.checked(shared: cacheShared, sharing: phoneSharing, storage: storage,
                                               selection: projectQuestion, offerID: cacheOffer?.id)
-        let allowed = Self.sharesReadGap(phoneSharing, cacheShared, storage)
+        let allowed = cacheShared == true && Self.sharesDisk(phoneSharing, storage, sharingStopPending)
         self.readGap = allowed ? readGap : nil
         self.readGapReceipt = allowed ? readGapReceipt : nil
     }
@@ -223,24 +226,41 @@ public struct MacPoll: Codable, Equatable, Sendable {
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
         // Storage fields from a newer app are ignored the same way.
         storage = try? container.decodeIfPresent(MacStorage.self, forKey: .storage)
-        let allowed = Self.sharesReadGap(phoneSharing, cacheShared, storage)
+        // A malformed explicit scope must never fall back to the legacy flag.
+        if container.contains(.readGapShared) {
+            readGapShared = (try? container.decode(Bool.self, forKey: .readGapShared)) ?? false
+        }
+        let allowed = (readGapShared ?? cacheShared) == true
+            && Self.sharesDisk(phoneSharing, storage, sharingStopPending)
         readGap = allowed ? try? container.decodeIfPresent(ReadGapCard.self, forKey: .readGap) : nil
         readGapReceipt = allowed ? try? container.decodeIfPresent(SharingReceipt.self, forKey: .readGapReceipt) : nil
         // So is a room with a theme or item this app does not know.
         lounge = try? container.decodeIfPresent(LoungeRoom.self, forKey: .lounge)
     }
 
+    /// Attach only a frame issued by the disk host. The transport must still
+    /// recheck that exact frame at delivery, even for an empty project list.
+    public func withReadGap(_ frame: ReadGapHost.Frame?) -> Self {
+        var copy = withoutReadGap()
+        guard let frame, Self.sharesDisk(phoneSharing, storage, sharingStopPending) else { return copy }
+        copy.readGapShared = true
+        copy.readGap = frame.card
+        copy.readGapReceipt = frame.receipt
+        return copy
+    }
+
     /// Preserve every independent poll field if permission for this item
     /// ended while waiting for the phone to supply its challenge.
     public func withoutReadGap() -> Self {
         var copy = self
+        copy.readGapShared = nil
         copy.readGap = nil
         copy.readGapReceipt = nil
         return copy
     }
 
-    private static func sharesReadGap(_ sharing: PhoneSharing?, _ shared: Bool?, _ storage: MacStorage?) -> Bool {
-        sharing == .receive && shared == true && storage != nil && storage?.withheld != true
+    private static func sharesDisk(_ sharing: PhoneSharing?, _ storage: MacStorage?, _ stopPending: Bool?) -> Bool {
+        sharing == .receive && stopPending != true && storage != nil && storage?.withheld != true
     }
 }
 
@@ -391,15 +411,9 @@ extension MacPoll {
         guard room != nil, let plain = try? JSONEncoder().encode(self) else { return self }
         // Sealing adds 28 bytes, the request wraps them in base64 and JSON.
         guard (plain.count + 28) * 4 / 3 + 64 > Wire.maximumBodyLength else { return self }
-        return MacPoll(metrics: metrics, receipt: receipt, visit: visit, storage: storage, lounge: lounge, agent: agent,
-                       loungeCard: loungeCard, darkAppearance: darkAppearance, keepAwake: keepAwake,
-                       roomCapabilities: roomCapabilities, room: nil, loungeConfirm: loungeConfirm,
-                       loungeRefused: loungeRefused, loungeAccess: loungeAccess, phoneSharing: phoneSharing,
-                       sharingReceipt: sharingReceipt, sharingRevision: sharingRevision,
-                       sharingStopPending: sharingStopPending,
-                       projectQuestion: projectQuestion, projectReceipt: projectReceipt,
-                       memory: memory, memoryReceipt: memoryReceipt, cacheOffer: cacheOffer, cacheOutcome: cacheOutcome,
-                       cacheShared: cacheShared, cacheReturn: cacheReturn, workNotice: visibleWork,
-                       readGap: readGap, readGapReceipt: readGapReceipt)
+        var trimmed = self
+        trimmed.room = nil
+        trimmed.workNotice = visibleWork
+        return trimmed
     }
 }
