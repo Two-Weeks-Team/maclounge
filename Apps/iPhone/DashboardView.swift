@@ -1344,7 +1344,12 @@ struct CacheOutcomeSheet: View {
             }
             return lines
         }
-        return outcome.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        let lines = outcome.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        // The poster already reports the original count. The rows below describe a separate check.
+        if outcome.state == .moved, outcome.moved != nil, outcome.planned != nil {
+            return Array(lines.dropFirst())
+        }
+        return lines
     }
 
     private func resultHeading(_ state: CacheOutcome.State) -> some View {
@@ -1377,7 +1382,7 @@ struct CacheOutcomeSheet: View {
                     if let outcome = link.cache.outcome {
                         let checked = latest?.reason == nil && latest?.inFlight == false ? latest?.folders : nil
                         let canRestore = checked != nil && !link.cacheChoice.waiting
-                        let folders = checked ?? outcome.folders
+                        let folders = checked ?? (outcome.state == .moved ? nil : outcome.folders)
                         if outcome.state == .moved, let moved = outcome.moved, let planned = outcome.planned {
                             MovePoster(moved: moved, planned: planned, team: outcome.team)
                         }
@@ -1424,22 +1429,27 @@ struct CacheOutcomeSheet: View {
                                 }
                             }
                         }
-                        if let team = outcome.team {
-                            BuildEvidence(title: "How your team checked", team: team, prefix: "cache-team")
-                        }
+                        // Remember only the disclosure, never an older generation's explanation.
+                        BuildEvidence(title: "How your team checked", team: outcome.team, prefix: "cache-team")
+                            .id(outcome.offer)
                         if latest?.inFlight == true {
                             Text("Your Mac hasn’t confirmed the result yet.")
-                        } else if latest == nil, outcome.state == .moved, link.cache.secondResult == nil,
-                                  let previous = link.cache.returned, previous.offer == outcome.offer,
-                                  !previous.inFlight, previous.folders?.count == 1, let row = previous.folders?.first {
-                            Text("Last check: \(row.state.title). Current location unconfirmed.")
-                                .accessibilityIdentifier("cache-previous-check")
+                        } else if checked == nil, outcome.state == .moved, link.cache.secondResult == nil {
+                            // A repeated move receipt says nothing about where those folders are now.
+                            if let previous = link.cache.returned, previous.offer == outcome.offer,
+                               !previous.inFlight, previous.folders?.count == 1, let row = previous.folders?.first {
+                                Text("Last check: \(row.state.title). Current location unconfirmed.")
+                                    .accessibilityIdentifier("cache-previous-check")
+                            } else {
+                                Text("Current folder locations unconfirmed.")
+                                    .accessibilityIdentifier("cache-previous-check")
+                            }
                         } else if let folders, !folders.isEmpty {
                             VStack(alignment: .leading, spacing: 12) {
                                 if checked != nil { Divider() }
                                 Label(checked != nil ? "Latest folder check by your Mac" : "Folders", systemImage: "folder")
-                                        .font(.headline).accessibilityAddTraits(.isHeader)
-                                        .accessibilityIdentifier(checked != nil ? "cache-folder-check" : "cache-folders")
+                                    .font(.headline).accessibilityAddTraits(.isHeader)
+                                    .accessibilityIdentifier(checked != nil ? "cache-folder-check" : "cache-folders")
                                 ForEach(Array(folders.enumerated()), id: \.offset) { item in
                                     VStack(alignment: .leading, spacing: 8) {
                                         VStack(alignment: .leading, spacing: 4) {

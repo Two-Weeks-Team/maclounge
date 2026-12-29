@@ -95,11 +95,15 @@ struct MovePoster: View {
 
 struct BuildEvidence: View {
     let title: String
-    let team: CacheTeamNote
+    let team: CacheTeamNote?
     let prefix: String
     @State private var expanded = false
 
     var body: some View {
+        if let team { details(team) }
+    }
+
+    private func details(_ team: CacheTeamNote) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
             Button { expanded.toggle() } label: {

@@ -187,7 +187,7 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
     if let freeBefore, let freeAfter {
       lines.append("Free space before: \(bytes(freeBefore)). After: \(bytes(freeAfter)).")
     }
-    if state == .moved { lines.append("The space comes back when the Trash is emptied.") }
+    if state == .moved { lines.append("Moving files to the Trash alone doesn’t free space.") }
     return lines
   }
 }

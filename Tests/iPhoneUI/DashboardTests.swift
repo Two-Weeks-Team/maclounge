@@ -1660,6 +1660,53 @@ final class DashboardTests: XCTestCase {
         XCTAssertNil(try poll(done, key: key).cacheReturn?.choice, "Nor again once sharing comes back.")
     }
 
+    func testOriginalMoveDoesNotDescribeTheCurrentLocationsAfterPutBack() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = try moveBothFolders(app, key: key)
+        let receipt = CacheOutcome(offer: offer.id, state: .moved, planned: 2, moved: 2, folders: movedRows)
+        let mac = UUID()
+        func reading(_ generation: Int, _ states: [CacheOutcome.Folder.State]?) -> MacPoll {
+            let view = states.map { states in
+                CacheReturnView(offer: offer.id, look: mac, generation: generation, inFlight: false,
+                                folders: zip(movedRows, states).map { .init(name: $0.name, state: $1) })
+            }
+            return MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: receipt,
+                           cacheShared: true, cacheReturn: view)
+        }
+        let states: [[CacheOutcome.Folder.State]?] = [[.moved, .putBack], [.putBack, .putBack], nil, [.unknown, .putBack]]
+        let descriptions = ["One back", "Both back", "No current check", "One unknown"]
+        for (index, state) in states.enumerated() {
+            let update = reading(index, state)
+            let answer = try poll(update, key: key)
+            XCTAssertNil(answer.cacheAnswer)
+            XCTAssertNil(answer.cacheReturn?.choice)
+            try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+                if index == 0 { openBox("cache-result", app) }
+                let count = app.staticTexts["cache-count"]
+                XCTAssertTrue(count.waitForExistence(timeout: 5))
+                XCTAssertEqual(count.label, "2 of 2")
+                XCTAssertFalse(app.staticTexts["cache-credited-bytes"].exists)
+                XCTAssertFalse(app.staticTexts["The space comes back when the Trash is emptied."].exists)
+                XCTAssertEqual(app.staticTexts["cache-outcome-0"].label, "Moving files to the Trash alone doesn’t free space.")
+                for row in 0...1 {
+                    let folder = app.descendants(matching: .any)["cache-folder-\(row)"]
+                    if let state {
+                        XCTAssertTrue(folder.waitForExistence(timeout: 3))
+                        XCTAssertTrue(folder.label.contains(state[row].title), folder.label)
+                    } else {
+                        XCTAssertFalse(folder.exists)
+                        XCTAssertTrue(app.staticTexts["cache-previous-check"].exists)
+                    }
+                    XCTAssertEqual(app.buttons["cache-putback-\(row)"].exists, state?[row] == .moved)
+                }
+                saveScreenshot(app, named: "Original move - " + descriptions[index])
+            }
+        }
+    }
+
     /// The Mac's look changes while Put Back is being confirmed: the older question saves and sends nothing, the board
     /// says to choose again, and a new choice is made on the look shown now.
     func testAPutBackConfirmedAfterTheMacsLookChangedSendsNothing() throws {
