@@ -1113,6 +1113,7 @@ final class DashboardTests: XCTestCase {
         let key = try registerTestMac(in: app)
         let box = app.buttons["signalBox"]
         let details = app.descendants(matching: .any)["work-details"]
+        let sharingRevision = UUID()
         let question = projectQuestion(reading: [atlas.id], asking: [])
         let runner = WorkNotice(id: UUID(), project: atlas.id, detail: .runner)
         func update(_ note: WorkNotice? = nil, shared: Bool = true, pressure: StorageAlert? = nil,
@@ -1122,7 +1123,7 @@ final class DashboardTests: XCTestCase {
             let metrics = Metrics(cpuPercent: 3, memoryUsed: 10, memoryTotal: 100,
                                   diskFree: shared ? pressure?.free ?? 30_000_000_000 : nil,
                                   diskTotal: shared ? 100_000_000_000 : nil)
-            return MacPoll(metrics: metrics, receipt: nil, storage: disk, phoneSharing: .receive,
+            return MacPoll(metrics: metrics, receipt: nil, storage: disk, phoneSharing: .receive, sharingRevision: sharingRevision,
                            projectQuestion: question, cacheOffer: offer, cacheShared: shared, workNotice: note)
         }
         func review(_ title: String, _ expected: String) {
