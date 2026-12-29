@@ -47,16 +47,21 @@ struct LivingRoomView<Header: View>: View {
             // The room is drawn for a portrait iPhone. Wider screens and landscape keep its proportions and scroll
             // instead of cropping the floor, the bowls or the cat.
             let scale = min(viewport.size.width / 390, 1.4)
+            // A scrolling landscape room can move the TV and disk underneath an overlay.
+            let landscape = viewport.size.width > viewport.size.height
+            let separateHeader = headerAbove || landscape
             // The header and its menu stay out of the scrolling room: a menu button inside a scroll view does not open
             // reliably, and the status and menu should stay in reach wherever the room is scrolled.
             VStack(spacing: 6) {
-                if headerAbove, !covered {
-                    header().padding(.top, 49)
+                if separateHeader, !covered {
+                    header()
+                        .padding(.horizontal, landscape ? 48 : 0)
+                        .padding(.top, landscape ? 8 : 49)
                 }
                 ScrollViewReader { scroller in
                 ScrollView {
                     VStack(spacing: 8) {
-                        if headerAbove { captions }
+                        if separateHeader { captions }
                         if headerAbove, let decision {
                             // At large text the decision is not squeezed into the TV: it all goes on one board.
                             TeamBoard(decision: decision, expanded: true).padding(.horizontal, 16)
@@ -106,7 +111,7 @@ struct LivingRoomView<Header: View>: View {
             .accessibilityValue("\(dark ? "Dark" : "Light"), \(layout.theme.title)")
             .overlay(alignment: .top) {
                 // Under a page the header is left out, so VoiceOver and UI queries meet only the page.
-                if !headerAbove, !covered {
+                if !separateHeader, !covered {
                     VStack(spacing: 5) {
                         header()
                         captions

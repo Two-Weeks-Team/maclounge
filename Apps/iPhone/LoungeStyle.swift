@@ -51,3 +51,12 @@ struct LoungeAction: ButtonStyle {
             .opacity(enabled ? 1 : 0.58)
     }
 }
+
+/// Depress the printed surface without moving the button's hit area.
+struct LoungePress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .offset(y: configuration.isPressed ? 2 : 0)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+    }
+}

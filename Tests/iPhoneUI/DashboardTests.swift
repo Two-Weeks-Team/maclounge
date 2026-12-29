@@ -4158,6 +4158,71 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(feedback.label, "Allow screen recording on your Mac to take a screenshot.")
     }
 
+    func testRoomConnectionAtLargestTextInLandscape() throws {
+        try checkLandscape(largest: true)
+    }
+
+    func testRoomConnectionInLandscape() throws {
+        try checkLandscape(largest: false)
+    }
+
+    private func checkLandscape(largest: Bool) throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        if largest {
+            app.terminate()
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+            app.launch()
+        }
+        func capture(_ stage: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = stage + (largest ? " largest" : " default")
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let help = app.buttons["connectionHelp"]
+        XCTAssertTrue(help.waitForExistence(timeout: 6))
+        let menu = app.buttons["managementMenu"]
+        XCTAssertEqual(help.label, "Connection Help")
+        XCTAssertEqual(menu.label, "MacLounge Menu")
+        for button in [menu, help] {
+            XCTAssertTrue(button.isHittable)
+            XCTAssertGreaterThanOrEqual(button.frame.width, 43.99)
+            XCTAssertGreaterThanOrEqual(button.frame.height, 43.99)
+        }
+        capture("Waiting portrait")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(wait { app.frame.width > app.frame.height && help.isHittable })
+        let status = app.descendants(matching: .any)["linkStatus"]
+        XCTAssertEqual(status.label, "Waiting for USB or Wi-Fi")
+        capture("Waiting landscape")
+        let disk = app.descendants(matching: .any)["diskFree"]
+        try withDashboardUpdates(MacPoll(metrics: loungeMetrics, receipt: nil), key: key) {
+            XCTAssertTrue(wait { status.label.contains("Connected via USB") })
+            XCTAssertTrue(status.isHittable)
+            XCTAssertGreaterThanOrEqual(status.frame.height, 43.99)
+            capture("USB landscape")
+            reveal(disk, in: app)
+            XCTAssertTrue(disk.isHittable)
+            capture("Disk landscape")
+        }
+        let stale = app.staticTexts["lastReading"]
+        XCTAssertTrue(stale.waitForExistence(timeout: 12))
+        XCTAssertTrue(stale.label.contains(":"))
+        XCTAssertTrue(help.isHittable)
+        capture("Paused landscape")
+        XCTAssertFalse(stale.frame.intersects(disk.frame))
+        XCTAssertFalse(status.frame.intersects(disk.frame))
+        let staleName = stale.label
+        help.tap()
+        XCTAssertTrue(app.navigationBars["Connection Help"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["helpConnectionStatus"].label, "Updates Paused")
+        XCTAssertEqual(app.staticTexts["helpLastReading"].label, staleName)
+    }
+
     func testLandscapeKeepsTheLoungeFloorAndCatVisible() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion"]

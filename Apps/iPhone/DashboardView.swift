@@ -415,56 +415,95 @@ struct DashboardView: View {
                 .accessibilityLabel(text)
                 .accessibilityIdentifier("keepAwakeStatus")
             Button("Stop") { link.stopKeepAwake() }
+                .frame(minWidth: 44, minHeight: 44)
                 .disabled(link.keepAwakeStop != nil && link.keepAwakeStop == link.keepAwake?.id)
                 .accessibilityLabel("Stop Keep Awake")
                 .accessibilityIdentifier("keepAwakeStop")
         }
     }
 
+    /// Keep the connection and menu at the edges. The window, cat and readings stay between them.
+    @ViewBuilder private var connection: some View {
+        if link.status == .live {
+            Button { page = .connectionHelp } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: link.activeRoute == .wifi ? "wifi" : link.activeRoute == .usb ? "cable.connector" : "laptopcomputer")
+                    Text("Mac").fontWeight(.heavy)
+                    if let route = link.activeRoute {
+                        Text(route.displayName).font(.system(.caption, design: .rounded, weight: .bold))
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .foregroundStyle(LoungeStyle.ink).background(LoungeStyle.lime, in: Capsule())
+                    }
+                }
+                .padding(.leading, 13).padding(.trailing, 9)
+                .frame(minHeight: 44)
+                .printed(LoungeStyle.page, radius: 23, depth: 2, line: LoungeStyle.text)
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel(statusTitle)
+            .accessibilityHint("Opens Connection Help")
+            .accessibilityIdentifier("linkStatus")
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: link.status == .waiting ? "clock" : "pause.fill")
+                    .frame(width: 26, height: 26).background(LoungeStyle.butter, in: Circle())
+                    .foregroundStyle(LoungeStyle.ink).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(link.status == .waiting ? "Waiting for Mac" : "Updates Paused")
+                        .accessibilityLabel(statusTitle)
+                        .accessibilityIdentifier("linkStatus")
+                    if link.status == .waiting {
+                        Text("USB or Wi-Fi").accessibilityHidden(true)
+                    } else if let last = link.lastReading {
+                        Text("\(last.route.displayName) · \(last.date.formatted(date: .omitted, time: .shortened))")
+                            .accessibilityLabel("Last \(last.route.displayName) update · \(last.date.formatted(date: .abbreviated, time: .shortened))")
+                            .accessibilityIdentifier("lastReading")
+                    }
+                }
+                .font(.system(.footnote, design: .rounded, weight: .bold))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 5)
+                Button { page = .connectionHelp } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 21, weight: .semibold))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Connection Help")
+                .accessibilityIdentifier("connectionHelp")
+            }
+            .padding(.leading, 10)
+            .printed(LoungeStyle.page, radius: 23, depth: 2, line: LoungeStyle.text)
+        }
+    }
+
     private var roomHeader: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 9) {
-                Image(systemName: "laptopcomputer").font(.system(size: 22))
-                Text("Mac").font(.system(size: 18, weight: .bold))
-                Circle().fill(link.status == .live ? Color.green : .orange).frame(width: 7, height: 7)
-                Text(statusTitle).font(.system(size: 13, weight: .semibold))
-                    .accessibilityIdentifier("linkStatus")
+            HStack(spacing: 10) {
+                connection
                 Spacer(minLength: 0)
-                if link.status != .live {
-                    Button { page = .connectionHelp } label: {
-                        Image(systemName: "questionmark.circle")
-                            .font(.system(size: 20, weight: .semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                Group {
+                    if reviewingTeam || reviewingSharing {
+                        Button { if reviewingSharing { closeSharing() } else { reviewingTeam = false } } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 17, weight: .bold))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .accessibilityLabel("Back to the room")
+                        .accessibilityIdentifier("team-close")
+                    } else {
+                        managementMenu(ink: LoungeStyle.text)
                     }
-                    .frame(width: 44, height: 44)
-                    .fixedSize()
-                    .accessibilityLabel("Connection Help")
-                    .accessibilityIdentifier("connectionHelp")
                 }
-                if reviewingTeam || reviewingSharing {
-                    Button { if reviewingSharing { closeSharing() } else { reviewingTeam = false } } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .bold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .accessibilityLabel("Back to the room")
-                    .accessibilityIdentifier("team-close")
-                } else {
-                    managementMenu(ink: .primary)
-                }
+                .printed(LoungeStyle.page, radius: 22, depth: 2, line: LoungeStyle.text)
             }
-            .lineLimit(1).minimumScaleFactor(0.75)
+            .font(.system(.subheadline, design: .rounded, weight: .bold))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .foregroundStyle(LoungeStyle.text)
-            .padding(.horizontal, 12)
-            .printed(LoungeStyle.page, radius: 25, depth: 2)
+            .buttonStyle(LoungePress())
             .padding(.horizontal, 16)
             if let error = link.errorMessage {
-                Text(error).padding(7).background(.regularMaterial, in: Capsule())
-            } else if link.status == .stale {
-                LastReadingLabel(link: link).padding(7).background(.regularMaterial, in: Capsule())
-                    .accessibilityIdentifier("lastReading")
+                Text(error).padding(7).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
             }
             // A Mac action's result stays in view while updates pause, as it did on the earlier dashboard.
             if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
@@ -705,6 +744,10 @@ private struct ConnectionHelpView: View {
                         .accessibilityIdentifier("recoveredConnection")
                     Text("Your Mac is sending readings. You can return to the dashboard.")
                 } else {
+                    Text(link.status == .stale ? "Updates Paused" : "Waiting for USB or Wi-Fi")
+                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("helpConnectionStatus")
                     LastReadingLabel(link: link)
                         .accessibilityIdentifier("helpLastReading")
                         .font(.headline)
