@@ -669,20 +669,24 @@ public struct CacheDecision: Equatable, Sendable {
         visibleMove = saved.offer
       }
     }
-    if secondShared, let saved = recorded, saved.state == .moved, visibleMove == saved.offer,
-       let outcome, outcome.state == .moved, saved.with(team: nil) == outcome.with(team: nil),
-       saved.planned == 1, saved.moved == 1, saved.folders?.count == 1, saved.folders?.first?.state == .moved,
-       view == nil || (view?.offer == saved.offer && view?.inFlight == false && view?.folders?.first?.state == .moved) {
-      recorded = saved.with(team: outcome.team)
-    } else if recorded?.team != nil {
-      recorded = recorded?.with(team: nil)
-    }
-    guard let view, let current = returning, view.offer == current.offer else { return }
     // An older look, or an unfinished one of the same number, never replaces a newer one.
-    let stale = returned.map { old in
+    let stale = if let view, let old = returned {
       old.offer == view.offer && old.look == view.look && old.folders != nil && view.folders != nil
         && (view.generation < old.generation || (view.generation == old.generation && view.inFlight && !old.inFlight))
-    } ?? false
+    } else { false }
+    // The original move can explain itself until we have a look for this receipt.
+    // After that, only a current, settled look at the moved row supports the note.
+    let supportsNote = if let view {
+      !stale && view.offer == recorded?.offer && !view.inFlight && view.folders?.first?.state == .moved
+    } else {
+      returned?.offer != recorded?.offer
+    }
+    if secondShared, supportsNote, let saved = recorded, saved.state == .moved, visibleMove == saved.offer,
+       let outcome, outcome.state == .moved, saved.with(team: nil) == outcome.with(team: nil),
+       saved.planned == 1, saved.moved == 1, saved.folders?.count == 1, saved.folders?.first?.state == .moved {
+      recorded = saved.with(team: outcome.team)
+    }
+    guard let view, let current = returning, view.offer == current.offer else { return }
     if stale {
       // D2 may keep showing its settled look, but never send a queued irreversible answer on it.
       dismissSecond()

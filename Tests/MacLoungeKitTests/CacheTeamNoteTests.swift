@@ -95,6 +95,36 @@ final class CacheTeamNoteTests: XCTestCase {
     XCTAssertNil(decision.outcome)
   }
 
+  func testMissingOrLateLookCannotReviveAnExplanationAfterPutBackOrAnUnknownLocation() throws {
+    let note = try JSONDecoder().decode(CacheTeamNote.self, from: Data(built.utf8))
+    let id = UUID(), look = UUID()
+    let response = CacheOutcome(offer: id, state: .moved, planned: 1, moved: 1,
+                                folders: [.init(name: "build", state: .moved)], team: note)
+    func location(_ generation: Int, _ state: CacheOutcome.Folder.State) -> CacheReturnView {
+      CacheReturnView(offer: id, look: look, generation: generation, inFlight: false,
+                      folders: [.init(name: "build", state: state)])
+    }
+    for state in [CacheOutcome.Folder.State.putBack, .unknown] {
+      var decision = CacheDecision(restoring: .init(answer: .init(offer: id, target: "row", revision: 1, approve: true)))
+      decision.receive(offer: nil, outcome: response, now: 1, shared: true)
+      XCTAssertEqual(decision.outcome?.team, note)
+      let latest = location(2, state)
+      decision.receive(offer: nil, outcome: response, now: 2, shared: true, returned: latest)
+      XCTAssertNil(decision.outcome?.team)
+      for report in [nil, location(1, .moved)] {
+        var phone = decision
+        phone.receive(offer: nil, outcome: response, now: 3, shared: true, returned: report)
+        XCTAssertEqual(phone.returned, latest)
+        XCTAssertFalse(phone.canPutBack(0))
+        XCTAssertNil(phone.outcome?.team, "location=\(state), late generation=\(String(describing: report?.generation))")
+        XCTAssertNil(phone.saved.outcome?.team)
+        phone.receive(offer: nil, outcome: response, now: 4, shared: true, returned: location(3, .moved))
+        XCTAssertEqual(phone.outcome?.team, note)
+        XCTAssertTrue(phone.canPutBack(0))
+      }
+    }
+  }
+
   func testAnOlderMacWithoutTheNoteStillDecodes() throws {
     let old = #"{"offer":"00000000-0000-0000-0000-000000000001","state":"kept"}"#
     XCTAssertNil(try JSONDecoder().decode(CacheOutcome.self, from: Data(old.utf8)).team)
