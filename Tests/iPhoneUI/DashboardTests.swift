@@ -1252,18 +1252,44 @@ final class DashboardTests: XCTestCase {
             app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "cache-folder-\(index)", text)).firstMatch
         }
-        let first = look(0, [.moved, .moved])
-        try withDashboardUpdates(first, key: key, rejectLoungeReplies: true) {
+        let earlier = app.staticTexts["cache-outcome-0"]
+        let latest = app.descendants(matching: .any)["cache-folder-check"]
+        let notice = "No final result came back. This iPhone won’t resend that answer."
+        try withDashboardUpdates(shared, key: key, rejectLoungeReplies: true) {
             openBox("cache-result", app)
             XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
-            XCTAssertTrue(app.staticTexts["cache-outcome-0"].label.contains("Sharing stopped before your Mac said what happened"))
+            XCTAssertTrue(app.staticTexts["Earlier answer"].exists)
+            XCTAssertEqual(earlier.label, notice)
+            XCTAssertFalse(latest.exists)
+            XCTAssertFalse(app.buttons["cache-putback-0"].exists)
+            saveScreenshot(app, named: "Earlier cache answer without a folder check")
+        }
+        let first = look(0, [.moved, .moved])
+        try withDashboardUpdates(first, key: key, rejectLoungeReplies: true) {
             XCTAssertTrue(folder(0, says: "In the Trash").waitForExistence(timeout: 5))
+            XCTAssertTrue(latest.exists)
+        }
+        // Keep the receipt, but never label the previous response as a new check.
+        try withDashboardUpdates(shared, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(folder(0, says: "In the Trash").exists)
+            XCTAssertFalse(app.buttons["cache-putback-1"].exists)
+            XCTAssertEqual(earlier.label, notice)
+        }
+        XCTAssertNil(try poll(shared, key: key).cacheAnswer)
+        try withDashboardUpdates(first, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(folder(0, says: "In the Trash").waitForExistence(timeout: 5))
+            XCTAssertEqual(earlier.label, notice)
+            XCTAssertEqual(latest.label, "Latest folder check by your Mac")
+            XCTAssertTrue(app.staticTexts["Put Back sends a new request for just the folder you choose."].exists)
             let put = app.buttons["cache-putback-1"]
             XCTAssertTrue(put.waitForExistence(timeout: 5))
             XCTAssertEqual(put.label, "Put back target/debug/incremental/b")
             saveScreenshot(app, named: "Build files to put back")
             put.tap()
             XCTAssertTrue(app.buttons["cache-putback-confirm"].firstMatch.waitForExistence(timeout: 5))
+            let message = "Your Mac checks that target/debug/incremental/b is still in the Trash and its original location is empty."
+            XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 5))
             saveScreenshot(app, named: "Put back asked")
             app.buttons["cache-putback-confirm"].firstMatch.tap()
             XCTAssertTrue(folder(1, says: "Asking your Mac to put it back").waitForExistence(timeout: 5))
@@ -1278,6 +1304,8 @@ final class DashboardTests: XCTestCase {
             XCTAssertTrue(folder(1, says: "Put back").waitForExistence(timeout: 5))
             XCTAssertFalse(app.buttons["cache-putback-1"].exists)
             XCTAssertTrue(app.buttons["cache-putback-0"].waitForExistence(timeout: 5))
+            XCTAssertEqual(earlier.label, notice)
+            XCTAssertEqual(latest.label, "Latest folder check by your Mac")
             saveScreenshot(app, named: "Build files put back")
             app.buttons["cache-putback-0"].tap()
             XCTAssertTrue(app.buttons["cache-putback-confirm"].firstMatch.waitForExistence(timeout: 5))

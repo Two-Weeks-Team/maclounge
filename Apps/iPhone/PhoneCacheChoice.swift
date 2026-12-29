@@ -54,6 +54,9 @@ struct PhoneCacheChoice: Equatable {
     private(set) var unsaved: Unsaved?
     private var needsCheckpoint = false
     private var mayQuery = false
+    // The decision keeps a previous look for ordering and retries. Only a matching
+    // view actually in the latest poll can describe the current folder locations.
+    private(set) var folderCheck: CacheReturnView?
     private var selected: Selection?
     private(set) var notSent = false
     var waiting: Bool { selected != nil }
@@ -164,6 +167,7 @@ struct PhoneCacheChoice: Equatable {
         }
         interrupt()
         mayQuery = false
+        folderCheck = nil
         unsaved = nil
         cache.receive(offer: nil, outcome: nil, now: now, shared: false)
         cache.scope = nil
@@ -204,6 +208,7 @@ struct PhoneCacheChoice: Equatable {
             }
         }
         cache.receive(offer: poll.cacheOffer, outcome: outcome, now: now, shared: poll.cacheShared, returned: view)
+        folderCheck = mayQuery && view == cache.returned && view?.offer == cache.outcome?.offer ? view : nil
         // The notice belongs to what the user tapped. It ends with that offer or that result, and says nothing about
         // anything newer.
         switch unsaved {

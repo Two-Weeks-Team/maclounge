@@ -155,6 +155,10 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
     return sentences.joined(separator: " ")
   }
 
+  // A changed project or a pending setting can also end delivery. Only the missing
+  // final reply and the end of retransmission are known, including on older phones.
+  fileprivate static let stoppedAnswer = "No final result came back. This iPhone won’t resend that answer."
+
   /// Sentences for the result board, each from a value the Mac sent.
   public func lines(bytes: (Int64) -> String) -> [String] {
     var lines: [String] = []
@@ -166,7 +170,10 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
     case .kept: lines.append("Kept. Nothing moved.")
     case .notMoved, .partial, .unknown: break
     }
-    if let reason { lines.append(reason) }
+    if let reason {
+      let oldNotice = "Sharing stopped before your Mac said what happened. Nothing more is sent for this answer."
+      lines.append(state == .unknown && reason == oldNotice ? Self.stoppedAnswer : reason)
+    }
     if let freeBefore, let freeAfter {
       lines.append("Free space before: \(bytes(freeBefore)). After: \(bytes(freeAfter)).")
     }
@@ -603,7 +610,7 @@ public struct CacheDecision: Equatable, Sendable {
           returning = Returning(offer: answer.offer, target: answer.target, revision: answer.revision, choice: nil)
         }
         recorded = CacheOutcome(offer: answer.offer, state: .unknown,
-                                reason: "Sharing stopped before your Mac said what happened. Nothing more is sent for this answer.")
+                                reason: CacheOutcome.stoppedAnswer)
         self.answer = nil
       }
       returning?.choice = nil

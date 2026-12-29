@@ -1177,10 +1177,10 @@ struct CacheOutcomeSheet: View {
     @State private var reviewing: PhoneCacheChoice.Prompt?
     @Environment(\.scenePhase) private var phase
 
-    /// The Mac's latest look at the folders when it is for this result; otherwise what the result said.
-    private func folders(_ outcome: CacheOutcome) -> [CacheOutcome.Folder]? {
-        if let look = link.cache.returned, look.offer == outcome.offer, let folders = look.folders { return folders }
-        return outcome.folders
+    private var latest: CacheReturnView? {
+        guard link.status == .live, let check = link.cacheChoice.folderCheck,
+              check.offer == link.cache.outcome?.offer else { return nil }
+        return check
     }
 
     private func moveLines(_ outcome: CacheOutcome) -> [String] {
@@ -1200,11 +1200,8 @@ struct CacheOutcomeSheet: View {
         return outcome.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
     }
 
-    private func status(_ index: Int, _ folder: CacheOutcome.Folder, _ outcome: CacheOutcome) -> String {
+    private func status(_ index: Int, _ folder: CacheOutcome.Folder) -> String {
         if link.cache.returning?.choice?.indices.contains(index) == true { return "Asking your Mac to put it back." }
-        if let look = link.cache.returned, look.offer == outcome.offer, look.inFlight {
-            return "Your Mac hasn’t confirmed the result yet."
-        }
         return folder.state.title + (folder.why.map { ". " + $0 } ?? "")
     }
 
@@ -1212,14 +1209,18 @@ struct CacheOutcomeSheet: View {
         NavigationStack {
             List {
                 if let outcome = link.cache.outcome {
+                    let checked = latest?.reason == nil && latest?.inFlight == false ? latest?.folders : nil
+                    let canRestore = checked != nil && !link.cacheChoice.waiting
                     Section {
-                        if outcome.state == .moved {
+                        if outcome.state == .unknown && outcome.folders == nil {
+                            Text("Earlier answer").font(.headline).accessibilityAddTraits(.isHeader)
+                        } else if outcome.state == .moved {
                             Text("Original move to Trash").font(.headline).accessibilityAddTraits(.isHeader)
                         }
                         ForEach(Array(moveLines(outcome).enumerated()), id: \.offset) { item in
                             Text(item.element).accessibilityIdentifier("cache-outcome-\(item.offset)")
                         }
-                        if let look = link.cache.returned, look.offer == outcome.offer, let reason = look.reason {
+                        if let reason = latest?.reason {
                             Text(reason).accessibilityIdentifier("cache-return-reason")
                         }
                         if let folder = link.cacheChoice.putBackUnsaved(outcome) {
@@ -1249,7 +1250,9 @@ struct CacheOutcomeSheet: View {
                             }
                         }
                     }
-                    if let folders = folders(outcome), !folders.isEmpty {
+                    if latest?.inFlight == true {
+                        Text("Your Mac hasn’t confirmed the result yet.")
+                    } else if let folders = checked ?? outcome.folders, !folders.isEmpty {
                         Section {
                             ForEach(Array(folders.enumerated()), id: \.offset) { item in
                                 VStack(alignment: .leading, spacing: 8) {
@@ -1261,13 +1264,13 @@ struct CacheOutcomeSheet: View {
                                         }
                                         if result == nil || (link.cache.secondResult?.state != .completed &&
                                                              link.cache.secondResult?.state != .unknown) {
-                                            Text(status(item.offset, item.element, outcome)).foregroundStyle(.secondary)
+                                            Text(status(item.offset, item.element)).foregroundStyle(.secondary)
                                         }
                                     }
                                     .fixedSize(horizontal: false, vertical: true)
                                     .accessibilityElement(children: .combine)
                                     .accessibilityIdentifier("cache-folder-\(item.offset)")
-                                    if !link.cacheChoice.waiting && link.cache.canPutBack(item.offset) {
+                                    if canRestore && link.cache.canPutBack(item.offset) {
                                         Button("Put Back") { confirming = link.askPutBack(item.offset) }
                                             .buttonStyle(.bordered)
                                             .accessibilityLabel("Put back \(item.element.name)")
@@ -1276,10 +1279,16 @@ struct CacheOutcomeSheet: View {
                                 }
                             }
                         } header: {
-                            Text("Folders")
+                            if checked != nil {
+                                Text("Latest folder check by your Mac")
+                                    .textCase(nil)
+                                    .accessibilityIdentifier("cache-folder-check")
+                            } else {
+                                Text("Folders")
+                            }
                         } footer: {
-                            if !link.cacheChoice.waiting && folders.indices.contains(where: link.cache.canPutBack) {
-                                Text("Put Back moves a folder from the Trash to where it was. Your Mac checks it again first.")
+                            if canRestore && folders.indices.contains(where: link.cache.canPutBack) {
+                                Text("Put Back sends a new request for just the folder you choose.")
                             }
                         }
                     }
@@ -1301,7 +1310,7 @@ struct CacheOutcomeSheet: View {
                 Button("Cancel", role: .cancel) { confirming = nil }
             } message: { ask in
                 // The folder as it was shown when Put Back was tapped: that is what the confirmation puts back.
-                Text("\(ask.row.folder.name) goes from the Trash back to where it was, and takes up space again.")
+                Text("Your Mac checks that \(ask.row.folder.name) is still in the Trash and its original location is empty.")
             }
             .navigationTitle("Build Files")
             .navigationBarTitleDisplayMode(.inline)

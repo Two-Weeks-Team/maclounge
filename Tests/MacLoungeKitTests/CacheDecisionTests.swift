@@ -147,6 +147,15 @@ final class CacheDecisionTests: XCTestCase {
     decision.receive(offer: nil, outcome: nil, now: 3, shared: false)
     XCTAssertNil(decision.answer, "Not sent while sharing is off.")
     XCTAssertEqual(decision.outcome?.state, .unknown)
+    let earlier = ["No final result came back. This iPhone won’t resend that answer."]
+    XCTAssertEqual(decision.outcome?.lines(bytes: String.init), earlier)
+    let legacy = CacheOutcome(offer: shown.id, state: .unknown,
+                              reason: "Sharing stopped before your Mac said what happened. Nothing more is sent for this answer.")
+    let reopened = CacheDecision(restoring: .init(outcome: legacy))
+    XCTAssertEqual(reopened.outcome?.lines(bytes: String.init), earlier)
+    XCTAssertEqual(reopened.saved.outcome, legacy, "Reading an older notice must not rewrite the receipt.")
+    let other = CacheOutcome(offer: shown.id, state: .unknown, reason: "The folder could not be located.")
+    XCTAssertEqual(other.lines(bytes: String.init), ["The folder could not be located."])
     decision.receive(offer: nil, outcome: nil, now: 4, shared: true)
     XCTAssertNil(decision.answer, "Not sent again when sharing comes back.")
     XCTAssertNil(CacheDecision(restoring: decision.saved).answer, "Nor after a relaunch.")
