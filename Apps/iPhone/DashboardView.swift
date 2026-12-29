@@ -20,6 +20,11 @@ struct DashboardView: View {
     /// The project question or a line to answer, open over the room.
     @State private var reviewingProjects = false
     @State private var reviewingMemory: MemoryReview?
+    /// The cache offer the user opened, kept as opened: a choice goes only to it, and it still says what it was after
+    /// the Mac took it back.
+    @State private var reviewingCache: PhoneCacheChoice.Review?
+    /// The Mac's outcome for the user's cache answer, open over the room.
+    @State private var readingCacheOutcome = false
     /// Questions the user closed without answering: the wand stays, the bubble does not come up again for them.
     @State private var closedCalls: Set<String> = []
     /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
@@ -126,6 +131,21 @@ struct DashboardView: View {
                     .id(review.id)
             }
         }
+        .onChange(of: reviewingCache) { previous, current in
+            if current == nil, let previous, link.canAnswerCache(previous) {
+                closedCalls.insert("cache:\(previous.id)")
+            }
+        }
+        .sheet(item: $reviewingCache) { review in
+            CacheOfferSheet(link: link, review: review, close: { reviewingCache = nil })
+        }
+        .sheet(isPresented: $readingCacheOutcome, onDismiss: {
+            guard let outcome = link.cache.outcome else { return }
+            if outcome.isFinal { link.closeCacheOutcome() }
+            else { closedCalls.insert("cache-result:\(outcome.offer):\(outcome.state.rawValue)") }
+        }) {
+            CacheOutcomeSheet(link: link, close: { readingCacheOutcome = false })
+        }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
@@ -185,7 +205,8 @@ struct DashboardView: View {
     /// The signal the cat tells about. None while a decision or the question is open, and not the question once the user
     /// closed it without answering.
     private var leadCall: CatCall? {
-        guard !reviewingTeam, !reviewingSharing, !reviewingProjects, reviewingMemory == nil else { return nil }
+        guard !reviewingTeam, !reviewingSharing, !reviewingProjects, reviewingMemory == nil, reviewingCache == nil,
+              !readingCacheOutcome else { return nil }
         return catCalls.first { !(sharingClosed && $0.id == "sharing") && !closedCalls.contains($0.id) }
     }
 
@@ -222,6 +243,14 @@ struct DashboardView: View {
                                  title: "Something I Noticed", actionID: "memory-review",
                                  act: { openMemory(item) }))
         }
+        // One build cache in a folder the user chose, while it can still be answered.
+        if let offer = link.cacheOffer {
+            let review = PhoneCacheChoice.Review(offer: offer, session: link.cacheChoice.session)
+            calls.append(CatCall(signal: .box, id: "cache:\(offer.id)",
+                                 text: "I found build files in \(offer.project) you can move to the Trash. Take a look?",
+                                 title: "Build Files", actionTitle: "Review", actionID: "cache-review",
+                                 act: { reviewingCache = review }))
+        }
         let storage = link.storage
         if let alert = storage.pressure {
             calls.append(CatCall(signal: .box, id: "box:\(alert.cueID.uuidString)",
@@ -233,6 +262,12 @@ struct DashboardView: View {
                                  text: "Your Mac is low on disk space. Review what takes the space.",
                                  actionTitle: "Review Files", actionID: "boxReview",
                                  act: keepsStoragePage ? { page = .storage } : nil))
+        }
+        // What the Mac did with the answer, until the user read it; low disk space is told first.
+        if link.cacheOffer == nil, let outcome = link.cache.outcome {
+            calls.append(CatCall(signal: .box, id: "cache-result:\(outcome.offer):\(outcome.state.rawValue)",
+                                 text: link.cache.catLine ?? outcome.catLine, title: "Build Files", actionTitle: "See What Happened",
+                                 actionID: "cache-result", act: { readingCacheOutcome = true }))
         }
         return calls
     }
@@ -1055,5 +1090,300 @@ struct MemoryCardSheet: View {
             }
         }
         .accessibilityIdentifier("memoryBoard")
+    }
+}
+
+/// The one build cache the Mac offers, as it was opened. The choice goes to the Mac, which checks the cache again before
+/// anything moves; after the Mac stopped taking an answer for it, there is nothing to choose.
+struct CacheOfferSheet: View {
+    @ObservedObject var link: PhoneLink
+    let review: PhoneCacheChoice.Review
+    private var offer: CacheOffer { review.offer }
+    let close: () -> Void
+
+    private var size: String { ByteCountFormatter.string(fromByteCount: offer.allocated, countStyle: .file) }
+
+    var body: some View {
+        NavigationStack {
+            // Counted again each second, so the buttons go when the time to decide runs out.
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let open = link.canAnswerCache(review)
+                List {
+                    Section {
+                        LabeledContent("Project", value: offer.project).accessibilityIdentifier("cache-project")
+                        LabeledContent("What", value: offer.kind).accessibilityIdentifier("cache-kind")
+                        LabeledContent("Size", value: size).accessibilityIdentifier("cache-size")
+                        if let changed = offer.lastChanged {
+                            LabeledContent("Last Changed") { Text(changed, style: .date) }
+                                .accessibilityIdentifier("cache-changed")
+                        }
+                        LabeledContent("Decide By") { Text(offer.expires, style: .time) }
+                            .accessibilityIdentifier("cache-expires")
+                    } footer: {
+                        Text("The build tool makes these files again when it needs them. Moving them to the Trash frees no space until the Trash is emptied. Your Mac checks them again first and moves nothing that changed.")
+                    }
+                    if let kept = offer.keptByActivity, !kept.isEmpty {
+                        Section {
+                            Text("Not offered from " + kept.joined(separator: ", ")
+                                 + ": you confirmed recent activity there.")
+                                .accessibilityIdentifier("cache-kept-activity")
+                        }
+                    }
+                    if open {
+                        Section {
+                            if let approve = link.cacheChoice.answerUnsaved(offer) {
+                                Text("\(approve ? "Move to Trash" : "Keep") couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Choose again to try once more.")
+                                    .accessibilityIdentifier("cache-unsaved")
+                            }
+                            Button("Move to Trash", role: .destructive) {
+                                if link.answerCache(review, approve: true) { close() }
+                            }
+                            .accessibilityIdentifier("cache-approve")
+                            Button("Keep") {
+                                if link.answerCache(review, approve: false) { close() }
+                            }
+                            .accessibilityIdentifier("cache-keep")
+                        }
+                    } else {
+                        Section {
+                            Text(link.cache.answer?.offer == offer.id || link.cache.outcome?.offer == offer.id
+                                 ? "You already answered this. Your Mac tells what it did."
+                                 : "Your Mac no longer takes an answer for these files. Nothing moved.")
+                                .accessibilityIdentifier("cache-closed")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Build Files")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { close() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Back to the room")
+                        .accessibilityIdentifier("cache-close")
+                }
+            }
+        }
+        .accessibilityIdentifier("cacheBoard")
+    }
+}
+
+/// What the Mac did with the user's answer, from the Mac's own record: each folder and where it is.
+struct CacheOutcomeSheet: View {
+    @ObservedObject var link: PhoneLink
+    let close: () -> Void
+    /// The folder the user is asked about before it goes back.
+    @State private var confirming: PhoneCacheChoice.PutBackAsk?
+    @State private var reviewing: PhoneCacheChoice.Prompt?
+    @Environment(\.scenePhase) private var phase
+
+    private var latest: CacheReturnView? {
+        guard link.status == .live, let check = link.cacheChoice.folderCheck,
+              check.offer == link.cache.outcome?.offer else { return nil }
+        return check
+    }
+
+    private func moveLines(_ outcome: CacheOutcome) -> [String] {
+        if outcome.state == .moved, link.cache.secondResult != nil {
+            // These readings describe the earlier move only. Never promise any space back.
+            var lines = ["Moving files to the Trash alone doesn’t free space."]
+            if let moved = outcome.moved, let planned = outcome.planned {
+                lines.insert("Moved to the Trash: \(moved) of \(planned).", at: 0)
+            }
+            if let before = outcome.freeBefore, let after = outcome.freeAfter {
+                let first = ByteCountFormatter.string(fromByteCount: before, countStyle: .file)
+                let last = ByteCountFormatter.string(fromByteCount: after, countStyle: .file)
+                lines.append("Free space before the move: \(first). After the move: \(last).")
+            }
+            return lines
+        }
+        return outcome.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+    }
+
+    private func status(_ index: Int, _ folder: CacheOutcome.Folder) -> String {
+        if link.cache.returning?.choice?.indices.contains(index) == true { return "Asking your Mac to put it back." }
+        return folder.state.title + (folder.why.map { ". " + $0 } ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let outcome = link.cache.outcome {
+                    let checked = latest?.reason == nil && latest?.inFlight == false ? latest?.folders : nil
+                    let canRestore = checked != nil && !link.cacheChoice.waiting
+                    Section {
+                        if outcome.state == .unknown && outcome.folders == nil {
+                            Text("Earlier answer").font(.headline).accessibilityAddTraits(.isHeader)
+                        } else if outcome.state == .moved {
+                            Text("Original move to Trash").font(.headline).accessibilityAddTraits(.isHeader)
+                        }
+                        ForEach(Array(moveLines(outcome).enumerated()), id: \.offset) { item in
+                            Text(item.element).accessibilityIdentifier("cache-outcome-\(item.offset)")
+                        }
+                        if let reason = latest?.reason {
+                            Text(reason).accessibilityIdentifier("cache-return-reason")
+                        }
+                        if let folder = link.cacheChoice.putBackUnsaved(outcome) {
+                            Text("Putting back \(folder.name) couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Tap Put Back to try once more.")
+                                .accessibilityIdentifier("cache-putback-unsaved")
+                        }
+                        if link.cacheChoice.putBackChanged == outcome.offer {
+                            Text("What your Mac shows changed before you confirmed, so nothing was sent and nothing moved. Choose again from the folders as they are now.")
+                                .accessibilityIdentifier("cache-putback-changed")
+                        }
+                    }
+                    if link.cacheChoice.waiting {
+                        Text("Waiting for your Mac to check this choice.").accessibilityIdentifier("cache-second-waiting")
+                    } else if link.cacheQuestion != nil {
+                        TimelineView(.periodic(from: .now, by: 1)) { _ in
+                            if let prompt = link.cacheQuestion {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("One more choice").font(.headline).accessibilityAddTraits(.isHeader)
+                                    Text(prompt.subject)
+                                    Text("You can leave this folder in the Trash. Deleting it is permanent.")
+                                    Button("Review Permanent Deletion") { reviewing = prompt }
+                                        .buttonStyle(.bordered)
+                                        .accessibilityLabel("Review permanent deletion of \(prompt.subject)")
+                                        .accessibilityIdentifier("cache-second-review")
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    if latest?.inFlight == true {
+                        Text("Your Mac hasn’t confirmed the result yet.")
+                    } else if let folders = checked ?? outcome.folders, !folders.isEmpty {
+                        Section {
+                            ForEach(Array(folders.enumerated()), id: \.offset) { item in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.element.name).font(.body.weight(.medium))
+                                        let result = link.cacheChoice.resultLine(for: item.offset)
+                                        if let result {
+                                            Text(result).accessibilityIdentifier("cache-second-result-\(item.offset)")
+                                        }
+                                        if result == nil || (link.cache.secondResult?.state != .completed &&
+                                                             link.cache.secondResult?.state != .unknown) {
+                                            Text(status(item.offset, item.element)).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityIdentifier("cache-folder-\(item.offset)")
+                                    if canRestore && link.cache.canPutBack(item.offset) {
+                                        Button("Put Back") { confirming = link.askPutBack(item.offset) }
+                                            .buttonStyle(.bordered)
+                                            .accessibilityLabel("Put back \(item.element.name)")
+                                            .accessibilityIdentifier("cache-putback-\(item.offset)")
+                                    }
+                                }
+                            }
+                        } header: {
+                            if checked != nil {
+                                Text("Latest folder check by your Mac")
+                                    .textCase(nil)
+                                    .accessibilityIdentifier("cache-folder-check")
+                            } else {
+                                Text("Folders")
+                            }
+                        } footer: {
+                            if canRestore && folders.indices.contains(where: link.cache.canPutBack) {
+                                Text("Put Back sends a new request for just the folder you choose.")
+                            }
+                        }
+                    }
+                } else {
+                    Text("Your Mac hasn’t said what happened yet.").accessibilityIdentifier("cache-outcome-none")
+                }
+            }
+            .sheet(item: $reviewing) { prompt in
+                CacheDeletionReview(link: link, prompt: prompt)
+            }
+            .confirmationDialog("Put this folder back?",
+                                isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+                                titleVisibility: .visible, presenting: confirming) { ask in
+                Button("Put Back") {
+                    link.putBackCache(ask)
+                    confirming = nil
+                }
+                .accessibilityIdentifier("cache-putback-confirm")
+                Button("Cancel", role: .cancel) { confirming = nil }
+            } message: { ask in
+                // The folder as it was shown when Put Back was tapped: that is what the confirmation puts back.
+                Text("Your Mac checks that \(ask.row.folder.name) is still in the Trash and its original location is empty.")
+            }
+            .navigationTitle("Build Files")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { close() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Back to the room")
+                        .accessibilityIdentifier("cache-outcome-close")
+                }
+            }
+        }
+        .onChange(of: phase) { _, phase in
+            if phase != .active { link.interruptCacheQuestion() }
+        }
+        .accessibilityIdentifier("cacheOutcomeBoard")
+    }
+}
+
+
+/// Opening, swiping away or postponing this page never queues a reply.
+private struct CacheDeletionReview: View {
+    @ObservedObject var link: PhoneLink
+    let prompt: PhoneCacheChoice.Prompt
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                List {
+                    if link.cacheQuestion == prompt {
+                        Section {
+                            Text(prompt.subject).font(.headline)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityAddTraits(.isHeader)
+                                .accessibilityIdentifier("cache-second-folder")
+                            Text(prompt.warning).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("cache-second-warning")
+                        }
+                        Section {
+                            Button("Leave in Trash") {
+                                link.answerSecond(prompt, .decline)
+                                dismiss()
+                            }
+                            .accessibilityLabel("Leave \(prompt.name) in the Trash")
+                            .accessibilityIdentifier("cache-second-decline")
+                            Button("Not Now") {
+                                link.postponeSecond(prompt)
+                                dismiss()
+                            }
+                            .accessibilityIdentifier("cache-second-postpone")
+                        }
+                        Section {
+                            Button("Delete Permanently", role: .destructive) {
+                                link.answerSecond(prompt, .approvePermanently)
+                                dismiss()
+                            }
+                            .accessibilityLabel("Permanently delete \(prompt.subject) and its contents")
+                            .accessibilityHint("This can’t be undone.")
+                            .accessibilityIdentifier("cache-second-confirm")
+                        }
+                    } else {
+                        Text("This choice is no longer available. Check the latest result from your Mac.")
+                            .accessibilityIdentifier("cache-second-closed")
+                    }
+                }
+            }
+            .navigationTitle("Build Files")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }.accessibilityIdentifier("cache-second-close")
+                }
+            }
+        }
     }
 }

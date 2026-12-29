@@ -86,6 +86,14 @@ it moves and where it lands, all of it or none, once per approval; the receipt k
 and "Put back" returns it. Moved folders are recorded in `BuildCaches.json` (or `MACLOUNGE_CACHE_LEDGER`): a cache the
 tool made again is marked as such and each folder counts once toward what was moved.
 
+From the iPhone, the cat offers one such cache, only in a folder whose project you let the Mac read (its Orca
+registration and remote the same as at the first read), and the Mac asks Orca again just before it moves anything or
+puts anything back. After a move, the result shows each folder as the Mac's record has it now, and **Put Back** asks for
+one folder at a time on that look; the Mac checks the receipt, the project and the place again, puts it back once, and a
+newer look ends the request. When sharing stops before the Mac said what happened, the answer is no longer sent and the
+result stays not known until the record is read. A second, permanent choice for a moved item is not offered: the
+receipt holds no proof of the volume it moved on.
+
 ### Virtual machine disks
 
 Disk Space → Cleanup tools → Virtual machine disks reads, and only reads, the disks each tool keeps in its own place:

@@ -1090,6 +1090,594 @@ final class DashboardTests: XCTestCase {
                         reading: reading, asking: asking ?? [atlas.id, birch.id])
     }
 
+    private func cacheOffer(secondsLeft: Double = 600, id: UUID = UUID()) -> CacheOffer {
+        CacheOffer(id: id, target: "digest-of-what-was-shown", revision: 4_503_599_627_370_000, project: "Atlas",
+                   kind: "Cargo · incremental build data", allocated: 734_003_200,
+                   lastChanged: Date(timeIntervalSinceNow: -86_400), expires: Date(timeIntervalSinceNow: secondsLeft),
+                   secondsLeft: secondsLeft)
+    }
+
+    private func openBox(_ id: String, _ app: XCUIApplication, wait: TimeInterval = 20) {
+        let review = app.buttons[id]
+        if !review.waitForExistence(timeout: wait) {
+            XCTAssertTrue(app.buttons["signalBox"].waitForExistence(timeout: 5))
+            app.buttons["signalBox"].tap()
+        }
+        if review.waitForExistence(timeout: 3) { review.tap() }
+    }
+
+    /// The cat offers the one cache in a folder the user chose; Move to Trash sends that choice for the offer as shown,
+    /// through a relaunch, until the Mac's final outcome names it; the outcome tells each folder as the Mac recorded it.
+    func testTheCatOffersOneCacheAndTellsWhatTheMacDid() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = cacheOffer()
+        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: offer)
+        XCTAssertNil(try poll(offering, key: key).cacheAnswer, "Nothing is chosen before the user chooses.")
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForExistence(timeout: 5))
+            for shown in ["Atlas", "Cargo · incremental build data", "734 MB"] {
+                let any = app.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", shown, shown)).firstMatch
+                XCTAssertTrue(any.exists, shown)
+            }
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "frees no space until the Trash is emptied")).firstMatch.exists)
+            saveScreenshot(app, named: "Build files offered")
+        }
+        // The Mac counts the time left again with every poll: the board opened on the first card keeps its buttons.
+        let later = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                            cacheOffer: cacheOffer(secondsLeft: 590, id: offer.id))
+        try withDashboardUpdates(later, key: key, rejectLoungeReplies: true) {
+            sleep(2)
+            XCTAssertTrue(app.buttons["cache-approve"].exists)
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        let sent = try XCTUnwrap(try poll(later, key: key).cacheAnswer)
+        XCTAssertEqual(sent, CacheAnswer(offer: offer.id, target: offer.target, revision: offer.revision, approve: true))
+
+        // The Mac took the offer back and is working on it: the answer goes on until its final outcome, also after a
+        // relaunch of the iPhone app.
+        let working = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                              cacheOutcome: CacheOutcome(offer: offer.id, state: .working))
+        XCTAssertEqual(try poll(working, key: key).cacheAnswer, sent)
+        app.terminate()
+        app.launch()
+        XCTAssertEqual(try poll(working, key: key).cacheAnswer, sent)
+
+        // After the relaunch the Mac's partial outcome for the saved answer comes back. The relaunch broke the line
+        // from the tap to this result, so it tells, without the folder names the Mac sent, how many folders are in
+        // each state, what that means and that nothing more happens.
+        let partial = CacheOutcome(offer: offer.id, state: .partial,
+                                   reason: "Some folders moved, and not all of them could go back. Each one says where it is.",
+                                   folders: [.init(name: "target/debug/incremental/a", state: .held,
+                                                   why: "Something else is in its place now."),
+                                             .init(name: "target/debug/incremental/b", state: .putBack)])
+        let finished = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: partial,
+                               cacheShared: true)
+        XCTAssertNil(try poll(finished, key: key).cacheAnswer, "The final outcome ends the answer.")
+        try withDashboardUpdates(finished, key: key, rejectLoungeReplies: true) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.staticTexts["cache-outcome-0"].label,
+                           "Moving stopped part way. Your Mac’s result counted 2 folders: 1 still in the Trash, 1 put back. "
+                           + "Folders in the Trash stay there until they are put back or the Trash is emptied. "
+                           + "Nothing more happens for this answer. "
+                           + "Folder names aren’t shown again, because this iPhone can’t confirm their project now.")
+            XCTAssertFalse(app.descendants(matching: .any)["cache-folder-0"].exists, "No folder names after a relaunch.")
+            XCTAssertFalse(app.buttons["cache-putback-0"].exists)
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Free space")).firstMatch.exists,
+                           "No freed space for a partial result.")
+            saveScreenshot(app, named: "Build files partly moved after a relaunch")
+            app.buttons["cache-outcome-close"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForNonExistence(timeout: 5))
+            // Read once, it is not told again, though the Mac still sends it; a relaunch does not bring it back.
+            XCTAssertFalse(app.buttons["cache-result"].waitForExistence(timeout: 3))
+            XCTAssertTrue(app.buttons["signalBox"].waitForNonExistence(timeout: 5))
+        }
+        XCTAssertNil(try poll(finished, key: key).cacheAnswer)
+        app.terminate()
+        app.launch()
+        try withDashboardUpdates(finished, key: key, rejectLoungeReplies: true) {
+            XCTAssertFalse(app.buttons["signalBox"].waitForExistence(timeout: 5))
+        }
+
+        // Answered and told in one run, the outcome tells each folder as the Mac recorded it.
+        let next = cacheOffer()
+        let offeringNext = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: next,
+                                   cacheShared: true)
+        try withDashboardUpdates(offeringNext, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        let partialNext = CacheOutcome(offer: next.id, state: .partial, reason: partial.reason, folders: partial.folders)
+        let finishedNext = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                                   cacheOutcome: partialNext, cacheShared: true)
+        try withDashboardUpdates(finishedNext, key: key, rejectLoungeReplies: true) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.staticTexts["cache-outcome-0"].label, partial.reason)
+            let held = app.descendants(matching: .any)["cache-folder-0"]
+            XCTAssertTrue(held.label.contains("Still in the Trash"))
+            XCTAssertTrue(held.label.contains("Something else is in its place now."))
+            XCTAssertTrue(app.descendants(matching: .any)["cache-folder-1"].label.contains("Put back"))
+            saveScreenshot(app, named: "Build files partly back")
+        }
+    }
+
+    /// Sharing stops while the Mac works on an answer: the answer is no longer sent, also when sharing comes back, and
+    /// the result stays not known until the Mac's own record shows where the folders are. One moved folder is put back
+    /// from that result on the Mac's latest look: a lost reply sends the same choice, a newer look ends it, and a
+    /// choice is not sent again once sharing stopped.
+    func testAFolderIsPutBackFromTheMacsRecordAndNothingOldIsSentAgain() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = cacheOffer()
+        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: offer,
+                               cacheShared: true)
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        let working = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                              cacheOutcome: CacheOutcome(offer: offer.id, state: .working), cacheShared: true)
+        XCTAssertNotNil(try poll(working, key: key).cacheAnswer)
+        let stopped = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheShared: false)
+        let cut = try poll(stopped, key: key)
+        XCTAssertNil(cut.cacheAnswer, "Not sent while sharing is off.")
+        let shared = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheShared: true)
+        let asked = try poll(shared, key: key)
+        XCTAssertNil(asked.cacheAnswer, "Not sent again when sharing comes back.")
+        XCTAssertEqual(asked.cacheReturn, CacheReturnRequest(offer: offer.id, target: offer.target, revision: offer.revision),
+                       "Only the Mac's own record is asked for.")
+
+        let mac = UUID()
+        func look(_ generation: Int, _ states: [CacheOutcome.Folder.State]) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheShared: true,
+                    cacheReturn: CacheReturnView(offer: offer.id, look: mac, generation: generation, inFlight: false,
+                                                 folders: states.enumerated().map {
+                                                     .init(name: "target/debug/incremental/" + ["a", "b"][$0.offset], state: $0.element)
+                                                 }))
+        }
+        func folder(_ index: Int, says text: String) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "cache-folder-\(index)", text)).firstMatch
+        }
+        let earlier = app.staticTexts["cache-outcome-0"]
+        let latest = app.descendants(matching: .any)["cache-folder-check"]
+        let notice = "No final result came back. This iPhone won’t resend that answer."
+        try withDashboardUpdates(shared, key: key, rejectLoungeReplies: true) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Earlier answer"].exists)
+            XCTAssertEqual(earlier.label, notice)
+            XCTAssertFalse(latest.exists)
+            XCTAssertFalse(app.buttons["cache-putback-0"].exists)
+            saveScreenshot(app, named: "Earlier cache answer without a folder check")
+        }
+        let first = look(0, [.moved, .moved])
+        try withDashboardUpdates(first, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(folder(0, says: "In the Trash").waitForExistence(timeout: 5))
+            XCTAssertTrue(latest.exists)
+        }
+        // Keep the receipt, but never label the previous response as a new check.
+        try withDashboardUpdates(shared, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(latest.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(folder(0, says: "In the Trash").exists)
+            XCTAssertFalse(app.buttons["cache-putback-1"].exists)
+            XCTAssertEqual(earlier.label, notice)
+        }
+        XCTAssertNil(try poll(shared, key: key).cacheAnswer)
+        try withDashboardUpdates(first, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(folder(0, says: "In the Trash").waitForExistence(timeout: 5))
+            XCTAssertEqual(earlier.label, notice)
+            XCTAssertEqual(latest.label, "Latest folder check by your Mac")
+            XCTAssertTrue(app.staticTexts["Put Back sends a new request for just the folder you choose."].exists)
+            let put = app.buttons["cache-putback-1"]
+            XCTAssertTrue(put.waitForExistence(timeout: 5))
+            XCTAssertEqual(put.label, "Put back target/debug/incremental/b")
+            saveScreenshot(app, named: "Build files to put back")
+            put.tap()
+            XCTAssertTrue(app.buttons["cache-putback-confirm"].firstMatch.waitForExistence(timeout: 5))
+            let message = "Your Mac checks that target/debug/incremental/b is still in the Trash and its original location is empty."
+            XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Put back asked")
+            app.buttons["cache-putback-confirm"].firstMatch.tap()
+            XCTAssertTrue(folder(1, says: "Asking your Mac to put it back").waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-putback-0"].exists, "One at a time.")
+        }
+        let chosen = CacheReturnRequest.Choice(look: mac, generation: 0, indices: [1])
+        XCTAssertEqual(try poll(first, key: key).cacheReturn?.choice, chosen)
+        XCTAssertEqual(try poll(first, key: key).cacheReturn?.choice, chosen, "A lost reply sends the same choice.")
+        let done = look(1, [.moved, .putBack])
+        XCTAssertNil(try poll(done, key: key).cacheReturn?.choice, "A newer look ends it.")
+        try withDashboardUpdates(done, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(folder(1, says: "Put back").waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-putback-1"].exists)
+            XCTAssertTrue(app.buttons["cache-putback-0"].waitForExistence(timeout: 5))
+            XCTAssertEqual(earlier.label, notice)
+            XCTAssertEqual(latest.label, "Latest folder check by your Mac")
+            saveScreenshot(app, named: "Build files put back")
+            app.buttons["cache-putback-0"].tap()
+            XCTAssertTrue(app.buttons["cache-putback-confirm"].firstMatch.waitForExistence(timeout: 5))
+            app.buttons["cache-putback-confirm"].firstMatch.tap()
+            XCTAssertTrue(folder(0, says: "Asking your Mac to put it back").waitForExistence(timeout: 5))
+        }
+        XCTAssertEqual(try poll(done, key: key).cacheReturn?.choice,
+                       CacheReturnRequest.Choice(look: mac, generation: 1, indices: [0]))
+        XCTAssertNil(try poll(stopped, key: key).cacheReturn?.choice, "Not sent while sharing is off.")
+        XCTAssertNil(try poll(done, key: key).cacheReturn?.choice, "Nor again once sharing comes back.")
+    }
+
+    /// The Mac's look changes while Put Back is being confirmed: the older question saves and sends nothing, the board
+    /// says to choose again, and a new choice is made on the look shown now.
+    func testAPutBackConfirmedAfterTheMacsLookChangedSendsNothing() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = try moveBothFolders(app, key: key)
+        let mac = UUID()
+        func look(_ generation: Int) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                    cacheOutcome: CacheOutcome(offer: offer.id, state: .moved, planned: 2, moved: 2, folders: movedRows),
+                    cacheShared: true,
+                    cacheReturn: CacheReturnView(offer: offer.id, look: mac, generation: generation, inFlight: false,
+                                                 folders: movedRows))
+        }
+        try withDashboardUpdates(look(0), key: key, rejectLoungeReplies: true) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.buttons["cache-putback-1"].waitForExistence(timeout: 5))
+            app.buttons["cache-putback-1"].tap()
+            XCTAssertTrue(app.buttons["cache-putback-confirm"].firstMatch.waitForExistence(timeout: 5))
+        }
+        // While the question is open, the Mac's next look counts another put back.
+        try withDashboardUpdates(look(1), key: key, rejectLoungeReplies: true) {
+            sleep(2)
+            app.buttons["cache-putback-confirm"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts["cache-putback-changed"].waitForExistence(timeout: 5),
+                          "The board says what changed and to choose again.")
+            XCTAssertTrue(app.buttons["cache-putback-1"].exists, "Put Back can be chosen again on what is shown now.")
+            saveScreenshot(app, named: "Put back asked on an older look")
+        }
+        XCTAssertNil(try poll(look(1), key: key).cacheReturn?.choice, "Nothing is sent for the older question.")
+        XCTAssertNil(try poll(look(1), key: key).cacheReturn?.choice)
+        try withDashboardUpdates(look(1), key: key, rejectLoungeReplies: true) {
+            app.buttons["cache-putback-1"].tap()
+            XCTAssertTrue(app.buttons["cache-putback-confirm"].firstMatch.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["cache-putback-changed"].exists, "A new question ends the notice.")
+            app.buttons["cache-putback-confirm"].firstMatch.tap()
+            XCTAssertTrue(app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "cache-folder-1",
+                                      "Asking your Mac to put it back")).firstMatch.waitForExistence(timeout: 5))
+        }
+        XCTAssertEqual(try poll(look(1), key: key).cacheReturn?.choice,
+                       CacheReturnRequest.Choice(look: mac, generation: 1, indices: [1]))
+    }
+
+    /// What the iPhone sent about one moved folder, as the mock Mac's background polls saw it.
+    private final class SecondReplies: @unchecked Sendable {
+        private let lock = NSLock()
+        private var replies: [CacheSecondReply] = []
+        func add(_ status: PhoneStatus) {
+            guard let second = status.cacheReturn?.second else { return }
+            lock.lock(); replies.append(second); lock.unlock()
+        }
+        func answers(_ decision: UUID) -> [CacheSecondReply.Choice] {
+            lock.lock(); defer { lock.unlock() }
+            return replies.filter { $0.key.decision == decision && $0.choice != .status }.map(\.choice)
+        }
+        var anyAnswer: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return replies.contains { $0.choice != .status }
+        }
+    }
+
+    private let movedRows: [CacheOutcome.Folder] = [.init(name: "target/debug/incremental/a", state: .moved),
+                                                    .init(name: "target/debug/incremental/b", state: .moved)]
+
+    /// Offered, approved and moved: what the Mac says after the move of both folders.
+    private func moveBothFolders(_ app: XCUIApplication, key: Data, kept: [String]? = nil) throws -> CacheOffer {
+        let base = cacheOffer()
+        let offer = CacheOffer(id: base.id, target: base.target, revision: base.revision, project: base.project,
+                               kind: base.kind, allocated: base.allocated, lastChanged: base.lastChanged,
+                               expires: base.expires, secondsLeft: base.secondsLeft, keptByActivity: kept)
+        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: offer,
+                               cacheShared: true)
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForExistence(timeout: 5))
+            let approve = app.buttons["cache-approve"]
+            for _ in 0..<8 where !(approve.exists && approve.isHittable) { app.swipeUp() }
+            XCTAssertTrue(approve.isHittable)
+            if let kept {
+                let note = app.staticTexts["cache-kept-activity"]
+                XCTAssertTrue(note.waitForExistence(timeout: 5))
+                XCTAssertEqual(note.label, "Not offered from " + kept.joined(separator: ", ")
+                               + ": you confirmed recent activity there.")
+                saveScreenshot(app, named: "Build files kept for recent activity")
+            }
+            approve.tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        return offer
+    }
+
+    /// The Mac's question about the second folder, with its own decision, on its latest look.
+    private func askingAbout(_ offer: CacheOffer, decision: UUID, look: UUID, generation: Int = 0,
+                             result: CacheSecondResult.State? = nil, delta: Int64? = nil) throws -> MacPoll {
+        let moved = CacheOutcome(offer: offer.id, state: .moved, planned: 2, moved: 2, folders: movedRows)
+        let view = CacheReturnView(offer: offer.id, look: look, generation: generation, inFlight: false,
+                                   folders: movedRows)
+        let request = CacheReturnRequest(offer: offer.id, target: offer.target, revision: offer.revision)
+        let gate = try XCTUnwrap(CacheSecondGate(decision: decision, request: request, view: view, index: 1,
+                                                 now: Date(), expires: Date(timeIntervalSinceNow: 600)))
+        let question = gate.question(current: view, now: Date())
+        let done = try result.map { state in
+            try XCTUnwrap(CacheSecondResult(matching: try XCTUnwrap(question).key, decision: decision, offer: offer.id,
+                                            index: 1, state: state, verifiedDeltaBytes: delta))
+        }
+        guard let done else {
+            return MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: moved,
+                           cacheShared: true,
+                           cacheReturn: CacheReturnView(offer: offer.id, look: look, generation: generation,
+                                                        inFlight: false, folders: movedRows, question: question))
+        }
+        // A result comes with the Mac's next look; a deleted folder is no longer where the Trash had it.
+        var rows = movedRows
+        if result == .completed { rows[1] = .init(name: rows[1].name, state: .unknown) }
+        return MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: moved,
+                       cacheShared: true,
+                       cacheReturn: CacheReturnView(offer: offer.id, look: look, generation: generation + 1,
+                                                    inFlight: false, folders: rows, secondResult: done))
+    }
+
+    /// After a move the Mac may ask about one moved folder on its own. The review names that one folder and says
+    /// nothing else is deleted. Close and Not Now send nothing, Leave in Trash declines, Delete Permanently approves
+    /// once, and a lost reply or a new connection only asks for the result. The result shows only what the Mac measured
+    /// on that volume. The offer also says which chosen folder was kept for the user's confirmed recent activity.
+    func testOneMovedFolderIsDecidedSeparatelyAndOnlyOnce() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = try moveBothFolders(app, key: key, kept: ["Birch"])
+        let seen = SecondReplies()
+        let look = UUID()
+        let first = UUID()
+        try withDashboardUpdates(try askingAbout(offer, decision: first, look: look), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            let review = app.buttons["cache-second-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 8))
+            XCTAssertEqual(review.label, "Review permanent deletion of Folder 2 of 2 · target/debug/incremental/b")
+            saveScreenshot(app, named: "One more choice")
+            review.tap()
+            let folder = app.staticTexts["cache-second-folder"]
+            XCTAssertTrue(folder.waitForExistence(timeout: 5))
+            XCTAssertEqual(folder.label, "Folder 2 of 2 · target/debug/incremental/b")
+            XCTAssertTrue(app.staticTexts["cache-second-warning"].label.contains("No other folder will be deleted."))
+            XCTAssertEqual(app.buttons["cache-second-confirm"].label,
+                           "Permanently delete Folder 2 of 2 · target/debug/incremental/b and its contents")
+            saveScreenshot(app, named: "Permanent deletion review")
+            // Closing is no answer.
+            app.buttons["cache-second-close"].tap()
+            XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
+            sleep(2)
+            XCTAssertFalse(seen.anyAnswer, "Close sends nothing.")
+            // Not Now is no answer either, and puts the question away.
+            XCTAssertTrue(review.waitForExistence(timeout: 5))
+            review.tap()
+            XCTAssertTrue(app.buttons["cache-second-postpone"].waitForExistence(timeout: 5))
+            app.buttons["cache-second-postpone"].tap()
+            XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
+            sleep(2)
+            XCTAssertFalse(seen.anyAnswer, "Not Now sends nothing.")
+        }
+        // A new question: Leave in Trash declines it, once.
+        let second = UUID()
+        try withDashboardUpdates(try askingAbout(offer, decision: second, look: look), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            let review = app.buttons["cache-second-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 8))
+            review.tap()
+            XCTAssertTrue(app.buttons["cache-second-decline"].waitForExistence(timeout: 5))
+            app.buttons["cache-second-decline"].tap()
+            sleep(3)
+        }
+        XCTAssertEqual(seen.answers(second), [.decline])
+        XCTAssertEqual(seen.answers(first), [])
+        // The Mac's result for it ends that question; nothing was deleted.
+        try withDashboardUpdates(try askingAbout(offer, decision: second, look: look, result: .cancelled), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            let result = app.staticTexts["cache-second-result-1"]
+            XCTAssertTrue(result.waitForExistence(timeout: 8))
+            XCTAssertEqual(result.label, "Permanent deletion declined.")
+        }
+        XCTAssertEqual(seen.answers(second), [.decline], "Declined once, not again.")
+        // Another question: Delete Permanently approves it, once. Later polls ask only for the result.
+        let third = UUID()
+        let asking = try askingAbout(offer, decision: third, look: look, generation: 1)
+        try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true, observe: seen.add) {
+            let review = app.buttons["cache-second-review"]
+            XCTAssertTrue(review.waitForExistence(timeout: 8))
+            review.tap()
+            XCTAssertTrue(app.buttons["cache-second-confirm"].waitForExistence(timeout: 5))
+            app.buttons["cache-second-confirm"].tap()
+            sleep(3)
+        }
+        XCTAssertEqual(seen.answers(third), [.approvePermanently], "Approved once, a lost reply is never approved again.")
+        XCTAssertEqual(seen.answers(second), [.decline])
+        // A new connection after a pause: still only a lookup.
+        sleep(6)
+        let again = try poll(asking, key: key)
+        XCTAssertNotEqual(again.cacheReturn?.second?.choice, .approvePermanently)
+        XCTAssertNotEqual(again.cacheReturn?.second?.choice, .decline)
+        // The Mac's result for that folder: only the change it measured on that volume.
+        let done = try askingAbout(offer, decision: third, look: look, generation: 1, result: .completed,
+                                   delta: 12_000_000)
+        try withDashboardUpdates(done, key: key, rejectLoungeReplies: true, observe: seen.add) {
+            let result = app.staticTexts["cache-second-result-1"]
+            XCTAssertTrue(result.waitForExistence(timeout: 8))
+            XCTAssertEqual(result.label,
+                           "Permanently deleted. Measured change in free space on that volume: +12000000 bytes.")
+            XCTAssertFalse(app.staticTexts["cache-second-result-0"].exists, "The other folder has no such result.")
+            saveScreenshot(app, named: "Permanent deletion result")
+        }
+        XCTAssertEqual(seen.answers(third), [.approvePermanently])
+    }
+
+    /// At the largest text size the review of one moved folder scrolls to its name, warning and all three choices.
+    func testThePermanentDeletionReviewFitsTheLargestText() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = try moveBothFolders(app, key: key)
+        let seen = SecondReplies()
+        try withDashboardUpdates(try askingAbout(offer, decision: UUID(), look: UUID()), key: key,
+                                 rejectLoungeReplies: true, observe: seen.add) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            let review = app.buttons["cache-second-review"]
+            for _ in 0..<8 where !(review.exists && review.isHittable) { app.swipeUp() }
+            XCTAssertTrue(review.isHittable)
+            review.tap()
+            XCTAssertTrue(app.staticTexts["cache-second-folder"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Permanent deletion review, largest text")
+            for id in ["cache-second-decline", "cache-second-postpone", "cache-second-confirm"] {
+                let button = app.buttons[id]
+                for _ in 0..<8 where !(button.exists && button.isHittable) { app.swipeUp() }
+                XCTAssertTrue(button.isHittable, id)
+            }
+            saveScreenshot(app, named: "Permanent deletion choices, largest text")
+            app.buttons["cache-second-close"].tap()
+            XCTAssertTrue(app.staticTexts["cache-second-folder"].waitForNonExistence(timeout: 5))
+            sleep(2)
+        }
+        XCTAssertFalse(seen.anyAnswer, "Only looking and closing sends nothing.")
+    }
+
+    /// The first choice could not be saved on this iPhone: it is not sent, the board says so and keeps its buttons, and
+    /// a relaunch has nothing to send. Only a new tap on the offer still open saves it, and then it is sent, also after
+    /// a relaunch.
+    func testAChoiceThatCouldNotBeSavedIsNotSentUntilChosenAgain() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestCacheStorageFailsOnce",
+                               "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = cacheOffer()
+        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: offer)
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            app.buttons["cache-approve"].tap()
+            let notice = app.staticTexts["cache-unsaved"]
+            XCTAssertTrue(notice.waitForExistence(timeout: 5), "The board says the choice was not saved.")
+            XCTAssertTrue(notice.label.contains("wasn’t sent"))
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].exists, "The board stays open.")
+            XCTAssertTrue(app.buttons["cache-approve"].exists && app.buttons["cache-keep"].exists,
+                          "The user can choose again.")
+            saveScreenshot(app, named: "Build files choice not saved")
+            sleep(2)
+        }
+        XCTAssertNil(try poll(offering, key: key).cacheAnswer, "An unsaved choice is not sent.")
+        XCTAssertNil(try poll(offering, key: key).cacheAnswer, "Nor on a later reply.")
+        // A relaunch has nothing to send either. The next write fails once again in this run.
+        app.terminate()
+        app.launch()
+        XCTAssertNil(try poll(offering, key: key).cacheAnswer, "A relaunch sends nothing that was not saved.")
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["cache-unsaved"].exists, "Nothing is told about a tap before the relaunch.")
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.staticTexts["cache-unsaved"].waitForExistence(timeout: 5))
+            // The disk works again: the user's new tap is saved and sent.
+            app.buttons["cache-approve"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        let sent = CacheAnswer(offer: offer.id, target: offer.target, revision: offer.revision, approve: true)
+        XCTAssertEqual(try poll(offering, key: key).cacheAnswer, sent)
+        app.terminate()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let working = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                              cacheOutcome: CacheOutcome(offer: offer.id, state: .working))
+        XCTAssertEqual(try poll(working, key: key).cacheAnswer, sent, "The saved answer goes on after a relaunch.")
+    }
+
+    /// Keep sends a keep for the offer as shown; an offer the Mac took back, or whose time ran out, has no buttons and
+    /// sends nothing.
+    func testKeepAndAnOfferThatIsGoneOrLateSendNoMove() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let first = cacheOffer()
+        let offering = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: first)
+        let withdrawn = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive)
+        try withDashboardUpdates(offering, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+        }
+        // Taken back on the Mac while the board is open: the board stays and says so, with nothing to choose.
+        try withDashboardUpdates(withdrawn, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.staticTexts["cache-closed"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            XCTAssertFalse(app.buttons["cache-keep"].exists)
+            saveScreenshot(app, named: "Build files taken back")
+            app.buttons["cache-close"].tap()
+        }
+        XCTAssertNil(try poll(withdrawn, key: key).cacheAnswer)
+
+        let late = cacheOffer(secondsLeft: 10)
+        let lateOffer = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: late)
+        try withDashboardUpdates(lateOffer, key: key, rejectLoungeReplies: true) {
+            // Straight from the box, before the time runs out.
+            openBox("cache-review", app, wait: 0)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["cache-closed"].waitForExistence(timeout: 14), "The buttons go when the time runs out.")
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            app.buttons["cache-close"].tap()
+        }
+        XCTAssertNil(try poll(lateOffer, key: key).cacheAnswer)
+
+        let second = cacheOffer()
+        let again = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOffer: second)
+        try withDashboardUpdates(again, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-keep"].waitForExistence(timeout: 5))
+            app.buttons["cache-keep"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["cacheBoard"].waitForNonExistence(timeout: 5))
+        }
+        XCTAssertEqual(try poll(again, key: key).cacheAnswer,
+                       CacheAnswer(offer: second.id, target: second.target, revision: second.revision, approve: false))
+        let kept = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                           cacheOutcome: CacheOutcome(offer: second.id, state: .kept))
+        XCTAssertNil(try poll(kept, key: key).cacheAnswer)
+        // An outcome for an offer this iPhone never answered is not shown.
+        let other = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive,
+                            cacheOutcome: CacheOutcome(offer: UUID(), state: .moved, planned: 1, moved: 1))
+        try withDashboardUpdates(other, key: key, rejectLoungeReplies: true) {
+            openBox("cache-result", app)
+            XCTAssertTrue(app.descendants(matching: .any)["cacheOutcomeBoard"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.staticTexts["cache-outcome-0"].label, "Kept. Nothing moved.")
+        }
+    }
+
     private func openWand(_ id: String, _ app: XCUIApplication) {
         let review = app.buttons[id]
         if !review.waitForExistence(timeout: 20) { app.buttons["signalWand"].tap() }
@@ -1150,6 +1738,50 @@ final class DashboardTests: XCTestCase {
                               projectQuestion: ProjectQuestion(id: UUID(uuidString: "4F2D0C1A-0000-4000-8000-00000000C3B1")!,
                                                                projects: [atlas, birch], reading: [], asking: []))
         XCTAssertNil(try poll(stopped, key: key).projectAnswer)
+    }
+
+    func testAnOpenCacheOfferCannotSurviveAPausedProjectChoice() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let offer = cacheOffer()
+        let token = UUID()
+        func update(_ reading: Bool, _ question: UUID, _ card: CacheOffer?) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, sharingRevision: token,
+                    projectQuestion: .init(id: question, projects: [atlas], reading: reading ? [atlas.id] : [],
+                                           asking: [], unsaved: !reading, paused: !reading),
+                    cacheOffer: card, cacheShared: true)
+        }
+        try withDashboardUpdates(update(true, UUID(), offer), key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-approve"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Cache offer before reading paused")
+        }
+        // Even a leftover card in this poll cannot override the Mac's paused state.
+        let paused = update(false, UUID(), offer)
+        try withDashboardUpdates(paused, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.staticTexts["cache-closed"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            saveScreenshot(app, named: "Project paused with earlier offer open")
+        }
+        XCTAssertNil(try poll(paused, key: key).cacheAnswer)
+        let fresh = cacheOffer()
+        let next = update(true, UUID(), fresh)
+        try withDashboardUpdates(next, key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(app.staticTexts["cache-closed"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-approve"].exists)
+            app.buttons["cache-close"].tap()
+        }
+        XCTAssertNil(try poll(next, key: key).cacheAnswer)
+        try withDashboardUpdates(next, key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(app.buttons["cache-keep"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "Fresh offer after choosing projects again")
+            app.buttons["cache-keep"].tap()
+        }
+        XCTAssertEqual(try poll(next, key: key).cacheAnswer,
+                       CacheAnswer(offer: fresh.id, target: fresh.target, revision: fresh.revision, approve: false))
     }
 
     /// The Mac could not save a choice. Settings says what is read now and that it is not saved, and the user chooses
@@ -4514,6 +5146,7 @@ final class DashboardTests: XCTestCase {
     private func withDashboardUpdates(_ update: MacPoll, key: Data, expecting expectedAction: MacAction? = nil,
                                       rejectLoungeReplies: Bool = false,
                                       reply: ((ActionRequest) -> MacPoll)? = nil,
+                                      observe: (@Sendable (PhoneStatus) -> Void)? = nil,
                                       during gesture: () -> Void) throws -> ActionRequest? {
         let initial = try poll(update, key: key)
         XCTAssertNil(initial.action)
@@ -4537,6 +5170,7 @@ final class DashboardTests: XCTestCase {
             guard received == nil || answer != nil else { return }
             do {
                 let status = try poll(answer ?? update, key: key)
+                observe?(status)
                 if rejectLoungeReplies, status.loungeReply != nil { throw TransportError.unexpectedAction }
                 updates.updated()
                 missedConnections.withLock { $0 = 0 }
