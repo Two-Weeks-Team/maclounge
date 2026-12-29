@@ -26,7 +26,7 @@ ROOM = {
     "alert blink bow carry eat groom happy knead land leap listen lower pivot purr roll scratch "
     "settle sit sleep sniff spring stand stretch stride swat tail think tuck type wash watch wave"
 ).split()}
-LIVING = {f"living-{theme}-{sky}.webp" for theme in ("light", "dark") for sky in ("day", "dusk", "night")}
+LIVING = {f"living-{name}.webp" for name in ("day", "dusk", "night", "box-curious", "mac-hello")}
 LIVING.update(f"living-{name}.webp" for name in "cpu dream eat gaze left lower mem right sip".split())
 
 

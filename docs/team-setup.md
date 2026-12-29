@@ -67,7 +67,7 @@ Use an isolated test installation with development signing, a trusted phone in D
 
 1. Follow [Build and connect](../README.md#build-and-connect) steps 1–3. Run MacLoungeMac on the Mac and MacLoungePhone on the iPhone from the same revision.
 2. Keep the phone unlocked. Tap **Show Registration Code**, select the USB device on the Mac, enter the code privately and click **Register**.
-3. Check **Connected via USB** on both screens. Confirm that the Mac reading count advances and that the phone receives fresh readings several seconds apart. Record the build and OS versions, route, elapsed time and number of updates. If updates pause, use **Connection Help** and check the cable and foreground state. Do not reset the pairing to hide a failure.
+3. On the iPhone, tap the cable icon with the checkmark. Check **Connected via USB** in **Connection Help** and on the Mac. Tap **Done** to return to the room. Confirm that the Mac reading count advances and that the phone receives fresh readings several seconds apart. Record the build and OS versions, route, elapsed time and number of updates. If updates pause, use **Connection Help** and check the cable and foreground state. Do not reset the pairing to hide a failure.
 
 Same-network Wi-Fi fallback is optional and requires local network access. Record physical cable removal and Wi-Fi recovery separately. A simulator or a mock Mac cannot establish physical USB connectivity.
 

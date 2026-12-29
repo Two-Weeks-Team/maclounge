@@ -123,6 +123,25 @@ final class PhoneCacheChoiceTests: XCTestCase {
     XCTAssertNil(try reply(&phone, now: 13).cacheReturn?.second)
   }
 
+  func testCountdownChangesWithoutReplacingThePromptOrSendingALateTap() throws {
+    var phone = try open()
+    let prompt = try XCTUnwrap(phone.question(now: 4))
+    XCTAssertEqual(phone.cache.secondTimeRemaining(for: prompt.key, now: 4), 9)
+    phone.receive(try poll(makeView(seconds: 90)), now: 8, continuous: true)
+    XCTAssertEqual(phone.question(now: 12.75), prompt)
+    XCTAssertEqual(phone.cache.secondTimeRemaining(for: prompt.key, now: 12.75), 0.25)
+    XCTAssertNil(phone.question(now: 13))
+    XCTAssertNil(phone.cache.secondTimeRemaining(for: prompt.key, now: 13))
+    for choice in [CacheSecondReply.Choice.decline, .approvePermanently] {
+      phone.select(prompt, choice: choice, now: 13)
+      XCTAssertFalse(phone.waiting)
+      XCTAssertNil(try reply(&phone, now: 13).cacheReturn?.second)
+    }
+    phone.receive(try poll(makeView(seconds: 90)), now: 14, continuous: true)
+    XCTAssertNil(phone.question(now: 14))
+    XCTAssertNil(try reply(&phone, now: 14).cacheReturn?.second)
+  }
+
   func testOriginalMoveClosePostponeAndPutBackAreNotApproval() throws {
     var phone = try open()
     XCTAssertNil(try reply(&phone).cacheReturn?.second)

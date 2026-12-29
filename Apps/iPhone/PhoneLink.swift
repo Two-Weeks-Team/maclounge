@@ -181,6 +181,15 @@ final class PhoneLink: ObservableObject {
         currentCacheSession ? cacheChoice.question(now: now()) : nil
     }
 
+    /// Read the prompt and its time together. Ticks must not change the identity of an open review.
+    var timedCacheQuestion: (prompt: PhoneCacheChoice.Prompt, secondsLeft: TimeInterval)? {
+        guard currentCacheSession else { return nil }
+        let instant = now()
+        guard let prompt = cacheChoice.question(now: instant),
+              let remaining = cache.secondTimeRemaining(for: prompt.key, now: instant) else { return nil }
+        return (prompt, remaining)
+    }
+
     func answerSecond(_ prompt: PhoneCacheChoice.Prompt, _ choice: CacheSecondReply.Choice) {
         guard cacheQuestion == prompt else { return }
         cacheChoice.select(prompt, choice: choice, now: now())
@@ -215,8 +224,11 @@ final class PhoneLink: ObservableObject {
 
     /// Whether the user can still answer this offer as it was opened.
     func canAnswerCache(_ review: PhoneCacheChoice.Review) -> Bool {
-        currentCacheSession && !cacheChoice.waiting && cacheChoice.session == review.session
-            && cache.canAnswer(review.offer, now: now())
+        currentOffer(for: review) != nil
+    }
+
+    func currentOffer(for review: PhoneCacheChoice.Review) -> CacheOffer? {
+        currentCacheSession ? cacheChoice.currentOffer(for: review, now: now()) : nil
     }
 
     /// Records the user's choice on the offer as opened. Nothing moves here: the Mac checks it all again first.

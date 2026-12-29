@@ -38,6 +38,30 @@ final class CacheAnswerSaveTests: XCTestCase {
     return phone
   }
 
+  func testOpenedReviewOnlyUsesEvidenceFromItsCurrentSessionAndDeadline() throws {
+    let card = offer()
+    let shown = try offered(card)
+    let review = PhoneCacheChoice.Review(offer: card, session: shown.session)
+    XCTAssertEqual(shown.currentOffer(for: review, now: 600)?.id, card.id)
+    XCTAssertNil(shown.currentOffer(for: review, now: 601))
+    for next in [offer(UUID()), offer(revision: 2)] {
+      var phone = shown
+      phone.receive(try poll(offer: next), now: 2, continuous: true)
+      XCTAssertNil(phone.currentOffer(for: review, now: 3))
+      XCTAssertNil(try reply(&phone, now: 3).cacheAnswer)
+    }
+    var paused = shown
+    paused.pause(now: 2)
+    var other = PhoneCacheChoice(registration: "Q")
+    other.receive(try poll(offer: card), now: 2, continuous: true)
+    for var phone in [paused, other] {
+      phone.receive(try poll(offer: card), now: 3, continuous: true)
+      XCTAssertEqual(phone.cache.offer?.id, card.id)
+      XCTAssertNil(phone.currentOffer(for: review, now: 4))
+      XCTAssertNil(phone.cache.answer)
+    }
+  }
+
   func testAFirstAnswerThatCouldNotBeSavedIsNeitherKeptNorSent() throws {
     for approve in [true, false] {
       var phone = try offered()

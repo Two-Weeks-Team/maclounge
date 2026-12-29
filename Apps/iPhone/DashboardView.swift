@@ -184,7 +184,7 @@ struct DashboardView: View {
                     }
                 }
             }
-            .preferredColorScheme(.light)
+            .preferredColorScheme(current == .storage && roomDark ? .dark : .light)
         }
     }
 
@@ -223,7 +223,7 @@ struct DashboardView: View {
         // Asked once per registration, before any card: the Mac sends none until the user chooses to receive them.
         if link.asksAboutSharing, link.loungeCard?.kind != "team.v1" {
             let question = TeamDecisionScreen.sharingQuestion()
-            calls.append(CatCall(signal: .wand, id: "sharing", text: question.catLine ?? "", title: question.notice,
+            calls.append(CatCall(signal: .wand, id: "sharing", text: question.headline,
                                  actionID: "sharing-review", act: { reviewingSharing = true }))
         }
         // Only while the user can still act: a decision before its deadline, or an approval still in its undo time.
@@ -363,10 +363,9 @@ struct DashboardView: View {
                         selected: $selectedFile, request: { link.requestStorage($0) },
                         reviewMove: { approval = $0 }, checkAgain: { link.checkMoveAgain() },
                         stopChecking: { link.stopCheckingMove() })
-                .lcdPanel()
-                .padding(16)
+                .padding(19)
         }
-        .background(SatinMetal().ignoresSafeArea())
+        .background(LoungeStyle.page.ignoresSafeArea())
         .sheet(item: $approval) { file in
             StorageMoveApproval(file: file, folder: link.storage.listing?.folder ?? "the folder",
                                 destinations: link.storage.listing?.destinations ?? []) { disk in
@@ -388,16 +387,23 @@ struct DashboardView: View {
                         .padding(.bottom, 12)
                 }
                 pairing
-                PracticeRoomButton(.first).padding(.top, 12)
+                VStack(spacing: 12) {
+                    Text("Try a first assignment without registering.")
+                        .font(.subheadline).foregroundStyle(LoungeStyle.muted)
+                        .multilineTextAlignment(.center)
+                    PracticeRoomButton(.first)
+                        .buttonStyle(LoungeAction(fill: LoungeStyle.surface))
+                }
+                .padding(.top, 28)
             }
             .frame(maxWidth: 460)
             .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
+            .padding(.top, 16)
+            .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(SatinMetal().ignoresSafeArea())
+        .background(LoungeStyle.page.ignoresSafeArea())
     }
 
     /// What Keep Awake is doing on the Mac, with a way to stop it at once.
@@ -409,54 +415,96 @@ struct DashboardView: View {
                 .accessibilityLabel(text)
                 .accessibilityIdentifier("keepAwakeStatus")
             Button("Stop") { link.stopKeepAwake() }
+                .frame(minWidth: 44, minHeight: 44)
                 .disabled(link.keepAwakeStop != nil && link.keepAwakeStop == link.keepAwake?.id)
                 .accessibilityLabel("Stop Keep Awake")
                 .accessibilityIdentifier("keepAwakeStop")
         }
     }
 
+    /// Keep the connection and menu at the edges. The window, cat and readings stay between them.
+    @ViewBuilder private var connection: some View {
+        if link.status == .live {
+            Button { page = .connectionHelp } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: statusIcon)
+                        .font(.system(size: 19, weight: .semibold))
+                        .frame(width: 22)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .heavy))
+                        .frame(width: 22, height: 22)
+                        .foregroundStyle(LoungeStyle.ink)
+                        .background(LoungeStyle.lime, in: Circle())
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 44)
+                .printed(LoungeStyle.page, radius: 23, depth: 2, line: LoungeStyle.text)
+                .contentShape(Capsule())
+            }
+            .accessibilityLabel(statusTitle)
+            .accessibilityHint("Opens Connection Help")
+            .accessibilityIdentifier("linkStatus")
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: link.status == .waiting ? "clock" : "pause.fill")
+                    .frame(width: 26, height: 26).background(LoungeStyle.butter, in: Circle())
+                    .foregroundStyle(LoungeStyle.ink).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(link.status == .waiting ? "Waiting for Mac" : "Updates Paused")
+                        .accessibilityLabel(statusTitle)
+                        .accessibilityIdentifier("linkStatus")
+                    if link.status == .waiting {
+                        Text("USB or Wi-Fi").accessibilityHidden(true)
+                    } else if let last = link.lastReading {
+                        Text("\(last.route.displayName) · \(last.date.formatted(date: .omitted, time: .shortened))")
+                            .accessibilityLabel("Last \(last.route.displayName) update · \(last.date.formatted(date: .abbreviated, time: .shortened))")
+                            .accessibilityIdentifier("lastReading")
+                    }
+                }
+                .font(.system(.footnote, design: .rounded, weight: .bold))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 5)
+                Button { page = .connectionHelp } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 21, weight: .semibold))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Connection Help")
+                .accessibilityIdentifier("connectionHelp")
+            }
+            .padding(.leading, 10)
+            .printed(LoungeStyle.page, radius: 23, depth: 2, line: LoungeStyle.text)
+        }
+    }
+
     private var roomHeader: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 9) {
-                Image(systemName: "laptopcomputer").font(.system(size: 22))
-                Text("Mac").font(.system(size: 18, weight: .bold))
-                Circle().fill(link.status == .live ? Color.mint : .orange).frame(width: 7, height: 7)
-                Text(statusTitle).font(.system(size: 13, weight: .semibold))
-                    .accessibilityIdentifier("linkStatus")
+            HStack(spacing: 10) {
+                connection
                 Spacer(minLength: 0)
-                if link.status != .live {
-                    Button { page = .connectionHelp } label: {
-                        Image(systemName: "questionmark.circle")
-                            .font(.system(size: 20, weight: .semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                Group {
+                    if reviewingTeam || reviewingSharing {
+                        Button { if reviewingSharing { closeSharing() } else { reviewingTeam = false } } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 17, weight: .bold))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .accessibilityLabel("Back to the room")
+                        .accessibilityIdentifier("team-close")
+                    } else {
+                        managementMenu(ink: LoungeStyle.text)
                     }
-                    .frame(width: 44, height: 44)
-                    .fixedSize()
-                    .accessibilityLabel("Connection Help")
-                    .accessibilityIdentifier("connectionHelp")
                 }
-                if reviewingTeam || reviewingSharing {
-                    Button { if reviewingSharing { closeSharing() } else { reviewingTeam = false } } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 17, weight: .bold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .background(.thinMaterial, in: Circle().inset(by: 2))
-                    .accessibilityLabel("Back to the room")
-                    .accessibilityIdentifier("team-close")
-                } else {
-                    managementMenu(ink: .primary).background(.thinMaterial, in: Circle().inset(by: 4))
-                }
+                .printed(LoungeStyle.page, radius: 22, depth: 2, line: LoungeStyle.text)
             }
-            .lineLimit(1).minimumScaleFactor(0.75)
-            .padding(.horizontal, 20)
+            .font(.system(.subheadline, design: .rounded, weight: .bold))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .foregroundStyle(LoungeStyle.text)
+            .buttonStyle(LoungePress())
+            .padding(.horizontal, 16)
             if let error = link.errorMessage {
-                Text(error).padding(7).background(.regularMaterial, in: Capsule())
-            } else if link.status == .stale {
-                LastReadingLabel(link: link).padding(7).background(.regularMaterial, in: Capsule())
-                    .accessibilityIdentifier("lastReading")
+                Text(error).padding(7).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15))
             }
             // A Mac action's result stays in view while updates pause, as it did on the earlier dashboard.
             if let feedback = link.actionQueue.feedback, let action = link.actionQueue.lastAction {
@@ -510,39 +558,48 @@ struct DashboardView: View {
     }
 
     private var pairing: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            StatusApple(cpu: nil, staticColors: true)
-                .frame(width: 54, height: 54)
-                .accessibilityHidden(true)
-            Text("Register Your Mac")
-                .font(.title.bold())
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 0) {
+                Text("Register Your Mac")
+                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                LoungeImages.swiftUI("living-mac-hello")?.resizable().scaledToFit()
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 0 : 158).accessibilityHidden(true)
+            }
+            .foregroundStyle(LoungeStyle.ink)
+            .padding(.leading, 19).padding(.vertical, 14)
+            .printed(LoungeStyle.butter)
             Text("Registration lets this iPhone see Mac readings and run Mac actions.")
-                .foregroundStyle(DeviceFinish.screenInk)
+                .foregroundStyle(LoungeStyle.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("registrationAccess")
-            Label("Connect your unlocked iPhone to your Mac with a USB data cable.", systemImage: "cable.connector")
-            Label("Open MacLounge on your Mac and select this iPhone.", systemImage: "macbook")
+            VStack(alignment: .leading, spacing: 14) {
+                Label("Connect your unlocked iPhone to your Mac with a USB data cable.", systemImage: "cable.connector")
+                Divider()
+                Label("Open MacLounge on your Mac and select this iPhone.", systemImage: "macbook")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .paperCard()
             if let code = link.pairingCode {
                 Text(code)
                     .font(.system(.largeTitle, design: .monospaced).weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
-                    .foregroundStyle(DeviceFinish.signal)
+                    .foregroundStyle(LoungeStyle.ink)
                     .accessibilityLabel(code.map(String.init).joined(separator: " "))
                     .accessibilityIdentifier("pairingCode")
                 Text("Enter this code on your Mac within two minutes, then click Register.")
-                    .foregroundStyle(DeviceFinish.screenInk)
+                    .foregroundStyle(LoungeStyle.text)
             }
             Button(link.pairingCode == nil ? "Show Registration Code" : "Generate New Code") {
                 link.beginPairing()
             }
-            .buttonStyle(.borderedProminent)
-            .tint(DeviceFinish.signal)
-            .foregroundStyle(.black)
+            .buttonStyle(LoungeAction())
             .accessibilityIdentifier("pairingButton")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .lcdPanel()
+        .foregroundStyle(LoungeStyle.text)
     }
 
     private var listedFiles: [String] { (link.storage.listing?.files ?? []).map { $0.id } }
@@ -641,8 +698,11 @@ struct DashboardView: View {
     }
 
     private var statusIcon: String {
-        guard link.status == .live else { return "clock" }
-        return link.activeRoute == .wifi ? "wifi" : "cable.connector"
+        switch link.activeRoute {
+        case .usb: "cable.connector"
+        case .wifi: "wifi"
+        case nil: "laptopcomputer"
+        }
     }
 
     private var statusTitle: String {
@@ -679,34 +739,43 @@ private struct ConnectionHelpView: View {
     @ObservedObject var link: PhoneLink
 
     var body: some View {
-        List {
-            Section {
+        SettingsPage {
+            VStack(alignment: .leading, spacing: 10) {
                 if link.status == .live {
-                    HStack {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .accessibilityHidden(true)
-                        Text("Connected via \(link.activeRoute?.displayName ?? "MacLounge")")
-                            .font(.headline)
-                            .accessibilityIdentifier("recoveredConnection")
-                    }
+                    Text(link.activeRoute.map { "Connected via \($0.displayName)" } ?? "Connected")
+                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("recoveredConnection")
                     Text("Your Mac is sending readings. You can return to the dashboard.")
                 } else {
+                    Text(link.status == .stale ? "Updates Paused" : "Waiting for USB or Wi-Fi")
+                        .font(.system(.title2, design: .rounded, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("helpConnectionStatus")
                     LastReadingLabel(link: link)
                         .accessibilityIdentifier("helpLastReading")
                         .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
                     Text("Your Mac is still registered. Open MacLounge on your Mac and keep this screen open. Readings resume automatically.")
                 }
             }
-            Section("USB") {
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(LoungeStyle.ink)
+            .printed(link.status == .live ? LoungeStyle.leaf : LoungeStyle.butter)
+            SettingsSection(title: "USB", symbol: "cable.connector") {
                 Text("Use a cable that supports data. Unlock your iPhone and tap Trust if prompted.")
                     .accessibilityIdentifier("usbRecovery")
             }
-            Section("Wi-Fi") {
+            Divider()
+            SettingsSection(title: "Wi-Fi", symbol: "wifi") {
                 Text("Join the same Wi-Fi network as your Mac. Allow Local Network access for MacLounge on your iPhone and on your Mac if prompted.")
                     .accessibilityIdentifier("wifiRecovery")
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     Link("Open iPhone Settings", destination: url)
+                        .buttonStyle(LoungeAction.neutral)
+                        .tint(LoungeStyle.text)
+                        .accessibilityIdentifier("wifi-settings")
                 }
             }
         }
@@ -719,6 +788,7 @@ private struct MacSettingsView: View {
     @State private var confirmReset = false
     @AccessibilityFocusState(for: .voiceOver) private var sharingFailureFocused: Bool
     @State private var choosingProjects = false
+    @AccessibilityFocusState(for: .voiceOver) private var memoryFailureFocused: Bool
 
     var body: some View {
         ScrollViewReader { reader in
@@ -726,36 +796,52 @@ private struct MacSettingsView: View {
                 if failed { reader.scrollTo("sharing-unsaved", anchor: .center) }
                 sharingFailureFocused = failed
             }
+            .onChange(of: link.memoryUnsaved) { _, failed in
+                if failed { reader.scrollTo("memory-unsaved", anchor: .top) }
+                memoryFailureFocused = failed
+            }
         }
         .onDisappear { link.dismissSharingRetry() }
     }
 
     private var settings: some View {
-        List {
-            Section("Connection") {
+        SettingsPage {
+            SettingsSection(title: "Connection", symbol: "laptopcomputer") {
                 if let error = link.errorMessage {
-                    Text(error).foregroundStyle(.red)
+                    Text(error).foregroundStyle(LoungeStyle.warning)
                 }
-                NavigationLink("Connection Help") {
+                NavigationLink {
                     ConnectionHelpView(link: link)
                         .navigationTitle("Connection Help")
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    HStack {
+                        Text("Connection Help")
+                        Image(systemName: "chevron.forward").font(.subheadline.bold()).accessibilityHidden(true)
+                    }
                 }
+                .buttonStyle(LoungeAction(fill: LoungeStyle.sky))
+                .accessibilityLabel("Connection Help")
                 Button("Remove Registered Mac", role: .destructive) { confirmReset = true }
+                    .buttonStyle(LoungeAction.destructive)
             }
             // The Mac reports the current setting. Saving it may still have failed.
             if let saved = link.macSharing {
-                Section("Requests") {
+                SettingsSection(title: "Requests", symbol: "tray") {
                     Toggle("Receive requests and updates from your Mac",
                            isOn: Binding(get: { (link.sharingAnswer?.choice ?? saved).sends },
                                          set: { link.chooseSharing($0 ? .receive : .decline) }))
+                        .tint(Color(red: 0.16, green: 0.43, blue: 0.26))
+                        .frame(minHeight: 44)
+                        .fixedSize(horizontal: false, vertical: true)
                         .disabled(!link.canChooseSharing)
                         .accessibilityIdentifier("sharing-toggle")
                         .accessibilityHint("Turn off to stop receiving requests and updates on this iPhone.")
                     if link.sharingAnswer != nil {
-                        Text("Waiting for your Mac to confirm this choice.").foregroundStyle(.secondary)
+                        Text("Waiting for your Mac to confirm this choice.").foregroundStyle(LoungeStyle.muted)
                             .accessibilityIdentifier("sharing-waiting")
                     } else if let problem = link.sharingProblem {
-                        Text(problem).foregroundStyle(.secondary)
+                        Text(problem).foregroundStyle(LoungeStyle.warning)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("sharing-unsaved")
                             .accessibilityFocused($sharingFailureFocused)
@@ -764,71 +850,89 @@ private struct MacSettingsView: View {
                             Button { link.retrySharingStop(id) } label: {
                                 Text("Save the Off Setting").frame(maxWidth: .infinity, minHeight: 44)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(LoungeAction())
                             .accessibilityLabel("Save the off setting for requests and updates")
                             .accessibilityHint("Asks your Mac to save the off setting without turning it on.")
                             .accessibilityIdentifier("sharing-retry-stop")
                         }
                     }
                     Text("Receiving a request doesn’t approve it.")
-                        .font(.callout).foregroundStyle(.secondary)
+                        .font(.callout).foregroundStyle(LoungeStyle.muted)
                 }
+                .paperCard()
             }
             if let question = link.macProjects {
-                Section("Projects") {
+                SettingsSection(title: "Projects", symbol: "folder") {
                     let names = question.projects.filter { question.reading.contains($0.id) }.map(\.name)
                     Text(names.isEmpty ? "MacLounge reads no projects."
                          : "MacLounge reads when commits were made, and by whom, in: " + names.joined(separator: ", "))
                         .accessibilityIdentifier("projects-summary")
-                    Button("Choose Projects…") { choosingProjects = true }
-                        .disabled(link.status != .live || question.projects.isEmpty)
-                        .accessibilityIdentifier("projects-choose")
                     if link.projectAnswer != nil {
-                        Text("Sending your choice to your Mac.").foregroundStyle(.secondary)
+                        Text("Sending your choice to your Mac.").foregroundStyle(LoungeStyle.muted)
                     } else if question.paused == true {
                         Text("Reading paused. Your Mac couldn’t verify the last choice. Choose Projects again to save a choice, including Read None.")
+                            .foregroundStyle(LoungeStyle.warning)
                             .accessibilityIdentifier("projects-paused")
                     } else if question.unsaved ?? link.projectsUnsaved {
                         Text("Your Mac couldn’t save this choice. No new projects were added. Use Choose Projects to try again, or tap Read None there to stop all reading. If your Mac can’t write any changes, your previous choice may return on restart.")
+                            .foregroundStyle(LoungeStyle.warning)
                             .accessibilityIdentifier("projects-unsaved")
                     }
+                    if !names.isEmpty {
+                        Text("To stop reading all projects, choose Read None.")
+                            .font(.callout).foregroundStyle(LoungeStyle.muted)
+                    }
+                    Button("Choose Projects…") { choosingProjects = true }
+                        .buttonStyle(LoungeAction.neutral)
+                        .disabled(link.status != .live || question.projects.isEmpty)
+                        .accessibilityIdentifier("projects-choose")
                 }
             }
-            if link.memoryUnsaved {
-                Section("Memory") {
-                    Text("Your Mac couldn’t save your last change to a line. Check the current line and choose again.")
-                        .accessibilityIdentifier("memory-unsaved")
-                }
+            // A receipt describes one answer, not a line we can safely name here.
+            // Only the Mac's current list below tells what was kept or deleted.
+            if link.memoryAnswer != nil {
+                Text("Waiting for your Mac to save your choice about a line.")
+                    .foregroundStyle(LoungeStyle.muted)
+                    .accessibilityIdentifier("memory-sending")
+            } else if link.memoryUnsaved {
+                Text("Your Mac couldn’t save your choice about a line. This iPhone won’t resend it automatically. Choose again to retry.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(LoungeStyle.warning)
+                    .accessibilityIdentifier("memory-unsaved")
+                    .accessibilityFocused($memoryFailureFocused)
+                    .id("memory-unsaved")
             }
             if let memory = link.memoryControls {
                 if !memory.kept.isEmpty {
-                    Section("What MacLounge Understood") {
+                    SettingsSection(title: "What MacLounge Understood", symbol: "quote.opening") {
                         ForEach(memory.kept) { item in
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Divider()
                                 Text(item.entry.text)
                                 Button("Delete", role: .destructive) { link.answerMemory(item, .delete) }
+                                    .buttonStyle(LoungeAction.destructive)
                                     .disabled(link.status != .live || link.memoryAnswer != nil)
+                                    .accessibilityValue(Text(item.entry.text))
                                     .accessibilityIdentifier("memory-kept-delete")
                             }
                         }
                     }
                 }
                 if !memory.deleted.isEmpty {
-                    Section {
+                    SettingsSection(title: "Deleted Lines", symbol: "trash") {
                         ForEach(memory.deleted) { item in
-                            HStack {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Divider()
                                 Text(item.entry.suggestAgain ? "Will be suggested again when there is new evidence."
                                      : "A line you deleted. It won’t be suggested again.")
-                                Spacer()
                                 if !item.entry.suggestAgain {
                                     Button("Suggest Again") { link.answerMemory(item, .suggestAgain) }
+                                        .buttonStyle(LoungeAction.neutral)
                                         .disabled(link.status != .live || link.memoryAnswer != nil)
                                         .accessibilityIdentifier("memory-suggest-again")
                                 }
                             }
                         }
-                    } header: {
-                        Text("Deleted Lines")
                     }
                 }
             }
@@ -956,7 +1060,7 @@ private struct ManagementMenu: UIViewRepresentable {
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: "ellipsis")
         configuration.contentInsets = .zero
-        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body)
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 20, weight: .bold)
         let button = UIButton(configuration: configuration)
         let coordinator = context.coordinator
         button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { completion in
@@ -1008,31 +1112,45 @@ struct ProjectReadingSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Text("MacLounge can look at when commits were made in these projects, and by whom, to learn how you work.")
-                    Text("It never reads code, changes, commit messages, conversations, passwords or files.")
-                        .foregroundStyle(.secondary)
-                }
-                .accessibilityIdentifier("projects-explain")
-                Section("Projects on Your Mac") {
-                    ForEach(question.projects, id: \.id) { project in
-                        Toggle(project.name, isOn: Binding(
-                            get: { chosen.contains(project.id) },
-                            set: { if $0 { chosen.insert(project.id) } else { chosen.remove(project.id) } }))
-                            .accessibilityIdentifier("project-toggle")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label("Activity access", systemImage: "lock.shield")
+                            .font(.system(.title2, design: .rounded, weight: .bold))
+                        Text("MacLounge can look at when commits were made in these projects, and by whom, to learn how you work.")
+                        Text("It never reads code, changes, commit messages, conversations, passwords or files.")
+                            .font(.callout.weight(.medium))
                     }
-                }
-                Section {
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(18).foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.sky)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("projects-explain")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Projects on Your Mac", systemImage: "folder").font(.headline)
+                        ForEach(question.projects, id: \.id) { project in
+                            Divider()
+                            Toggle(project.name, isOn: Binding(
+                                get: { chosen.contains(project.id) },
+                                set: { if $0 { chosen.insert(project.id) } else { chosen.remove(project.id) } }))
+                                .tint(Color(red: 0.16, green: 0.43, blue: 0.26))
+                                .frame(minHeight: 44)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("project-toggle")
+                        }
+                    }
+                    .paperCard()
+                    Text("Projects added later are asked about here first. You can change this in Settings.")
+                        .foregroundStyle(LoungeStyle.muted)
                     Button("Read Selected Projects") { choose(question.projects.map(\.id).filter(chosen.contains)) }
-                        .disabled(chosen.isEmpty)
+                        .buttonStyle(LoungeAction()).disabled(chosen.isEmpty)
                         .accessibilityIdentifier("projects-read")
                     Button("Read None") { choose([]) }
+                        .buttonStyle(LoungeAction(fill: .white))
                         .accessibilityIdentifier("projects-none")
-                } footer: {
-                    Text("Projects added later are asked about here first. You can change this in Settings.")
                 }
+                .padding(19)
             }
+            .foregroundStyle(LoungeStyle.text).background(LoungeStyle.page.ignoresSafeArea())
             .navigationTitle("Projects to Read")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1064,27 +1182,44 @@ struct MemoryCardSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Text(entry.text).font(.headline).accessibilityIdentifier("memory-line")
-                    Text(from).foregroundStyle(.secondary).accessibilityIdentifier("memory-evidence")
-                } footer: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        if !fixing { Image(systemName: "quote.opening").font(.largeTitle).accessibilityHidden(true) }
+                        Text(entry.text).font(.system(.title2, design: .rounded, weight: .bold))
+                            .accessibilityIdentifier("memory-line")
+                        Divider()
+                        Text(from).font(.callout).accessibilityIdentifier("memory-evidence")
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(fixing ? 14 : 20).frame(maxWidth: .infinity, alignment: .leading)
+                    .foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.butter)
+                    if fixing {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Label("In Your Words", systemImage: "pencil").font(.headline)
+                            TextField("What is right", text: $text, axis: .vertical)
+                                .padding(10).background(LoungeStyle.page, in: RoundedRectangle(cornerRadius: 10))
+                                .accessibilityIdentifier("memory-fix-text")
+                                .lineLimit(1...3)
+                        }
+                        .paperCard()
+                    }
                     Text("MacLounge uses a line only after you say it’s right. A deleted line isn’t suggested again.")
-                }
-                if fixing {
-                    Section("In Your Words") {
-                        TextField("What is right", text: $text, axis: .vertical)
-                            .accessibilityIdentifier("memory-fix-text")
-                            .lineLimit(1...3)
-                    }
-                } else {
-                    Section {
-                        Button("That’s Right") { answer(.confirm, nil) }.accessibilityIdentifier("memory-confirm")
-                        Button("Fix It") { fixing = true; text = entry.text }.accessibilityIdentifier("memory-fix")
-                        Button("Delete", role: .destructive) { answer(.delete, nil) }.accessibilityIdentifier("memory-delete")
+                        .foregroundStyle(LoungeStyle.muted)
+                    if !fixing {
+                        Button("That’s Right") { answer(.confirm, nil) }
+                            .buttonStyle(LoungeAction()).accessibilityIdentifier("memory-confirm")
+                        Button("Fix It") { fixing = true; text = entry.text }
+                            .buttonStyle(LoungeAction(fill: .white)).accessibilityIdentifier("memory-fix")
+                        Button("Delete", role: .destructive) { answer(.delete, nil) }
+                            .buttonStyle(LoungeAction(fill: LoungeStyle.paper, ink: LoungeStyle.brick, line: LoungeStyle.brick))
+                            .accessibilityIdentifier("memory-delete")
                     }
                 }
+                .padding(19)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .foregroundStyle(LoungeStyle.text).background(LoungeStyle.page.ignoresSafeArea())
             .disabled(!canAnswer)
             .navigationTitle(canAnswer ? (fixing ? "Edit Line" : "Something I Noticed") : "Reconnect to Answer")
             .navigationBarTitleDisplayMode(.inline)
@@ -1117,68 +1252,65 @@ struct CacheOfferSheet: View {
 
     private var size: String { ByteCountFormatter.string(fromByteCount: offer.allocated, countStyle: .file) }
 
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.verticalSizeClass) private var height
+
+    private var inline: Bool { type > .xLarge || height == .compact }
+
     var body: some View {
         NavigationStack {
-            // Counted again each second, so the buttons go when the time to decide runs out.
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let open = link.canAnswerCache(review)
-                List {
-                    Section {
-                        LabeledContent("Project", value: offer.project).accessibilityIdentifier("cache-project")
-                        LabeledContent("What", value: offer.kind).accessibilityIdentifier("cache-kind")
-                        LabeledContent("Size", value: size).accessibilityIdentifier("cache-size")
-                        if let changed = offer.lastChanged {
-                            LabeledContent("Last Changed") { Text(changed, style: .date) }
-                                .accessibilityIdentifier("cache-changed")
-                        }
-                        LabeledContent("Decide By") { Text(offer.expires, style: .time) }
-                            .accessibilityIdentifier("cache-expires")
-                    } footer: {
-                        Text("The build tool makes these files again when it needs them. Moving them to the Trash frees no space until the Trash is emptied. Your Mac checks them again first and moves nothing that changed.")
-                    }
-                    if open, let note = link.workNotice, case let .buildFiles(_, _, id) = note.detail, id == offer.id {
-                        Section("Build Files") { workDetails(note, link: link) }
-                    }
-                    if open, let current = link.cacheOffer, current.id == offer.id,
-                       let previous = current.experience {
-                        Section(previous.reading == nil ? "Team experience" : "Based on a previous move") {
-                            ForEach(Array(previous.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
-                                .enumerated()), id: \.offset) { item in
-                                Text(item.element).accessibilityIdentifier("cache-prior-\(item.offset)")
+                let current = link.currentOffer(for: review)
+                let open = current != nil
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        BuildPoster(project: offer.project, value: size, caption: "Build cache") {
+                            Rectangle().fill(LoungeStyle.ink).frame(height: 1.5)
+                            let layout = type > .large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                                                       : AnyLayout(HStackLayout(spacing: 12))
+                            layout {
+                                Text(offer.kind).font(.headline)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .accessibilityIdentifier("cache-kind")
+                                if let changed = offer.lastChanged {
+                                    VStack(alignment: type > .large ? .leading : .trailing, spacing: 3) {
+                                        Text("Last changed").foregroundStyle(LoungeStyle.muted)
+                                        Text(changed, style: .date).bold()
+                                    }
+                                    .font(.subheadline)
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityIdentifier("cache-changed")
+                                }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(16)
                         }
-                    }
-                    if let kept = offer.keptByActivity, !kept.isEmpty {
-                        Section {
+                        Text("Your Mac can rebuild this cache. It checks again and skips anything that changed. Moving it frees no space until the Trash is emptied.")
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let kept = current?.keptByActivity, !kept.isEmpty {
                             Text("Not offered from " + kept.joined(separator: ", ")
                                  + ": you confirmed recent activity there.")
                                 .accessibilityIdentifier("cache-kept-activity")
                         }
+                        if open, let note = link.workNotice, case let .buildFiles(_, _, id) = note.detail, id == offer.id {
+                            workDetails(note, link: link)
+                        }
+                        if let previous = current?.experience {
+                            BuildEvidence(title: previous.reading == nil ? "Team experience" : "Based on a previous move",
+                                          team: previous, prefix: "cache-prior")
+                        }
+                        if inline { decision(open) }
                     }
-                    if open {
-                        Section {
-                            if let approve = link.cacheChoice.answerUnsaved(offer) {
-                                Text("\(approve ? "Move to Trash" : "Keep") couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Choose again to try once more.")
-                                    .accessibilityIdentifier("cache-unsaved")
-                            }
-                            Button("Move to Trash", role: .destructive) {
-                                if link.answerCache(review, approve: true) { close() }
-                            }
-                            .accessibilityIdentifier("cache-approve")
-                            Button("Keep") {
-                                if link.answerCache(review, approve: false) { close() }
-                            }
-                            .accessibilityIdentifier("cache-keep")
-                        }
-                    } else {
-                        Section {
-                            Text(link.cache.answer?.offer == offer.id || link.cache.outcome?.offer == offer.id
-                                 ? "You already answered this. Your Mac tells what it did."
-                                 : "Your Mac no longer takes an answer for these files. Nothing moved.")
-                                .accessibilityIdentifier("cache-closed")
-                        }
+                    .padding(19)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !inline {
+                        decision(open).padding(.horizontal, 19).padding(.vertical, 14)
+                            .background(LoungeStyle.page)
                     }
                 }
+                .foregroundStyle(LoungeStyle.text)
+                .background(LoungeStyle.page.ignoresSafeArea())
             }
             .navigationTitle("Build Files")
             .navigationBarTitleDisplayMode(.inline)
@@ -1191,6 +1323,42 @@ struct CacheOfferSheet: View {
             }
         }
         .accessibilityIdentifier("cacheBoard")
+    }
+
+    private func decision(_ open: Bool) -> some View {
+        VStack(spacing: 12) {
+            Divider()
+            if open {
+                if let approve = link.cacheChoice.answerUnsaved(offer) {
+                    Text("\(approve ? "Move to Trash" : "Keep") couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Choose again to try once more.")
+                        .foregroundStyle(LoungeStyle.warning).accessibilityIdentifier("cache-unsaved")
+                }
+                Label {
+                    Text("Decide by \(offer.expires, style: .time)")
+                } icon: { Image(systemName: "clock") }
+                .font(.subheadline.bold()).accessibilityIdentifier("cache-expires")
+                let layout = inline ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 12))
+                layout {
+                    Button("Keep") {
+                        if link.answerCache(review, approve: false) { close() }
+                    }
+                    .buttonStyle(LoungeAction(fill: LoungeStyle.ink, ink: LoungeStyle.lime, line: LoungeStyle.text))
+                    .frame(maxWidth: inline ? .infinity : 108)
+                    .accessibilityIdentifier("cache-keep")
+                    Button(role: .destructive) {
+                        if link.answerCache(review, approve: true) { close() }
+                    } label: { Label("Move to Trash", systemImage: "trash") }
+                    .buttonStyle(LoungeAction(fill: LoungeStyle.paper, ink: LoungeStyle.brick, line: LoungeStyle.brick))
+                    .accessibilityIdentifier("cache-approve")
+                }
+            } else {
+                Text(link.cache.answer?.offer == offer.id || link.cache.outcome?.offer == offer.id
+                     ? "You already answered this. Your Mac tells what it did."
+                     : "Your Mac no longer takes an answer for these files. Nothing moved.")
+                    .accessibilityIdentifier("cache-closed")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -1223,7 +1391,30 @@ struct CacheOutcomeSheet: View {
             }
             return lines
         }
-        return outcome.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        let lines = outcome.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        // The poster already reports the original count. The rows below describe a separate check.
+        if outcome.state == .moved, outcome.moved != nil, outcome.planned != nil {
+            return Array(lines.dropFirst())
+        }
+        return lines
+    }
+
+    private func resultHeading(_ state: CacheOutcome.State) -> some View {
+        let caption: (String, String) = switch state {
+        case .working: ("Checking files", "clock")
+        case .kept: ("Kept", "folder")
+        case .notMoved: ("Move stopped", "hand.raised")
+        case .partial: ("Partial move", "exclamationmark.triangle")
+        case .unknown: ("Earlier answer", "questionmark.circle")
+        case .moved: ("Original move to Trash", "trash")
+        }
+        return Label(caption.0, systemImage: caption.1)
+            .font(.system(.title2, design: .rounded, weight: .bold))
+            .accessibilityAddTraits(.isHeader)
+            .foregroundStyle(LoungeStyle.ink)
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .printed(state == .partial || state == .unknown ? LoungeStyle.butter : LoungeStyle.sky)
+            .padding(.bottom, 10)
     }
 
     private func status(_ index: Int, _ folder: CacheOutcome.Folder) -> String {
@@ -1233,114 +1424,121 @@ struct CacheOutcomeSheet: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                if let outcome = link.cache.outcome {
-                    let checked = latest?.reason == nil && latest?.inFlight == false ? latest?.folders : nil
-                    let canRestore = checked != nil && !link.cacheChoice.waiting
-                    Section {
-                        if outcome.state == .unknown && outcome.folders == nil {
-                            Text("Earlier answer").font(.headline).accessibilityAddTraits(.isHeader)
-                        } else if outcome.state == .moved {
-                            Text("Original move to Trash").font(.headline).accessibilityAddTraits(.isHeader)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let outcome = link.cache.outcome {
+                        let checked = latest?.reason == nil && latest?.inFlight == false ? latest?.folders : nil
+                        let canRestore = checked != nil && !link.cacheChoice.waiting
+                        let folders = checked ?? (outcome.state == .moved ? nil : outcome.folders)
+                        if outcome.state == .moved, let moved = outcome.moved, let planned = outcome.planned {
+                            MovePoster(moved: moved, planned: planned, team: outcome.team)
                         }
-                        ForEach(Array(moveLines(outcome).enumerated()), id: \.offset) { item in
-                            Text(item.element).accessibilityIdentifier("cache-outcome-\(item.offset)")
-                        }
-                        if let reason = latest?.reason {
-                            Text(reason).accessibilityIdentifier("cache-return-reason")
-                        }
-                        if let folder = link.cacheChoice.putBackUnsaved(outcome) {
-                            Text("Putting back \(folder.name) couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Tap Put Back to try once more.")
-                                .accessibilityIdentifier("cache-putback-unsaved")
-                        }
-                        if link.cacheChoice.putBackChanged == outcome.offer {
-                            Text("What your Mac shows changed before you confirmed, so nothing was sent and nothing moved. Choose again from the folders as they are now.")
-                                .accessibilityIdentifier("cache-putback-changed")
-                        }
-                    }
-                    if link.cacheChoice.waiting {
-                        Text("Waiting for your Mac to check this choice.").accessibilityIdentifier("cache-second-waiting")
-                    } else if link.cacheQuestion != nil {
-                        TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            if let prompt = link.cacheQuestion {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Text("One more choice").font(.headline).accessibilityAddTraits(.isHeader)
-                                    Text(prompt.subject)
-                                    Text("You can leave this folder in the Trash. Deleting it is permanent.")
-                                    Button("Review Permanent Deletion") { reviewing = prompt }
-                                        .buttonStyle(.bordered)
-                                        .accessibilityLabel("Review permanent deletion of \(prompt.subject)")
-                                        .accessibilityIdentifier("cache-second-review")
-                                }
-                                .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 7) {
+                            if outcome.state != .moved || outcome.moved == nil || outcome.planned == nil {
+                                resultHeading(outcome.state)
+                            }
+                            if (outcome.state == .partial || outcome.state == .unknown), folders?.isEmpty != false {
+                                Label("Folder details unavailable", systemImage: "eye.slash")
+                                    .font(.headline).accessibilityIdentifier("cache-no-folders")
+                            }
+                            ForEach(Array(moveLines(outcome).enumerated()), id: \.offset) { item in
+                                Text(item.element).lineSpacing(3).accessibilityIdentifier("cache-outcome-\(item.offset)")
+                            }
+                            if let reason = latest?.reason {
+                                Text(reason).accessibilityIdentifier("cache-return-reason")
+                            }
+                            if let folder = link.cacheChoice.putBackUnsaved(outcome) {
+                                Text("Putting back \(folder.name) couldn’t be saved on this iPhone, so it wasn’t sent. Nothing moved. Tap Put Back to try once more.")
+                                    .accessibilityIdentifier("cache-putback-unsaved")
+                            }
+                            if link.cacheChoice.putBackChanged == outcome.offer {
+                                Text("What your Mac shows changed before you confirmed, so nothing was sent and nothing moved. Choose again from the folders as they are now.")
+                                    .accessibilityIdentifier("cache-putback-changed")
                             }
                         }
-                    }
-                    if let team = outcome.team {
-                        Section {
-                            ForEach(Array(team.lines { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
-                                .enumerated()), id: \.offset) { item in
-                                Text(item.element).accessibilityIdentifier("cache-team-\(item.offset)")
-                            }
-                        } header: {
-                            Text("Agents on your Mac")
-                        } footer: {
-                            Text("The agents only gave advice. Your answer decided what moved.")
-                                .accessibilityIdentifier("cache-team-footer")
-                        }
-                    }
-                    if latest?.inFlight == true {
-                        Text("Your Mac hasn’t confirmed the result yet.")
-                    } else if latest == nil, outcome.state == .moved, link.cache.secondResult == nil,
-                              let previous = link.cache.returned, previous.offer == outcome.offer,
-                              !previous.inFlight, previous.folders?.count == 1, let row = previous.folders?.first {
-                        // Don't let the original receipt overwrite a later check. Only a fresh check can offer Put Back.
-                        Text("Last check: \(row.state.title). Current location unconfirmed.")
-                            .accessibilityIdentifier("cache-previous-check")
-                    } else if let folders = checked ?? outcome.folders, !folders.isEmpty {
-                        Section {
-                            ForEach(Array(folders.enumerated()), id: \.offset) { item in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.element.name).font(.body.weight(.medium))
-                                        let result = link.cacheChoice.resultLine(for: item.offset)
-                                        if let result {
-                                            Text(result).accessibilityIdentifier("cache-second-result-\(item.offset)")
-                                        }
-                                        if result == nil || (link.cache.secondResult?.state != .completed &&
-                                                             link.cache.secondResult?.state != .unknown) {
-                                            Text(status(item.offset, item.element)).foregroundStyle(.secondary)
-                                        }
+                        if link.cacheChoice.waiting {
+                            Text("Waiting for your Mac to check this choice.").accessibilityIdentifier("cache-second-waiting")
+                        } else if link.cacheQuestion != nil {
+                            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                                if let (prompt, remaining) = link.timedCacheQuestion {
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text("One more choice").font(.headline).accessibilityAddTraits(.isHeader)
+                                        Text(prompt.subject)
+                                        CacheReviewTime(remaining: remaining)
+                                            .accessibilityIdentifier("cache-second-time")
+                                        Text("You can leave this folder in the Trash. Deleting it is permanent.")
+                                        Button("Review Permanent Deletion") { reviewing = prompt }
+                                            .buttonStyle(LoungeAction.neutral)
+                                            .accessibilityLabel("Review permanent deletion of \(prompt.subject)")
+                                            .accessibilityIdentifier("cache-second-review")
                                     }
                                     .fixedSize(horizontal: false, vertical: true)
-                                    .accessibilityElement(children: .combine)
-                                    .accessibilityIdentifier("cache-folder-\(item.offset)")
-                                    if canRestore && link.cache.canPutBack(item.offset) {
-                                        Button("Put Back") { confirming = link.askPutBack(item.offset) }
-                                            .buttonStyle(.bordered)
-                                            .accessibilityLabel("Put back \(item.element.name)")
-                                            .accessibilityIdentifier("cache-putback-\(item.offset)")
-                                    }
                                 }
                             }
-                        } header: {
-                            if checked != nil {
-                                Text("Latest folder check by your Mac")
-                                    .textCase(nil)
-                                    .accessibilityIdentifier("cache-folder-check")
+                        }
+                        // Remember only the disclosure, never an older generation's explanation.
+                        BuildEvidence(title: "How your team checked", team: outcome.team, prefix: "cache-team")
+                            .id(outcome.offer)
+                        if latest?.inFlight == true {
+                            Text("Your Mac hasn’t confirmed the result yet.")
+                        } else if checked == nil, outcome.state == .moved, link.cache.secondResult == nil {
+                            // A repeated move receipt says nothing about where those folders are now.
+                            if let previous = link.cache.returned, previous.offer == outcome.offer,
+                               !previous.inFlight, previous.folders?.count == 1, let row = previous.folders?.first {
+                                Text("Last check: \(row.state.title). Current location unconfirmed.")
+                                    .accessibilityIdentifier("cache-previous-check")
                             } else {
-                                Text("Folders")
+                                Text("Current folder locations unconfirmed.")
+                                    .accessibilityIdentifier("cache-previous-check")
                             }
-                        } footer: {
-                            if canRestore && folders.indices.contains(where: link.cache.canPutBack) {
-                                Text("Put Back sends a new request for just the folder you choose.")
+                        } else if let folders, !folders.isEmpty {
+                            VStack(alignment: .leading, spacing: 12) {
+                                if checked != nil { Divider() }
+                                Label(checked != nil ? "Latest folder check by your Mac" : "Folders", systemImage: "folder")
+                                    .font(.headline).accessibilityAddTraits(.isHeader)
+                                    .accessibilityIdentifier(checked != nil ? "cache-folder-check" : "cache-folders")
+                                ForEach(Array(folders.enumerated()), id: \.offset) { item in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(item.element.name).font(.body.weight(.medium))
+                                            let result = link.cacheChoice.resultLine(for: item.offset)
+                                            if let result {
+                                                Text(result).accessibilityIdentifier("cache-second-result-\(item.offset)")
+                                            }
+                                            if result == nil || (link.cache.secondResult?.state != .completed &&
+                                                                 link.cache.secondResult?.state != .unknown) {
+                                                let held = item.element.state == .held || item.element.state == .unknown
+                                                Text(status(item.offset, item.element))
+                                                    .font(.body.weight(.medium))
+                                                    .foregroundStyle(held ? LoungeStyle.warning : LoungeStyle.muted)
+                                            }
+                                        }
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .accessibilityElement(children: .combine)
+                                        .accessibilityIdentifier("cache-folder-\(item.offset)")
+                                        if canRestore && link.cache.canPutBack(item.offset) {
+                                            Button("Put Back") { confirming = link.askPutBack(item.offset) }
+                                                .buttonStyle(LoungeAction())
+                                                .accessibilityLabel("Put back \(item.element.name)")
+                                                .accessibilityIdentifier("cache-putback-\(item.offset)")
+                                        }
+                                    }
+                                    .paperCard()
+                                }
+                                if canRestore && folders.indices.contains(where: link.cache.canPutBack) {
+                                    Text("Put Back sends a new request for just the folder you choose.")
+                                }
                             }
                         }
+                    } else {
+                        Text("Your Mac hasn’t said what happened yet.").accessibilityIdentifier("cache-outcome-none")
                     }
-                } else {
-                    Text("Your Mac hasn’t said what happened yet.").accessibilityIdentifier("cache-outcome-none")
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(19)
             }
+            .foregroundStyle(LoungeStyle.text)
+            .background(LoungeStyle.page.ignoresSafeArea())
             .sheet(item: $reviewing) { prompt in
                 CacheDeletionReview(link: link, prompt: prompt)
             }
@@ -1375,51 +1573,103 @@ struct CacheOutcomeSheet: View {
 }
 
 
+/// The clock is a separate text element so ticks do not replace the subject under VoiceOver.
+private struct CacheReviewTime: View {
+    let remaining: TimeInterval
+
+    private var label: String {
+        guard let total = Int(exactly: remaining.rounded(.down)) else { return "Time left unavailable" }
+        if total == 0 { return "Less than 1 second left" }
+        if total < 60 { return "\(total) sec left" }
+        return "\(total / 60) min \(total % 60) sec left"
+    }
+
+    var body: some View {
+        Text(label).font(.headline).monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Opening, swiping away or postponing this page never queues a reply.
 private struct CacheDeletionReview: View {
     @ObservedObject var link: PhoneLink
     let prompt: PhoneCacheChoice.Prompt
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var type
+    private enum Notice { case folder, closed }
+    @AccessibilityFocusState(for: .voiceOver) private var notice: Notice?
 
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                List {
-                    if link.cacheQuestion == prompt {
-                        Section {
-                            Text(prompt.subject).font(.headline)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.isHeader)
-                                .accessibilityIdentifier("cache-second-folder")
-                            Text(prompt.warning).fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("cache-second-warning")
-                        }
-                        Section {
+                let question = link.timedCacheQuestion
+                let available = question?.prompt == prompt
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if available, let question {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(prompt.subject)
+                                    .font(.system(.title3, design: .rounded, weight: .bold))
+                                    .accessibilityAddTraits(.isHeader)
+                                    .accessibilityIdentifier("cache-second-folder")
+                                    .accessibilityFocused($notice, equals: .folder)
+                                CacheReviewTime(remaining: question.secondsLeft)
+                                    .accessibilityIdentifier("cache-second-review-time")
+                                Text(prompt.warning).lineSpacing(2)
+                                    .accessibilityIdentifier("cache-second-warning")
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.butter)
+                            Text("Leave in Trash declines. Close lets you reopen while time remains. Not Now hides this request for this session. No answer is sent if you close, tap Not Now or let time run out.")
+                                .font(.callout).foregroundStyle(LoungeStyle.muted)
+                                .accessibilityIdentifier("cache-second-options")
                             Button("Leave in Trash") {
                                 link.answerSecond(prompt, .decline)
                                 dismiss()
                             }
+                            .buttonStyle(LoungeAction())
                             .accessibilityLabel("Leave \(prompt.name) in the Trash")
                             .accessibilityIdentifier("cache-second-decline")
                             Button("Not Now") {
                                 link.postponeSecond(prompt)
                                 dismiss()
                             }
+                            .buttonStyle(LoungeAction.neutral)
+                            .accessibilityHint("Hides this request for this session without sending an answer.")
                             .accessibilityIdentifier("cache-second-postpone")
-                        }
-                        Section {
-                            Button("Delete Permanently", role: .destructive) {
+                            Divider()
+                            Button(role: .destructive) {
                                 link.answerSecond(prompt, .approvePermanently)
                                 dismiss()
+                            } label: {
+                                HStack {
+                                    if !type.isAccessibilitySize {
+                                        Image(systemName: "trash").accessibilityHidden(true)
+                                    }
+                                    Text("Delete Permanently")
+                                }
                             }
+                            .buttonStyle(LoungeAction.destructive)
                             .accessibilityLabel("Permanently delete \(prompt.subject) and its contents")
                             .accessibilityHint("This can’t be undone.")
                             .accessibilityIdentifier("cache-second-confirm")
+                        } else {
+                            Text("This choice is no longer available. Check the latest result from your Mac.")
+                                .font(.headline)
+                                .paperCard()
+                                .accessibilityIdentifier("cache-second-closed")
+                                .accessibilityFocused($notice, equals: .closed)
                         }
-                    } else {
-                        Text("This choice is no longer available. Check the latest result from your Mac.")
-                            .accessibilityIdentifier("cache-second-closed")
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(19)
+                }
+                .foregroundStyle(LoungeStyle.text)
+                .background(LoungeStyle.page.ignoresSafeArea())
+                // Move to the subject or its replacement once, never on each clock tick.
+                .onChange(of: available, initial: true) { _, current in
+                    notice = current ? .folder : .closed
                 }
             }
             .navigationTitle("Build Files")
@@ -1451,13 +1701,21 @@ private extension WorkNotice {
 @MainActor @ViewBuilder
 private func workDetails(_ note: WorkNotice, link: PhoneLink) -> some View {
     if let project = link.macProjects?.projects.first(where: { $0.id == note.project }) {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: project.name).font(.headline)
+        VStack(alignment: .leading, spacing: 7) {
+            Group {
+                switch note.detail {
+                case .buildFiles: Label("\(project.name) · Survey total", systemImage: "shippingbox")
+                case .parent: Label("\(project.name) · Parent process", systemImage: "point.3.connected.trianglepath.dotted")
+                case .runner: Label("\(project.name) · CI runner", systemImage: "desktopcomputer")
+                }
+            }
+            .font(.system(.headline, design: .rounded, weight: .bold))
             switch note.detail {
             case let .buildFiles(count, bytes, offer):
                 let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-                Text("Rebuildable caches (\(count)) occupy \(size). Two checks at least 15 minutes apart found at least 1% of the disk in use by caches.")
-                Text(offer == nil ? "This check moved no files." : "Only the item above is up for review. This total shows space in use.")
+                Text("Rebuildable caches (\(count)) use \(size). At least 1% of disk space in two checks 15 minutes or more apart.")
+                Text(offer == nil ? "This check moved no files." : "Only the item above is offered.")
+                    .font(.callout.bold())
             case let .parent(count, since):
                 Text(count == 1 ? "A parent process still has one finished child to collect." : "One parent process still has \(count) finished children to collect.")
                 Text("First observed \(Date(timeIntervalSince1970: Double(since)).formatted()). The parent may still be in use. Nothing was stopped.")
@@ -1467,6 +1725,8 @@ private func workDetails(_ note: WorkNotice, link: PhoneLink) -> some View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .padding(13).frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(LoungeStyle.ink).printed(LoungeStyle.sky)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("work-details")
     }

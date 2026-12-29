@@ -112,9 +112,9 @@ final class CacheDecisionTests: XCTestCase {
     let id = UUID()
     XCTAssertEqual(CacheOutcome(offer: id, state: .moved, planned: 2, moved: 2, freeBefore: 1, freeAfter: 3).lines(bytes: bytes),
                    ["Moved to the Trash: 2 of 2 folders.", "Free space before: 1 B. After: 3 B.",
-                    "The space comes back when the Trash is emptied."])
+                    "Moving files to the Trash alone doesn’t free space."])
     XCTAssertEqual(CacheOutcome(offer: id, state: .moved, planned: 1, moved: 1, freeBefore: 1).lines(bytes: bytes),
-                   ["Moved to the Trash: 1 of 1 folder.", "The space comes back when the Trash is emptied."])
+                   ["Moved to the Trash: 1 of 1 folder.", "Moving files to the Trash alone doesn’t free space."])
     XCTAssertEqual(CacheOutcome(offer: id, state: .partial, reason: "R").lines(bytes: bytes), ["R"])
   }
 

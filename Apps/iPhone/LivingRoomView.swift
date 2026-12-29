@@ -46,17 +46,23 @@ struct LivingRoomView<Header: View>: View {
         GeometryReader { viewport in
             // The room is drawn for a portrait iPhone. Wider screens and landscape keep its proportions and scroll
             // instead of cropping the floor, the bowls or the cat.
-            let scale = min(viewport.size.width / 390, 1.4)
+            // Turning the phone should not magnify the TV beyond the space available for its readings.
+            let scale = min(min(viewport.size.width, viewport.size.height) / 390, 1.4)
+            // A scrolling landscape room can move the TV and disk underneath an overlay.
+            let landscape = viewport.size.width > viewport.size.height
+            let separateHeader = headerAbove || landscape
             // The header and its menu stay out of the scrolling room: a menu button inside a scroll view does not open
             // reliably, and the status and menu should stay in reach wherever the room is scrolled.
             VStack(spacing: 6) {
-                if headerAbove, !covered {
-                    header().padding(.top, 49)
+                if separateHeader, !covered {
+                    header()
+                        .padding(.horizontal, landscape ? 48 : 0)
+                        .padding(.top, landscape ? 8 : 49)
                 }
                 ScrollViewReader { scroller in
                 ScrollView {
                     VStack(spacing: 8) {
-                        if headerAbove { captions }
+                        if separateHeader { captions }
                         if headerAbove, let decision {
                             // At large text the decision is not squeezed into the TV: it all goes on one board.
                             TeamBoard(decision: decision, expanded: true).padding(.horizontal, 16)
@@ -70,7 +76,7 @@ struct LivingRoomView<Header: View>: View {
                             .environment(\.roomScale, scale)
                             .frame(width: 390, height: 844)
                             .scaleEffect(scale, anchor: .top)
-                            .frame(width: 390 * scale, height: 844 * scale)
+                            .frame(width: 390 * scale, height: 844 * scale, alignment: .top)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -106,7 +112,7 @@ struct LivingRoomView<Header: View>: View {
             .accessibilityValue("\(dark ? "Dark" : "Light"), \(layout.theme.title)")
             .overlay(alignment: .top) {
                 // Under a page the header is left out, so VoiceOver and UI queries meet only the page.
-                if !headerAbove, !covered {
+                if !separateHeader, !covered {
                     VStack(spacing: 5) {
                         header()
                         captions
@@ -256,14 +262,12 @@ struct LivingRoomView<Header: View>: View {
                     .frame(width: 390, height: 844, alignment: .topLeading)
                     .offset(x: 219, y: 104)
             } else {
-                // Just above the box, its tail at the cat in it and clear of the box's tag at its right. It may cover
-                // the Disk Free drawer while it is open; the drawer is back in reach once it closes. The bowls below
-                // keep their numbers in view.
+                // Lift the disk reading into the window while the cat speaks over the drawer.
                 let boxX = floorSpots.box
-                let width: CGFloat = 300
+                let width: CGFloat = 340
                 let left = min(max(boxX - width / 2, 16), 390 - 16 - width)
                 CatBubble(call: lead, tail: home ? .bottom : nil, tailShift: boxX - 12 - (left + width / 2),
-                          maxHeight: 118)
+                          maxHeight: 97)
                     .frame(width: width)
                     .offset(x: left)
                     // Its tail ends just above the cat's ears in the box.
@@ -273,10 +277,17 @@ struct LivingRoomView<Header: View>: View {
         }
     }
 
+    private var boxSpeaking: Bool {
+        !headerAbove && decision == nil && lead?.signal == .box && bubbleShown
+    }
+
     private var room: some View {
             ZStack {
                 RoomWindow(dark: dark, reduceMotion: reduceMotion)
                 ThemeWash(theme: layout.theme, dark: dark)
+                LinearGradient(colors: [LoungeStyle.page, LoungeStyle.page, LoungeStyle.page.opacity(0)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 100).position(x: 195, y: 50).allowsHitTesting(false)
                 if let decision {
                     if headerAbove {
                         RoundedRectangle(cornerRadius: 10, style: .continuous).fill(TeamPalette.tv)
@@ -299,7 +310,8 @@ struct LivingRoomView<Header: View>: View {
                         .transaction { $0.animation = nil }
                 } else if link.metrics == nil || link.metrics?.diskFree != nil {
                     // With nothing new to say there, the drawer stays the room's own, still while a decision is open.
-                    drive.position(x: 222, y: 491)
+                    drive.position(x: boxSpeaking ? 138 : 222, y: boxSpeaking ? 176 : 491)
+                        .transaction { $0.animation = nil }
                         .allowsHitTesting(decision == nil)
                         .accessibilityHidden(decision != nil)
                 }
@@ -368,7 +380,8 @@ struct LivingRoomView<Header: View>: View {
                         Text(item == .oneHour ? "1h" : "\(item.rawValue / 60)m")
                             .font(.system(size: 12, weight: .medium))
                             .frame(width: 40, height: 24)
-                            .background(.white.opacity(item == range ? 0.15 : 0), in: Capsule())
+                            .foregroundStyle(item == range ? LoungeStyle.ink : Color.white)
+                            .background(item == range ? LoungeStyle.lime : .clear, in: Capsule())
                             .frame(width: touch, height: touch)
                             .contentShape(Rectangle())
                     }
@@ -474,13 +487,15 @@ struct LivingRoomView<Header: View>: View {
             }
             if let free = link.metrics?.diskFree, let total = link.metrics?.diskTotal, total > 0 {
                 ProgressView(value: min(1, Double(free) / Double(total)))
-                    .tint(dark ? .mint : .teal)
+                    .tint(dark ? LoungeStyle.lime : Color(red: 0.15, green: 0.43, blue: 0.25))
                     .accessibilityHidden(true)
             }
         }
         .frame(width: 190, height: 46)
         .contentShape(Rectangle())
-        .foregroundStyle(dark ? Color.white : DeviceFinish.caseInk)
+        .foregroundStyle(LoungeStyle.text)
+        .padding(.horizontal, 9)
+        .printed(LoungeStyle.page, radius: 11, depth: 2)
     }
 
     private func bowl(_ reading: BowlReading?, isWater: Bool) -> some View {
@@ -512,17 +527,19 @@ struct LivingRoomView<Header: View>: View {
                         .font(.system(size: 12, weight: .bold)).tracking(1)
                         .overlay(alignment: .leading) {
                             if memory == isWater {
-                                Circle().fill(isWater ? Color.cyan : .mint)
+                                Circle().fill(isWater ? Color.blue : Color.brown)
                                     .frame(width: 6, height: 6).offset(x: -13)
                             }
                         }
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
                         Text(reading.map { String($0.percent) } ?? "—")
-                            .font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
+                            .font(.system(size: 32, weight: .heavy, design: .rounded)).monospacedDigit()
                         if reading != nil { Text("%").font(.system(size: 17, weight: .bold)) }
                     }
                 }
-                .foregroundStyle(dark ? Color.white : DeviceFinish.caseInk)
+                .foregroundStyle(LoungeStyle.ink)
+                .frame(width: 102, height: 58)
+                .printed(memory == isWater ? LoungeStyle.leaf : LoungeStyle.paper, radius: 20, depth: 2)
                 .position(x: 88, y: 99)
             }
             .frame(width: 176, height: 137)

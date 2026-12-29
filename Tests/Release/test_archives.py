@@ -244,7 +244,8 @@ class ArchiveTests(unittest.TestCase):
         paths = [self.phone / "repose-0.webp", self.mac / "Resources/reach-1.webp",
                  self.phone / "walk-15.webp", self.mac / "Resources/LoungeArt/cat-roll.webp",
                  self.phone / "LoungeArt/room-sunlit-sage.jpg", self.mac / "Resources/LoungeArt/prop-yarn.webp",
-                 self.phone / "living-dark-night.webp", self.phone / "living-sip.webp"]
+                 self.phone / "living-night.webp", self.phone / "living-mac-hello.webp",
+                 self.phone / "living-box-curious.webp", self.phone / "living-sip.webp"]
         for path in paths:
             with self.subTest(path=path):
                 original = path.read_bytes()

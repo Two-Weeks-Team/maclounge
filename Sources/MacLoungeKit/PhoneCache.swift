@@ -187,7 +187,7 @@ public struct CacheOutcome: Codable, Equatable, Sendable {
     if let freeBefore, let freeAfter {
       lines.append("Free space before: \(bytes(freeBefore)). After: \(bytes(freeAfter)).")
     }
-    if state == .moved { lines.append("The space comes back when the Trash is emptied.") }
+    if state == .moved { lines.append("Moving files to the Trash alone doesn’t free space.") }
     return lines
   }
 }
@@ -509,6 +509,13 @@ public struct CacheDecision: Equatable, Sendable {
 
   public func secondQuestion(now: TimeInterval) -> CacheSecondKey? {
     queuedSecond == nil ? availableSecond(now: now) : nil
+  }
+
+  /// For display only. Use the same monotonic deadline as the choice, even if a later poll allows longer.
+  public func secondTimeRemaining(for key: CacheSecondKey, now: TimeInterval) -> TimeInterval? {
+    guard now.isFinite, now >= 0, secondQuestion(now: now) == key, let secondDeadline else { return nil }
+    let remaining = secondDeadline - now
+    return remaining.isFinite && remaining > 0 ? remaining : nil
   }
 
   @discardableResult

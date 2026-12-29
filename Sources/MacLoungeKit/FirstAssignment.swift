@@ -50,15 +50,68 @@ public struct PracticeRoomButton: View {
 }
 
 #if os(iOS)
-/// System blue measured 2.4–3.6:1 on these titles, below WCAG 1.4.3. These blues keep 4.5:1 in light and dark,
-/// with or without Increase Contrast. Bordered buttons keep their gray fill; filled ones keep white titles.
-enum PracticeInk {
-  static let fill = Color(red: 0, green: 0x3D / 255, blue: 0xCC / 255)
-  static let title = Color(uiColor: UIColor { traits in
-    traits.userInterfaceStyle == .dark
-      ? UIColor(red: 0x85 / 255, green: 0xC0 / 255, blue: 1, alpha: 1)
-      : UIColor(red: 0, green: 0x3D / 255, blue: 0xCC / 255, alpha: 1)
-  })
+/// Match the iPhone's LoungeStyle here. The kit also runs without the app or its assets.
+private enum PracticeInk {
+  static let ink = Color(red: 0.114, green: 0.098, blue: 0.09)
+  static let paper = Color(red: 0.984, green: 0.973, blue: 0.941)
+  static let butter = Color(red: 0.996, green: 0.945, blue: 0.808)
+  static let sky = Color(red: 0.855, green: 0.918, blue: 1)
+  static let lime = Color(red: 0.835, green: 0.98, blue: 0.447)
+  static let page = paired(paper, ink)
+  static let title = paired(ink, paper)
+  static let surface = paired(.white, Color(red: 0.20, green: 0.18, blue: 0.165))
+
+  private static func paired(_ light: Color, _ dark: Color) -> Color {
+    Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : UIColor(light) })
+  }
+}
+
+private extension View {
+  func practicePrint(_ fill: Color, line: Color = PracticeInk.ink, depth: CGFloat = 3) -> some View {
+    let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
+    return background {
+      shape.fill(line).offset(y: depth)
+      shape.fill(fill)
+    }
+    .overlay { shape.strokeBorder(line, lineWidth: 1.7).allowsHitTesting(false) }
+  }
+
+  func practiceNote() -> some View {
+    fixedSize(horizontal: false, vertical: true)
+      .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+      .foregroundStyle(PracticeInk.ink)
+      .practicePrint(PracticeInk.sky)
+  }
+
+  // The checklist uses this appearance with its own tap recognizer.
+  func practiceControl(primary: Bool = false, pressed: Bool = false) -> some View {
+    let ink = primary ? PracticeInk.ink : PracticeInk.title
+    return font(.headline).foregroundStyle(ink)
+      .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+      .padding(.horizontal, 12).padding(.vertical, 10)
+      .frame(maxWidth: .infinity, minHeight: 54)
+      .practicePrint(primary ? PracticeInk.lime : PracticeInk.surface, line: ink, depth: pressed ? 0 : 3)
+      .contentShape(Rectangle())
+      .offset(y: pressed ? 3 : 0)
+  }
+}
+
+private struct PracticeAction: ButtonStyle {
+  enum Kind { case standard, primary, close }
+  let kind: Kind
+
+  @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+    if kind == .close {
+      configuration.label.font(.system(size: 19, weight: .semibold))
+        .foregroundStyle(PracticeInk.ink)
+        .frame(width: 44, height: 44)
+        .background(configuration.isPressed ? PracticeInk.paper : .white, in: Circle())
+        .overlay { Circle().strokeBorder(PracticeInk.ink, lineWidth: 1.7).allowsHitTesting(false) }
+        .contentShape(Circle())
+    } else {
+      configuration.label.practiceControl(primary: kind == .primary, pressed: configuration.isPressed)
+    }
+  }
 }
 #endif
 
@@ -74,7 +127,7 @@ private extension View {
   /// On macOS the fill stays the user's accent color.
   func practiceProminent() -> some View {
     #if os(iOS)
-    buttonStyle(.borderedProminent).tint(PracticeInk.fill)
+    buttonStyle(PracticeAction(kind: .primary))
     #else
     buttonStyle(.borderedProminent)
     #endif
@@ -174,8 +227,15 @@ struct FirstAssignment: View {
         Spacer()
         Button("Close", systemImage: "xmark") { dismiss() }
           .labelStyle(.iconOnly).practiceTitle()
+          #if os(iOS)
+          .buttonStyle(PracticeAction(kind: .close))
+          #endif
           .accessibilityIdentifier("practice-close")
       }.padding()
+      #if os(iOS)
+      .foregroundStyle(PracticeInk.ink)
+      .background(PracticeInk.butter)
+      #endif
       Divider()
       #if os(macOS)
       // Make the heading reachable before VoiceOver enters the scroll area.
@@ -192,7 +252,13 @@ struct FirstAssignment: View {
         }
       }
     }
+    #if os(iOS)
+    .buttonStyle(PracticeAction(kind: .standard))
+    .foregroundStyle(PracticeInk.title)
+    .background(PracticeInk.page.ignoresSafeArea())
+    #else
     .buttonStyle(.bordered)
+    #endif
     .controlSize(.large)
     .lineLimit(nil)
     #if os(macOS)
@@ -207,6 +273,11 @@ struct FirstAssignment: View {
       VStack(alignment: .leading, spacing: 16) {
         #if !os(macOS)
         Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+          #if os(iOS)
+          .fontDesign(.rounded)
+          // Each step receives focus below the persistent practice banner.
+          .accessibilityValue("Practice room")
+          #endif
           .accessibilityFocused($headingFocused)
         #endif
         content
@@ -235,6 +306,9 @@ struct FirstAssignment: View {
     switch room.step {
     case .welcome:
       Text(connection.guidance)
+        #if os(iOS)
+        .practiceNote()
+        #endif
       Text("Try assigning a schedule review with two sample profiles. No permissions or real files are needed. Closing clears this practice session.")
       Button("Practice offline") { room.choose() }
         .practiceProminent().accessibilityIdentifier("practice-offline")
@@ -247,6 +321,9 @@ struct FirstAssignment: View {
         .practiceTitle().accessibilityIdentifier("practice-B")
     case .unavailable:
       Text("Blair can read back results only. No assignment or permission changed.")
+        #if os(iOS)
+        .practiceNote()
+        #endif
       Button("Back to practice") { room.choose() }
         .practiceTitle().accessibilityIdentifier("practice-back")
     case .review:
@@ -264,6 +341,9 @@ struct FirstAssignment: View {
       Text(room.blair.name + (room.blair.assigned ? " · Assigned" : " · No assignments"))
       Divider()
       Text("Optional reviewer checklist · Version 1").font(.headline)
+        #if os(iOS)
+        .accessibilityAddTraits(.isHeader)
+        #endif
       Text("For Alex’s practice profile only. No added permissions.")
 
       // Keep these three items in the order of the AgentCottage reviewer checklist.
@@ -306,10 +386,7 @@ struct FirstAssignment: View {
   private struct ChecklistButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
       configuration.label
-        .foregroundStyle(Color(uiColor: .label))
-        .padding(.horizontal, 24).padding(.vertical, 14)
-        .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 16))
-        .contentShape(Rectangle())
+        .practiceControl()
         // Treat a quick second tap as part of the same choice, not its reversal.
         .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { _ in
           configuration.trigger()
@@ -324,5 +401,8 @@ struct FirstAssignment: View {
       Text("Schedule change · Version 2").font(.headline)
       Text("Proposed deadline · Dec 22 to Dec 27, 2026")
     }
+    #if os(iOS)
+    .practiceNote()
+    #endif
   }
 }

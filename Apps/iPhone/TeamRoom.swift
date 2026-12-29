@@ -55,8 +55,13 @@ struct CatBubble: View {
     }
 
     private func content(opening: Bool, titled: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if opening || call.title == nil {
+        VStack(alignment: .leading, spacing: expanded ? 8 : 4) {
+            if call.id == "sharing" {
+                Text(verbatim: call.text)
+                    .font(expanded ? .headline : .system(size: 17, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("teamNotice")
+            } else if opening || call.title == nil {
                 Text(verbatim: call.text)
                     .font(expanded ? .body : .system(size: 15, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
@@ -74,19 +79,20 @@ struct CatBubble: View {
                         .foregroundStyle(.black)
                         .padding(.horizontal, 18)
                         .frame(minHeight: 44)
-                        .background(TeamPalette.approve, in: Capsule())
+                        .printed(TeamPalette.approve, radius: 20, depth: 1)
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LoungePress())
                 .accessibilityIdentifier(call.actionID)
             }
         }
         .foregroundStyle(TeamPalette.bubbleInk)
-        .padding(expanded ? 14 : 12)
+        .padding(.horizontal, 13).padding(.vertical, expanded ? 14 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         // The shadow belongs to the bubble's shape only, so the words keep clean edges.
         .background {
             RoundedRectangle(cornerRadius: 18, style: .continuous).fill(TeamPalette.bubble)
+                .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(LoungeStyle.ink, lineWidth: 1.7) }
                 .overlay(alignment: tail == .bottom ? .bottom : .bottomLeading) {
                     if let tail {
                         BubbleTail()
@@ -97,7 +103,7 @@ struct CatBubble: View {
                     }
                 }
                 .compositingGroup()
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                .shadow(color: LoungeStyle.ink, radius: 0, y: 2)
                 .accessibilityHidden(true)
         }
         .contentShape(RoundedRectangle(cornerRadius: 18))
@@ -244,8 +250,8 @@ struct BoxTag: View {
             .font(.system(size: 13, weight: .heavy))
             .foregroundStyle(TeamPalette.bubbleInk)
             .frame(width: 24, height: 24)
-            .background(TeamPalette.bubble, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(TeamPalette.rod.opacity(0.6), lineWidth: 1))
+            .background(LoungeStyle.lime, in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(LoungeStyle.ink, lineWidth: 1.6))
             .rotationEffect(.degrees(-8))
             .accessibilityHidden(true)
     }
@@ -253,12 +259,12 @@ struct BoxTag: View {
 
 /// Colors of the decision screen. Text on each fill keeps at least 4.5:1.
 enum TeamPalette {
-    /// Mint, under black text (about 14:1).
-    static let approve = Color(red: 0.60, green: 0.87, blue: 0.70)
-    /// The TV's screen and its quieter text (about 10:1 on it); the new value in mint.
+    /// Lime, under black text (about 14:1).
+    static let approve = LoungeStyle.lime
+    /// The TV's screen and its quieter text (about 10:1 on it); the new value in lime.
     static let tv = Color(red: 0.07, green: 0.09, blue: 0.14)
     static let tvSoft = Color(white: 0.78)
-    static let tvNew = Color(red: 0.55, green: 0.90, blue: 0.72)
+    static let tvNew = LoungeStyle.lime
     /// The wooden board, its quieter text and its dark buttons, under white text.
     static let board = Color(red: 0.29, green: 0.18, blue: 0.13)
     static let boardSoft = Color(white: 0.86)
@@ -365,7 +371,9 @@ struct TeamDrawer: View {
             }
         }
         .frame(width: 190, height: 46)
-        .foregroundStyle(dark ? Color.white : DeviceFinish.caseInk)
+        .foregroundStyle(LoungeStyle.text)
+        .padding(.horizontal, 9)
+        .printed(LoungeStyle.page, radius: 11, depth: 2)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("teamDrawer")
     }
@@ -425,7 +433,7 @@ struct TeamBoard: View {
         .foregroundStyle(.white)
         .padding(expanded ? 20 : 16)
         .frame(maxWidth: .infinity, minHeight: expanded ? nil : TeamBoard.roomHeight, alignment: .topLeading)
-        .background(TeamPalette.board, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .printed(TeamPalette.board, radius: 28)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("teamBoard")
     }
@@ -453,7 +461,7 @@ struct TeamBoard: View {
             choice("Undo", role: .revoke, fill: TeamPalette.quiet, ink: .white)
         } else if screen.phase != .deciding, screen.phase != .undoWindow {
             Button(action: decision.close) { label("Back to the room", fill: TeamPalette.approve, ink: .black) }
-                .buttonStyle(.plain)
+                .buttonStyle(LoungePress())
                 .accessibilityIdentifier("team-back")
         }
     }
@@ -468,7 +476,7 @@ struct TeamBoard: View {
 
     private func choice(_ title: String, role: TeamDecisionScreen.Action, fill: Color, ink: Color) -> some View {
         Button { decision.decide(role) } label: { label(title, fill: fill, ink: ink) }
-            .buttonStyle(.plain)
+            .buttonStyle(LoungePress())
             .accessibilityIdentifier("team-" + role.rawValue)
     }
 
@@ -477,7 +485,7 @@ struct TeamBoard: View {
             .font(expanded ? .headline : .system(size: 17, weight: .semibold))
             .foregroundStyle(ink)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(fill, in: Capsule())
+            .printed(fill, radius: 17, depth: 2)
             .contentShape(Capsule())
     }
 }

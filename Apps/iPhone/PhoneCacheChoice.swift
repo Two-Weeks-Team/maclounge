@@ -25,6 +25,12 @@ struct PhoneCacheChoice: Equatable {
 
     private(set) var session = UUID()
 
+    /// The snapshot pins the choice, but only the current poll can describe other projects.
+    func currentOffer(for review: Review, now: TimeInterval) -> CacheOffer? {
+        guard session == review.session, !waiting, cache.canAnswer(review.offer, now: now) else { return nil }
+        return cache.offer
+    }
+
     private struct Selection: Equatable {
         let prompt: Prompt
         let choice: CacheSecondReply.Choice

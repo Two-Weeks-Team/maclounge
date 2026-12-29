@@ -224,7 +224,7 @@ I wanted a cat on my desk without one walking across my work. The iPhone I used 
 - **Switch folders.** Choose a new **Favorite Folder** on your Mac. The previous file list and any open move confirmation close on your iPhone at the next update. Tap **Review Files** for the new folder. A move already in progress continues.
 - **Get a low space alert.** Choose a free space threshold on your Mac. If space stays below it for two minutes, tap the storage alert on your iPhone to open the same file review.
 - **Run a Mac action.** Open **Mac Actions** from the menu to choose **Open Folder**, **Show All Windows**, or **Capture Screen**. Use the Mac app to choose the folder that **Open Folder** opens.
-- **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. The iPhone labels the active connection and marks paused updates.
+- **Stay connected.** Register once over USB. With local network access and both devices on the same Wi-Fi network, MacLounge can switch to Wi-Fi when you unplug and return to USB when you plug back in. On the iPhone, a checkmark beside the cable or Wi-Fi icon shows a live connection. Tap the icon for the full status.
 - **See readings on the Mac too.** The MacLounge window and menu bar menu show the connection status, current CPU usage, and memory pressure.
 
 [How the companion artwork works](docs/cat-companion-art.md)
@@ -261,7 +261,7 @@ Review the target window or the entire AppleScript before pressing **Run on Mac*
 
 ### If readings stop
 
-Keep MacLounge open on both devices and your iPhone unlocked. Tap the question mark next to the iPhone menu for **Connection Help**. Reconnect with a USB data cable or join the same Wi-Fi network. If Wi-Fi fails, check Local Network access for MacLounge on iPhone and on macOS where available. Your registration survives a disconnect. **Updates Paused** shows when the last readings arrived and whether they came over USB or Wi-Fi. Keep **Connection Help** open to see when live readings return. Mac actions become available again when live readings resume.
+Keep MacLounge open on both devices and your iPhone unlocked. While waiting or paused, tap the question mark beside the status at the top left of the room for **Connection Help**. Reconnect with a USB data cable or join the same Wi-Fi network. If Wi-Fi fails, check Local Network access for MacLounge on iPhone and on macOS where available. Your registration survives a disconnect. **Updates Paused** shows when the last readings arrived and whether they came over USB or Wi-Fi. Keep **Connection Help** open to see when live readings return. Mac actions become available again when live readings resume.
 
 ## Permissions and data
 
