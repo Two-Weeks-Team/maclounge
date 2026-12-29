@@ -56,7 +56,12 @@ struct CatBubble: View {
 
     private func content(opening: Bool, titled: Bool) -> some View {
         VStack(alignment: .leading, spacing: expanded ? 8 : 4) {
-            if opening || call.title == nil {
+            if call.id == "sharing" {
+                Text(verbatim: call.text)
+                    .font(expanded ? .headline : .system(size: 17, weight: .bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("teamNotice")
+            } else if opening || call.title == nil {
                 Text(verbatim: call.text)
                     .font(expanded ? .body : .system(size: 15, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
@@ -77,7 +82,7 @@ struct CatBubble: View {
                         .printed(TeamPalette.approve, radius: 20, depth: 1)
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LoungePress())
                 .accessibilityIdentifier(call.actionID)
             }
         }
@@ -456,7 +461,7 @@ struct TeamBoard: View {
             choice("Undo", role: .revoke, fill: TeamPalette.quiet, ink: .white)
         } else if screen.phase != .deciding, screen.phase != .undoWindow {
             Button(action: decision.close) { label("Back to the room", fill: TeamPalette.approve, ink: .black) }
-                .buttonStyle(.plain)
+                .buttonStyle(LoungePress())
                 .accessibilityIdentifier("team-back")
         }
     }
@@ -471,7 +476,7 @@ struct TeamBoard: View {
 
     private func choice(_ title: String, role: TeamDecisionScreen.Action, fill: Color, ink: Color) -> some View {
         Button { decision.decide(role) } label: { label(title, fill: fill, ink: ink) }
-            .buttonStyle(.plain)
+            .buttonStyle(LoungePress())
             .accessibilityIdentifier("team-" + role.rawValue)
     }
 

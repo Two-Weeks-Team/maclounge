@@ -88,7 +88,7 @@ final class PhoneSharingTests: XCTestCase {
   func testTheQuestionSaysWhatComesAndThatNothingRunsWithoutApproval() {
     let screen = TeamDecisionScreen.sharingQuestion()
     XCTAssertEqual(screen.phase, .sharing)
-    XCTAssertEqual(screen.catLine, "Your Mac asks whether to send its requests here.")
+    XCTAssertEqual(screen.catLine, "Receive requests from your Mac?")
     XCTAssertEqual(screen.notice, "Receive requests from your Mac?")
     XCTAssertEqual(screen.headline, "Receive requests from your Mac?")
     XCTAssertNil(screen.target)
@@ -96,7 +96,7 @@ final class PhoneSharingTests: XCTestCase {
     XCTAssertNil(screen.version)
     XCTAssertEqual(screen.drawer, .init(label: "Comes here", value: "Requests, updates"))
     XCTAssertEqual(screen.message, [
-      "Your Mac can send its agents’ requests and updates to this iPhone.",
+      "You can say no to any request.",
       "Nothing runs until you approve a request.",
       "You can change this later in Settings on this iPhone or in Lounge on your Mac.",
     ])

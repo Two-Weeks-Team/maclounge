@@ -50,7 +50,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     case .deciding: "A request needs your decision."
     case .cannotDecide: "A request came that can’t be decided on this iPhone."
     case .undoWindow: "You approved it. You can still undo it."
-    case .sharing: "Your Mac asks whether to send its requests here."
+    case .sharing: headline
     default: nil
     }
   }
@@ -110,7 +110,7 @@ public struct TeamDecisionScreen: Equatable, Sendable {
     return TeamDecisionScreen(
       phase: .sharing, headline: "Receive requests from your Mac?",
       drawer: Drawer(label: "Comes here", value: "Requests, updates"),
-      message: ["Your Mac can send its agents’ requests and updates to this iPhone.",
+      message: ["You can say no to any request.",
                 "Nothing runs until you approve a request.",
                 "You can change this later in Settings on this iPhone or in Lounge on your Mac."],
       actions: [.reject, .approve], notice: "Receive requests from your Mac?")

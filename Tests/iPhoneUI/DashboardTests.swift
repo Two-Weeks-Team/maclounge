@@ -783,12 +783,15 @@ final class DashboardTests: XCTestCase {
             let review = app.buttons["sharing-review"]
             XCTAssertTrue(review.waitForExistence(timeout: 25))
             XCTAssertTrue(review.isHittable)
+            XCTAssertEqual(review.label, "Review")
+            XCTAssertEqual(app.staticTexts["teamNotice"].label, "Receive requests from your Mac?")
+            XCTAssertFalse(app.staticTexts["Your Mac asks whether to send its requests here."].exists)
             saveScreenshot(app, named: name + " 1 the cat asks")
             review.tap()
             XCTAssertTrue(app.buttons["team-reject"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.descendants(matching: .any)["teamMessage"].isHittable, "The first sentence is in view.")
             saveScreenshot(app, named: name + " 2 the question")
-            for line in ["Your Mac can send its agents’ requests and updates to this iPhone.",
+            for line in ["You can say no to any request.",
                          "Nothing runs until you approve a request.",
                          "You can change this later in Settings on this iPhone or in Lounge on your Mac."] {
                 XCTAssertTrue(app.staticTexts[line].exists, line)

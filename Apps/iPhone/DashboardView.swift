@@ -223,7 +223,7 @@ struct DashboardView: View {
         // Asked once per registration, before any card: the Mac sends none until the user chooses to receive them.
         if link.asksAboutSharing, link.loungeCard?.kind != "team.v1" {
             let question = TeamDecisionScreen.sharingQuestion()
-            calls.append(CatCall(signal: .wand, id: "sharing", text: question.catLine ?? "", title: question.notice,
+            calls.append(CatCall(signal: .wand, id: "sharing", text: question.headline,
                                  actionID: "sharing-review", act: { reviewingSharing = true }))
         }
         // Only while the user can still act: a decision before its deadline, or an approval still in its undo time.
