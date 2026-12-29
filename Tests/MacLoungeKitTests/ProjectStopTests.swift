@@ -123,6 +123,25 @@ final class ProjectStopTests: XCTestCase {
     XCTAssertFalse(held)
   }
 
+  func testAnUnsavedChangeCannotLeaveAnOfferOnARetainedProject() throws {
+    let path = folder.appendingPathComponent("Selected").path
+    let id = ReadableProject.id(path: path)
+    let rows = [ProjectCatalog.Entry(project: .init(id: id, name: "Selected"), folder: path,
+                                     repoId: "repo-A", remote: "github.com/example/a")]
+    keeper.update(catalog: rows)
+    XCTAssertTrue(keeper.choose(reading: [id]))
+    XCTAssertTrue(keeper.confirm(project: id, registration: binding))
+    XCTAssertEqual(keeper.cacheFolders(in: rows).paths[id], path)
+    try withoutWrites {
+      XCTAssertFalse(keeper.choose(reading: [id]))
+      XCTAssertTrue(keeper.choiceUnsaved)
+      XCTAssertEqual(keeper.reading, [id], "A failed re-save does not withdraw existing read access.")
+      XCTAssertTrue(keeper.cacheFolders(in: rows).paths.isEmpty, "Do not offer changes on an unconfirmed selection.")
+    }
+    XCTAssertTrue(keeper.choose(reading: [id]))
+    XCTAssertEqual(keeper.cacheFolders(in: rows).paths[id], path)
+  }
+
   func testMacStop() throws { try check(.mac) }
   func testPhoneStop() throws { try check(.phone) }
   func testPhoneStopAndAdd() throws { try check(.replace) }

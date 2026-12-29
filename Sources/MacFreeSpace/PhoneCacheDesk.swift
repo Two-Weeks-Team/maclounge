@@ -21,6 +21,15 @@ public final class PhoneCacheDesk: @unchecked Sendable {
 
     private let bindings: [String: String]
 
+    /// Evaluate after applying the settings in this reply. Even a re-selection of exactly
+    /// the same folders cannot answer a prompt from before the change.
+    public static func current(registration: String, folders: ProjectReadingKeeper.CacheFolders,
+                               diskShared: Bool, sharing: PhoneSharing, reply: PhoneStatus? = nil) -> Self? {
+      guard diskShared, sharing.sends, reply?.sharingAnswer == nil, reply?.projectAnswer == nil else { return nil }
+      let live = Self(registration: registration, folders: folders)
+      return live.folders.isEmpty ? nil : live
+    }
+
     /// Require the current keeper's proof in the app. The phone revision still describes folders only.
     public init(registration: String, folders: ProjectReadingKeeper.CacheFolders) {
       let matches = !registration.isEmpty && registration == folders.registration

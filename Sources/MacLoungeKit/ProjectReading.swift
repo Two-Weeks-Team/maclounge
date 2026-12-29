@@ -306,6 +306,8 @@ public struct ProjectReadingKeeper {
   }
 
   public func cacheFolders(in catalog: [ProjectCatalog.Entry]) -> CacheFolders {
+    // An effective, narrowed read permission is not a confirmed selection for file changes.
+    guard !choiceUnsaved, !failed else { return CacheFolders(registration: registration, paths: [:], bindings: [:]) }
     let chosen = chosenFolders(in: catalog)
     let byID = Dictionary(grouping: catalog, by: \.project.id)
     var bindings = [String: String]()

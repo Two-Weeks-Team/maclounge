@@ -155,6 +155,7 @@ final class MacLink: ObservableObject {
         let desk = cacheDesk
         cacheWatch = [
             PhoneSharingChoice.shared.$value.dropFirst().removeDuplicates().sink { _ in desk.update(nil) },
+            KnowingYou.shared.$projectChoiceUnsaved.dropFirst().sink { if $0 { desk.update(nil) } },
             KnowingYou.shared.$reading.dropFirst().removeDuplicates().sink { _ in desk.update(nil) },
         ]
         // What the desktop cat shows when Mac Agent and the lounge both have news.
@@ -561,8 +562,9 @@ final class MacLink: ObservableObject {
         let roomFrame = phoneReadsRooms ? BridgeClient.started?.roomFrame() : nil
         // One build cache in a folder the user chose on this iPhone, only while disk space and requests are shared
         // with it, and looked for only when disk space runs low.
-        let cacheShared = sharesDiskSpace && PhoneSharingChoice.shared.value.sends
-        cacheDesk.update(cacheLive(current))
+        let live = cacheLive(current)
+        let cacheShared = live != nil
+        cacheDesk.update(live)
         if cacheShared, storagePressure.confirmedAlert != nil { cacheDesk.searchIfNeeded() }
         // Checks, off the main thread, whether the move this connection just made may be asked about once more.
         cacheDesk.prepareInvitation()
@@ -669,7 +671,7 @@ final class MacLink: ObservableObject {
         if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
         // The sharing and projects this same reply just changed apply before its cache answer, never the copy the
         // Mac computed before sending.
-        cacheDesk.receive(phoneStatus.cacheAnswer, phoneStatus.cacheReturn, live: cacheLive(current),
+        cacheDesk.receive(phoneStatus.cacheAnswer, phoneStatus.cacheReturn, live: cacheLive(current, reply: phoneStatus),
                           registration: VisitRegistration.tag(for: current.key))
         KnowingYou.shared.refreshIfStale()
         if let lounge = BridgeClient.started, lounge.shareWithPhone, let reply = phoneStatus.loungeReply { lounge.phone(reply) }
@@ -795,10 +797,11 @@ final class MacLink: ObservableObject {
 
     /// What the cache desk may offer now: only while disk space and requests are shared with this registration, inside
     /// the folders of the projects the user chose on it.
-    private func cacheLive(_ current: Registration?) -> PhoneCacheDesk.Live? {
-        guard sharesDiskSpace, PhoneSharingChoice.shared.value.sends, let current else { return nil }
-        return PhoneCacheDesk.Live(registration: VisitRegistration.tag(for: current.key),
-                                   folders: KnowingYou.shared.chosenFolders)
+    private func cacheLive(_ current: Registration?, reply: PhoneStatus? = nil) -> PhoneCacheDesk.Live? {
+        guard let current else { return nil }
+        return .current(registration: VisitRegistration.tag(for: current.key),
+                        folders: KnowingYou.shared.chosenFolders, diskShared: sharesDiskSpace,
+                        sharing: PhoneSharingChoice.shared.value, reply: reply)
     }
 
     private func markDisconnected() {

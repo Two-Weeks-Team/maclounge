@@ -149,9 +149,50 @@ final class ProjectReceiptTests: XCTestCase {
         try f.check(answer, on: b, visible: false, label: label)
     }
 
+    func testSettingsInThisReplyCannotAuthorizeAnEarlierCacheAnswer() throws {
+        for change in ["unchanged", "stop receiving", "stop reading", "choose again"] {
+            let f = try Fixture()
+            var sharing = PhoneSharingKeeper(startingMacWith: .init(folder: f.root))
+            sharing.use(registration: "phone")
+            XCTAssertTrue(sharing.choose(.receive))
+            let d = f.desk(f.live())
+            d.searchIfNeeded()
+            d.settle()
+            let card = try XCTUnwrap(d.cacheOffer)
+            let answer = CacheAnswer(offer: card.id, target: card.target, revision: card.revision, approve: true)
+            let question = try XCTUnwrap(f.keeper.question)
+            let revision = sharing.revision
+            let status = PhoneStatus(action: nil,
+                sharingAnswer: change == "stop receiving" ? .init(choice: .decline, revision: revision) : nil,
+                projectAnswer: change == "stop reading" || change == "choose again"
+                    ? .init(question: question.id, reading: change == "stop reading" ? [] : question.reading) : nil,
+                cacheAnswer: answer)
+            if let setting = status.sharingAnswer { sharing.receive(setting, respondingTo: revision) }
+            if let selection = status.projectAnswer { XCTAssertEqual(f.keeper.receive(selection), .saved) }
+            let live = Live.current(registration: "phone", folders: f.keeper.cacheFolders(in: f.rows),
+                                    diskShared: true, sharing: sharing.value, reply: status)
+            d.receive(status.cacheAnswer, status.cacheReturn, live: live, registration: "phone")
+            d.settle()
+            let expected = change == "unchanged" ? 1 : 0
+            XCTAssertEqual(f.moves, expected, change)
+            XCTAssertEqual(try f.ledger.read().cleaned.count, expected, change)
+            if expected == 0 {
+                XCTAssertNil(d.cacheOffer)
+                XCTAssertTrue(sharing.choose(.receive))
+                XCTAssertTrue(f.keeper.choose(reading: question.reading))
+                try f.register()
+                d.receive(answer, nil, live: f.live(), registration: "phone")
+                d.settle()
+                XCTAssertEqual(f.moves, 0, change)
+            }
+            XCTAssertEqual(f.restores + f.actions, 0)
+        }
+    }
+
     func testRestartAndRename() throws {
         let f = try Fixture()
         let answer = try f.move(f.live())
+        f.keeper.finish()
         f.keeper = ProjectReadingKeeper(store: f.store)
         f.keeper.use(registration: "phone")
         try f.register(name: "Renamed")
@@ -167,6 +208,9 @@ final class ProjectReceiptTests: XCTestCase {
         f.keeper.update(catalog: f.rows)
         XCTAssertTrue(f.live().folders.isEmpty)
         try f.check(answer, on: f.live(), visible: false, label: "unverified")
+        XCTAssertEqual(f.keeper.question?.paused, true)
+        XCTAssertTrue(f.keeper.choose(reading: Array(original.folders.keys)))
+        XCTAssertTrue(f.live().folders.isEmpty, "A new selection alone cannot verify the setup.")
         try f.register()
         XCTAssertEqual(f.live(), original)
         XCTAssertTrue(f.live("different").folders.isEmpty)

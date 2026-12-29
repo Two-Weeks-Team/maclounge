@@ -795,13 +795,15 @@ final class OrcaWorkspacesTests: XCTestCase {
     XCTAssertEqual(keeper.value.chosenFolders(in: a), [:], "chosen but not read yet")
     await read(a, keeper, registered())
     XCTAssertEqual(keeper.value.chosenFolders(in: a), [id: "/synthetic/A"])
+    XCTAssertEqual(keeper.value.chosenFolders(in: catalog(["repo-a"], remote: nil)), [:], "no remote")
+    XCTAssertEqual(keeper.value.chosenFolders(in: catalog(["repo-a"], remote: "github.com/Example/Other")), [:],
+                   "replaced before the list was asked again")
+    keeper.value.finish()
     var again = ProjectReadingKeeper(store: store)
     again.use(registration: "phone")
     again.update(catalog: a)
     XCTAssertEqual(again.chosenFolders(in: a), [id: "/synthetic/A"], "restart")
-    XCTAssertEqual(keeper.value.chosenFolders(in: catalog(["repo-a"], remote: nil)), [:], "no remote")
-    XCTAssertEqual(keeper.value.chosenFolders(in: catalog(["repo-a"], remote: "github.com/Example/Other")), [:],
-                   "replaced before the list was asked again")
+    keeper.value = again
     let next = try XCTUnwrap(keeper.value.question)
     XCTAssertEqual(keeper.value.receive(ProjectAnswer(question: next.id, reading: [])), .saved)
     XCTAssertEqual(keeper.value.chosenFolders(in: a), [:], "stopped")
