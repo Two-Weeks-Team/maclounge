@@ -1213,7 +1213,8 @@ struct CacheOfferSheet: View {
     var body: some View {
         NavigationStack {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
-                let open = link.canAnswerCache(review)
+                let current = link.currentOffer(for: review)
+                let open = current != nil
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         BuildPoster(project: offer.project, value: size, caption: "Build cache") {
@@ -1239,7 +1240,7 @@ struct CacheOfferSheet: View {
                         }
                         Text("Your Mac can rebuild this cache. It checks again and skips anything that changed. Moving it frees no space until the Trash is emptied.")
                             .fixedSize(horizontal: false, vertical: true)
-                        if let kept = offer.keptByActivity, !kept.isEmpty {
+                        if let kept = current?.keptByActivity, !kept.isEmpty {
                             Text("Not offered from " + kept.joined(separator: ", ")
                                  + ": you confirmed recent activity there.")
                                 .accessibilityIdentifier("cache-kept-activity")
@@ -1247,8 +1248,7 @@ struct CacheOfferSheet: View {
                         if open, let note = link.workNotice, case let .buildFiles(_, _, id) = note.detail, id == offer.id {
                             workDetails(note, link: link)
                         }
-                        if open, let current = link.cacheOffer, current.id == offer.id,
-                           let previous = current.experience {
+                        if let previous = current?.experience {
                             BuildEvidence(title: previous.reading == nil ? "Team experience" : "Based on a previous move",
                                           team: previous, prefix: "cache-prior")
                         }

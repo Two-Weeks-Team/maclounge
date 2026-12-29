@@ -1157,6 +1157,51 @@ final class DashboardTests: XCTestCase {
                         reading: reading, asking: asking ?? [atlas.id, birch.id])
     }
 
+    func testActivityEvidenceFollowsTheOpenOffer() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let base = cacheOffer()
+        let both = CacheOffer(id: base.id, target: base.target, revision: base.revision, project: base.project,
+                              kind: base.kind, allocated: base.allocated, lastChanged: base.lastChanged,
+                              expires: base.expires, secondsLeft: base.secondsLeft, keptByActivity: ["Birch"])
+        let revision = UUID()
+        let selection = projectQuestion(reading: [atlas.id, birch.id], asking: [])
+        func update(_ offer: CacheOffer?) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, sharingRevision: revision,
+                    projectQuestion: selection, cacheOffer: offer,
+                    cacheShared: offer != nil)
+        }
+        let note = app.staticTexts["cache-kept-activity"]
+        let approve = app.buttons["cache-approve"]
+        try withDashboardUpdates(update(both), key: key, rejectLoungeReplies: true) {
+            openBox("cache-review", app)
+            XCTAssertTrue(note.waitForExistence(timeout: 5))
+            for _ in 0..<4 where !note.isHittable { app.swipeUp() }
+            XCTAssertEqual(note.label, "Not offered from Birch: you confirmed recent activity there.")
+            XCTAssertTrue(note.isHittable)
+            saveScreenshot(app, named: "Scope AB with Birch evidence")
+        }
+        XCTAssertNil(try poll(update(base), key: key).cacheAnswer)
+        try withDashboardUpdates(update(base), key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(note.waitForNonExistence(timeout: 3))
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Birch")).firstMatch.exists)
+            XCTAssertTrue(approve.isEnabled)
+            XCTAssertTrue(app.staticTexts["cache-size"].label.contains("734 MB"))
+            saveScreenshot(app, named: "Scope A only without Birch")
+        }
+        XCTAssertNil(try poll(update(both), key: key).cacheAnswer)
+        XCTAssertTrue(note.waitForExistence(timeout: 3))
+        XCTAssertNil(try poll(update(nil), key: key).cacheAnswer)
+        XCTAssertTrue(wait { !approve.exists || !approve.isEnabled })
+        XCTAssertFalse(note.exists)
+        XCTAssertFalse(app.buttons["cache-keep"].exists)
+        XCTAssertNil(try poll(update(cacheOffer()), key: key).cacheAnswer)
+        XCTAssertTrue(wait { !approve.exists || !approve.isEnabled })
+        saveScreenshot(app, named: "Scope old review after replacement")
+    }
+
     private func cacheOffer(secondsLeft: Double = 600, id: UUID = UUID()) -> CacheOffer {
         CacheOffer(id: id, target: "digest-of-what-was-shown", revision: 4_503_599_627_370_000, project: "Atlas",
                    kind: "Cargo · incremental build data", allocated: 734_003_200,

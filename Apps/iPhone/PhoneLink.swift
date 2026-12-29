@@ -224,8 +224,11 @@ final class PhoneLink: ObservableObject {
 
     /// Whether the user can still answer this offer as it was opened.
     func canAnswerCache(_ review: PhoneCacheChoice.Review) -> Bool {
-        currentCacheSession && !cacheChoice.waiting && cacheChoice.session == review.session
-            && cache.canAnswer(review.offer, now: now())
+        currentOffer(for: review) != nil
+    }
+
+    func currentOffer(for review: PhoneCacheChoice.Review) -> CacheOffer? {
+        currentCacheSession ? cacheChoice.currentOffer(for: review, now: now()) : nil
     }
 
     /// Records the user's choice on the offer as opened. Nothing moves here: the Mac checks it all again first.
