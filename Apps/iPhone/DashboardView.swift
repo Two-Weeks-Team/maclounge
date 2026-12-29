@@ -1274,6 +1274,12 @@ struct CacheOutcomeSheet: View {
                     }
                     if latest?.inFlight == true {
                         Text("Your Mac hasn’t confirmed the result yet.")
+                    } else if latest == nil, outcome.state == .moved, link.cache.secondResult == nil,
+                              let previous = link.cache.returned, previous.offer == outcome.offer,
+                              !previous.inFlight, previous.folders?.count == 1, let row = previous.folders?.first {
+                        // Don't let the original receipt overwrite a later check. Only a fresh check can offer Put Back.
+                        Text("Last check: \(row.state.title). Current location unconfirmed.")
+                            .accessibilityIdentifier("cache-previous-check")
                     } else if let folders = checked ?? outcome.folders, !folders.isEmpty {
                         Section {
                             ForEach(Array(folders.enumerated()), id: \.offset) { item in

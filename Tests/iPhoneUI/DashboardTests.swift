@@ -1146,6 +1146,39 @@ final class DashboardTests: XCTestCase {
             read("cache-team-3", "waits", "lead and advisor")
             XCTAssertFalse(app.staticTexts["cache-team-4"].exists)
             saveScreenshot(app, named: "Actual reading before assignment")
+        }
+        // The original move can arrive again after a newer check has already shown the folder back.
+        let look = UUID()
+        func check(_ generation: Int, _ state: CacheOutcome.Folder.State) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, cacheOutcome: result, cacheShared: true,
+                    cacheReturn: .init(offer: offer.id, look: look, generation: generation, inFlight: false,
+                                       folders: [.init(name: "target/debug/incremental", state: state)]))
+        }
+        let note = app.staticTexts["cache-team-0"]
+        let folder = app.descendants(matching: .any)["cache-folder-0"]
+        try withDashboardUpdates(check(2, .putBack), key: key, rejectLoungeReplies: true) {
+            XCTAssertTrue(folder.waitForExistence(timeout: 5))
+            XCTAssertTrue(folder.label.contains("Put back"))
+            XCTAssertTrue(note.waitForNonExistence(timeout: 2))
+            saveScreenshot(app, named: "Returned generation two")
+        }
+        for (label, update) in [("No current lookup", finished), ("Late generation one", check(1, .moved))] {
+            try withDashboardUpdates(update, key: key, rejectLoungeReplies: true) {
+                let previous = app.staticTexts["cache-previous-check"]
+                XCTAssertTrue(previous.waitForExistence(timeout: 3), label)
+                if previous.exists {
+                    XCTAssertEqual(previous.label, "Last check: Put back. Current location unconfirmed.")
+                }
+                XCTAssertFalse(folder.exists)
+                XCTAssertFalse(note.exists)
+                XCTAssertFalse(app.buttons["cache-putback-0"].exists)
+                saveScreenshot(app, named: label)
+            }
+        }
+        try withDashboardUpdates(check(3, .moved), key: key, rejectLoungeReplies: true) {
+            read("cache-team-2", "107 bytes free", "Counted as freed: 0 bytes")
+            XCTAssertFalse(app.staticTexts["cache-previous-check"].exists)
+            saveScreenshot(app, named: "Current generation three")
             app.buttons["cache-outcome-close"].firstMatch.tap()
         }
         var next = cacheOffer()
