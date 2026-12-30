@@ -21,7 +21,41 @@ struct CatCall: Equatable {
     }
 
     /// Where the cat is when it says this, for VoiceOver's one announcement.
-    var place: String { signal == .wand ? "The cat is on the TV" : "The cat is in the box" }
+    var place: String {
+        if signal == .bell { return "The cat heard the bell" }
+        return signal == .wand ? "The cat is on the TV" : "The cat is in the box"
+    }
+}
+
+/// The first saved suggestion gets one tap of the bell. Coming back to the room keeps the button still.
+struct ReadGapBell: View {
+    nonisolated static let x = 48.0
+    nonisolated static let y = 177.0
+    let reduceMotion: Bool
+    let rings: Int
+    let action: () -> Void
+
+    var body: some View {
+        RoomTouch { touch in
+            Button(action: action) {
+                Image(systemName: "bell.fill")
+                    .font(.system(size: 23, weight: .semibold))
+                    .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? 0 : rings)
+                    .foregroundStyle(LoungeStyle.ink)
+                    .frame(width: 48, height: 48)
+                    .printed(LoungeStyle.butter, radius: 24)
+                    .frame(width: max(48, touch), height: max(48, touch))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(CatSignal.bell.name)
+            .accessibilityValue("\(CatSignal.bell.meaning). Missed free space readings.")
+            .accessibilityHint("Shows the suggestion to watch for missed readings.")
+            .accessibilityIdentifier("signalBell")
+            .sensoryFeedback(.impact(weight: .light), trigger: rings)
+        }
+        .position(x: Self.x, y: Self.y)
+    }
 }
 
 /// The cat's speech bubble. In the room it points at the cat; at large text sizes it sits above the room at the

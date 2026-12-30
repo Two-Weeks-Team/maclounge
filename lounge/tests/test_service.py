@@ -86,8 +86,22 @@ def test_cli(tmp_path):
     assert json.loads(run("doctor"))["backend"] in ("rust", "ref")
 
 
-def test_wait_resume_on_clock(tmp_path):
+def test_wait_resume_on_clock(tmp_path, monkeypatch):
+    from cottage.persistence import CottageCheckpointSaver
     from lounge.service import cycle
+
+    # Retain what the saver receives so the assertion also covers a writer
+    # that serializes the same object after the interrupt is published.
+    roots = []
+    put = CottageCheckpointSaver.put
+
+    def remember(self, config, checkpoint, metadata, new_versions):
+        root = checkpoint["channel_values"].get("__root__")
+        if isinstance(root, dict) and root.get("flow") == "meeting":
+            roots.append(root)
+        return put(self, config, checkpoint, metadata, new_versions)
+
+    monkeypatch.setattr(CottageCheckpointSaver, "put", remember)
 
     c = Core(tmp_path / "db")
     seed(c)
@@ -107,6 +121,7 @@ def test_wait_resume_on_clock(tmp_path):
     _, e = c.ingest(json.loads((ROOT / "fixtures/meeting.json").read_text()))
     cycle(c, "replay")
     assert not c.trace(e["id"])["approval_requests"]
+    assert roots and all("__interrupt__" not in root for root in roots)
     c.rollback("meeting", 1)
     cycle(c, "replay")
     assert len(c.trace(e["id"])["approval_requests"]) == 1

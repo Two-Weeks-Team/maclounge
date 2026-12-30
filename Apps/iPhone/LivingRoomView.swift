@@ -1,6 +1,14 @@
 import MacLoungeKit
 import SwiftUI
 
+/// The unannounced bell has no exposed control, sound, animation or accessibility element.
+private struct ReadGapPlacement: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct LivingRoomView<Header: View>: View {
     @ObservedObject var link: PhoneLink
     let dark: Bool
@@ -20,6 +28,8 @@ struct LivingRoomView<Header: View>: View {
     var layout = LoungeLayout.standard()
     /// A page covers the room: nothing in it, the header included, is offered to VoiceOver.
     var covered = false
+    var pendingReadGap: UUID? = nil
+    var showReadGap: ((UUID) -> Void)? = nil
     @ViewBuilder let header: () -> Header
     /// Which history the TV shows: `automatic` turns between CPU and memory every five seconds; `cpu` and `memory` keep one.
     @AppStorage("historyGraphDisplay") private var display = "automatic"
@@ -79,6 +89,22 @@ struct LivingRoomView<Header: View>: View {
                             .frame(width: 390 * scale, height: 844 * scale, alignment: .top)
                     }
                     .frame(maxWidth: .infinity)
+                }
+                .overlayPreferenceValue(ReadGapPlacement.self) { placement in
+                    if let placement, let pendingReadGap, !covered, decision == nil, scenePhase == .active {
+                        GeometryReader { visible in
+                            let top = headerAbove ? 0 : 100 * scale
+                            let bounds = CGRect(x: 0, y: top, width: visible.size.width,
+                                                height: max(0, visible.size.height - top))
+                            if bounds.contains(visible[placement]) {
+                                Color.clear.onChange(of: pendingReadGap, initial: true) { _, id in
+                                    showReadGap?(id)
+                                }
+                            }
+                        }
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                    }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onChange(of: decision?.screen.phase) { _, phase in
@@ -158,6 +184,7 @@ struct LivingRoomView<Header: View>: View {
     @State private var reopened = 0
     /// The call the cat has reached its spot for. Its reading time starts then.
     @State private var arrived: String?
+    @State private var heardBells: Set<String> = []
     /// A tap on a signal is also a tap in the room; this keeps it from closing the bubble it opened.
     @State private var signalTapAt = Date.distantPast
 
@@ -213,6 +240,7 @@ struct LivingRoomView<Header: View>: View {
 
     /// The call the cat stays in its spot for: the one it tells, and while the user decides, the request on the TV.
     private var errandCall: CatCall? { lead ?? (decision != nil ? call(.wand) : nil) }
+    private var bell: CatCall? { lead?.signal == .bell && !covered && decision == nil ? lead : nil }
 
     private var calls: [CatCall] { (lead.map { [$0] } ?? []) + marked }
     private func call(_ signal: CatSignal) -> CatCall? { calls.first { $0.signal == signal } }
@@ -234,6 +262,21 @@ struct LivingRoomView<Header: View>: View {
 
     /// The cat's signals in the room: the wand over the TV, the box's tag and its button, and the bubble.
     @ViewBuilder private var signals: some View {
+        if let bell {
+            ReadGapBell(reduceMotion: reduceMotion, rings: heardBells.count) { tapSignal(bell) }
+                .onChange(of: bell.id, initial: true) { _, id in
+                    if !heardBells.contains(id) { heardBells.insert(id) }
+                }
+        } else if pendingReadGap != nil {
+            RoomTouch { touch in
+                Color.clear
+                    .frame(width: max(48, touch), height: max(48, touch))
+                    .anchorPreference(key: ReadGapPlacement.self, value: .bounds) { $0 }
+            }
+            .position(x: ReadGapBell.x, y: ReadGapBell.y)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+        }
         if let wand = call(.wand) {
             FishingWand(call: wand, reduceMotion: reduceMotion) { tapSignal(wand) }
                 .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
@@ -253,11 +296,11 @@ struct LivingRoomView<Header: View>: View {
         }
         if !headerAbove, decision == nil, let lead, bubbleShown {
             let home = link.visit.stage == .home
-            if lead.signal == .wand {
+            if lead.signal == .wand || lead.signal == .bell {
                 // Right of the cat on the TV's top, below the header; its tail points at the cat.
                 // Right of the storage signal, which sits under the header at x 174–216, and above the TV's range
                 // buttons, which start at y 270.
-                CatBubble(call: lead, tail: home ? .leading : nil, maxHeight: 162)
+                CatBubble(call: lead, tail: home && lead.signal == .wand ? .leading : nil, maxHeight: 162)
                     .frame(width: 168)
                     .frame(width: 390, height: 844, alignment: .topLeading)
                     .offset(x: 219, y: 104)
@@ -324,6 +367,7 @@ struct LivingRoomView<Header: View>: View {
                         graph: (memory ? water : cpu).map { 1 - $0.remaining }, floor: RoomMotion.Floor(layout),
                         theme: layout.theme, callHome: { link.callCatHome() },
                         errand: errandCall.flatMap { call in call.signal.spot.map { RoomErrand(id: call.id, spot: $0) } },
+                        listeningFor: bell?.id,
                         errandTap: { if let lead { tapSignal(lead) } },
                         errandArrived: { arrived = $0 })
                 // Only the wand eases in and out; the TV, the drawer and the board change their words at once, so a

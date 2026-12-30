@@ -25,6 +25,7 @@ struct DashboardView: View {
     @State private var reviewingCache: PhoneCacheChoice.Review?
     /// The Mac's outcome for the user's cache answer, open over the room.
     @State private var readingCacheOutcome = false
+    @State private var reviewingReadGap: ReadGapPresentation?
     /// Questions the user closed without answering: the wand stays, the bubble does not come up again for them.
     @State private var closedCalls: Set<String> = []
     /// The request the user opened with Review, kept as its latest card. Choices go only to this request, and it is
@@ -74,7 +75,9 @@ struct DashboardView: View {
                                marked: catCalls.filter { $0 != leadCall },
                                decision: reviewingSharing ? sharingDecision : (reviewingTeam ? teamDecision : nil),
                                headerAbove: dynamicTypeSize > .large, layout: link.loungeLayout,
-                               covered: page != nil) {
+                               covered: page != nil, pendingReadGap: pendingReadGap, showReadGap: { id in
+                                   if pendingReadGap == id { link.announceReadGap(id) }
+                               }) {
                     roomHeader
                 }
                 // A page over the room hides the room from VoiceOver too.
@@ -146,6 +149,9 @@ struct DashboardView: View {
         }) {
             CacheOutcomeSheet(link: link, close: { readingCacheOutcome = false })
         }
+        .sheet(item: $reviewingReadGap) { opened in
+            ReadGapReview(link: link, opened: opened)
+        }
         .onChange(of: link.canInviteCat) { _, canInvite in
             if canInvite { link.visitForCue(reduceMotion: reduceMotion) }
         }
@@ -202,11 +208,22 @@ struct DashboardView: View {
         return Date()
     }
 
+    private var canTell: Bool {
+        !reviewingTeam && !reviewingSharing && !reviewingProjects && reviewingMemory == nil && reviewingCache == nil
+            && !readingCacheOutcome && reviewingReadGap == nil
+    }
+
+    /// A waiting suggestion is neither a call nor an announcement until its place in the room is visible.
+    private var pendingReadGap: UUID? {
+        guard canTell, page == nil, link.visit.stage == .home, let item = link.readGap,
+              item.announcement == .waiting, catCalls.isEmpty else { return nil }
+        return item.id
+    }
+
     /// The signal the cat tells about. None while a decision or the question is open, and not the question once the user
     /// closed it without answering.
     private var leadCall: CatCall? {
-        guard !reviewingTeam, !reviewingSharing, !reviewingProjects, reviewingMemory == nil, reviewingCache == nil,
-              !readingCacheOutcome else { return nil }
+        guard canTell else { return nil }
         return catCalls.first { call in
             // Seen episodes stay on the box for manual review, without a second bubble.
             if let work = link.workNotice, call.id == "work:\(work.id)", link.announcingWork != work.id { return false }
@@ -279,6 +296,13 @@ struct DashboardView: View {
             calls.append(CatCall(signal: .box, id: "cache-result:\(outcome.offer):\(outcome.state.rawValue)",
                                  text: link.cache.catLine ?? outcome.catLine, title: "Build Files", actionTitle: "See What Happened",
                                  actionID: "cache-result", act: { readingCacheOutcome = true }))
+        }
+        // The bell waits behind every existing request and result. A later detection is only a list update.
+        if calls.isEmpty, let item = link.readGap, item.announcement == .visible, page == nil, link.visit.stage == .home {
+            calls.append(CatCall(signal: .bell, id: "read-gap:\(item.id)", text: "Watch for missed free space readings?",
+                                 actionTitle: "Review", actionID: "gap-review", act: {
+                                     if link.openReadGap(item) { reviewingReadGap = item }
+                                 }))
         }
         return calls
     }
@@ -788,6 +812,7 @@ private struct MacSettingsView: View {
     @State private var confirmReset = false
     @AccessibilityFocusState(for: .voiceOver) private var sharingFailureFocused: Bool
     @State private var choosingProjects = false
+    @State private var reviewingReadGap: ReadGapPresentation?
     @AccessibilityFocusState(for: .voiceOver) private var memoryFailureFocused: Bool
 
     var body: some View {
@@ -860,6 +885,15 @@ private struct MacSettingsView: View {
                         .font(.callout).foregroundStyle(LoungeStyle.muted)
                 }
                 .paperCard()
+            }
+            if let item = link.readGap {
+                ReadGapSetting(link: link, item: item) {
+                    if link.openReadGap(item) { reviewingReadGap = item }
+                }
+            } else if let issue = link.readGapIssue {
+                ReadGapListSection {
+                    ReadGapHistoryNotice(issue: issue, check: link.recheckReadGapHistory)
+                }
             }
             if let question = link.macProjects {
                 SettingsSection(title: "Projects", symbol: "folder") {
@@ -936,6 +970,9 @@ private struct MacSettingsView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $reviewingReadGap) { opened in
+            ReadGapReview(link: link, opened: opened)
         }
         .sheet(isPresented: $choosingProjects) {
             if let question = link.macProjects {

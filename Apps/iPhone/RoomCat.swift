@@ -15,6 +15,8 @@ struct RoomCat: View {
     /// A signal the cat goes to tell the user about, or nil. It goes once per signal; one it already told about, even
     /// before the app was last closed, finds the cat already in its spot.
     var errand: RoomErrand? = nil
+    /// A bell is a glance from the current spot, never another trip to the box or the TV.
+    var listeningFor: String? = nil
     /// A tap on the cat while it tells about a signal.
     var errandTap: (() -> Void)? = nil
     /// Called once the cat is in its spot for a signal, so the reading time starts when it starts speaking.
@@ -33,8 +35,17 @@ struct RoomCat: View {
     @State private var homeward: (path: RoomMotion.Trip, start: Double)?
     /// Arrived and holding still: nothing moves until the signal ends.
     @State private var settled = false
+    @State private var answeredBells: Set<String> = []
 
     private var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    private var bellToAnswer: String? {
+        guard visit.stage == .home, errand == nil, phase == .active else { return nil }
+        if reduceMotion { return listeningFor }
+        guard trip == nil, running == nil, homeward == nil,
+              reaction == nil || reaction?.target == ReadGapBell.x else { return nil }
+        return listeningFor
+    }
 
     var body: some View {
         ZStack {
@@ -108,6 +119,17 @@ struct RoomCat: View {
         }
         .onAppear { run(errand, fresh: false) }
         .onChange(of: errand) { _, next in run(next, fresh: false) }
+        .task(id: bellToAnswer) {
+            guard let id = bellToAnswer else { return }
+            if answeredBells.insert(id).inserted {
+                respond(toward: ReadGapBell.x)
+                if !reduceMotion, let reaction {
+                    do { try await Task.sleep(for: .seconds(max(0, reaction.end - now))) }
+                    catch { return }
+                }
+            }
+            if !Task.isCancelled, bellToAnswer == id { errandArrived?(id) }
+        }
         .task(id: running?.start) {
             guard let running else { return }
             do {
@@ -300,14 +322,14 @@ struct RoomCat: View {
                     if running == nil { respond(toward: nil) }
                 }.onEnded { drag in
                     // A tap pets the cat, as a stroke does; while it tells about a signal, a tap asks what it is.
-                    if running != nil, !stroked { errandTap?() } else if !stroked { respond(toward: nil) }
+                    if running != nil || listeningFor != nil, !stroked { errandTap?() } else if !stroked { respond(toward: nil) }
                     stroked = false
                 })
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Cat")
                 .accessibilityValue("\(theme.title), \(activity(pose))")
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction { if running != nil { errandTap?() } else { respond(toward: nil) } }
+                .accessibilityAction { if running != nil || listeningFor != nil { errandTap?() } else { respond(toward: nil) } }
                 .accessibilityIdentifier("loungeCat")
                 .position(x: pose.x, y: y - 45.44)
         }
@@ -348,6 +370,9 @@ struct RoomCat: View {
 
     /// What the cat is doing, as VoiceOver reads it after the room's theme.
     private func activity(_ pose: RoomMotion.Pose) -> String {
+        if let listeningFor, answeredBells.contains(listeningFor) {
+            return reaction?.target == ReadGapBell.x ? "listening to the bell" : "heard the bell"
+        }
         if let running, settled {
             return running.path.spot == .tvTop ? "on the TV, telling you a request is waiting"
                 : "in the paper box, telling you something on your Mac needs cleaning up"
@@ -433,10 +458,13 @@ private struct Reaction {
         }
         let action: String
         let indices: [Int]
-        if base.clip == "sleep" || base.clip == "tuck" {
+        if (base.clip == "sleep" || base.clip == "tuck") && target != ReadGapBell.x {
             action = "dream"
             indices = [0,0,0,1,3,5,7,7,6,5,4,3,2,1,0]
         } else if let target {
+            if target == ReadGapBell.x, base.clip == "sleep" || base.clip == "tuck" {
+                transition("tuck", 4, to: 7)
+            }
             action = (target - base.x) * base.direction < 0 ? "left" : "right"
             // A look that holds long enough to be seen and read out.
             indices = [0,1,2,3,4,5,6,7] + Array(repeating: 8, count: 30) + [7,6,5,3,2,0]

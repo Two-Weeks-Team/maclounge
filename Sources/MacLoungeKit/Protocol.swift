@@ -108,7 +108,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
     /// What this Mac can sync beyond the single card, such as `RoomSync.capability`. Earlier apps omit it.
     public let roomCapabilities: [String]?
     /// One room frame, sent only to a phone that said it reads rooms and while the user shares the lounge.
-    public let room: RoomFrame?
+    public private(set) var room: RoomFrame?
     /// A run this phone approved, waiting for its confirmation after the cancel wait.
     public let loungeConfirm: LoungeConfirm?
     /// Requests the Mac's lounge host refused, said for the phone, while the user shares the lounge. Earlier apps omit it.
@@ -138,13 +138,19 @@ public struct MacPoll: Codable, Equatable, Sendable {
     public let cacheOffer: CacheOffer?
     /// What this Mac did with the phone's latest cache answer, by its offer.
     public let cacheOutcome: CacheOutcome?
-    /// Whether this Mac shares disk space and requests with this phone now. False ends any cache answer or put back
+    /// Whether this Mac has a current cache scope. False ends any cache answer or put back
     /// still being sent. Earlier apps omit it.
     public let cacheShared: Bool?
     /// Where the folders of the phone's moved cache are now, for its `cacheReturn` request.
     public let cacheReturn: CacheReturnView?
     /// Optional read-only observation. No corresponding PhoneStatus action.
-    public let workNotice: WorkNotice?
+    public private(set) var workNotice: WorkNotice?
+    // Older Macs used cacheShared for disk sharing and receiving together. New Macs
+    // also require selected folders for caches, but not for a verified disk frame.
+    private var readGapShared: Bool?
+    /// A saved suggestion and its current status, never the Mac's observation log.
+    public private(set) var readGap: ReadGapCard?
+    public private(set) var readGapReceipt: SharingReceipt?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
@@ -154,7 +160,8 @@ public struct MacPoll: Codable, Equatable, Sendable {
                 sharingRevision: UUID? = nil, sharingStopPending: Bool? = nil,
                 projectQuestion: ProjectQuestion? = nil, projectReceipt: SharingReceipt? = nil, memory: MemoryView? = nil,
                 memoryReceipt: SharingReceipt? = nil, cacheOffer: CacheOffer? = nil, cacheOutcome: CacheOutcome? = nil,
-                cacheShared: Bool? = nil, cacheReturn: CacheReturnView? = nil, workNotice: WorkNotice? = nil) {
+                cacheShared: Bool? = nil, cacheReturn: CacheReturnView? = nil, workNotice: WorkNotice? = nil,
+                readGap: ReadGapCard? = nil, readGapReceipt: SharingReceipt? = nil) {
         self.metrics = metrics
         self.receipt = receipt
         self.visit = visit
@@ -183,6 +190,9 @@ public struct MacPoll: Codable, Equatable, Sendable {
         self.cacheReturn = cacheReturn
         self.workNotice = workNotice?.checked(shared: cacheShared, sharing: phoneSharing, storage: storage,
                                               selection: projectQuestion, offerID: cacheOffer?.id)
+        let allowed = cacheShared == true && Self.sharesDisk(phoneSharing, storage, sharingStopPending)
+        self.readGap = allowed ? readGap : nil
+        self.readGapReceipt = allowed ? readGapReceipt : nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -216,8 +226,41 @@ public struct MacPoll: Codable, Equatable, Sendable {
         visit = try? container.decodeIfPresent(VisitSignal.self, forKey: .visit)
         // Storage fields from a newer app are ignored the same way.
         storage = try? container.decodeIfPresent(MacStorage.self, forKey: .storage)
+        // A malformed explicit scope must never fall back to the legacy flag.
+        if container.contains(.readGapShared) {
+            readGapShared = (try? container.decode(Bool.self, forKey: .readGapShared)) ?? false
+        }
+        let allowed = (readGapShared ?? cacheShared) == true
+            && Self.sharesDisk(phoneSharing, storage, sharingStopPending)
+        readGap = allowed ? try? container.decodeIfPresent(ReadGapCard.self, forKey: .readGap) : nil
+        readGapReceipt = allowed ? try? container.decodeIfPresent(SharingReceipt.self, forKey: .readGapReceipt) : nil
         // So is a room with a theme or item this app does not know.
         lounge = try? container.decodeIfPresent(LoungeRoom.self, forKey: .lounge)
+    }
+
+    /// Attach only a frame issued by the disk host. The transport must still
+    /// recheck that exact frame at delivery, even for an empty project list.
+    public func withReadGap(_ frame: ReadGapHost.Frame?) -> Self {
+        var copy = withoutReadGap()
+        guard let frame, Self.sharesDisk(phoneSharing, storage, sharingStopPending) else { return copy }
+        copy.readGapShared = true
+        copy.readGap = frame.card
+        copy.readGapReceipt = frame.receipt
+        return copy
+    }
+
+    /// Preserve every independent poll field if permission for this item
+    /// ended while waiting for the phone to supply its challenge.
+    public func withoutReadGap() -> Self {
+        var copy = self
+        copy.readGapShared = nil
+        copy.readGap = nil
+        copy.readGapReceipt = nil
+        return copy
+    }
+
+    private static func sharesDisk(_ sharing: PhoneSharing?, _ storage: MacStorage?, _ stopPending: Bool?) -> Bool {
+        sharing == .receive && stopPending != true && storage != nil && storage?.withheld != true
     }
 }
 
@@ -253,13 +296,15 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     /// Asks where the folders of a moved cache are now, with a choice to put some back until the Mac's look shows it
     /// handled. Earlier apps omit it.
     public let cacheReturn: CacheReturnRequest?
+    public let readGapAnswer: ReadGapAnswer?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
                 catStage: PhoneVisit.Stage? = nil, keepAwakeStop: UUID? = nil, roomCapabilities: [String]? = nil,
                 room: RoomFrame? = nil, loungeConfirmed: String? = nil, wifiAddress: String? = nil,
                 sharingAnswer: SharingAnswer? = nil, projectAnswer: ProjectAnswer? = nil,
-                memoryAnswer: MemoryAnswer? = nil, cacheAnswer: CacheAnswer? = nil, cacheReturn: CacheReturnRequest? = nil) {
+                memoryAnswer: MemoryAnswer? = nil, cacheAnswer: CacheAnswer? = nil, cacheReturn: CacheReturnRequest? = nil,
+                readGapAnswer: ReadGapAnswer? = nil) {
         self.action = action
         self.visit = visit
         self.storage = storage
@@ -276,6 +321,7 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         self.projectAnswer = projectAnswer
         self.memoryAnswer = memoryAnswer
         self.cacheAnswer = cacheAnswer
+        self.readGapAnswer = readGapAnswer
         self.cacheReturn = cacheReturn
     }
 
@@ -286,6 +332,9 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
             .flatMap { $0.choice.isAnswer ? $0 : nil }
         projectAnswer = try? container.decodeIfPresent(ProjectAnswer.self, forKey: .projectAnswer)
         memoryAnswer = try? container.decodeIfPresent(MemoryAnswer.self, forKey: .memoryAnswer)
+        // A concurrent sharing change takes precedence even if this version cannot decode the new choice.
+        readGapAnswer = container.contains(.sharingAnswer) ? nil
+            : try? container.decodeIfPresent(ReadGapAnswer.self, forKey: .readGapAnswer)
         cacheAnswer = try? container.decodeIfPresent(CacheAnswer.self, forKey: .cacheAnswer)
         cacheReturn = try? container.decodeIfPresent(CacheReturnRequest.self, forKey: .cacheReturn)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)
@@ -362,14 +411,9 @@ extension MacPoll {
         guard room != nil, let plain = try? JSONEncoder().encode(self) else { return self }
         // Sealing adds 28 bytes, the request wraps them in base64 and JSON.
         guard (plain.count + 28) * 4 / 3 + 64 > Wire.maximumBodyLength else { return self }
-        return MacPoll(metrics: metrics, receipt: receipt, visit: visit, storage: storage, lounge: lounge, agent: agent,
-                       loungeCard: loungeCard, darkAppearance: darkAppearance, keepAwake: keepAwake,
-                       roomCapabilities: roomCapabilities, room: nil, loungeConfirm: loungeConfirm,
-                       loungeRefused: loungeRefused, loungeAccess: loungeAccess, phoneSharing: phoneSharing,
-                       sharingReceipt: sharingReceipt, sharingRevision: sharingRevision,
-                       sharingStopPending: sharingStopPending,
-                       projectQuestion: projectQuestion, projectReceipt: projectReceipt,
-                       memory: memory, memoryReceipt: memoryReceipt, cacheOffer: cacheOffer, cacheOutcome: cacheOutcome,
-                       cacheShared: cacheShared, cacheReturn: cacheReturn, workNotice: visibleWork)
+        var trimmed = self
+        trimmed.room = nil
+        trimmed.workNotice = visibleWork
+        return trimmed
     }
 }

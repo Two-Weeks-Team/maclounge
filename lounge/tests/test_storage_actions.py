@@ -418,6 +418,17 @@ def test_a_look_approved_through_the_flow_writes_nothing(flow, root):
     assert snapshot(root) == before
 
 
+def assert_resumed_once(flow, event, decision, receipt=None):
+    trace = flow.trace(event["id"])
+    (request,) = trace["approval_requests"]
+    (answer,) = trace["approval_decisions"]
+    assert answer["request_id"] == request["id"] and answer["type"] == decision
+    assert [r["id"] for r in trace["receipts"]] == ([receipt["id"]] if receipt else [])
+    assert not any(s["kind"] == "resume_failed" for s in trace["signals"])
+    actions = [n for n in trace["node_runs"] if n["node_id"] == "act"]
+    assert [n["outcome"] for n in actions] == (["ok"] if receipt else [])
+
+
 def test_move_and_put_back_through_the_flow(flow, root):
     e = listing(flow, "cache/build/old.bin", "trash")
     cycle(flow, "replay")
@@ -430,6 +441,9 @@ def test_move_and_put_back_through_the_flow(flow, root):
     assert r["args"]["identity"] == asked(flow, e)[0]["args"]["identity"]
     (restored,) = go(flow, back)
     assert restored["state"] == "done" and restored["result"]["restored"]
+    cycle(flow, "replay")
+    assert_resumed_once(flow, e, "approve", done)
+    assert_resumed_once(flow, back, "approve", restored)
     assert (
         open(os.path.join(root, "cache/build/old.bin"), "rb").read() == b"x" * 300_000
     )
@@ -440,6 +454,8 @@ def test_a_rejected_move_writes_nothing(flow, root):
     e = listing(flow, "cache/build/old.bin", "trash")
     cycle(flow, "replay")
     assert go(flow, e, "reject") == []
+    cycle(flow, "replay")
+    assert_resumed_once(flow, e, "reject")
     assert snapshot(root) == before
 
 

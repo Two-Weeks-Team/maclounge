@@ -151,6 +151,159 @@ final class PhoneLink: ObservableObject {
     @Published private(set) var announcingWork: UUID?
     @Published private(set) var announcingPressure: UUID?
     private var seenWork = SeenSuggestions(file: .applicationSupport("WorkSuggestions.json"))
+    private static let readGapHistory = DurableFile.applicationSupport("ReadGapHistory.json")
+    private var seenReadGaps = SeenSuggestions(file: {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestReadGapSeenWriteFails") {
+            // The atomic draft's name exceeds the filename limit. Keep it inside the test app's temp folder.
+            let name = String(repeating: "x", count: 230)
+            return DurableFile(url: FileManager.default.temporaryDirectory.appendingPathComponent(name))
+        }
+        #endif
+        return DurableFile.applicationSupport("ReadGapSuggestions.json")
+    }())
+    private var readGapPhone: ReadGapPhone?
+    private var readGapRegistration: String?
+    /// Keep only the IDs needed to recognize a late save after interruption. Neither ID can queue an answer.
+    /// A relaunch can start with a stored acceptance before this iPhone has seen a question in this run.
+    private var offeredReadGap: (proposal: UUID, acceptance: UUID?)?
+    /// Ending sharing retires this pending reminder. It was never necessarily seen or answered.
+    private var retiredReadGapReminder: UUID?
+    @Published private var displayedGap: ReadGapPresentation?
+    @Published private var displayedGapIssue: ReadGapPhone.HistoryIssue?
+    #if DEBUG
+    private var failRevokeSave = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestReadGapHistoryFailsOnce")
+    private let failLaterSaves = ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestReadGapHistoryUnavailable")
+    #endif
+
+    /// A question belongs to this live registration. Project permissions and the storage move are separate choices.
+    private func canUseReadGap(_ tag: String) -> Bool {
+        guard foreground, UIApplication.shared.applicationState == .active, isPaired, storageAvailable, let key,
+              status == .live, ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: now()) == .live,
+              macSharing == .receive, sharingAnswer == nil, !sharingUnsaved, !storage.withheld else { return false }
+        return VisitRegistration.tag(for: key) == tag
+    }
+
+    var readGap: ReadGapPresentation? {
+        guard let shown = displayedGap, let tag = readGapRegistration, canUseReadGap(tag),
+              shown.card.valid(at: Date().timeIntervalSince1970) else { return nil }
+        return shown
+    }
+
+    var readGapIssue: ReadGapPhone.HistoryIssue? {
+        guard let tag = readGapRegistration, canUseReadGap(tag) else { return nil }
+        return displayedGapIssue
+    }
+
+    func recheckReadGapHistory() {
+        guard readGapIssue != nil else { return }
+        readGapPhone?.recheckHistory()
+        displayedGapIssue = readGapPhone?.historyIssue
+    }
+
+    private func markReadGapSeen(_ current: ReadGapPresentation) -> Bool {
+        guard let tag = readGapRegistration, readGap?.id == current.id else { return false }
+        return readGapPhone?.announce(current.card, registration: tag, now: Date().timeIntervalSince1970) {
+            seenReadGaps.markSeen($0, registration: tag) == .new
+        } == .bell
+    }
+
+    /// The room has a visible, unobstructed place for the bell, and no earlier call is waiting.
+    func announceReadGap(_ id: UUID) {
+        guard var current = readGap, current.id == id, current.announcement == .waiting,
+              current.card.phase == .pending, visit.stage == .home else { return }
+        let first = markReadGapSeen(current)
+        // The file write may have crossed the original measurement or decision deadline.
+        guard readGap?.id == id else { return }
+        current.announcement = first ? .visible : .quiet
+        displayedGap = current
+    }
+
+    /// Direct review in Settings consumes the first display without a bell or a decision.
+    func openReadGap(_ shown: ReadGapPresentation) -> Bool {
+        guard var current = readGap, current.id == shown.id, current.card.phase == .pending else { return false }
+        if current.announcement != .visible { _ = markReadGapSeen(current) }
+        guard readGap?.id == current.id else { return false }
+        current.announcement = .quiet
+        displayedGap = current
+        return true
+    }
+
+    func chooseReadGap(_ choice: ReadGapConsent.Choice, for shown: ReadGapPresentation) {
+        guard var current = readGap, current.id == shown.id, current.sending == nil,
+              readGapPhone?.choose(choice, for: shown.card, now: Date().timeIntervalSince1970) == true else { return }
+        current.announcement = .quiet
+        current.sending = choice
+        current.unsaved = false
+        displayedGap = current
+    }
+
+    func interruptReadGap(issue: ReadGapPhone.HistoryIssue? = nil) {
+        readGapPhone?.interrupt()
+        if displayedGap != nil { displayedGap = nil }
+        if displayedGapIssue != issue { displayedGapIssue = issue }
+    }
+
+    /// Called only after authenticating this poll. No saved or queued answer crosses a break in the exchange.
+    private func readGapResponse(to poll: MacPoll, registration tag: String, continuous: Bool) -> ReadGapAnswer? {
+        if continuous, readGapRegistration == tag,
+           poll.phoneSharing == .decline || poll.sharingStopPending == true || poll.storage?.withheld == true {
+            retiredReadGapReminder = offeredReadGap?.proposal
+        }
+        guard continuous, canUseReadGap(tag), poll.phoneSharing == .receive, poll.sharingStopPending != true,
+              let storage = poll.storage, storage.withheld != true, poll.readGap != nil else {
+            interruptReadGap()
+            return nil
+        }
+        if readGapRegistration != tag {
+            interruptReadGap()
+            offeredReadGap = nil
+            retiredReadGapReminder = nil
+            readGapRegistration = tag
+            readGapPhone = ReadGapPhone(registration: tag, history: Self.readGapHistory)
+        }
+        guard var phone = readGapPhone else { return nil }
+        #if DEBUG
+        if (failRevokeSave && displayedGap?.sending == .revoke)
+            || (failLaterSaves && (phone.card?.phase == .accepted || phone.historyIssue != nil)) {
+            failRevokeSave = false
+            phone.failNextHistoryWriteForTesting()
+        }
+        #endif
+        // A duplicate, stale or contradictory poll cannot carry a queued tap. Receipt never records a bell.
+        guard phone.receive(poll, registration: tag, now: Date().timeIntervalSince1970) else {
+            readGapPhone = phone
+            if phone.card == nil || readGap == nil { interruptReadGap(issue: phone.historyIssue) }
+            return nil
+        }
+        if displayedGapIssue != nil { displayedGapIssue = nil }
+        // The history write may have taken time. Check the registration and expiry again.
+        let reply = canUseReadGap(tag) ? phone.outbound(registration: tag, now: Date().timeIntervalSince1970) : nil
+        readGapPhone = phone
+        guard let card = phone.card, card.valid(at: Date().timeIntervalSince1970), canUseReadGap(tag) else {
+            interruptReadGap()
+            return nil
+        }
+        if card.phase == .accepted, let known = offeredReadGap,
+           known.proposal != card.id || known.acceptance != card.answer {
+            interruptReadGap()
+            return nil
+        }
+        if card.phase == .pending {
+            if offeredReadGap?.proposal != card.id { offeredReadGap = (card.id, nil) }
+            if let reply { offeredReadGap = (card.id, reply.choice == .accept ? reply.id : nil) }
+        } else {
+            offeredReadGap = (card.id, card.phase == .accepted ? card.answer : nil)
+        }
+        let previous = displayedGap.flatMap { $0.card.id == card.id && $0.card.revision == card.revision ? $0 : nil }
+        let canAnnounce = card.phase == .pending && retiredReadGapReminder != card.id
+        let next = ReadGapPresentation(id: previous?.id ?? UUID(), card: card, sending: reply?.choice,
+                                       unsaved: phone.unsaved != nil && (card.phase == .pending || card.phase == .accepted),
+                                       announcement: canAnnounce ? (previous?.announcement ?? .waiting) : .quiet)
+        if displayedGap != next { displayedGap = next }
+        return reply
+    }
+
     var workNotice: WorkNotice? {
         guard currentCacheSession, let note = lastWork, !storage.withheld else { return nil }
         if case let .buildFiles(_, _, offer?) = note.detail, cacheOffer?.id != offer { return nil }
@@ -346,13 +499,18 @@ final class PhoneLink: ObservableObject {
     func chooseSharing(_ choice: PhoneSharing) -> Bool {
         guard let tag = liveSharingRegistration else { return false }
         guard sharing.choose(choice, registration: tag) else { return false }
+        if choice == .decline { retiredReadGapReminder = offeredReadGap?.proposal }
+        interruptReadGap()
         pauseCacheForSettings()
         return true
     }
 
     func retrySharingStop(_ id: UUID) {
         guard let tag = liveSharingRegistration else { return }
-        if sharing.retryStop(id, registration: tag) { pauseCacheForSettings() }
+        if sharing.retryStop(id, registration: tag) {
+            interruptReadGap()
+            pauseCacheForSettings()
+        }
     }
 
     func dismissSharingRetry() { sharing.dismiss() }
@@ -691,6 +849,7 @@ final class PhoneLink: ObservableObject {
             startListeners()
         } else {
             sharing.disconnect()
+            interruptReadGap()
             cacheChoice.interrupt()
             endTeamSession()
             stopListener(on: .usb)
@@ -712,6 +871,7 @@ final class PhoneLink: ObservableObject {
     func tick() {
         guard foreground else { return }
         startListeners()
+        if displayedGap != nil, readGap == nil { interruptReadGap() }
         let time = now()
         if let challenge, !challenge.isAvailable(now: time) {
             self.challenge = nil
@@ -773,6 +933,9 @@ final class PhoneLink: ObservableObject {
             savedLook.forget()
             seenSuggestions.forget()
             seenWork.forget()
+            seenReadGaps.forget()
+            do { try Self.readGapHistory.remove() }
+            catch { logger.error("Could not remove the previous watch list history.") }
             retryRoomCleanup()
             showLounge()
             if !savedMove.keep(nil, registration: "") { logger.error("Could not remove the saved storage move.") }
@@ -782,6 +945,11 @@ final class PhoneLink: ObservableObject {
     }
 
     private func resetReadings() {
+        interruptReadGap()
+        offeredReadGap = nil
+        retiredReadGapReminder = nil
+        readGapPhone = nil
+        readGapRegistration = nil
         darkAppearance = nil
         keepAwake = nil
         metrics = nil
@@ -982,6 +1150,7 @@ final class PhoneLink: ObservableObject {
     }
 
     private func closeConnections(on route: ConnectionRoute) {
+        if activeRoute == route { interruptReadGap() }
         if activeRoute == route { cacheChoice.interrupt() }
         let matching = connections.values.filter { $0.route == route }
         for entry in matching { finish(entry.connection) }
@@ -1091,6 +1260,7 @@ final class PhoneLink: ObservableObject {
             actionQueue.expire(now: time)
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
+                interruptReadGap()
                 cacheChoice.interrupt()
                 endTeamSession()
                 actionQueue.disconnected()
@@ -1126,6 +1296,8 @@ final class PhoneLink: ObservableObject {
             let cacheTag = VisitRegistration.tag(for: key)
             if cacheChoice.registration != cacheTag { loadCache(cacheTag) }
             var nextCache = cacheChoice
+            let sameReadGapExchange = (activeRoute == nil || activeRoute == route)
+                && (lastReceivedAt.map { openedAt >= $0 } ?? true)
             // Never carry an unsent decision across routes, an older exchange or a local scope change.
             let continuous = foreground && (activeRoute == nil || activeRoute == route)
                 && (lastReceivedAt.map { openedAt >= $0 } ?? true)
@@ -1225,6 +1397,7 @@ final class PhoneLink: ObservableObject {
             if !canReply { outgoing.interrupt() }
             let lookup = outgoing.outbound(registration: cacheTag, now: now) { self.saveCache($0) }
             if outgoing != cacheChoice { cacheChoice = outgoing }
+            let readGapAnswer = readGapResponse(to: poll, registration: registration, continuous: sameReadGapExchange)
             let status = PhoneStatus(action: action, visit: visitSignal,
                                      storage: outboundStorage,
                                      loungeAcknowledgement: acknowledgement, agent: pendingAgent, loungeReply: switchingReply ?? loungeReply, catStage: visit.stage,
@@ -1233,7 +1406,7 @@ final class PhoneLink: ObservableObject {
                                      wifiAddress: route == .usb && wifiServiceRegistered ? localWiFi.subnet?.address : nil,
                                      sharingAnswer: outboundSharing(for: registration), projectAnswer: projectAnswer,
                                      memoryAnswer: memoryAnswer, cacheAnswer: canReply ? cache.answer : nil,
-                                     cacheReturn: canReply ? lookup : nil)
+                                     cacheReturn: canReply ? lookup : nil, readGapAnswer: readGapAnswer)
             guard let encrypted = try? SessionCipher.seal(status, key: key, context: context,
                                                           direction: .toMac) else { return .rejected }
             if loungeConfirmed != nil, poll.loungeConfirm?.requestID.hasPrefix("team:") == true,

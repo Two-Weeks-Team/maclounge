@@ -68,7 +68,13 @@ def drive(c, e, flow, mode, state):
         "metadata": {"flow_id": flow, "graph_version": version},
         "recursion_limit": spec["policy"]["max_steps"],
     }
-    result = graph.invoke(state, cfg)
+    # Request a channel map so LangGraph adds interrupt metadata to the
+    # envelope, never to the root dict still being saved for resume.
+    root = graph.output_channels
+    output = graph.invoke(state, cfg, output_keys=[root])
+    result = output[root]
+    if "__interrupt__" in output:
+        result = {**result, "__interrupt__": output["__interrupt__"]}
     if stops := result.get("__interrupt__"):
         value = stops[0].value
         if "wait" in value:

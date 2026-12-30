@@ -11,7 +11,7 @@ struct MacLoungePhoneApp: App {
         WindowGroup {
             DashboardView(link: link)
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    guard phase != .inactive else { return }
+                    guard phase != .inactive else { link.interruptReadGap(); return }
                     let isActive = phase == .active
                     link.setForeground(isActive)
                     UIApplication.shared.isIdleTimerDisabled = isActive
