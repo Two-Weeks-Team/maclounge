@@ -430,6 +430,25 @@ final class DashboardTests: XCTestCase {
             let rect = CGRect(x: cut, y: topCut, width: CGFloat(picture.width) - 2 * cut, height: CGFloat(picture.height) - topCut - cut)
             return picture.cropping(to: rect).flatMap { UIImage(cgImage: $0).pngData() }
         }
+        // At maximum type the board scrolls back to its first sentence as its height changes.
+        // An element screenshot can use the previous scroll offset to crop the new frame.
+        // Compare a fixed strip of the app instead, including every visible row below the status bar.
+        func visibleBoard(_ image: UIImage, top: CGFloat, inset: CGFloat) -> Data? {
+            guard let picture = image.cgImage else { return nil }
+            let side = (16 + inset) * image.scale // expanded board padding + the same horizontal inset
+            let y = top * image.scale
+            let rect = CGRect(x: side, y: y, width: CGFloat(picture.width) - 2 * side,
+                              height: CGFloat(picture.height) - y)
+            // Compare the pixels exactly. Identical opaque pixels can be encoded as RGB or RGBA.
+            guard !rect.isEmpty, let strip = picture.cropping(to: rect),
+                  let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: strip.width, height: strip.height,
+                                          bitsPerComponent: 8, bytesPerRow: strip.width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let pixels = context.data else { return nil }
+            context.draw(strip, in: CGRect(x: 0, y: 0, width: strip.width, height: strip.height))
+            return Data(bytes: pixels, count: context.bytesPerRow * strip.height)
+        }
         /// Watches the TV and the board while a new state arrives, until a moment after it is there. Without a fade they
         /// show the old picture and then the new one; a fade adds the pictures in between, with both states' words.
         func nothingLeftOver(_ state: String, arrived: XCUIElement, within wait: TimeInterval = 8) {
@@ -443,8 +462,12 @@ final class DashboardTests: XCTestCase {
             var there: Date?
             while Date() < end {
                 for (name, element, inset) in panels where element.exists {
-                    let shot = element.screenshot()
-                    if let picture = inside(shot, by: inset, statusBar: statusBar), seen[name, default: []].last != picture {
+                    let fixed = largest && name == "board"
+                    let shot = fixed ? app.screenshot() : element.screenshot()
+                    let sample = fixed ? visibleBoard(shot.image, top: statusBar, inset: inset)
+                                       : inside(shot, by: inset, statusBar: statusBar)
+                    guard let picture = sample else { return XCTFail("Missing \(name) pixels for \(state)") }
+                    if seen[name, default: []].last != picture {
                         seen[name, default: []].append(picture)
                         shots[name, default: []].append(shot)
                     }
