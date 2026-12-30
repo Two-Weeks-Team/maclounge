@@ -87,6 +87,31 @@ final class CafeTests: XCTestCase {
         control.tap()
     }
 
+    func testSelectedReviewLeadsWithTheActionAtBothSizes() throws {
+        for large in [false, true] {
+            let app = try launch(["cache-a-full"], reduced: large, large: large)
+            try tap(app, "cafe-open")
+            if !large { try tap(app, "cafe-mode") }
+            try tap(app, "cafe-event-7")
+            XCTAssertTrue(app.scrollViews["cafe-detail"].waitForExistence(timeout: 3))
+            capture(app, large ? "Reply maximum" : "Reply normal")
+            let heading = app.staticTexts["cafe-heading"]
+            if !heading.exists { XCTFail("Missing evidence heading"); app.terminate(); continue }
+            XCTAssertEqual(heading.label, "Reviewer · Replied to the review request · actor-12 · #7")
+            XCTAssertTrue(app.frame.contains(heading.frame))
+            XCTAssertLessThan(heading.frame.maxY, app.staticTexts["Recorded review · mac-a · actor-12"].frame.minY)
+            try tap(app, "cafe-related-6")
+            XCTAssertEqual(heading.label, "Reviewer · Read the opinion · actor-12 · #6")
+            XCTAssertTrue(app.frame.contains(heading.frame))
+            capture(app, large ? "Read maximum" : "Read normal")
+            try tap(app, "cafe-related-5")
+            XCTAssertEqual(heading.label, "Researcher · Asked for a review · actor-11 · #5")
+            XCTAssertTrue(app.frame.contains(heading.frame))
+            capture(app, large ? "Request maximum" : "Request normal")
+            app.terminate()
+        }
+    }
+
     func testRosterFindsTheEighthMemberAndShowsOnlyPublicPositions() throws {
         let app = try launch(["cache-a-full"], layout: true)
         try tap(app, "cafe-open")

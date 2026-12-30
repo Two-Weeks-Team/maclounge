@@ -10,7 +10,8 @@ struct CafeEntrance: View {
                 Image(systemName: "cup.and.saucer.fill")
                     .font(.system(size: 18, weight: .semibold))
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .printed(LoungeStyle.page, radius: 22, depth: 2, line: LoungeStyle.text)
+                    .contentShape(Circle())
             }
             .accessibilityLabel("Team Café")
             .accessibilityIdentifier("cafe-open")
@@ -33,7 +34,7 @@ struct CafeView: View {
     @State private var onScreen = 0
     @State private var unavailable = false
     @AccessibilityFocusState private var focusedEvent: UInt64?
-    @AccessibilityFocusState private var reading: Bool
+    @AccessibilityFocusState private var reading: UInt64?
 
     private static let folder = Bundle.main.url(forResource: "LoungeArt", withExtension: nil)
     private static let floor = CafeFloor(folder: folder)
@@ -190,10 +191,8 @@ struct CafeView: View {
                         .frame(width: 34, height: 34)
                         .background(LoungeStyle.lime, in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(event.assignment.agentID) · \(event.cafeAction)")
-                            .font(.subheadline.bold())
-                            .lineLimit(largeTeam ? 3 : 2)
-                            .minimumScaleFactor(largeTeam ? 0.9 : 1)
+                        Text(event.cafeAction).font(.subheadline.bold())
+                        Text("\(event.cafeRole) · \(event.assignment.agentID)").font(.caption.bold())
                         Text(event.cafeTime).font(.caption).foregroundStyle(LoungeStyle.muted)
                     }
                     Spacer(minLength: 0)
@@ -222,8 +221,9 @@ struct CafeView: View {
                         ForEach(page.events, id: \.seq) { event in
                             Button { visit.select(event, detail: true) } label: {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("\(event.assignment.agentID) · \(event.cafeRole)").font(.headline)
-                                    Text(event.cafeAction).font(.body)
+                                    Text(event.cafeRole).font(.subheadline.bold())
+                                    Text(event.cafeAction).font(.headline)
+                                    Text(event.assignment.agentID).font(.subheadline)
                                     if let reason = event.cafeReason { Text(reason) }
                                     Text(event.cafeTime).font(.subheadline).foregroundStyle(LoungeStyle.muted)
                                     Label("\(event.caseID) · #\(event.seq)", systemImage: "doc.text.magnifyingglass")
@@ -277,13 +277,10 @@ struct CafeView: View {
                 } else {
                     context
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(event.assignment.agentID)
-                            .font(.title.bold())
-                            .accessibilityAddTraits(.isHeader)
-                            .accessibilityFocused($reading)
-                        Text("\(event.cafeRole) · \(event.assignment.assignmentID)")
-                            .font(.subheadline.weight(.semibold))
-                        Text(event.cafeAction).font(.title3.bold()).padding(.top, 6)
+                        Text(event.cafeRole).font(.headline)
+                            .accessibilityFocused($reading, equals: event.seq)
+                        Text(event.cafeAction).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                        Text(event.assignment.agentID).font(.subheadline.bold())
                         if let reason = event.cafeReason { Text(reason) }
                         if let reference = event.cafeReference { Text(reference) }
                         Text(event.cafeTime).foregroundStyle(LoungeStyle.muted)
@@ -292,6 +289,7 @@ struct CafeView: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Evidence", systemImage: "doc.text.magnifyingglass").font(.headline)
+                    Text(event.assignment.assignmentID)
                     Text("\(event.caseID) · Revision \(event.sourceRevision)")
                     Text("\(event.key.stream == .cache ? "Build cache" : "Document") · #\(event.seq)")
                     if case .readback(_, let clock) = event.action { Text("Observation at ledger tick \(clock)") }
@@ -319,22 +317,33 @@ struct CafeView: View {
             .padding(.horizontal, 18).padding(.vertical, 14)
         }
         .accessibilityIdentifier("cafe-detail")
-        .onAppear { reading = true }
+        .onAppear { reading = event.seq }
     }
 
     @ViewBuilder private func reviewRecord(_ record: CottageEvidenceIndex.Discussion, selected: Event) -> some View {
         let day = record.sharedUTCDate
-        VStack(alignment: .leading, spacing: 4) {
-            Label("Recorded review · \(page.key.deviceID)", systemImage: "clock.arrow.circlepath")
-                .font(.subheadline.bold()).foregroundStyle(LoungeStyle.muted)
-                .accessibilityHidden(true)
-            Text(selected.assignment.agentID)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(selected.cafeRole)
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 12).padding(.vertical, 4)
+                    .foregroundStyle(LoungeStyle.ink)
+                    .background(selected.reviewStep?.tint ?? LoungeStyle.lime, in: Capsule())
+                Text("#\(selected.seq)").font(.subheadline.bold().monospacedDigit())
+            }
+            .accessibilityHidden(true)
+            Text(selected.cafeAction)
                 .font(.title2.bold())
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityLabel(Text("\(selected.cafeRole) · \(selected.cafeAction) · \(selected.assignment.agentID) · #\(selected.seq)"))
+                .accessibilityIdentifier("cafe-heading")
+                .accessibilityFocused($reading, equals: selected.seq)
+            Text("\(selected.assignment.agentID) · \(page.key.deviceID)")
+                .font(.subheadline.bold())
                 .accessibilityLabel(Text("Recorded review · \(page.key.deviceID) · \(selected.assignment.agentID)"))
-                .accessibilityFocused($reading)
-            let date = day.map { " · \($0) UTC" } ?? ""
-            Text("\(selected.cafeRole) · \(selected.assignment.assignmentID)\(date)").font(.subheadline)
+            Text(selected.cafeTime).font(.subheadline.monospacedDigit())
+                .foregroundStyle(LoungeStyle.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if page.retainedAfter > 0 {
                 Text("Records start after #\(page.retainedAfter).").foregroundStyle(LoungeStyle.muted)
