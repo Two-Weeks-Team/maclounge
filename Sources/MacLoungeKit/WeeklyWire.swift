@@ -131,7 +131,11 @@ public struct WeeklyPage: Codable, Equatable, Sendable {
 
 extension MacPoll {
     public var allowsWeekly: Bool {
-        phoneSharing == .receive && cacheShared == true && storage != nil && storage?.withheld != true
+        guard phoneSharing == .receive, sharingStopPending != true, cacheShared == true,
+              let storage, storage.withheld != true, sharingRevision != nil, let choice = projectQuestion,
+              choice.paused != true, choice.unsaved != true, !choice.reading.isEmpty else { return false }
+        let known = Set(choice.projects.map(\.id))
+        return choice.reading.allSatisfy { !$0.isEmpty && known.contains($0) }
     }
 
     /// Fit the room first. A large optional summary never displaces a receipt,

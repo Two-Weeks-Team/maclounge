@@ -705,7 +705,7 @@ final class MacLink: ObservableObject {
         let requestAtSend: @MainActor @Sendable (ConnectionRoute) -> MacPoll = { [weak self] route in
             let ready = checkedPoll()
             guard let self, self.weekly.hasPage, self.registration == current else { return ready }
-            return ready.includingWeekly(self.weekly.page(registration: self.weeklyRegistration(route)))
+            return ready.includingWeekly(self.weekly.page(registration: self.weeklyRegistration(route, matching: live)))
         }
         let result = try? await perform {
             let devices = try USBMux.devices()
@@ -793,7 +793,8 @@ final class MacLink: ObservableObject {
         }
         if let answer = phoneStatus.projectAnswer { KnowingYou.shared.receive(answer) }
         if let answer = phoneStatus.memoryAnswer { KnowingYou.shared.receive(answer) }
-        weekly.receive(phoneStatus, registration: weeklyRegistration(route), interrupted: newSession || weeklyGeneration != weekly.generation)
+        weekly.receive(phoneStatus, registration: weeklyRegistration(route, matching: live),
+                       interrupted: newSession || weeklyGeneration != weekly.generation)
         if let gapFrame {
             do {
                 try readGap.receive(phoneStatus, from: VisitRegistration.tag(for: current.key),
@@ -996,14 +997,15 @@ final class MacLink: ObservableObject {
         return notice
     }
 
-    private func weeklyRegistration(_ route: ConnectionRoute) -> String? {
+    private func weeklyRegistration(_ route: ConnectionRoute, matching expected: PhoneCacheDesk.Live?) -> String? {
         let now = ProcessInfo.processInfo.systemUptime
         let sharing = PhoneSharingChoice.shared
         guard let registration, storageAvailable, activeRoute == route, status == .live,
               let lastSeen, lastSeen <= now, ConnectionStatus.resolve(lastReceivedAt: lastSeen, now: now) == .live,
               sharesDiskSpace, sharing.value.sends, sharing.problem == nil,
-              !KnowingYou.shared.projectChoiceUnsaved else { return nil }
-        return VisitRegistration.tag(for: registration.key)
+              !KnowingYou.shared.projectChoiceUnsaved,
+              let expected, cacheLive(registration) == expected else { return nil }
+        return expected.registration
     }
 
     private func markDisconnected() {

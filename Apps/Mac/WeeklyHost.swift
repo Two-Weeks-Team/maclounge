@@ -62,7 +62,7 @@ struct WeeklyConfirmation {
     func receive(_ status: PhoneStatus, registration: String?, interrupted: Bool) {
         guard !interrupted else { interrupt(); return }
         let epoch = generation
-        guard status.sharingAnswer == nil, status.projectAnswer == nil,
+        guard let registration, status.sharingAnswer == nil, status.projectAnswer == nil,
               let request = status.weeklyRead, let owner, let permit = owner.verifiedWeek(),
               generation == epoch, !retired.contains(permit.connection), permit.allows(registration) else {
             if pending != nil { clear() }

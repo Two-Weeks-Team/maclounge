@@ -235,9 +235,9 @@ public struct MacPoll: Codable, Equatable, Sendable {
             && Self.sharesDisk(phoneSharing, storage, sharingStopPending)
         readGap = allowed ? try? container.decodeIfPresent(ReadGapCard.self, forKey: .readGap) : nil
         readGapReceipt = allowed ? try? container.decodeIfPresent(SharingReceipt.self, forKey: .readGapReceipt) : nil
-        weekly = allowed ? try? container.decodeIfPresent(WeeklyPage.self, forKey: .weekly) : nil
         // So is a room with a theme or item this app does not know.
         lounge = try? container.decodeIfPresent(LoungeRoom.self, forKey: .lounge)
+        weekly = allowsWeekly ? try? container.decodeIfPresent(WeeklyPage.self, forKey: .weekly) : nil
     }
 
     /// Attach only a frame issued by the disk host. The transport must still

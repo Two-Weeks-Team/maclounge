@@ -1459,7 +1459,7 @@ final class PhoneLink: ObservableObject {
                 && lastReceivedAt.map { $0 <= openedAt } == true
                 && ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .live
                 && poll.phoneSharing == macSharing && poll.projectQuestion == macProjects
-                && sharingAnswer == nil && projectAnswer == nil && !sharingUnsaved && !projectsUnsaved
+                && cacheSettingsSettled && !projectsUnsaved
             actionQueue.expire(now: time)
             if let receipt = poll.receipt { actionQueue.receive(receipt) }
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
@@ -1616,7 +1616,7 @@ final class PhoneLink: ObservableObject {
                                      sharingAnswer: outboundSharing(for: registration), projectAnswer: projectAnswer,
                                      memoryAnswer: memoryAnswer, cacheAnswer: canReply ? cache.answer : nil,
                                      cacheReturn: canReply ? lookup : nil, readGapAnswer: readGapAnswer)
-            let read = weekly.reply(to: poll, continuous: sameWeekSession && continuous)
+            let read = weekly.reply(to: poll, continuous: sameWeekSession && continuous && canReply)
             guard let sealedReply = try? status.sealedWeeklyStatus(key: key, context: context, read: read) else {
                 weekly.interrupt()
                 return .rejected

@@ -86,11 +86,16 @@ import MacLoungeKit
 
     var cleared: Bool { record.report == nil && record.expanded.isEmpty }
 
+    private let revision = UUID()
+    private let choice = UUID()
+
     func poll(pad: Int = 0, shared: Bool = true, withheld: Bool = false) -> MacPoll {
         MacPoll(metrics: .init(cpuPercent: 41, memoryUsed: nil, memoryTotal: 32, diskFree: 500),
                 receipt: .init(id: UUID(), outcome: .completed), storage: .init(notice: nil, reply: nil, withheld: withheld),
                 loungeRefused: String(repeating: "p", count: pad), phoneSharing: .receive,
-                sharingReceipt: .init(id: UUID(), saved: true), cacheShared: shared).fittingRoom()
+                sharingReceipt: .init(id: UUID(), saved: true),
+                sharingRevision: revision, projectQuestion: .init(id: choice, projects: [.init(id: "A", name: "Sample")],
+                                       reading: shared ? ["A"] : [], asking: []), cacheShared: shared).fittingRoom()
     }
 
     func status(pad: Int = 0, sharing: SharingAnswer? = nil, projects: ProjectAnswer? = nil) -> PhoneStatus {
@@ -214,11 +219,47 @@ import MacLoungeKit
         }
         guard let data = samples["swift-service"] else { exit(2) }
         try progress(data)
+        try projectScope(data)
         try interruptions(data)
         try gate(data)
         try boundaries(data)
         try revocation(data)
         print(String(decoding: try JSONEncoder().encode(passed), as: UTF8.self))
+    }
+
+    static func projectScope(_ data: Data) throws {
+        let f = Round(data)
+        f.open()
+        try f.exchange()
+        let stale = Round(data)
+        stale.open()
+        let query = stale.phone.reply(to: stale.poll(), continuous: true)
+        let reply = try stale.returnStatus(stale.status(), query, stale.context)
+        expect("plain-old-query", reply.weeklyRead != nil && reply.projectAnswer == nil)
+        stale.host.receive(reply, registration: nil, interrupted: false)
+        expect("recheck-before-read", stale.source.reads == 0 && !stale.host.hasPage)
+        let frame = f.poll().includingWeekly(f.host.page(registration: f.tag))
+        let encoded = try JSONEncoder().encode(frame)
+        let base = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+        for fault in ["independent-off", "no-cache", "no-project", "no-revision", "empty", "unknown", "paused", "unsaved", "stop"] {
+            var fields = base
+            fields["readGapShared"] = fault != "independent-off"
+            var projects = fields["projectQuestion"] as! [String: Any]
+            switch fault {
+            case "no-revision": fields["sharingRevision"] = nil
+            case "no-cache": fields["cacheShared"] = false
+            case "empty": projects["reading"] = []
+            case "unknown": projects["reading"] = ["B"]
+            case "paused", "unsaved": projects[fault] = true
+            case "stop": fields["sharingStopPending"] = true
+            default: break
+            }
+            fields["projectQuestion"] = fault == "no-project" ? nil : projects
+            let poll = try JSONDecoder().decode(MacPoll.self, from: JSONSerialization.data(withJSONObject: fields))
+            let valid = fault == "independent-off"
+            expect("project-gate-" + fault, poll.allowsWeekly == valid && (poll.weekly != nil) == valid &&
+                   poll.receipt == frame.receipt && poll.sharingReceipt == frame.sharingReceipt)
+        }
     }
 
     static func progress(_ data: Data) throws {
