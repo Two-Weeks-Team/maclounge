@@ -130,3 +130,20 @@ final class CacheSurveyTests: XCTestCase {
         }
     }
 }
+
+extension CacheSurveyTests {
+    func testC7BindingExpiresEvenIfTheSameProjectIsAllowedAgain() throws {
+        let f = try Setup()
+        let project = try XCTUnwrap(f.live.folders.keys.first)
+        let job = try XCTUnwrap(f.survey.jobScope(project: project))
+        let selected = try XCTUnwrap(f.live.scope(f.root))
+        let binding = CacheSurvey.Binding(device: job.deviceID, registration: "alias", grant: job.grant,
+            selection: selected.revision, proposal: "p", evidence: "basis", current: 2, sequence: 4)
+        XCTAssertNotNil(f.survey.liveRule(scope: selected, binding: binding, checkedAt: f.time))
+        f.desk.update(nil)
+        XCTAssertNil(f.survey.liveRule(scope: selected, binding: binding, checkedAt: f.time))
+        f.desk.update(f.live)
+        XCTAssertNil(f.survey.liveRule(scope: selected, binding: binding, checkedAt: f.time))
+        XCTAssertNotEqual(f.survey.jobScope(project: project)?.grant, job.grant)
+    }
+}

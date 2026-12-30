@@ -124,7 +124,12 @@ class Persistence:
                         )
                     out.append(None)
                 else:
-                    rows = self.data("SELECT data FROM store_items ORDER BY rowid DESC")
+                    # Only PutOp's JSON tuple namespaces contain LangGraph items.
+                    # Other features share this table with private record shapes.
+                    rows = self.data(
+                        "SELECT data FROM store_items WHERE CASE WHEN json_valid(ns) "
+                        "THEN json_type(ns)='array' ELSE 0 END ORDER BY rowid DESC"
+                    )
                     if isinstance(op, SearchOp):
                         found = [
                             item(r, SearchItem)

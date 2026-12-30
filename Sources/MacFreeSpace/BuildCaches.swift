@@ -670,13 +670,31 @@ public struct PhoneCacheOffer: Sendable {
                             observed: (([CacheCandidate]) -> Void)? = nil,
                             eligible: @escaping @Sendable (BuildCache) -> Bool)
         -> (offer: PhoneCacheOffer?, keptByActivity: Bool) {
+        look(scope: scope, now: now, activity: activity, ledger: ledger, trial: nil,
+             observed: observed, eligible: eligible)
+    }
+
+    static func look(scope: Scope, now: Date, activity: CacheActivity, ledger: CacheLedger,
+                     trial: CacheTrialLink.Search?, observed: (([CacheCandidate]) -> Void)?,
+                     eligible: @escaping @Sendable (BuildCache) -> Bool)
+        -> (offer: PhoneCacheOffer?, keptByActivity: Bool) {
         guard !scope.registration.isEmpty, let root = Root(scope.root), let record = try? ledger.read() else {
+            trial?.fail(.incomplete)
             return (nil, false)
         }
-        let rows = CacheReview.candidates(in: scope.root, now: now, activity: activity, record: record, eligible: eligible)
+        var rows: [CacheCandidate] = []
+        let choices: [CacheCandidate]
+        if let trial {
+            guard let narrowed = trial.candidates(scope: scope, root: root, at: now, activity: activity,
+                record: record, eligible: eligible, observed: { rows = $0 }) else { return (nil, false) }
+            choices = narrowed
+        } else {
+            rows = CacheReview.candidates(in: scope.root, now: now, activity: activity, record: record, eligible: eligible)
+            choices = rows
+        }
         if observed != nil, Root(scope.root) == root { observed?(rows) }
         let kept = rows.contains { $0.status == .keep([.confirmedActivity]) }
-        return (PhoneCacheOffer(scope: scope, root: root, rows: rows, now: now, eligible: eligible), kept)
+        return (PhoneCacheOffer(scope: scope, root: root, rows: choices, now: now, eligible: eligible), kept)
     }
 
     private init?(scope: Scope, root: Root, rows: [CacheCandidate], now: Date,

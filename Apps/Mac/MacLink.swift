@@ -169,16 +169,18 @@ final class MacLink: ObservableObject {
         let key: Data
     }
 
-    init(inventory: ProjectJobMonitor.Inventory? = nil, readGap: ReadGapHost) {
+    init(inventory: ProjectJobMonitor.Inventory? = nil, readGap: ReadGapHost,
+         installTrial: ((CacheSurvey, CacheLedger) -> CacheTrialLink)? = nil) {
         self.readGap = readGap
         readGapAuthority = ReadGapAuthority(host: readGap)
         projectJobs = ProjectJobMonitor(file: .applicationSupport("WorkAdvice.json", folder: "org.maclounge.mac"),
                                         inventory: inventory)
         // A change of sharing or of the chosen projects ends the cache offer and any question about a moved item at
         // once, so turning one off and on again between two polls is never taken for no change.
-        let team = CacheTeamLink { action, key, reply in
+        let team = CacheTeamLink { action, key, current, finished, reply in
             Task { @MainActor in
-                guard let bridge = BridgeClient.started, let data = try? JSONEncoder().encode(key) else {
+                defer { finished() }
+                guard let bridge = BridgeClient.started, let data = try? JSONEncoder().encode(key), current() else {
                     reply(nil)
                     return
                 }
@@ -189,6 +191,10 @@ final class MacLink: ObservableObject {
         }
         var tools = PhoneCacheDesk.Tools(confirm: { ActionGate.shared.confirms($0) })
         tools.survey = survey
+        // Only a paired installation can supply a trial. It must keep the link
+        // installed across interruptions and return unknown enrollment on loss
+        // of authority. Use this desk's survey and receipts for observations.
+        tools.trial = installTrial?(survey, tools.ledger)
         team.attach(to: &tools)
         cacheTeam = team
         cacheDesk = PhoneCacheExactItem(tools: tools)
@@ -606,7 +612,11 @@ final class MacLink: ObservableObject {
 
         // Registration, sharing and project changes invalidate the link during this await.
         // Read the rest of the poll only after refreshing the single-use note.
-        if sharesDiskSpace && PhoneSharingChoice.shared.value.sends { await cacheTeam.refresh() }
+        if sharesDiskSpace && PhoneSharingChoice.shared.value.sends {
+            // A catalog refresh can replace the project behind an unchanged folder selection.
+            cacheDesk.update(cacheLive(registration))
+            await cacheTeam.refresh()
+        }
         let current = registration
         wifiPeer.discover(key: current?.key)
         let metrics = sampler.snapshot(pressure: pressure.current())
