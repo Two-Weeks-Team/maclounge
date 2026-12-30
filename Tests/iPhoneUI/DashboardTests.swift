@@ -4592,6 +4592,84 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    #if DEBUG
+    func testCafeChecksBeforeOpeningAndClosingADoesNotSilenceB() throws {
+        let app = XCUIApplication()
+        let first = cacheOffer()
+        app.launchArguments = ["-MacLoungeUITestCafeRoom", "-MacLoungeUITestCatStaysOnCushion",
+                               "-MacLoungeUITestReduceMotion", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["MACLOUNGE_CAFE_TEST"] = try CafeTests.plan(["cache-a-full"], offline: false, layout: false)
+        app.launchEnvironment["MACLOUNGE_CAFE_CASE"] = "case-21"
+        app.launchEnvironment["MACLOUNGE_CAFE_OFFER"] = first.id.uuidString
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let revision = UUID()
+        let selection = projectQuestion(reading: [atlas.id, birch.id], asking: [])
+        func update(_ offer: CacheOffer) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, sharingRevision: revision,
+                    projectQuestion: selection, cacheOffer: offer, cacheShared: true)
+        }
+        let answers = OSAllocatedUnfairLock(initialState: [CacheAnswer]())
+        let observe: @Sendable (PhoneStatus) -> Void = { status in
+            if let answer = status.cacheAnswer { answers.withLock { $0.append(answer) } }
+        }
+        let entrance = app.buttons["cafe-open"]
+        let check = app.buttons["cafe-review"]
+        let failure = app.staticTexts["cafe-recheck"]
+        let close = app.buttons["cache-close"]
+        try withDashboardUpdates(update(first), key: key, rejectLoungeReplies: true, observe: observe) {
+            guard entrance.waitForExistence(timeout: 5) else { return XCTFail("Missing test café") }
+            let connection = app.buttons["linkStatus"]
+            XCTAssertEqual(connection.label, "Connected via USB")
+            XCTAssertFalse(connection.frame.intersects(entrance.frame))
+            XCTAssertTrue(connection.isHittable && entrance.isHittable)
+            saveScreenshot(app, named: "Room connection and cafe")
+            entrance.tap()
+            let reply = app.buttons["cafe-event-7"]
+            guard reply.waitForExistence(timeout: 4) else { return XCTFail("Missing reply") }
+            reply.tap()
+            reveal(check, in: app)
+            XCTAssertTrue(check.isHittable)
+            check.tap()
+            XCTAssertTrue(failure.waitForExistence(timeout: 3))
+            XCTAssertFalse(close.exists)
+            XCTAssertTrue(check.isEnabled)
+            saveScreenshot(app, named: "Only this check missed its reply")
+        }
+        let later = CacheOffer(id: first.id, target: first.target, revision: first.revision,
+                               project: first.project, kind: first.kind, allocated: first.allocated,
+                               lastChanged: first.lastChanged, expires: first.expires, secondsLeft: 540)
+        try withDashboardUpdates(update(later), key: key, rejectLoungeReplies: true, observe: observe) {
+            XCTAssertTrue(failure.exists)
+            guard check.exists else { return XCTFail("The countdown hid a valid check") }
+            reveal(check, in: app)
+            check.tap()
+            guard close.waitForExistence(timeout: 5) else { return XCTFail("Missing room review") }
+            XCTAssertTrue(app.buttons["cache-keep"].isEnabled)
+            XCTAssertTrue(app.buttons["cache-approve"].isEnabled)
+            saveScreenshot(app, named: "Room review after explicit second check")
+        }
+        let second = cacheOffer()
+        try withDashboardUpdates(update(second), key: key, rejectLoungeReplies: true, observe: observe) {
+            guard close.exists else { return XCTFail("The first review should still be open") }
+            XCTAssertTrue(app.staticTexts["cache-closed"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-keep"].exists)
+            close.tap()
+            let back = app.buttons["cafe-back"]
+            guard back.waitForExistence(timeout: 5) else { return XCTFail("Missing return to evidence") }
+            XCTAssertFalse(check.exists)
+            XCTAssertFalse(failure.exists)
+            saveScreenshot(app, named: "Selection preserved after room review")
+            back.tap()
+            back.tap()
+            XCTAssertTrue(app.buttons["cache-review"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "New offer still calls after closing the first")
+        }
+        XCTAssertTrue(answers.withLock { $0.isEmpty })
+        XCTAssertNil(try poll(update(second), key: key).cacheAnswer)
+    }
+    #endif
+
     func testCafeWithoutAReaderExplainsWhyTheRoomHasNoEntrance() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestFrozenClock",
@@ -4600,7 +4678,8 @@ final class DashboardTests: XCTestCase {
         let key = try registerTestMac(in: app)
         let poll = MacPoll(metrics: Metrics(cpuPercent: 0, memoryUsed: 5, memoryTotal: 10, diskFree: nil), receipt: nil)
         try withDashboardUpdates(poll, key: key) {
-            XCTAssertTrue(waitFor(app.staticTexts["linkStatus"], label: "Connected via USB", timeout: 5))
+            XCTAssertTrue(waitFor(app.buttons["linkStatus"], label: "Connected via USB", timeout: 5))
+            XCTAssertTrue(app.buttons["linkStatus"].isHittable)
             XCTAssertFalse(app.buttons["cafe-open"].exists)
             openManagementPage("Settings", in: app)
             let status = app.staticTexts["cafe-availability"]

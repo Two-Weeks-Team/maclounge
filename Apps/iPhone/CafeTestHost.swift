@@ -51,6 +51,19 @@ struct CafeTestHost: View {
     }
 }
 
+#if targetEnvironment(simulator)
+extension CafeVisit {
+    // Opt-in room UI test only. The test supplies the publication separately
+    // from the mock Mac's offer and must pin that exact offer before launch.
+    func bindTestRoom(_ review: PhoneCacheChoice.Review) {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MACLOUNGE_CAFE_OFFER"] == review.offer.id.uuidString,
+              let input = env["MACLOUNGE_CAFE_TEST"], let replay = Replay(input, review: review) else { return }
+        bind(replay)
+    }
+}
+#endif
+
 @MainActor private final class Replay: CafeSource {
     typealias Index = CottageEvidenceIndex
     private struct Script: Decodable {
@@ -75,11 +88,17 @@ struct CafeTestHost: View {
     var changed: (() -> Void)?
     private var frame: UInt64 = 0
     private let grant: CafeAccess
+    private var room: CafeRoute?
+    private var full: Data?
+    private var missed = false
 
-    init?(_ input: String) {
+    init?(_ input: String, review: PhoneCacheChoice.Review? = nil) {
         guard let script = try? JSONDecoder().decode(Script.self, from: Data(input.utf8)) else { return nil }
         key = .init(deviceID: script.device, stream: script.stream)
-        let sources = script.sources.mapValues { source -> Index.Source in
+        let registration = UUID()
+        let roomCase = ProcessInfo.processInfo.environment["MACLOUNGE_CAFE_CASE"]
+        var sources = [String: Index.Source]()
+        for (id, source) in script.sources {
             let members = Set(source.grants.map {
                 Index.Assignment(agentID: $0.agentID, assignmentID: $0.assignmentID, role: $0.role)
             })
@@ -87,10 +106,17 @@ struct CafeTestHost: View {
             if let from = source.researcher, let to = source.reviewer {
                 pairs.insert(.init(researcher: from, reviewer: to, permission: UUID()))
             }
-            return .init(publication: UUID(), revision: source.revision, assignments: members, consultations: pairs)
+            let publication = UUID()
+            sources[id] = .init(publication: publication, revision: source.revision,
+                                assignments: members, consultations: pairs)
+            if let review, id == roomCase {
+                room = CafeRoute(registration: registration, publication: publication,
+                                 caseID: id, revision: source.revision, card: .cache(review))
+                full = script.replies.first
+            }
         }
         let agents = Set(script.sources.values.flatMap { $0.grants.map(\.agentID) })
-        let channel = DocumentReadbackView.Scope(source: script.device, reader: script.reader, registration: UUID(),
+        let channel = DocumentReadbackView.Scope(source: script.device, reader: script.reader, registration: registration,
                                                   roster: UUID(), consent: UUID(), since: script.since,
                                                   actors: agents, cases: Set(sources.keys))
         let feed: Index.Feed = script.stream == .document ? .document : .cache(setup: UUID(), grant: UUID())
@@ -114,8 +140,13 @@ struct CafeTestHost: View {
     }
 
     func access() -> CafeAccess? { grant }
-    func route(for evidence: Index.Evidence) -> CafeRoute? { nil }
+    func route(for evidence: Index.Evidence) -> CafeRoute? { room }
     func nextFrame() -> UInt64 { frame += 1; return frame }
-    func request(_ request: Index.Request, completion: @escaping (Data?) -> Void) { completion(nil) }
+    func request(_ request: Index.Request, completion: @escaping (Data?) -> Void) {
+        // Simulate one missing reply. Only a second tap gets the supplied full page.
+        let reply = missed ? full : nil
+        missed = true
+        completion(reply)
+    }
 }
 #endif

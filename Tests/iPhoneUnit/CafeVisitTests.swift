@@ -210,9 +210,9 @@ final class CafeVisitTests: XCTestCase {
     private func route(_ card: CafeRoute.Card? = nil, publication: UUID? = nil) -> CafeRoute {
         CafeRoute(registration: source.registration, publication: publication ?? source.publication,
                   caseID: "case-21", revision: 2,
-                  card: card ?? .cache(CacheOffer(id: UUID(), target: "target", revision: 5, project: "Project",
+                  card: card ?? .cache(.init(offer: CacheOffer(id: UUID(), target: "target", revision: 5, project: "Project",
                                                    kind: "Build", allocated: 400, lastChanged: nil,
-                                                   expires: Date().addingTimeInterval(60), secondsLeft: 60)))
+                                                   expires: Date().addingTimeInterval(60), secondsLeft: 60), session: UUID())))
     }
 
     private func reviewing() throws -> CafeRoute {
@@ -221,6 +221,110 @@ final class CafeVisitTests: XCTestCase {
         source.target = chosen
         visit.select(try XCTUnwrap(visit.page?.events.first), detail: true)
         return chosen
+    }
+
+    func testFullCheckSurvivesOnlyTheCountdownChanging() throws {
+        let original = try reviewing()
+        guard case .cache(let review) = original.card else { return XCTFail() }
+        let offer = review.offer
+        let fresh = route(.cache(.init(offer: CacheOffer(id: offer.id, target: offer.target, revision: offer.revision,
+                                            project: offer.project, kind: offer.kind, allocated: offer.allocated,
+                                            lastChanged: offer.lastChanged, expires: offer.expires, secondsLeft: 59), session: review.session)))
+        var opened: [CafeRoute.Card] = []
+        visit.check(original, using: { _ in true }) { opened.append($0) }
+        source.target = fresh
+        source.changed?()
+        XCTAssertTrue(visit.checking)
+        source.pending?(try load("cache-a-and-b-full"))
+        XCTAssertEqual(opened, [fresh.card])
+    }
+
+    func testSameIDDoesNotOverrideTheReviewOrTheRoomSession() throws {
+        let original = try reviewing()
+        guard case .cache(let review) = original.card else { return XCTFail() }
+        let offer = review.offer
+        func changed(_ edit: (inout [String: Any]) -> Void) throws -> CacheOffer {
+            var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(offer)) as? [String: Any])
+            edit(&fields)
+            return try JSONDecoder().decode(CacheOffer.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let hidden = try changed { $0["keptByActivity"] = ["Other project"] }
+        XCTAssertNil(PhoneCacheChoice.Review(offer: hidden, session: review.session).cafeReview(for: offer))
+        XCTAssertNil(review.cafeReview(for: nil))
+        let alternatives = try [
+            changed { $0["target"] = "other" }, changed { $0["revision"] = 6 },
+            changed { $0["kind"] = "Changed" }, changed { $0["project"] = "Elsewhere" },
+            changed { $0["allocated"] = 1 }, changed { $0["lastChanged"] = 1234 },
+            changed { $0["expires"] = 0 }, changed { $0["secondsLeft"] = 0 },
+            changed { $0["secondsLeft"] = 61 }, hidden
+        ]
+        for next in alternatives {
+            XCTAssertNil(review.cafeReview(for: next))
+            XCTAssertFalse(route(.cache(.init(offer: next, session: review.session))).continues(original))
+        }
+        visit.check(original, using: { _ in true }) { _ in XCTFail("New session") }
+        source.target = route(.cache(.init(offer: offer, session: UUID())))
+        source.changed?()
+        source.target = original
+        source.changed?()
+        source.pending?(try load("cache-a-and-b-full"))
+        XCTAssertFalse(visit.checking)
+        XCTAssertFalse(visit.inRoomReview)
+        XCTAssertFalse(visit.needsRecheck)
+    }
+
+    func testOnlyCurrentMissingReplyOffersAnExplicitRecheck() throws {
+        let original = try reviewing()
+        var opened = [CafeRoute.Card]()
+        let frame = source.frame
+        func check() { visit.check(original, using: { _ in true }) { opened.append($0) } }
+        check()
+        let first = try XCTUnwrap(source.pending)
+        check()
+        XCTAssertEqual(source.frame, frame + 1)
+        XCTAssertTrue(visit.checking)
+        XCTAssertFalse(visit.needsRecheck)
+        first(nil)
+        XCTAssertTrue(visit.needsRecheck)
+        XCTAssertFalse(visit.checking)
+        XCTAssertEqual(source.frame, frame + 1)
+        XCTAssertTrue(opened.isEmpty)
+        check()
+        XCTAssertEqual(source.frame, frame + 2)
+        first(nil)
+        first(try load("cache-a-and-b-full"))
+        XCTAssertTrue(visit.checking)
+        XCTAssertFalse(visit.needsRecheck)
+        XCTAssertTrue(opened.isEmpty)
+        source.pending?(try load("cache-a-and-b-full"))
+        XCTAssertEqual(opened, [original.card])
+        visit.returned()
+        check()
+        source.pending?(nil)
+        XCTAssertTrue(visit.needsRecheck)
+        let late = source.pending
+        visit.select(try XCTUnwrap(visit.page?.events.last), detail: true)
+        late?(nil)
+        XCTAssertFalse(visit.needsRecheck)
+        XCTAssertEqual(opened.count, 1)
+    }
+
+    func testNewDeadlineOrWithdrawnGrantCannotExplainOrOpenAnOldCheck() throws {
+        let original = try reviewing()
+        for data in [nil, try load("cache-a-and-b-full")] {
+            visit.check(original, using: { _ in true }) { _ in XCTFail("Changed deadline") }
+            XCTAssertTrue(visit.checking)
+            source.until += .seconds(1)
+            source.pending?(data)
+            XCTAssertFalse(visit.needsRecheck)
+            XCTAssertFalse(visit.checking)
+            XCTAssertFalse(visit.inRoomReview)
+        }
+        visit.check(original, using: { _ in true }) { _ in XCTFail("Permission ended") }
+        source.authorized = false
+        source.pending?(nil)
+        XCTAssertFalse(visit.needsRecheck)
+        XCTAssertNil(visit.page)
     }
 
     func testReviewRequiresIndependentCardAndSource() throws {

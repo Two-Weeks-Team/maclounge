@@ -25,13 +25,41 @@ struct CafeAccess {
 /// A cache choice revision and a ledger source revision belong to separate records.
 struct CafeRoute: Equatable {
     enum Card: Equatable {
-        case cache(CacheOffer)
+        case cache(PhoneCacheChoice.Review)
         case team(LoungeCard)
     }
     let registration, publication: UUID
     let caseID: String
     let revision: Int64
     let card: Card
+
+    /// A full refresh can reduce the remaining time. It cannot change the
+    /// publication, the session or anything the user needs to review.
+    func continues(_ original: Self) -> Bool {
+        guard case .cache(let latest) = card, case .cache(let prior) = original.card else {
+            return self == original
+        }
+        return registration == original.registration && publication == original.publication &&
+            caseID == original.caseID && revision == original.revision &&
+            latest.session == prior.session && prior.cafeReview(for: latest.offer) != nil
+    }
+}
+
+extension PhoneCacheChoice.Review {
+    // The caller also checks the live room lease through PhoneLink.currentOffer.
+    // Compare every field except the decreasing countdown, including optional
+    // evidence. Never replenish a hidden project name from the original offer.
+    func cafeReview(for latest: CacheOffer?) -> Self? {
+        guard let latest, latest.secondsLeft.isFinite, latest.secondsLeft > 0,
+              offer.secondsLeft.isFinite, latest.secondsLeft <= offer.secondsLeft else { return nil }
+        var expected = CacheOffer(id: offer.id, target: offer.target, revision: offer.revision,
+                                  project: offer.project, kind: offer.kind, allocated: offer.allocated,
+                                  lastChanged: offer.lastChanged, expires: offer.expires,
+                                  secondsLeft: latest.secondsLeft, keptByActivity: offer.keptByActivity)
+        expected.experience = offer.experience
+        guard latest == expected else { return nil }
+        return Self(offer: latest, session: session)
+    }
 }
 
 @Observable @MainActor
@@ -53,6 +81,7 @@ final class CafeVisit {
     private var live = false
     private var route: CafeRoute?
 
+    private(set) var needsRecheck = false
     var checking: Bool { pending != nil }
     var textOnly: Bool { page?.offline != false || page?.agents.isEmpty != false }
 
@@ -116,9 +145,10 @@ final class CafeVisit {
             dismissSelection()
         }
         page = fresh
+        if deadline != access.until { cancelCheck() }
         deadline = access.until
         let current = selection.flatMap { match($0, source: source, access: access) }
-        if current != route { pending = nil }
+        if let route, current?.continues(route) != true { cancelCheck() }
         route = current
     }
 
@@ -144,14 +174,14 @@ final class CafeVisit {
     func select(_ event: Event, detail: Bool) {
         refresh()
         guard showing, !inRoomReview, page?.events.contains(event) == true else { return }
-        pending = nil
+        cancelCheck()
         selection = event
         self.detail = detail
         refresh()
     }
 
     func dismissSelection() {
-        pending = nil
+        cancelCheck()
         selection = nil
         detail = false
         route = nil
@@ -169,7 +199,7 @@ final class CafeVisit {
                                    caseID: route.caseID, revision: route.revision, current: access.current)
         else { return nil }
         switch (route.card, evidence.key.stream) {
-        case (.cache(let offer), .cache) where !offer.target.isEmpty && offer.revision > 0: return route
+        case (.cache(let review), .cache) where !review.offer.target.isEmpty && review.offer.revision > 0: return route
         case (.team(let card), .document) where card.kind == "team.v1" && card.generation?.isEmpty == false &&
             !card.digest.isEmpty && Int64(card.fields["Version"] ?? "") == evidence.sourceRevision: return route
         default: return nil
@@ -186,11 +216,12 @@ final class CafeVisit {
     func check(_ intended: CafeRoute, using current: @escaping (CafeRoute.Card) -> Bool,
                open: @escaping (CafeRoute.Card) -> Void) {
         refresh()
-        guard !checking, let source, let selection, review(using: current) == intended,
+        guard !checking, let source, let selection, let start = review(using: current), start.continues(intended),
               let access = authorized(),
               let request = source.index.begin(source.key, frame: source.nextFrame(),
                                                current: access.current, checking: selection) else { return }
         let token = UUID()
+        needsRecheck = false
         pending = token
         source.request(request) { [weak self, weak source] data in
             guard let self, let source, self.source === source else { return }
@@ -205,14 +236,22 @@ final class CafeVisit {
             self.refresh()
             guard self.pending == token else { return }
             self.pending = nil
-            guard result == .confirmed, self.selection == selection, self.review(using: current) == intended
-            else { return }
+            guard self.selection == selection, let latest = self.review(using: current),
+                  latest.continues(start), self.deadline == access.until, access.until > .now else { return }
+            if data == nil {
+                self.needsRecheck = true
+                return
+            }
+            guard result == .confirmed else { return }
             self.inRoomReview = true
-            open(intended.card)
+            open(latest.card)
         }
     }
 
-    func cancelCheck() { pending = nil }
+    func cancelCheck() {
+        pending = nil
+        needsRecheck = false
+    }
 
     func returned() {
         guard inRoomReview else { return }

@@ -36,6 +36,14 @@ private struct PhoneHome: View {
                 link.setForeground(isActive)
                 UIApplication.shared.isIdleTimerDisabled = isActive
             }
+            #if DEBUG && targetEnvironment(simulator)
+            .onChange(of: link.cacheOffer?.id) { _, _ in
+                if ProcessInfo.processInfo.arguments.contains("-MacLoungeUITestCafeRoom"),
+                   let offer = link.cacheOffer {
+                    cafe.bindTestRoom(.init(offer: offer, session: link.cacheChoice.session))
+                }
+            }
+            #endif
             .task {
                 while !Task.isCancelled {
                     link.tick()

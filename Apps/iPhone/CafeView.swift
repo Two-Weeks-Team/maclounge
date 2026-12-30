@@ -299,6 +299,12 @@ struct CafeView: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("cafe-source")
                 if let route = visit.review(using: current) {
+                    if visit.needsRecheck {
+                        Text("No reply from this check. Tap Review to check again.")
+                            .font(.callout.weight(.medium))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("cafe-recheck")
+                    }
                     Button(visit.checking ? "Checking…" : "Review in the living room") {
                         guard visit.selection == event else { return }
                         visit.check(route, using: current, open: open)

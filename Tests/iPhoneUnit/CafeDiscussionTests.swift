@@ -263,7 +263,7 @@ final class CafeDiscussionTests: XCTestCase {
         let offer = CacheOffer(id: UUID(), target: "test", revision: 5, project: "Example", kind: "Build",
                                allocated: 400, lastChanged: nil, expires: .now.addingTimeInterval(60), secondsLeft: 60)
         let route = CafeRoute(registration: source.registration, publication: source.publication,
-                              caseID: "case-21", revision: 2, card: .cache(offer))
+                              caseID: "case-21", revision: 2, card: .cache(.init(offer: offer, session: UUID())))
         source.target = route
         visit.select(chain[2], detail: true)
         XCTAssertEqual(visit.review(using: { _ in true }), route)

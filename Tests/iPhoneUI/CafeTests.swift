@@ -6,10 +6,10 @@ import XCTest
 /// These grants are local test inputs. The reply's own roster never grants access.
 @MainActor
 final class CafeTests: XCTestCase {
-    private let research = ["agentID": "actor-11", "assignmentID": "assignment-51", "role": "researcher"]
-    private let review = ["agentID": "actor-12", "assignmentID": "assignment-52", "role": "reviewer"]
+    nonisolated private static let research = ["agentID": "actor-11", "assignmentID": "assignment-51", "role": "researcher"]
+    nonisolated private static let review = ["agentID": "actor-12", "assignmentID": "assignment-52", "role": "reviewer"]
 
-    private func plan(_ names: [String], offline: Bool, layout: Bool) throws -> String {
+    nonisolated static func plan(_ names: [String], offline: Bool, layout: Bool) throws -> String {
         let bundle = Bundle(for: Self.self)
         var replies = try names.map { name in
             let url = try XCTUnwrap(bundle.url(forResource: name, withExtension: "json"))
@@ -60,7 +60,7 @@ final class CafeTests: XCTestCase {
                                large ? "UICTContentSizeCategoryAccessibilityXXXL" : "UICTContentSizeCategoryL"]
         if let floorSeconds { app.launchEnvironment["MACLOUNGE_CAFE_FLOOR_SECONDS"] = String(floorSeconds) }
         if reduced { app.launchArguments.append("-MacLoungeUITestCafeReduceMotion") }
-        if !missing { app.launchEnvironment["MACLOUNGE_CAFE_TEST"] = try plan(names, offline: offline, layout: layout) }
+        if !missing { app.launchEnvironment["MACLOUNGE_CAFE_TEST"] = try Self.plan(names, offline: offline, layout: layout) }
         if let update {
             let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: update, withExtension: "json"))
             app.launchEnvironment["MACLOUNGE_CAFE_UPDATE"] = try Data(contentsOf: url).base64EncodedString()

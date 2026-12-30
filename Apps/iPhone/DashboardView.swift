@@ -541,8 +541,8 @@ struct DashboardView: View {
     private func currentCafeCard(_ card: CafeRoute.Card) -> Bool {
         guard cafe.showing, link.status == .live, cafePage?.offline == false else { return false }
         switch card {
-        case .cache(let offer):
-            return link.cacheOffer == offer && link.canAnswerCache(.init(offer: offer, session: link.cacheChoice.session))
+        case .cache(let review):
+            return review.cafeReview(for: link.currentOffer(for: review)) != nil
         case .team(let request):
             guard link.loungeCard == request, link.loungeReply == nil, let screen = teamScreen,
                   screen.phase == .deciding, !screen.actions.isEmpty, let deadline = screen.deadline else { return false }
@@ -553,7 +553,9 @@ struct DashboardView: View {
     private func openCafeCard(_ card: CafeRoute.Card) {
         guard cafe.inRoomReview, currentCafeCard(card) else { cafe.returned(); return }
         switch card {
-        case .cache(let offer): reviewingCache = .init(offer: offer, session: link.cacheChoice.session)
+        case .cache(let review):
+            reviewingCache = review.cafeReview(for: link.currentOffer(for: review))
+            if reviewingCache == nil { cafe.returned() }
         case .team: openTeamDecision()
         }
     }
