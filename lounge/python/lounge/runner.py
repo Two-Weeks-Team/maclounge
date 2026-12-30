@@ -73,9 +73,8 @@ def drive(c, e, flow, mode, state):
     root = graph.output_channels
     output = graph.invoke(state, cfg, output_keys=[root])
     result = output[root]
-    if "__interrupt__" in output:
-        result = {**result, "__interrupt__": output["__interrupt__"]}
-    if stops := result.get("__interrupt__"):
+    if stops := output.get("__interrupt__"):
+        result = {**result, "__interrupt__": stops}
         value = stops[0].value
         if "wait" in value:
             params = value["wait"]
