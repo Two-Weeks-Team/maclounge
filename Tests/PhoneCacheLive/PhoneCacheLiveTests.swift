@@ -7,6 +7,7 @@ import MacLoungeKit
 @MainActor
 private final class Sheet {
     let fixture = Example()
+    lazy var review = PhoneCacheChoice.Review(offer: fixture.offer, session: link.cacheChoice.session)
     var ticket: UUID?
     var ms: Int64 = -7_000
     var seq: Int64 = 2
@@ -50,20 +51,20 @@ private final class Sheet {
     func begin(provider: Bool = true, permitted: Bool = true) {
         link.accept(fixture.phone, permitted: permitted)
         if provider { install() }
-        ticket = link.watchCacheDisplay(fixture.offer)
+        ticket = link.watchCacheDisplay(review)
     }
 
     func display(_ at: Int64 = -5_000, seq: Int64 = 3) {
         ms = at
         self.seq = seq
-        if let ticket { link.sawCacheDisplay(fixture.offer, ticket: ticket) }
+        if let ticket { link.sawCacheDisplay(review, ticket: ticket) }
     }
 
     @discardableResult
     func tap(_ at: Int64 = 0, seq: Int64 = 9, approve: Bool = false) -> Bool {
         ms = at
         self.seq = seq
-        return link.answerCache(fixture.offer, approve: approve, display: ticket)
+        return link.answerCache(review, approve: approve, display: ticket)
     }
 
     func read() -> PhoneCacheTime.Observation? { fixture.read() }
@@ -210,7 +211,9 @@ struct PhoneCacheLiveTests {
             default: break
             }
             if mode != "wrong-ticket" { q.display(-500, seq: 8) }
-            check("\(mode) old choice still works", q.tap() && q.fixture.writes == 1 && q.read() == nil)
+            let permitted = mode != "not-live" && mode != "pending-session"
+            check("\(mode) ordinary choice requires current session",
+                  q.tap() == permitted && q.fixture.writes == (permitted ? 1 : 0) && q.read() == nil)
             check("\(mode) no active watcher", !q.link.pendingDisplay && q.stops <= 1)
         }
         for edit in ["identity", "target", "selection", "project", "allocation", "expiry", "expired", "kind", "missing"] {
@@ -221,7 +224,7 @@ struct PhoneCacheLiveTests {
             check("change \(edit) stops synchronously", q.stops == 1 && !q.link.pendingDisplay)
             q.link.accept(q.fixture.phone)
             q.display()
-            check("replayed \(edit) cannot rearm", q.link.watchCacheDisplay(q.fixture.offer) == nil &&
+            check("replayed \(edit) cannot rearm", q.link.watchCacheDisplay(q.review) == nil &&
                   q.tap() && q.read() == nil && q.fixture.writes == 1)
         }
         let unmeasured = Sheet()
@@ -229,14 +232,14 @@ struct PhoneCacheLiveTests {
         check("no provider has no owner request or observation", unmeasured.ticket == nil &&
               unmeasured.requests == 0 && unmeasured.reads == 0 && unmeasured.read() == nil)
         unmeasured.install()
-        unmeasured.link.poll(MacPoll(phoneSharing: .receive, cacheShared: true, cacheOffer: unmeasured.fixture.offer))
-        let secondChance = unmeasured.link.watchCacheDisplay(unmeasured.fixture.offer)
+        unmeasured.link.poll(pollFor(.receive, cacheShared: true, cacheOffer: unmeasured.fixture.offer))
+        let secondChance = unmeasured.link.watchCacheDisplay(unmeasured.review)
         check("late installation cannot restart an already opened offer", secondChance == nil && unmeasured.requests == 0)
         unmeasured.link.closeCacheDisplay(secondChance)
         let withoutSharing = Sheet()
         withoutSharing.begin(permitted: false)
-        withoutSharing.link.poll(MacPoll(phoneSharing: .receive, cacheShared: true, cacheOffer: withoutSharing.fixture.offer))
-        let afterGrant = withoutSharing.link.watchCacheDisplay(withoutSharing.fixture.offer)
+        withoutSharing.link.poll(pollFor(.receive, cacheShared: true, cacheOffer: withoutSharing.fixture.offer))
+        let afterGrant = withoutSharing.link.watchCacheDisplay(withoutSharing.review)
         check("new permission cannot backfill a first opening", afterGrant == nil && withoutSharing.requests == 0)
         withoutSharing.link.closeCacheDisplay(afterGrant)
         let stop = Sheet()
@@ -244,13 +247,13 @@ struct PhoneCacheLiveTests {
         stop.display()
         stop.link.closeCacheDisplay(stop.ticket)
         check("close is not decline", stop.fixture.writes == 0 && stop.read() == nil && stop.link.cache.answer == nil)
-        check("reopen cannot reset first time", stop.link.watchCacheDisplay(stop.fixture.offer) == nil &&
+        check("reopen cannot reset first time", stop.link.watchCacheDisplay(stop.review) == nil &&
               stop.requests == 1 && stop.stops == 1)
         let receipt = Sheet()
         receipt.begin()
         receipt.display()
         check("direct call cannot infer display from a prior ticket",
-              receipt.link.answerCache(receipt.fixture.offer, approve: true) && receipt.read() == nil)
+              receipt.link.answerCache(receipt.review, approve: true) && receipt.read() == nil)
         let sharing = Sheet()
         sharing.begin()
         sharing.display()
@@ -281,11 +284,11 @@ struct PhoneCacheLiveTests {
             return .init(probe: ex.probe!, current: { ex.access(-5_000, 3) }, watch: { _ in {} })
         }
         a.link.accept(b.phone)
-        let second = a.link.watchCacheDisplay(b.offer)
+        let second = a.link.watchCacheDisplay(.init(offer: b.offer, session: a.link.cacheChoice.session))
         check("different offer can be observed", second != nil)
         a.link.closeCacheDisplay(second)
         a.link.accept(again.phone)
-        check("A then B then A cannot restart A", a.link.watchCacheDisplay(again.offer) == nil)
+        check("A then B then A cannot restart A", a.link.watchCacheDisplay(.init(offer: again.offer, session: a.link.cacheChoice.session)) == nil)
 
         let switched = Sheet()
         switched.link.accept(switched.fixture.phone)
@@ -294,13 +297,19 @@ struct PhoneCacheLiveTests {
             return .init(probe: switched.fixture.probe!, current: { switched.fixture.access(-5_000, 3) },
                          watch: { _ in {} })
         }
-        check("provider retired during setup", switched.link.watchCacheDisplay(switched.fixture.offer) == nil)
+        check("provider retired during setup", switched.link.watchCacheDisplay(switched.review) == nil)
         let waiting = Sheet()
         waiting.begin()
         waiting.display()
         waiting.link.status = .stale
         check("stale connection unable to store", !waiting.tap() && waiting.fixture.writes == 0)
         waiting.link.interrupted()
+    }
+
+    static func pollFor(_ sharing: PhoneSharing?, cacheShared: Bool?, cacheOffer: CacheOffer?, withheld: Bool = false) -> MacPoll {
+        MacPoll(metrics: .init(cpuPercent: nil, memoryUsed: nil, memoryTotal: 32, diskFree: nil),
+                receipt: nil, storage: .init(notice: nil, reply: nil, withheld: withheld),
+                phoneSharing: sharing, cacheOffer: cacheOffer, cacheShared: cacheShared)
     }
 
     static func registrationAndPoll() {
@@ -328,24 +337,61 @@ struct PhoneCacheLiveTests {
             UIApplication.shared.applicationState = .active
             let paired = mode == "current" || mode == "recent"
             let value = q.read()
-            check("session gate \(mode)", saved && q.fixture.writes == 1 &&
+            check("session gate \(mode)", saved == paired && q.fixture.writes == (paired ? 1 : 0) &&
                   (paired ? value?.elapsedMS == 5_000 : value == nil))
         }
         for mode in ["current", "decline", "no-sharing", "withheld", "no-cache", "cache-stopped", "discontinuous", "lost-offer"] {
             let q = Sheet()
             q.begin()
             q.display()
-            let poll = MacPoll(phoneSharing: mode == "no-sharing" ? nil : (mode == "decline" ? .decline : .receive),
+            q.link.poll(pollFor(.receive, cacheShared: true, cacheOffer: q.fixture.offer))
+            let poll = pollFor(mode == "no-sharing" ? nil : (mode == "decline" ? .decline : .receive),
                                cacheShared: mode == "no-cache" ? nil : mode != "cache-stopped",
-                               cacheOffer: mode == "lost-offer" ? nil : q.fixture.offer)
+                               cacheOffer: mode == "lost-offer" ? nil : q.fixture.offer, withheld: mode == "withheld")
             q.link.poll(poll, continuous: mode != "discontinuous", withheld: mode == "withheld")
             check("received poll \(mode) watcher", q.link.pendingDisplay == (mode == "current"))
-            q.link.poll(MacPoll(phoneSharing: .receive, cacheShared: true, cacheOffer: q.fixture.offer))
+            q.link.poll(pollFor(.receive, cacheShared: true, cacheOffer: q.fixture.offer))
             q.display(-500, seq: 8)
             let saved = q.tap()
             let value = q.read()
-            check("return after poll \(mode) cannot reset", saved && q.fixture.writes == 1 &&
+            let sameSession = mode == "current"
+            check("return after poll \(mode) cannot reset", saved == sameSession &&
+                  q.fixture.writes == (sameSession ? 1 : 0) &&
                   (mode == "current" ? value?.elapsedMS == 5_000 : value == nil))
+        }
+    }
+
+    static func retiredSheet() {
+        for change in ["registration", "settings", "selection", "disconnect"] {
+            let q = Sheet()
+            q.begin()
+            q.display()
+            let original = q.review
+            let frame = pollFor(.receive, cacheShared: true, cacheOffer: q.fixture.offer)
+            q.link.poll(frame)
+            switch change {
+            case "registration":
+                q.link.accept(PhoneCacheChoice(registration: "other"))
+                q.link.accept(PhoneCacheChoice(registration: "tag"))
+            case "settings":
+                q.link.projectAnswer = true
+                q.link.poll(frame)
+                q.link.projectAnswer = nil
+            case "selection":
+                let other = MacPoll(metrics: frame.metrics, receipt: nil, phoneSharing: .receive,
+                    sharingRevision: UUID(), projectQuestion: .init(id: UUID(), projects: [.init(id: "B", name: "B")],
+                    reading: ["B"], asking: []), cacheOffer: q.fixture.offer, cacheShared: true)
+                q.link.poll(other)
+            default: q.link.poll(frame, continuous: false)
+            }
+            q.link.poll(frame)
+            q.display(-200, seq: 8)
+            check("old review retired: \(change)", !q.tap() && q.fixture.writes == 0 &&
+                  q.link.cache.answer == nil && q.read() == nil && !q.link.pendingDisplay)
+            let reopened = PhoneCacheChoice.Review(offer: original.offer, session: q.link.cacheChoice.session)
+            check("fresh choice without a second clock: \(change)",
+                  q.link.watchCacheDisplay(reopened) == nil && q.link.answerCache(reopened, approve: false) &&
+                  q.fixture.writes == 1 && q.link.cache.answer?.approve == false && q.read() == nil)
         }
     }
 
@@ -365,6 +411,7 @@ struct PhoneCacheLiveTests {
         answerAndRetry()
         interruptions()
         registrationAndPoll()
+        retiredSheet()
         await expiry()
         print("conditions", total, "failed", failures)
         if failures > 0 { exit(1) }

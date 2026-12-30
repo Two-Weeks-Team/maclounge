@@ -62,6 +62,28 @@ final class CacheAnswerSaveTests: XCTestCase {
     }
   }
 
+  func testReappearingOfferNeedsANewReviewAfterLosingTheLinkOrProject() throws {
+    let card = offer()
+    let original = try offered(card)
+    let review = PhoneCacheChoice.Review(offer: card, session: original.session)
+    for event in ["disconnect", "route", "pending", "missing", "pause", "replaced"] {
+      var phone = original
+      switch event {
+      case "disconnect": phone.disconnect()
+      case "route": phone.receive(try poll(offer: card), now: 2, continuous: false)
+      case "pending": phone.receive(try poll(offer: card), now: 2, continuous: true, settingsSettled: false)
+      case "missing": phone.receive(try poll(), now: 2, continuous: true)
+      case "pause": phone.receive(try poll(share: false), now: 2, continuous: true)
+      default: phone.receive(try poll(offer: offer(revision: 2)), now: 2, continuous: true)
+      }
+      phone.receive(try poll(offer: card), now: 3, continuous: true)
+      XCTAssertNil(phone.currentOffer(for: review, now: 4), event)
+      XCTAssertNil(try reply(&phone, now: 4).cacheAnswer, event)
+      let reopened = PhoneCacheChoice.Review(offer: card, session: phone.session)
+      XCTAssertEqual(phone.currentOffer(for: reopened, now: 4)?.id, card.id, event)
+    }
+  }
+
   func testAFirstAnswerThatCouldNotBeSavedIsNeitherKeptNorSent() throws {
     for approve in [true, false] {
       var phone = try offered()

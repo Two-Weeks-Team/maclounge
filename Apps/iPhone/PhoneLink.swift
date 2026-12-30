@@ -473,7 +473,7 @@ final class PhoneLink: ObservableObject {
         canMeasureCache = permitted
         guard let display = cacheDisplay else { return }
         guard permitted, let latest = next.cache.offer, !next.waiting,
-              next.registration == cacheChoice.registration,
+              next.registration == cacheChoice.registration, next.session == cacheChoice.session,
               next.cache.canAnswer(latest, now: now()), latest.secondsLeft.isFinite, latest.secondsLeft > 0,
               CacheDisplay.signature(of: latest) == display.signature else {
             endCacheDisplay()
@@ -495,7 +495,8 @@ final class PhoneLink: ObservableObject {
     /// Only arm a pending display. No time is counted until UIKit has confirmed both labels.
     func watchCacheDisplay(_ review: PhoneCacheChoice.Review) -> UUID? {
         let offer = review.offer
-        guard canStartCacheDisplay, cacheDisplay == nil, cacheChoice.cache.offer?.id == offer.id else { return nil }
+        guard canStartCacheDisplay, cacheDisplay == nil, review.session == cacheChoice.session,
+              cacheChoice.cache.offer?.id == offer.id else { return nil }
         canStartCacheDisplay = false
         guard let source = cacheTimeSource, canMeasureCache,
               currentCacheSession, canAnswerCache(review), !attemptedCacheOffers.contains(offer.id.hashValue) else { return nil }
@@ -561,7 +562,7 @@ final class PhoneLink: ObservableObject {
     /// Records the user's choice on the offer as opened. Nothing moves here: the Mac checks it all again first.
     @discardableResult
     func answerCache(_ review: PhoneCacheChoice.Review, approve: Bool, display ticket: UUID? = nil) -> Bool {
-        guard canAnswerCache(review) else { return false }
+        guard canAnswerCache(review) else { closeCacheDisplay(ticket); return false }
         var next = cacheChoice
         let offer = review.offer
         let display = cacheDisplay.flatMap { $0.ticket == ticket && $0.shown ? $0 : nil }
@@ -1038,7 +1039,7 @@ final class PhoneLink: ObservableObject {
         } else {
             sharing.disconnect()
             interruptReadGap()
-            cacheChoice.interrupt()
+            cacheChoice.disconnect()
             endTeamSession()
             stopListener(on: .usb)
             stopListener(on: .wifi)
@@ -1075,7 +1076,7 @@ final class PhoneLink: ObservableObject {
                 sharing.disconnect()
                 weekly.interrupt()
                 breakCacheDisplay()
-                cacheChoice.interrupt()
+                cacheChoice.disconnect()
                 endTeamSession()
                 activeRoute = nil
                 actionQueue.disconnected()
@@ -1348,7 +1349,7 @@ final class PhoneLink: ObservableObject {
         if activeRoute == route { interruptReadGap() }
         if activeRoute == route {
             breakCacheDisplay()
-            cacheChoice.interrupt()
+            cacheChoice.disconnect()
         }
         let matching = connections.values.filter { $0.route == route }
         for entry in matching { finish(entry.connection) }
@@ -1465,7 +1466,7 @@ final class PhoneLink: ObservableObject {
             if ConnectionStatus.resolve(lastReceivedAt: lastReceivedAt, now: time) == .stale {
                 breakCacheDisplay()
                 interruptReadGap()
-                cacheChoice.interrupt()
+                cacheChoice.disconnect()
                 endTeamSession()
                 actionQueue.disconnected()
                 disconnectStorage()
