@@ -12,8 +12,12 @@ swift test -j 1 --filter 'CacheLedgerRetentionTests|CacheReceiptSampleTests|Phon
 
 For the historical comparison, the checkout must also contain commits
 `2f92e634214b723296e2af42b361e61d56e3b300` (original v1) and
-`d2e77c05fc14088cb063f0b5d0be889d93d1c389` (extended v1).
-This command uses local Git archives without fetching or switching branches.
+`689be65ddde423f861d615d8ef7978e22158d011` (extended v1).
+Use a full local history of main and this branch. The extended reader is
+pinned to the C9 parent so it remains reachable after the branch update.
+The command uses local Git archives without fetching or switching branches.
+A missing commit stops the comparison with HOLD before either reader builds.
+A candidate-only run cannot establish compatibility with older versions.
 
 ```sh
 python3 Tests/C10Rehearsal/rehearse.py --history

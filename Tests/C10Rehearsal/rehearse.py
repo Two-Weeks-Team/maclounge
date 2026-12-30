@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ORIGINAL = "2f92e634214b723296e2af42b361e61d56e3b300"
-EXTENDED = "d2e77c05fc14088cb063f0b5d0be889d93d1c389"
+EXTENDED = "689be65ddde423f861d615d8ef7978e22158d011"
 OFFER = "11111111-2222-4333-8444-5555555555AB"
 
 
@@ -133,6 +133,12 @@ if __name__ == "__main__":
     parser.add_argument("--history", action="store_true", help="also build the two pinned local Git revisions")
     args = parser.parse_args()
     os.environ["GIT_NO_LAZY_FETCH"] = "1"
+    if args.history:
+        for revision in (ORIGINAL, EXTENDED):
+            check = subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"],
+                                   cwd=ROOT, stderr=subprocess.DEVNULL)
+            if check.returncode:
+                raise SystemExit(f"HOLD: missing local reader commit {revision}")
     with tempfile.TemporaryDirectory(prefix="c10-") as scratch:
         folder = Path(scratch).resolve()
         os.environ["TMPDIR"] = str(folder)
