@@ -136,6 +136,18 @@ final class WeeklyReviewTests: XCTestCase {
         XCTAssertTrue(try reveal("space", in: app).label.contains("unchanged"))
     }
 
+    func testLastIncompleteSecondKeepsThePeriodReadableAtLargestType() throws {
+        let app = try launch(full, checked: 1_700_603_799, large: true, reduced: true)
+        XCTAssertTrue(app.staticTexts["Still measuring"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["weekly-space"].exists)
+        XCTAssertFalse(app.buttons["weekly-requests"].exists)
+        capture(app, "Incomplete week at maximum type")
+        let period = try reveal("measurement", in: app)
+        XCTAssertTrue(period.isHittable)
+        period.tap()
+        capture(app, "Period before the first complete week")
+    }
+
     func testIncompleteMissingOfflineAndRevokedHaveNoFigures() throws {
         for (checked, shared, live, reply) in [(1_700_603_799, true, true, Optional(full)),
                                                (1_700_603_800, true, true, nil),
