@@ -109,11 +109,11 @@ private struct WeeklySheet: View {
             HStack {
                 Label(name, systemImage: "laptopcomputer").fixedSize()
                 Spacer()
-                periodLabel(period).fixedSize()
+                if period.complete { periodLabel.fixedSize() }
             }
             VStack(alignment: .leading, spacing: 8) {
                 Label(name, systemImage: "laptopcomputer")
-                periodLabel(period)
+                if period.complete { periodLabel }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -122,8 +122,8 @@ private struct WeeklySheet: View {
         .accessibilityIdentifier("weekly-device")
     }
 
-    private func periodLabel(_ period: WeeklyPeriod) -> some View {
-        Text(period.complete ? "7 days" : "In progress")
+    private var periodLabel: some View {
+        Text("7 days")
             .foregroundStyle(LoungeStyle.muted)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(LoungeStyle.surface, in: Capsule())
@@ -131,14 +131,18 @@ private struct WeeklySheet: View {
     }
 
     private func banner(_ period: WeeklyPeriod, art: Bool) -> some View {
-        header(period.complete ? "What changed?" : "Week in progress", art: art, dates: period.short)
+        header(period.complete ? "What changed?" : "Week in progress", art: art, dates: period.short,
+               showCalendar: period.complete)
     }
 
-    private func header(_ title: String, art: Bool, dates: String? = nil) -> some View {
+    private func header(_ title: String, art: Bool, dates: String? = nil, showCalendar: Bool = true) -> some View {
         HStack(alignment: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 if let dates {
-                    Label(dates, systemImage: "calendar")
+                    HStack(spacing: 6) {
+                        if showCalendar { Image(systemName: "calendar").accessibilityHidden(true) }
+                        Text(dates)
+                    }
                         .font(.subheadline.bold())
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 10).padding(.vertical, 5)
@@ -313,17 +317,19 @@ private struct WeeklySheet: View {
     }
 
     private func placeholder(_ state: WeeklyRecord.Phase) -> some View {
-        let content: (icon: String, title: String, explanation: String) = switch state {
+        let content: (icon: String?, title: String?, explanation: String) = switch state {
         case .offline: ("laptopcomputer", "Mac offline", "Reconnect to your Mac to check its weekly record.")
-        case .inProgress: ("calendar", "Still measuring", "Results and usage will appear once your Mac confirms a full seven days.")
+        case .inProgress: (nil, nil, "See results and usage after 7 verified days.")
         case .reading: ("clock", "Checking this week", "Waiting for your Mac to verify the record.")
         case .missing: ("questionmark.folder", "No verified figures", "Your Mac couldn’t confirm this week’s record.")
         case .unavailable, .ready: ("calendar", "No weekly record", "There’s no shared record available for this iPhone. Tap Done to return to the room.")
         }
         return VStack(alignment: .leading, spacing: 10) {
-            Label(content.title, systemImage: content.icon).font(.title3.bold())
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+            if let title = content.title, let icon = content.icon {
+                Label(title, systemImage: icon).font(.title3.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+            }
             Text(content.explanation).foregroundStyle(LoungeStyle.muted)
                 .fixedSize(horizontal: false, vertical: true)
             if state == .missing {

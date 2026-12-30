@@ -137,15 +137,37 @@ final class WeeklyReviewTests: XCTestCase {
     }
 
     func testLastIncompleteSecondKeepsThePeriodReadableAtLargestType() throws {
-        let app = try launch(full, checked: 1_700_603_799, large: true, reduced: true)
-        XCTAssertTrue(app.staticTexts["Still measuring"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["weekly-space"].exists)
-        XCTAssertFalse(app.buttons["weekly-requests"].exists)
-        capture(app, "Incomplete week at maximum type")
-        let period = try reveal("measurement", in: app)
-        XCTAssertTrue(period.isHittable)
-        period.tap()
-        capture(app, "Period before the first complete week")
+        let explanation = "See results and usage after 7 verified days."
+        for large in [false, true] {
+            let app = try launch(full, checked: 1_700_603_799, large: large, reduced: large)
+            let title = app.staticTexts["Week in progress"]
+            XCTAssertTrue(title.waitForExistence(timeout: 3))
+            let size = large ? "maximum" : "normal"
+            capture(app, "Last incomplete second " + size)
+            let elements = app.scrollViews["weekly-record"].descendants(matching: .any)
+                .allElementsBoundByAccessibilityElement
+            let labels = elements.map(\.label)
+            XCTAssertEqual(labels.filter { $0 == title.label }.count, 1)
+            XCTAssertFalse(labels.contains { $0.contains("In progress") || $0.contains("Still measuring") })
+            let device = try XCTUnwrap(labels.firstIndex { $0.contains("Test Mac") })
+            let period = try XCTUnwrap(labels.firstIndex { $0.contains("Nov") && $0.contains("15") && $0.contains("22") })
+            let heading = try XCTUnwrap(labels.firstIndex(of: title.label))
+            let body = try XCTUnwrap(labels.firstIndex(of: explanation))
+            let disclosure = try XCTUnwrap(elements.firstIndex { $0.identifier == "weekly-measurement" })
+            XCTAssertTrue(device < period && period < heading && heading < body && body < disclosure)
+            for index in [device, period, heading, body] {
+                XCTAssertTrue(app.frame.contains(elements[index].frame), labels[index])
+            }
+            XCTAssertFalse(app.buttons["weekly-space"].exists)
+            XCTAssertFalse(app.buttons["weekly-requests"].exists)
+            let details = try reveal("measurement", in: app)
+            for text in ["Asia/Seoul", "From ", "Up to, but excluding", "Checked ", "6:56:39", "6:56:40"] {
+                XCTAssertTrue(details.label.contains(text), details.label)
+            }
+            if details.frame.maxY > app.frame.maxY { app.swipeUp() }
+            capture(app, "Period before the first complete week " + size)
+            app.terminate()
+        }
     }
 
     func testIncompleteMissingOfflineAndRevokedHaveNoFigures() throws {
@@ -154,7 +176,7 @@ final class WeeklyReviewTests: XCTestCase {
                                                (1_700_603_800, true, false, full),
                                                (1_700_603_800, false, true, full)] {
             let app = try launch(reply, checked: Int64(checked), shared: shared, live: live)
-            let title = checked < 1_700_603_800 ? "Still measuring" :
+            let title = checked < 1_700_603_800 ? "Week in progress" :
                 !shared ? "No weekly record" : !live ? "Mac offline" : "No verified figures"
             XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 3), title)
             capture(app, title)
