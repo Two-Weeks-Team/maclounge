@@ -6455,7 +6455,7 @@ final class DashboardTests: XCTestCase {
                 scrolls += 1
             }
             XCTAssertTrue(item.waitForExistence(timeout: 4), "\(title) should be listed.")
-            guard let center = settledCenter(of: item, in: app) else {
+            guard let center = settledCenter(of: item, in: app, menuRow: title) else {
                 XCTFail("\(title) is not reachable: no settled, hittable frame on screen.")
                 return
             }
@@ -6472,7 +6472,7 @@ final class DashboardTests: XCTestCase {
     /// A swipe scrolls the menu, but a swipe that lands while the menu is laid out again closes it. So the menu is only
     /// scrolled for a row below its visible edge, or for a row on screen that stays covered for a second. A row that
     /// cannot take the tap for a moment while the dashboard behind the menu updates is read again instead.
-    private func settledCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
+    private func settledCenter(of element: XCUIElement, in app: XCUIApplication, menuRow: String? = nil) -> CGPoint? {
         let screen = app.frame
         var deadline = Date.now.addingTimeInterval(10)
         var previous: CGRect?
@@ -6485,6 +6485,28 @@ final class DashboardTests: XCTestCase {
             let values = [frame.origin.x, frame.origin.y, frame.width, frame.height]
             let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
             if usable, frame == previous {
+                // A system menu can clip a hittable row even when the collection view reports
+                // the entire screen height. Scroll inside its actual ancestors before the one tap.
+                if let menuRow {
+                    let containers = app.otherElements.containing(.button, identifier: menuRow)
+                    let viewport = containers.allElementsBoundByAccessibilityElement
+                        .reduce(screen) { $0.intersection($1.frame) }
+                    guard viewport.width >= 44, viewport.height >= 44 else { return nil }
+                    let visible = frame.intersection(viewport)
+                    let center = CGPoint(x: frame.midX, y: frame.midY)
+                    if visible.height < min(frame.height, 44) || !visible.contains(center) {
+                        guard scrolls < 3 else { return nil }
+                        let from = app.coordinate(withNormalizedOffset: .zero)
+                            .withOffset(CGVector(dx: viewport.midX, dy: viewport.midY))
+                        let dy = viewport.height * (center.y > viewport.midY ? -0.35 : 0.35)
+                        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: dy)),
+                                   withVelocity: .slow, thenHoldForDuration: 0.1)
+                        scrolls += 1
+                        previous = nil
+                        covered = 0
+                        continue
+                    }
+                }
                 // The middle of the part of the row on screen: at the largest text the menu can run past the bottom of the
                 // screen, and a row whose top 44 points show can be tapped there.
                 let center = CGPoint(x: frame.midX, y: (frame.minY + min(frame.maxY, screen.maxY)) / 2)
