@@ -9,6 +9,8 @@ final class CacheTrialFixture: @unchecked Sendable {
     static let day: TimeInterval = 86_400
     let base: URL
     let live: PhoneCacheDesk.Live
+    var keeper: ProjectReadingKeeper
+    let rows: [ProjectCatalog.Entry]
     let disk = UUID()
     var now = Date(timeIntervalSince1970: 1_788_000_000.75)
     var survey: CacheSurvey!
@@ -46,7 +48,7 @@ final class CacheTrialFixture: @unchecked Sendable {
         let tmp = try XCTUnwrap(ProcessInfo.processInfo.environment["TMPDIR"])
         base = try XCTUnwrap(BuildCaches.realRoot(URL(fileURLWithPath: tmp)))
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        var keeper = ProjectReadingKeeper(store: ProjectReadingStore(folder: base))
+        keeper = ProjectReadingKeeper(store: ProjectReadingStore(folder: base))
         keeper.use(registration: "local-phone")
         var repos: [[String: Any]] = []
         for name in projects {
@@ -56,7 +58,7 @@ final class CacheTrialFixture: @unchecked Sendable {
             repos.append(["id": "repo-" + key, "kind": "git", "displayName": name,
                           "path": root.path, "gitRemoteIdentity": ["canonicalKey": "github.com/fixture/" + key]])
         }
-        let rows = ProjectCatalog.parse(try JSONSerialization.data(withJSONObject: ["ok": true, "repos": repos]))
+        rows = ProjectCatalog.parse(try JSONSerialization.data(withJSONObject: ["ok": true, "repos": repos]))
         keeper.update(catalog: rows)
         XCTAssertEqual(keeper.receive(ProjectAnswer(question: try XCTUnwrap(keeper.question).id,
                                                    reading: rows.map(\.project.id))), .saved)

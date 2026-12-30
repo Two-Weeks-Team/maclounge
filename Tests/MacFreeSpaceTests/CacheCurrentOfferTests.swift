@@ -77,6 +77,7 @@ final class CacheCurrentOfferTests: XCTestCase {
         }
 
         func duringPin(beforeAttach: Bool, _ change: () -> Void) throws {
+            let priorPins = f.pins.count
             let pause = Pause()
             if beforeAttach { before = pause.stop } else { after = pause.stop }
             f.host.searchIfNeeded()
@@ -87,7 +88,7 @@ final class CacheCurrentOfferTests: XCTestCase {
             f.host.settle()
             before = {}
             after = {}
-            XCTAssertEqual(f.pins.count, 1)
+            XCTAssertEqual(f.pins.count, priorPins + 1)
             XCTAssertTrue(try f.ledger.read().cleaned.isEmpty)
             print("after pin", beforeAttach ? "before attach" : "after attach",
                   "trial", trial, "card", f.host.cacheOffer != nil, "sends", keys.count)
@@ -132,6 +133,58 @@ final class CacheCurrentOfferTests: XCTestCase {
                 let new = try XCTUnwrap(r.f.search())
                 XCTAssertEqual(r.keys.map(\.offer), [new.id.uuidString.lowercased()])
                 XCTAssertGreaterThan(try XCTUnwrap(r.keys.last?.seq), try XCTUnwrap(r.f.pins.first?.stamp.sequence))
+            }
+        }
+    }
+
+    func testProjectReplyInvalidatesQueuedTrialEvenWhenTheSameFoldersReturn() throws {
+        for stop in [false, true] {
+            let r = try Run(trial: true)
+            let f = r.f
+            f.activate()
+            let old = try XCTUnwrap(f.search())
+            var phone = CacheDecision()
+            phone.receive(offer: old, outcome: nil, now: 0, shared: true)
+            let answer = try XCTUnwrap(phone.choose(old, approve: true, now: 1))
+            let question = try XCTUnwrap(f.keeper.question)
+            let selection = ProjectAnswer(question: question.id, reading: stop ? [] : question.reading)
+            let status = PhoneStatus(action: nil, projectAnswer: selection, cacheAnswer: answer)
+            let tag = f.live.registration
+            func current(_ reply: PhoneStatus? = nil) -> PhoneCacheDesk.Live? {
+                .current(registration: tag, folders: f.keeper.cacheFolders(in: f.rows),
+                         diskShared: true, sharing: .receive, reply: reply)
+            }
+
+            // A fresh look has pinned its candidate but has not saved a trial fact or notified the team.
+            f.host.update(nil)
+            f.host.update(current())
+            try r.duringPin(beforeAttach: false) {
+                XCTAssertEqual(f.keeper.receive(selection), .saved)
+                XCTAssertEqual(current(), stop ? nil : f.live)
+                f.host.receive(status.cacheAnswer, status.cacheReturn, live: current(status), registration: tag)
+                XCTAssertNil(f.survey.jobScope(project: f.id))
+                // Even an identical selection on the very next poll cannot revive this look.
+                f.host.update(current())
+            }
+            let interrupted = try XCTUnwrap(f.pins.last)
+            XCTAssertNotEqual(old.id, interrupted.offer)
+            XCTAssertEqual(try f.ledger.read().hostSequence, interrupted.stamp.sequence)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: f.local(interrupted.offer).path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: f.local(old.id).path))
+            XCTAssertNil(f.host.cacheOffer)
+            XCTAssertNil(f.host.cacheOutcome)
+            XCTAssertEqual(r.keys.map(\.offer), [old.id.uuidString.lowercased()])
+            XCTAssertTrue(r.queries.isEmpty)
+            if stop {
+                XCTAssertNil(f.search())
+                XCTAssertEqual(f.pins.count, 2)
+            } else {
+                let fresh = try XCTUnwrap(f.search())
+                XCTAssertNotEqual(fresh.id, interrupted.offer)
+                XCTAssertNotEqual(fresh.id, old.id)
+                XCTAssertEqual(r.keys.count, 2)
+                XCTAssertEqual(r.keys.last?.offer, fresh.id.uuidString.lowercased())
+                XCTAssertGreaterThan(try XCTUnwrap(r.keys.last?.seq), interrupted.stamp.sequence)
             }
         }
     }
