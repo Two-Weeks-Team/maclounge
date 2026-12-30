@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// The whole café is measured in the same portrait points as the living room.
@@ -33,6 +34,21 @@ struct CafeFloor {
     struct Layer {
         let name: String
         let rect, clip: CGRect
+    }
+
+    struct Artwork<ID: Hashable> {
+        let images: [String: CGImage]
+        let strips: [ID: String]
+
+        func tile(for id: ID, strip: String, frame: Int) -> CGImage? {
+            if let image = images[strip] {
+                return image.cropping(to: CGRect(x: frame * 400, y: 0, width: 400, height: 320))
+            }
+            // A pose can change during a touch. Until the next strip is ready,
+            // keep a real tile from this same resident at the current position.
+            guard let prior = strips[id] else { return nil }
+            return images[prior]?.cropping(to: CGRect(x: 0, y: 0, width: 400, height: 320))
+        }
     }
 
     struct Pose: Equatable {

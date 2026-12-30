@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import XCTest
 
 final class CafeFloorTests: XCTestCase {
@@ -56,6 +57,39 @@ final class CafeFloorTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(pose.hit.height * 284 / 390, 44)
             }
         }
+    }
+
+    func testTapKeepsAVisibleAnimalAcrossTheWalkToSleepBoundary() throws {
+        let floor = try floor()
+        let actor = "actor-11"
+        let pet = floor.appearance(device: "mac-a", agent: actor)
+        let before = floor.pose(slot: 0, count: 2, elapsed: 1.90, still: false)
+        let after = floor.pose(slot: 0, count: 2, elapsed: 1.93, still: false)
+        let point = CGPoint(x: 274.67 + floor.center, y: 663)
+        for pose in [before, after] {
+            XCTAssertTrue(try XCTUnwrap(pose.target(at: floor.center, scale: 1)).contains(point))
+        }
+        XCTAssertEqual(before.action, "walk")
+        XCTAssertEqual(after.action, "sleep")
+        func decoded(_ action: String) throws -> CafeFloor.Artwork<String> {
+            let name = "cafe-\(pet)-\(action)"
+            // Unit bundles contain the manifests only. Exercise the same tile
+            // cropping with a strip in memory, without adding the app artwork.
+            let width = (action == "walk" ? 16 : 8) * 400
+            let strip = try XCTUnwrap(CGContext(data: nil, width: width, height: 320, bitsPerComponent: 8,
+                                               bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                               bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            let image = try XCTUnwrap(strip.makeImage())
+            return .init(images: [name: image], strips: [actor: name])
+        }
+        let walking = try decoded(before.action)
+        let next = "cafe-\(pet)-sleep"
+        XCTAssertNotNil(walking.tile(for: actor, strip: "cafe-\(pet)-walk", frame: before.frame))
+        // The new pose is already on screen, but its strip has not decoded yet.
+        XCTAssertNotNil(walking.tile(for: actor, strip: next, frame: after.frame))
+        XCTAssertNil(walking.tile(for: "actor-12", strip: next, frame: after.frame))
+        let sleeping = try decoded(after.action)
+        XCTAssertNotNil(sleeping.tile(for: actor, strip: next, frame: after.frame))
     }
 
     func testWalkSpeedRestDistanceAndVisibility() throws {

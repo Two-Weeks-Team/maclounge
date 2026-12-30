@@ -37,12 +37,17 @@ struct CafeScene: View {
     @State private var elapsed: Double?
     @State private var measuredOffset: Double?
     @State private var light = Self.lighting
-    @State private var images = [String: CGImage]()
+    @State private var artwork = CafeFloor.Artwork<Index.AgentID>(images: [:], strips: [:])
     @State private var decoder = CafeDecoder()
 
     struct OnScreenCount: PreferenceKey {
         static let defaultValue = 0
         static func reduce(value: inout Int, nextValue: () -> Int) { value += nextValue() }
+    }
+
+    private struct Assets: Equatable {
+        let plates: Set<String>
+        let strips: [Index.AgentID: String]
     }
 
     private struct Resident: Identifiable, Equatable {
@@ -83,13 +88,14 @@ struct CafeScene: View {
             let offset = measuredOffset ?? entry
             let visible = everyone.filter { $0.pose.visible(at: offset) }.sorted { $0.pose.y < $1.pose.y }
             let layers = floor.visibleLayers(light, x: offset)
-            let required = Set(layers.map(\.name) + visible.map(\.strip))
+            let assets = Assets(plates: Set(layers.map(\.name)),
+                                strips: Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0.strip) }))
             let moving = !visible.isEmpty && selected == nil && !reduceMotion
             let interval = visible.contains { $0.pose.action == "walk" } ? 33 : 120
             ScrollViewReader { scroller in
                 ScrollView(.horizontal) {
                     ZStack(alignment: .topLeading) {
-                        if layers.allSatisfy({ images[$0.name] != nil }) {
+                        if layers.allSatisfy({ artwork.images[$0.name] != nil }) {
                             ForEach(layers, id: \.name) { layer in
                                 plate(layer, scale: scale, offset: offset)
                             }
@@ -141,19 +147,21 @@ struct CafeScene: View {
             .clipped()
             .onDisappear {
                 if visit.showing, let elapsed { visit.floorTime = elapsed }
-                images.removeAll()
+                artwork = .init(images: [:], strips: [:])
             }
-            .task(id: required) {
-                images = images.filter { required.contains($0.key) }
-                var added = [String: CGImage]()
-                for name in required.sorted() where images[name] == nil {
+            .task(id: assets) {
+                // Publish a complete replacement. Removing the old clip first
+                // removes both its drawing and its Button between down and up.
+                let required = assets.plates.union(assets.strips.values)
+                var ready = artwork.images.filter { required.contains($0.key) }
+                for name in required.sorted() where ready[name] == nil {
                     let image = await decoder.image(name, in: folder)
                     guard !Task.isCancelled else { return }
                     guard let image else { failed(); return }
-                    added[name] = image
+                    ready[name] = image
                 }
                 guard !Task.isCancelled else { return }
-                images.merge(added) { _, new in new }
+                artwork = .init(images: ready, strips: assets.strips)
             }
             .task(id: moving ? interval : 0) {
                 guard moving else { return }
@@ -187,7 +195,7 @@ struct CafeScene: View {
     }
 
     @ViewBuilder private func plate(_ layer: CafeFloor.Layer, scale: Double, offset: Double) -> some View {
-        if let image = images[layer.name] {
+        if let image = artwork.images[layer.name] {
             // Snap one shared edge in *viewport* pixels, including the fractional scroll.
             let start = edge(layer.clip.minX, scale, offset)
             let end = edge(layer.clip.maxX, scale, offset)
@@ -208,8 +216,7 @@ struct CafeScene: View {
     @ViewBuilder private func animal(_ resident: Resident, scale: Double, offset: Double,
                                      preview: Index.Evidence?) -> some View {
         let pose = resident.pose
-        let tile = CGRect(x: pose.frame * 400, y: 0, width: 400, height: 320)
-        let cel = images[resident.strip]?.cropping(to: tile)
+        let cel = artwork.tile(for: resident.id, strip: resident.strip, frame: pose.frame)
         if let cel {
             Ellipse().fill(Color(red: 57 / 255, green: 32 / 255, blue: 26 / 255).opacity(0.24))
                 .frame(width: 74 * scale, height: 9 * scale)
