@@ -57,11 +57,16 @@ public struct WeeklyPermit: Equatable, Sendable {
         self.zone = zone
     }
 
-    public func allows(_ tag: String?) -> Bool {
-        let (end, overflow) = fromUTC.addingReportingOverflow(604_800)
+    /// A verified local period can be displayed before any summary may be requested.
+    public func allowsPeriod(_ tag: String?) -> Bool {
+        let (_, overflow) = fromUTC.addingReportingOverflow(604_800)
         return !registrationTag.isEmpty && registrationTag == tag && window.current
-            && !overflow && fromUTC >= 0 && end <= asOfUTC
+            && !overflow && fromUTC >= 0 && fromUTC <= asOfUTC
             && asOfUTC <= verifiedThroughUTC && verifiedThroughUTC < Int64.max
+    }
+
+    public func allows(_ tag: String?) -> Bool {
+        allowsPeriod(tag) && fromUTC + 604_800 <= asOfUTC
     }
 
     /// Only a fresh per-read correlation value crosses the already authenticated

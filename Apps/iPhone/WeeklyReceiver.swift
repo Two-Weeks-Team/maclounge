@@ -32,6 +32,7 @@ private extension WeeklyPermit {
     private let registration: @MainActor () -> String?
     private var owner: WeeklyOwner?
     private var pending: Pending?
+    private var progress: WeeklyPermit?
     private var connected = false
     private var connection: UUID?
     private var retired = Set<UUID>()
@@ -54,6 +55,7 @@ private extension WeeklyPermit {
         generation = UUID()
         pending?.window.end()
         pending = nil
+        progress = nil
         held = false
     }
 
@@ -76,10 +78,11 @@ private extension WeeklyPermit {
         changed?()
     }
 
-    private func permission() -> WeeklyPermit? {
+    private func permission(periodOnly: Bool = false) -> WeeklyPermit? {
         let epoch = generation
         guard changed != nil, connected, !held, let tag = registration(), let owner,
-              let permit = owner.verifiedWeek(), permit.allows(tag), registration() == tag,
+              let permit = owner.verifiedWeek(),
+              (periodOnly ? permit.allowsPeriod(tag) : permit.allows(tag)), registration() == tag,
               generation == epoch, !retired.contains(permit.connection) else { return nil }
         if connection != permit.connection {
             if let connection { retired.insert(connection) }
@@ -96,7 +99,11 @@ private extension WeeklyPermit {
     }
 
     func access() -> WeeklyAccess? {
-        guard let item = pending else { return permission()?.access }
+        guard let item = pending else {
+            guard let permit = permission(periodOnly: true), progress == nil || progress == permit else { return nil }
+            if !permit.allows(permit.registrationTag) { progress = permit }
+            return permit.access
+        }
         guard current(item) else {
             // Even a transient failed check retires this question before the
             // next poll. The next tick or owner notification clears the sheet.
@@ -118,6 +125,10 @@ private extension WeeklyPermit {
     }
 
     func check() {
+        if let progress, permission(periodOnly: true) != progress, self.progress == progress {
+            hold()
+            return
+        }
         if let item = pending, !current(item), item === pending { hold() }
     }
 
@@ -132,7 +143,7 @@ private extension WeeklyPermit {
             connected = true
             refresh()
         }
-        guard let item = pending else { return nil }
+        guard let item = pending else { check(); return nil }
         guard current(item) else { if item === pending { hold() }; return nil }
         var step: UInt64 = 0
         if let expected = item.expected {

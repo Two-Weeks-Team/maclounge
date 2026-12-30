@@ -213,11 +213,58 @@ import MacLoungeKit
             }
         }
         guard let data = samples["swift-service"] else { exit(2) }
+        try progress(data)
         try interruptions(data)
         try gate(data)
         try boundaries(data)
         try revocation(data)
         print(String(decoding: try JSONEncoder().encode(passed), as: UTF8.self))
+    }
+
+    static func progress(_ data: Data) throws {
+        for route in [ConnectionRoute.usb, .wifi] {
+            let suffix = "-" + route.rawValue
+            let f = Round(data, route: route)
+            f.reader.permit?.asOfUTC -= 1
+            f.reader.permit?.verifiedThroughUTC -= 1
+            f.open()
+            let early = try f.exchange()
+            expect("verified-progress" + suffix, f.record.phase == .inProgress &&
+                   f.record.visibleQuestion(from: f.phone) != nil && f.cleared)
+            expect("no-early-read" + suffix, early.0.weekly == nil && early.1.weeklyRead == nil &&
+                   !f.host.hasPage && f.source.reads == 0 && !f.reader.permit!.allows(f.tag))
+            f.reader.permit?.asOfUTC += 1
+            f.reader.permit?.verifiedThroughUTC += 1
+            f.reader.weeklyChanged?()
+            let complete = try f.exchange()
+            expect("first-complete-read" + suffix, complete.1.weeklyRead?.step == 0 && f.source.reads == 1)
+            try f.exchange()
+            f.expand()
+            expect("complete-evidence" + suffix, f.record.phase == .ready && !f.record.expanded.isEmpty)
+            let stopped = try f.exchange(f.poll(shared: false))
+            expect("no-project-no-details" + suffix, f.record.question == nil && f.cleared &&
+                   stopped.0.weekly == nil && stopped.1.weeklyRead == nil && f.source.reads == 1)
+        }
+
+        for fault in ["revoke", "clock", "future", "overflow", "registration", "expired", "disconnect"] {
+            let f = Round(data)
+            f.reader.permit?.asOfUTC -= 1
+            f.open()
+            expect("starts-progress-" + fault, f.record.phase == .inProgress)
+            f.record.toggle(.measurement, for: f.record.question!)
+            switch fault {
+            case "revoke": f.reader.revoke()
+            case "clock": f.reader.permit?.asOfUTC = 1_893_455_999
+            case "future": f.reader.permit?.verifiedThroughUTC -= 2
+            case "overflow": f.reader.permit?.fromUTC = .max
+            case "registration": f.phoneTag = "replacement"
+            case "expired": f.reader.permit?.window.end()
+            default: f.phone.interrupt()
+            }
+            f.phone.check()
+            expect("cleared-progress-" + fault, f.record.question == nil && f.cleared &&
+                   f.record.phase == .unavailable && f.source.reads == 0)
+        }
     }
 
     static func interruptions(_ data: Data) throws {
