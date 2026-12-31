@@ -174,6 +174,7 @@ import MacLoungeKit
     static func main() throws {
         let samples = try JSONDecoder().decode([String: Data].self, from: FileHandle.standardInput.readDataToEndOfFile())
         guard let data = samples["swift-service"] else { exit(2) }
+        try stableSelection(data)
         try consentChange(data)
         try published(samples)
         let fixtures: [(String, Int64?, Int64?, Int64?, Int64?)] = [
@@ -385,6 +386,67 @@ import MacLoungeKit
             let status = try r.returnStatus(r.status(), late, r.context)
             r.host.receive(status, registration: r.tag, interrupted: false)
             expect("publication-late-" + name, late == nil && r.cleared && loads == 1 && !r.host.hasPage)
+        }
+    }
+
+    // The Mac refreshes the catalog between polls. An unchanged real selection
+    // must keep the same question, including while the phone shows a detail.
+    static func stableSelection(_ data: Data) throws {
+        for route in [ConnectionRoute.usb, .wifi] {
+            let suffix = "-" + route.rawValue
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let f = Round(data, route: route)
+            f.phone.interrupt() // Discard the fixture's initial synthetic poll.
+            var sharing = PhoneSharingKeeper(store: .init(folder: folder))
+            var projects = ProjectReadingKeeper(store: .init(folder: folder))
+            sharing.use(registration: f.tag)
+            projects.use(registration: f.tag)
+            let rows: [[String: Any]] = ["Alpha", "Bravo"].map { name in
+                ["kind": "git", "id": "repo-" + name, "displayName": name,
+                 "path": folder.appendingPathComponent(name).path,
+                 "gitRemoteIdentity": ["canonicalKey": "example.test/team/" + name]]
+            }
+            let catalog = try JSONSerialization.data(withJSONObject: ["ok": true, "repos": rows])
+            let entries = ProjectCatalog.parse(catalog)
+            let ids = entries.map(\.project.id)
+            expect("keeper-catalog" + suffix, ids.count == 2 && projects.update(catalog: entries))
+            let answer = ProjectAnswer(question: projects.question!.id, reading: ids)
+            expect("keeper-selected" + suffix, sharing.choose(.receive) && projects.receive(answer) == .saved)
+            let choice = projects.question
+            let revision = sharing.revision
+            func frame() -> MacPoll {
+                let rows = ProjectCatalog.parse(catalog)
+                projects.update(catalog: rows)
+                for row in rows {
+                    let binding = OrcaWorkspaces.Binding(repoId: row.repoId!, projectId: row.project.id, setupId: "local")
+                    guard projects.confirm(project: row.project.id, registration: binding.registrationKey) else { exit(2) }
+                }
+                let folders = projects.cacheFolders(in: rows)
+                return MacPoll(metrics: f.poll().metrics, receipt: nil,
+                               storage: .init(notice: nil, reply: nil, withheld: false),
+                               phoneSharing: sharing.value, sharingRevision: sharing.revision,
+                               sharingStopPending: sharing.stopRetryID != nil,
+                               projectQuestion: projects.question, projectReceipt: projects.receipt,
+                               cacheShared: folders.registration == f.tag && folders.paths.count == ids.count)
+            }
+            let closed = try f.exchange(frame())
+            expect("keeper-closed" + suffix, closed.0.allowsWeekly && closed.1.weeklyRead == nil &&
+                   f.reader.checks == 0 && f.source.reads == 0)
+            f.open()
+            let first = try f.exchange(frame())
+            let shown = try f.exchange(frame())
+            f.expand()
+            let detail = f.record.expanded
+            let retained = try f.exchange(frame())
+            expect("keeper-stable-scope" + suffix, choice?.reading == ids &&
+                   [closed, first, shown, retained].allSatisfy {
+                       $0.0.projectQuestion == choice && $0.0.sharingRevision == revision
+                   })
+            expect("keeper-one-read" + suffix, first.1.weeklyRead?.step == 0 && shown.0.weekly?.data == data &&
+                   retained.1.weeklyRead?.step == 2 && first.1.weeklyRead?.id == retained.1.weeklyRead?.id &&
+                   f.record.phase == .ready && !detail.isEmpty && f.record.expanded == detail && f.source.reads == 1)
         }
     }
 
