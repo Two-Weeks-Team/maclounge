@@ -25,7 +25,7 @@ ML06.2는 별도로 만든 MacLounge 시험 빌드 하나에서 출시 점검 �
    2. 판독은 AgentCottage가 정한 관찰자만 한다. 그 프레임의 `observer`에 별도로 임명된 관찰자 세션을 적는다. 관찰자는 실행자와 다른 사람이고, 결정한 세션과 다른 세션이며, 같은 기기·physical_id에서 관찰자 역할이 유효해야 한다(AgentCottage `src/team_bridge.rs`의 `Observer`). 관찰자 프레임은 확인 증명 없이 `status` 요청에만 붙는다.
    3. 판독 뒤 같은 작업의 `status`를 다시 요청한다. 응답이 `verified`이고 `effect.observer`가 실행자가 아니어야 한다. 이 요청과 응답을 각각 그대로 소유자 전용 파일로 남긴다.
    4. 임명된 관찰자, 실제 판독, 실제 응답이 없으면 만들어 넣지 않는다. 그 경우 보고서는 `readback` 또는 `receipt` 이유로 `incomplete`에 그친다.
-5. `report(c, case_id, app=..., build=..., answers=..., reply=<status 응답>, envelope=<status 요청>)`가 `$LOUNGE_HOME/reports/<case_id>/report.json`에 소유자만 읽을 수 있게 저장한다. `LOUNGE_HOME`은 `<시험 홈>`이다. 원장에는 내용의 SHA-256만 남긴다. `read(c, case_id)`는 파일을 다시 읽어 해시가 다르면 아무것도 돌려주지 않는다. `case_id`는 team.v1 식별자 규칙(영문자·숫자·`_`·`-` 1–128자, 첫 글자는 영문자나 숫자, AgentCottage `team_wire::identifier`)을 따라야 한다. 같은 규칙이 영수증 요청의 작업 ID·실행자 ID와 판독 관찰자에도 적용된다. 따르지 않으면 `report`는 아무것도 저장하지 않고 `ValueError`를 내며 `read`는 아무것도 돌려주지 않는다.
+5. `report(c, case_id, app=..., build=..., answers=..., reply=<status 응답>, envelope=<status 요청>)`가 `$LOUNGE_HOME/reports/<case_id>/report.json`에 소유자만 읽을 수 있게 저장한다. `LOUNGE_HOME`은 `<시험 홈>`이다. 원장에는 내용의 SHA-256만 남긴다. `read(c, case_id)`는 파일을 다시 읽어 해시가 다르면 아무것도 돌려주지 않는다. `case_id`는 team.v1 식별자 규칙(영문자·숫자·`_`·`-` 1–128자, 첫 글자는 영문자나 숫자, AgentCottage `team_wire::identifier`)을 따라야 한다. 같은 규칙이 영수증 요청의 작업 ID·실행자 ID와 판독 관찰자에도 적용된다. 사례 ID가 잘못된 경우에만 `report`는 저장 전에 `ValueError`를 내며 `read`는 아무것도 돌려주지 않는다. 사례 ID가 유효하면 잘못된 작업 ID·실행자 ID는 `receipt`와 `readback`, 잘못된 관찰자 ID는 `readback`을 사유로 `incomplete` 보고서를 남긴다. UTF-8 JSON에 보존할 수 없는 답은 `answer` 사유로 기록하고 해당 답과 결과는 비워 둔다. `false`와 `0`은 유효한 답이다.
 
 ## 판정
 

@@ -70,9 +70,9 @@ def answers(build, **change):
     return rows
 
 
-@pytest.fixture
-def c(tmp_path):
-    c = Core(tmp_path / "lounge.db", "ref")
+@pytest.fixture(params=["ref", "rust"])
+def c(tmp_path, request):
+    c = Core(tmp_path / "lounge.db", request.param)
     seed(c)
     return c
 
@@ -328,3 +328,69 @@ def test_actor_and_observer_follow_the_team_identifier_rule(c, tmp_path):
         got = run(actor, observer)
         assert got["status"] == "verified" and got["reasons"] == [], (actor, observer)
         assert got["observer"] == observer
+
+
+@pytest.mark.parametrize("damage", ["list", "executable", "badxml", "version"])
+def test_unusable_bundle_still_saves_an_incomplete_report(c, tmp_path, damage):
+    app = bundle(tmp_path)
+    build = team_report.build_id(app)
+    path = app / "Contents" / "Info.plist"
+    info = plistlib.loads(path.read_bytes())
+    path.write_bytes(
+        {
+            "list": plistlib.dumps([]),
+            "executable": plistlib.dumps(dict(info, CFBundleExecutable=7)),
+            "badxml": b"<?xml version='1.0'?><plist><dict>",
+            "version": plistlib.dumps(dict(info, CFBundleVersion=[7])),
+        }[damage]
+    )
+    got = team_report.report(
+        c,
+        "due-01",
+        app=app,
+        build=build,
+        answers=answers(build),
+        reply=verified_reply(),
+        envelope=ENVELOPE,
+    )
+    assert got["status"] == "incomplete" and got["reasons"] == ["other_build"]
+    assert team_report.read(c, "due-01") == got
+
+
+@pytest.mark.parametrize(
+    "bad", [float("nan"), json.loads("1e999"), {"x": [-float("inf")]}, {1}, "\ud800"]
+)
+def test_invalid_answer_is_not_copied_into_the_report(c, tmp_path, bad):
+    app = bundle(tmp_path)
+    rows = answers(team_report.build_id(app), answer=bad)
+    got = make(c, app, rows)
+    assert got["status"] == "incomplete" and got["reasons"] == ["answer"]
+    assert got["result"] is None
+    assert [a["answer"] for a in got["answers"]] == ["off", None]
+    assert rows[1]["answer"] is bad
+    assert team_report.read(c, "due-01") == got
+
+
+def test_unreadable_report_is_not_replaced(c, tmp_path):
+    app = bundle(tmp_path)
+    make(c, app, answers(team_report.build_id(app)))
+    path = c.home / "reports" / "due-01" / "report.json"
+    path.write_bytes(b"\xff")
+    assert team_report.read(c, "due-01") is None
+    assert path.read_bytes() == b"\xff"
+
+
+def test_bad_operation_id_preserves_the_incomplete_case(c, tmp_path):
+    app = bundle(tmp_path)
+    build = team_report.build_id(app)
+    got = team_report.report(
+        c,
+        "due-01",
+        app=app,
+        build=build,
+        answers=answers(build),
+        reply=verified_reply(),
+        envelope=dict(ENVELOPE, operation_id="bad id"),
+    )
+    assert got["status"] == "incomplete" and got["reasons"] == ["readback", "receipt"]
+    assert team_report.read(c, "due-01") == got

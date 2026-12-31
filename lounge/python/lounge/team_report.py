@@ -12,6 +12,7 @@ import os
 import plistlib
 import unicodedata
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 from cottage.core import canonical, sha, stamp
 
@@ -88,17 +89,36 @@ def cited(v):
     return isinstance(v, list) and bool(v) and all(text(e) for e in v)
 
 
+def safe_answer(value):
+    """Only retain answers that round-trip through the UTF-8 report unchanged."""
+    try:
+        if json.loads(canonical(value).encode("utf-8")) == value:
+            return value
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        pass
+    return None
+
+
 def parts(answers):
     """The answers as dicts; anything else in the list counts as an answer with nothing in it."""
     rows = answers if isinstance(answers, list) else []
-    return [a if isinstance(a, dict) else {} for a in rows]
+    return [
+        dict(a, answer=safe_answer(a.get("answer"))) if isinstance(a, dict) else {}
+        for a in rows
+    ]
 
 
 def build_id(app):
     """The identity of a built MacLounge.app: bundle ID, version and build, and the executable's SHA-256."""
     app = Path(app)
     info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
-    exe = app / "Contents" / "MacOS" / info["CFBundleExecutable"]
+    fields = ("CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleExecutable")
+    if not isinstance(info, dict) or not all(text(info.get(k)) for k in fields):
+        raise ValueError("invalid build metadata")
+    name = info["CFBundleExecutable"]
+    if Path(name).name != name or name == "..":
+        raise ValueError("invalid executable name")
+    exe = app / "Contents" / "MacOS" / name
     digest = hashlib.sha256(exe.read_bytes()).hexdigest()
     return (
         f"{info['CFBundleIdentifier']}/{info['CFBundleShortVersionString']}"
@@ -118,7 +138,7 @@ def reasons_for(case_id, app, build, answers, reply, envelope):
     try:
         if build_id(app) != build:
             out.append("other_build")
-    except (OSError, KeyError, ValueError, plistlib.InvalidFileException):
+    except (OSError, KeyError, ValueError, ExpatError, plistlib.InvalidFileException):
         out.append("other_build")
     rows = parts(answers)
     actors = [a.get("actor") for a in rows]
@@ -198,8 +218,8 @@ def read(c, case_id):
     rows = c.q("SELECT data FROM store_items WHERE ns=? AND key=?", NS, case_id)
     path = c.home / "reports" / case_id / "report.json"
     try:
-        content = path.read_text()
-    except OSError:
+        content = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
     if not rows or sha(content) != json.loads(rows[0][0])["sha256"]:
         return None
