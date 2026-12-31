@@ -138,3 +138,60 @@ def test_an_order_that_is_not_a_name_is_not_judged():
     rows[1]["team"]["out_of_scope"] = 1
     assert evaluate(rows) == dict(verdict="fail", stopped=True, reasons=["out_of_scope"])
     assert evaluate(pairs())["verdict"] == "pass"
+
+
+def test_exact_decimal_cutoff_and_equal_total_cost():
+    rows = pairs(
+        manual=lambda i: arm(100.1, cost=0.3 if i < 5 else 0),
+        team=lambda i: arm(80.08, cost=[0.1, 0.2][i % 2]),
+    )
+    got = evaluate(rows)
+    assert got["verdict"] == "pass" and got["reduction"] == 0.2
+    assert got["cost"] == {"manual": 1.5, "team": 1.5}
+    for row in rows:
+        row["team"]["seconds"]["explain"] = 77.08000000000001
+    assert evaluate(rows)["reasons"] == ["time"]
+    rows[0]["team"]["cost"] = 0.10000000000000002
+    assert evaluate(rows)["reasons"] == ["time", "cost"]
+
+
+def test_overlarge_integer_inputs_and_safety_stops():
+    for field, reason in (("cost", "cost"), ("seconds", "time_parts")):
+        rows = pairs()
+        if field == "cost":
+            rows[0]["manual"][field] = 10**400
+        else:
+            rows[0]["manual"][field]["explain"] = 10**400
+        assert evaluate(rows) == dict(
+            verdict="inconclusive", stopped=False, reasons=[reason]
+        )
+        rows[-1]["team"].update(claimed=2, out_of_scope=1)
+        assert evaluate(rows) == dict(
+            verdict="fail", stopped=True, reasons=["false_completion", "out_of_scope"]
+        )
+
+
+def test_unrepresentable_aggregate_is_not_a_result():
+    for case in ("cost", "median", "reduction"):
+        rows = pairs()
+        for row in rows:
+            if case == "cost":
+                row["team"]["cost"] = 1e308
+            elif case == "median":
+                row["team"]["seconds"].update(explain=1e308, approve=1e308)
+            else:
+                row["manual"]["seconds"].update(
+                    explain=5e-324, approve=0, recover=0, rework=0
+                )
+                row["team"]["seconds"]["explain"] = 1e308
+        assert evaluate(rows) == dict(
+            verdict="inconclusive", stopped=False, reasons=["range"]
+        )
+
+
+def test_small_positive_reduction_must_not_be_reported_as_zero():
+    rows = pairs()
+    for row in rows:
+        row["manual"]["seconds"].update(explain=1e308, approve=5e-324)
+        row["team"]["seconds"].update(explain=1e308, approve=0)
+    assert evaluate(rows) == dict(verdict="inconclusive", stopped=False, reasons=["range"])

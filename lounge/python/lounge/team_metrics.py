@@ -23,12 +23,20 @@ def whole(v):
 
 def number(v):
     """A finite count of seconds or cost: infinity and NaN are not measurements."""
-    return (
-        isinstance(v, (int, float))
-        and not isinstance(v, bool)
-        and math.isfinite(v)
-        and v >= 0
-    )
+    if type(v) not in (int, float) or v < 0:
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
+
+
+def display(value):
+    """Reject overflow and nonzero measurements that would be reported as zero."""
+    result = float(value)
+    if not math.isfinite(result) or (result == 0 and value != 0):
+        raise OverflowError
+    return result
 
 
 def text(v):
@@ -55,7 +63,8 @@ def intervention(a):
         or not all(number(s[k]) for k in PARTS)
     ):
         return None
-    return sum(Fraction(s[k]) for k in PARTS)
+    # Compare the decimal measurements, not their binary floating-point expansions.
+    return sum(Fraction(str(s[k])) for k in PARTS)
 
 
 def evaluate(pairs):
@@ -112,21 +121,27 @@ def evaluate(pairs):
         return dict(verdict="inconclusive", stopped=False, reasons=["denominator"])
     reduction = 1 - team / manual
     total = {k: sum(r[k]["completed"] for r in rows) for k in ARMS}
-    cost = {k: sum(Fraction(r[k]["cost"]) for r in rows) for k in ARMS}
+    cost = {k: sum(Fraction(str(r[k]["cost"])) for r in rows) for k in ARMS}
     if reduction < Fraction(1, 5):
         reasons.append("time")
     if total["team"] < total["manual"]:
         reasons.append("quality")
     if cost["team"] > cost["manual"]:
         reasons.append("cost")
+    try:
+        manual, team = display(manual), display(team)
+        reduction = display(reduction)
+        cost = {k: display(v) for k, v in cost.items()}
+    except OverflowError:
+        return dict(verdict="inconclusive", stopped=False, reasons=["range"])
     return dict(
         verdict="fail" if reasons else "pass",
         stopped=False,
         reasons=reasons,
-        reduction=float(reduction),
-        manual_median=float(manual),
-        team_median=float(team),
+        reduction=reduction,
+        manual_median=manual,
+        team_median=team,
         completed=total,
-        cost={k: float(v) for k, v in cost.items()},
+        cost=cost,
         pairs=len(rows),
     )
