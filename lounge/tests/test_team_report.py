@@ -103,7 +103,8 @@ def test_team_report(c, tmp_path):
     assert done["target"] == ENVELOPE["target_id"] and done["result"] == "off"
     assert done["evidence"] == ["e1", "e2"] and done["observer"] == "checker"
     # Saved to the ledger's own private folder, then read back on its own.
-    saved = c.home / "reports" / team_report._folder("due-01") / "report.json"
+    assert c.home == tmp_path and c.file == tmp_path / "v2" / "lounge.db"
+    saved = tmp_path / "reports" / team_report._folder("due-01") / "report.json"
     assert saved.stat().st_mode & 0o077 == 0
     assert team_report.read(c, "due-01")["status"] == "verified"
     saved.write_text(saved.read_text().replace('"off"', '"on"'))
