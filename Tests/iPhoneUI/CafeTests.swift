@@ -53,7 +53,8 @@ final class CafeTests: XCTestCase {
 
     private func launch(_ names: [String], offline: Bool = false, reduced: Bool = false,
                         large: Bool = false, missing: Bool = false,
-                        layout: Bool = false, update: String? = nil, floorSeconds: Double? = nil) throws -> XCUIApplication {
+                        layout: Bool = false, update: String? = nil, reset: String? = nil,
+                        floorSeconds: Double? = nil) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCafe", "-AppleLanguages", "(en)",
                                "-UIPreferredContentSizeCategoryName",
@@ -64,6 +65,10 @@ final class CafeTests: XCTestCase {
         if let update {
             let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: update, withExtension: "json"))
             app.launchEnvironment["MACLOUNGE_CAFE_UPDATE"] = try Data(contentsOf: url).base64EncodedString()
+        }
+        if let reset {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: reset, withExtension: "json"))
+            app.launchEnvironment["MACLOUNGE_CAFE_RESET"] = try Data(contentsOf: url).base64EncodedString()
         }
         app.launch()
         XCTAssertTrue(app.staticTexts["cafe-test-host"].waitForExistence(timeout: 5))
@@ -138,6 +143,90 @@ final class CafeTests: XCTestCase {
         XCTAssertTrue(app.buttons["cafe-event-8"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["cafe-event-9"].exists)
         XCTAssertFalse(app.buttons["cafe-event-10"].exists)
+    }
+
+    func testReplyDisappearsWhenResearcherEnds() throws {
+        try checkReset("researcher", survivor: "actor-12", removed: "actor-11", positions: [2, 4, 9, 11])
+    }
+
+    func testReplyDisappearsWhenReviewerEnds() throws {
+        try checkReset("reviewer", survivor: "actor-11", removed: "actor-12", positions: [1, 3, 8, 10])
+    }
+
+    private func checkReset(_ role: String, survivor: String, removed: String, positions: [Int]) throws {
+        let app = try launch([role + "-01-before"], update: role + "-02-accepted",
+                             reset: role + "-03-reset-full", floorSeconds: 0)
+        defer { app.terminate() }
+        func record(_ name: String) {
+            capture(app, role + name)
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = role + name + " accessibility"
+            tree.lifetime = .keepAlways
+            add(tree)
+        }
+        let open = app.buttons["cafe-open"]
+        let detail = app.scrollViews["cafe-detail"]
+        let heading = app.staticTexts["cafe-heading"]
+        let history = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'cafe-event-'"))
+        func checkHistory() {
+            XCTAssertTrue(app.scrollViews["cafe-history"].waitForExistence(timeout: 3))
+            let rows = history.allElementsBoundByAccessibilityElement
+            XCTAssertEqual(rows.map(\.identifier), positions.map { "cafe-event-\($0)" })
+            for row in rows { XCTAssertTrue(row.label.contains(survivor), row.label) }
+            XCTAssertFalse(detail.exists)
+            XCTAssertFalse(heading.exists)
+            XCTAssertFalse(app.buttons["cafe-review"].exists)
+            XCTAssertFalse(app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS %@", removed)).firstMatch.exists)
+        }
+        try tap(app, "cafe-open")
+        try tap(app, "cafe-mode")
+        try tap(app, "cafe-event-7")
+        XCTAssertTrue(heading.waitForExistence(timeout: 3))
+        XCTAssertEqual(heading.label, "Reviewer · Replied to the review request · actor-12 · #7")
+        XCTAssertTrue(app.buttons["cafe-related-5"].exists)
+        XCTAssertTrue(app.buttons["cafe-related-6"].exists)
+        record(" 1 open reply")
+        try tap(app, "cafe-test-update")
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["cafe-test-host"].exists)
+        XCTAssertFalse(heading.exists || open.exists || app.buttons["cafe-related-6"].exists)
+        XCTAssertEqual(history.count, 0)
+        XCTAssertFalse(app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS 'actor-'")).firstMatch.exists)
+        record(" 2 unavailable")
+        try tap(app, "cafe-test-reset")
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        XCTAssertFalse(detail.exists)
+        try tap(app, "cafe-open")
+        try tap(app, "cafe-mode")
+        checkHistory()
+        try tap(app, "cafe-test-late")
+        XCTAssertTrue(app.buttons["cafe-test-late"].waitForNonExistence(timeout: 3))
+        checkHistory()
+        record(" 3 full after duplicate")
+        try tap(app, "cafe-roster")
+        XCTAssertTrue(app.buttons["cafe-find-" + survivor].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["cafe-find-" + removed].exists)
+        record(" 4 roster after duplicate")
+        try tap(app, "cafe-back")
+        try tap(app, "cafe-back")
+        XCTAssertTrue(open.waitForExistence(timeout: 3))
+        try tap(app, "cafe-open")
+        XCTAssertTrue(app.buttons["cafe-animal-" + survivor].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["cafe-animal-" + removed].exists)
+        XCTAssertEqual(app.buttons["cafe-roster"].value as? String, "1 total")
+        XCTAssertFalse(app.buttons["cafe-marker"].exists || detail.exists)
+        record(" 5 reentry floor")
+        try tap(app, "cafe-mode")
+        checkHistory()
+        record(" 5 reentry history")
+        try tap(app, "cafe-event-\(positions[1])")
+        XCTAssertTrue(detail.waitForExistence(timeout: 3))
+        XCTAssertFalse(heading.exists || app.buttons["cafe-related-5"].exists)
+        XCTAssertTrue(detail.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", survivor)).firstMatch.exists)
+        record(" 6 remaining evidence")
     }
 
     func testLaterPublicationClearsOpenEvidenceAndRevocationClosesTheCafe() throws {

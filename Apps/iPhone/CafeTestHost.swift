@@ -8,6 +8,7 @@ struct CafeTestHost: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var visit = CafeVisit()
+    @State private var step = 0
     @State private var started = false
     @State private var replay: Replay?
     private let process = ProcessInfo.processInfo
@@ -26,15 +27,34 @@ struct CafeTestHost: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if let replay, visit.showing, let encoded = process.environment["MACLOUNGE_CAFE_UPDATE"],
+            if let replay, let encoded = process.environment["MACLOUNGE_CAFE_UPDATE"],
                let data = Data(base64Encoded: encoded) {
-                Button {
-                    replay.update(data)
-                    self.replay = nil
-                } label: {
-                    Text("Apply test update").frame(minHeight: 44).contentShape(Rectangle())
+                let reset = process.environment["MACLOUNGE_CAFE_RESET"].flatMap { Data(base64Encoded: $0) }
+                if step == 0 && visit.showing {
+                    Button {
+                        replay.update(data, full: reset == nil)
+                        if reset == nil { self.replay = nil } else { step = 1 }
+                    } label: {
+                        Text("Apply test update").frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("cafe-test-update")
+                } else if step == 1, let reset {
+                    Button {
+                        replay.update(reset, full: false)
+                        step = 2
+                    } label: {
+                        Text("Read current page").frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("cafe-test-reset")
+                } else if step == 2 && visit.showing {
+                    Button {
+                        replay.repeatFirst()
+                        self.replay = nil
+                    } label: {
+                        Text("Repeat old callback").frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("cafe-test-late")
                 }
-                .accessibilityIdentifier("cafe-test-update")
             }
         }
         .onChange(of: phase, initial: true) { _, value in
@@ -91,6 +111,7 @@ extension CafeVisit {
     private var room: CafeRoute?
     private var full: Data?
     private var missed = false
+    private var first: (Index.Request, Data)?
 
     init?(_ input: String, review: PhoneCacheChoice.Review? = nil) {
         guard let script = try? JSONDecoder().decode(Script.self, from: Data(input.utf8)) else { return nil }
@@ -128,14 +149,23 @@ extension CafeVisit {
         for reply in script.replies {
             guard let request = index.begin(key, frame: nextFrame(), current: current),
                   index.receive(reply, for: request, current: current) == .updated else { return nil }
+            if first == nil, ProcessInfo.processInfo.environment["MACLOUNGE_CAFE_RESET"] != nil {
+                first = (request, reply)
+            }
         }
     }
 
     // Apply a later public snapshot through the original reader, with no new grant.
-    func update(_ data: Data) {
+    func update(_ data: Data, full: Bool) {
         let current = grant.current
-        guard let request = index.begin(key, frame: nextFrame(), current: current, full: true) else { return }
+        guard let request = index.begin(key, frame: nextFrame(), current: current, full: full) else { return }
         _ = index.receive(data, for: request, current: current)
+        changed?()
+    }
+
+    func repeatFirst() {
+        guard let (request, data) = first else { return }
+        _ = index.receive(data, for: request, current: grant.current)
         changed?()
     }
 
