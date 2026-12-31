@@ -103,7 +103,7 @@ def test_team_report(c, tmp_path):
     assert done["target"] == ENVELOPE["target_id"] and done["result"] == "off"
     assert done["evidence"] == ["e1", "e2"] and done["observer"] == "checker"
     # Saved to the ledger's own private folder, then read back on its own.
-    saved = c.home / "reports" / "due-01" / "report.json"
+    saved = c.home / "reports" / team_report._folder("due-01") / "report.json"
     assert saved.stat().st_mode & 0o077 == 0
     assert team_report.read(c, "due-01")["status"] == "verified"
     saved.write_text(saved.read_text().replace('"off"', '"on"'))
@@ -374,7 +374,7 @@ def test_invalid_answer_is_not_copied_into_the_report(c, tmp_path, bad):
 def test_unreadable_report_is_not_replaced(c, tmp_path):
     app = bundle(tmp_path)
     make(c, app, answers(team_report.build_id(app)))
-    path = c.home / "reports" / "due-01" / "report.json"
+    path = c.home / "reports" / team_report._folder("due-01") / "report.json"
     path.write_bytes(b"\xff")
     assert team_report.read(c, "due-01") is None
     assert path.read_bytes() == b"\xff"
@@ -394,3 +394,90 @@ def test_bad_operation_id_preserves_the_incomplete_case(c, tmp_path):
     )
     assert got["status"] == "incomplete" and got["reasons"] == ["readback", "receipt"]
     assert team_report.read(c, "due-01") == got
+
+
+@pytest.mark.parametrize(
+    "field, invalid, reason",
+    [
+        ("question", float("nan"), "question"),
+        ("question", "\ud800", "question"),
+        ("evidence", [float("nan")], "evidence"),
+        ("evidence", ["\ud800"], "evidence"),
+        ("actor", "\ud800", "roles"),
+        ("role", {1}, "roles"),
+        ("target_id", b"bad", "receipt"),
+        ("build", float("inf"), "other_build"),
+    ],
+)
+def test_invalid_report_fields_are_not_written(c, tmp_path, field, invalid, reason):
+    app = bundle(tmp_path)
+    build = team_report.build_id(app)
+    rows = answers(build)
+    envelope = ENVELOPE.copy()
+    if field == "target_id":
+        envelope[field] = invalid
+    elif field == "build":
+        build = invalid
+    else:
+        rows[0][field] = invalid
+    got = team_report.report(
+        c, "due-01", app=app, build=build, answers=rows, reply=verified_reply(), envelope=envelope
+    )
+    assert got["status"] == "incomplete" and reason in got["reasons"]
+    assert team_report.read(c, "due-01") == got
+    assert "e2" in got["evidence"] and all(isinstance(s, str) for s in got["evidence"])
+    assert got["result"] == "off"
+
+
+def test_case_distinct_files_survive_a_case_insensitive_volume(c, tmp_path):
+    app = bundle(tmp_path)
+    build = team_report.build_id(app)
+    saved = {}
+    for case in ("due-01", "DUE-01", "Due-01"):
+        saved[case] = team_report.report(
+            c, case, app=app, build=build, answers=answers(build),
+            reply=verified_reply(), envelope=dict(ENVELOPE, case_id=case)
+        )
+    files = list((c.home / "reports").glob("*/report.json"))
+    assert len({str(path).casefold() for path in files}) == len(saved)
+    for case, body in saved.items():
+        assert body["status"] == "verified" and team_report.read(c, case) == body
+
+
+def test_failed_readback_stays_incomplete_after_reopen(c, tmp_path, monkeypatch):
+    app = bundle(tmp_path)
+    original = Path.read_bytes
+    faults = []
+
+    def transient(path):
+        if path.name == "report.json" and not faults:
+            faults.append(path)
+            raise PermissionError("synthetic readback failure")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", transient)
+    got = make(c, app, answers(team_report.build_id(app)))
+    assert got["status"] == "incomplete" and got["reasons"] == ["saved"]
+    again = Core(c.path, c.backend)
+    assert team_report.read(again, "due-01") == got
+    content = faults[0].read_bytes()
+    assert json.loads(content) == got
+    (meta,) = again.data("SELECT data FROM store_items WHERE ns=? AND key=?", team_report.NS, "due-01")
+    assert meta["sha256"] == hashlib.sha256(content).hexdigest()
+    assert meta["status"] == "incomplete"
+
+
+def test_legacy_case_still_reads_without_aliasing_new_reports(c, tmp_path):
+    app = bundle(tmp_path)
+    case = "DUE-01"
+    content = json.dumps(dict(case_id=case, status="incomplete", reasons=["mock"]))
+    path = c.home / "reports" / case / "report.json"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content.encode())
+    meta = dict(status="incomplete", sha256=hashlib.sha256(content.encode()).hexdigest())
+    c.q("INSERT INTO store_items(ns,key,data) VALUES(?,?,?)", team_report.NS, case, json.dumps(meta))
+    assert team_report.read(c, case) == json.loads(content)
+    got = make(c, app, answers(team_report.build_id(app)))
+    assert team_report.read(c, "due-01") == got
+    assert team_report.read(c, case) == json.loads(content)
+    assert path.read_bytes() == content.encode()

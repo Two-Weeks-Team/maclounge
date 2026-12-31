@@ -8,15 +8,14 @@ its own. Nothing here sends anything: no card, no phone frame, no network.
 
 import hashlib
 import json
-import os
 import plistlib
 import unicodedata
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from xml.parsers.expat import ExpatError
 
 from cottage.core import canonical, sha, stamp
 
-from .graph.nodes import write_private
 from .team_bridge import readback
 
 NS = "team_reports"
@@ -45,8 +44,8 @@ def who(v):
 
 def identifier(v):
     """An ID the team.v1 contract accepts (AgentCottage team_wire::identifier): 1-128 ASCII letters, digits, '_' or
-    '-', starting with a letter or digit. Only such a case ID is ever a folder name under the ledger home, and only
-    such an executor and observer can make an independent readback."""
+    '-', starting with a letter or digit. Only such a case ID can be reported, and only such an executor and
+    observer can make an independent readback."""
     return (
         isinstance(v, str)
         and 1 <= len(v) <= 128
@@ -89,10 +88,22 @@ def cited(v):
     return isinstance(v, list) and bool(v) and all(text(e) for e in v)
 
 
+def safe_text(value):
+    if not text(value):
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
 def safe_answer(value):
     """Only retain answers that round-trip through the UTF-8 report unchanged."""
     try:
-        if json.loads(canonical(value).encode("utf-8")) == value:
+        # Use the same nesting depth as a saved answer.
+        encoded = canonical({"answers": [{"answer": value}]}).encode("utf-8")
+        if json.loads(encoded)["answers"][0]["answer"] == value:
             return value
     except (TypeError, ValueError, OverflowError, RecursionError):
         pass
@@ -101,11 +112,16 @@ def safe_answer(value):
 
 def parts(answers):
     """The answers as dicts; anything else in the list counts as an answer with nothing in it."""
-    rows = answers if isinstance(answers, list) else []
-    return [
-        dict(a, answer=safe_answer(a.get("answer"))) if isinstance(a, dict) else {}
-        for a in rows
-    ]
+    rows = []
+    for source in answers if isinstance(answers, list) else []:
+        a = source if isinstance(source, dict) else {}
+        row = {k: safe_text(a.get(k)) for k in ("actor", "role", "question", "build")}
+        evidence = a.get("evidence")
+        row["evidence"] = [safe_text(e) for e in evidence] if isinstance(evidence, list) else []
+        row["answer"] = safe_answer(a.get("answer"))
+        row["mock"] = a.get("mock")
+        rows.append(row)
+    return rows
 
 
 def build_id(app):
@@ -127,6 +143,10 @@ def build_id(app):
 
 
 def reasons_for(case_id, app, build, answers, reply, envelope):
+    return _reasons(case_id, app, safe_text(build), parts(answers), reply, envelope)
+
+
+def _reasons(case_id, app, build, rows, reply, envelope):
     out = []
     if not isinstance(envelope, dict):
         envelope = {}
@@ -140,7 +160,6 @@ def reasons_for(case_id, app, build, answers, reply, envelope):
             out.append("other_build")
     except (OSError, KeyError, ValueError, ExpatError, plistlib.InvalidFileException):
         out.append("other_build")
-    rows = parts(answers)
     actors = [a.get("actor") for a in rows]
     if (
         sorted(r if isinstance(r, str) else "" for r in (a.get("role") for a in rows))
@@ -173,54 +192,77 @@ def report(c, case_id, *, app, build, answers, reply, envelope):
     A case ID the team.v1 contract refuses is never saved."""
     if not identifier(case_id):
         raise ValueError("invalid case id")
-    reasons = reasons_for(case_id, app, build, answers, reply, envelope)
+    build = safe_text(build)
+    rows = parts(answers)
+    reasons = _reasons(case_id, app, build, rows, reply, envelope)
     if not isinstance(envelope, dict):
         envelope = {}
     effect = (seen(reply, envelope) if "receipt" not in reasons else None) or {}
-    rows = sorted(parts(answers), key=lambda a: str(a.get("role") or ""))
+    rows.sort(key=lambda a: a["role"] or "")
     body = dict(
         case_id=case_id,
         build=build,
-        target=envelope.get("target_id"),
+        target=safe_text(envelope.get("target_id")),
         question=rows[0].get("question") if rows else None,
         result=rows[0].get("answer")
         if rows and not {"answer", "disagreement"} & set(reasons)
         else None,
         answers=[{k: a.get(k) for k in ("role", "actor", "answer")} for a in rows],
-        evidence=[
-            e
-            for a in rows
-            for e in (a.get("evidence") if isinstance(a.get("evidence"), list) else [])
-        ],
+        evidence=[e for a in rows for e in a["evidence"] if e is not None],
         observer=effect.get("observer"),
         status="incomplete" if reasons else "verified",
         reasons=reasons,
         at=stamp(),
     )
-    content = canonical(body)
-    path = write_private(c, ("reports", case_id, "report.json"), content)
-    os.chmod(path, 0o600)
-    c.q(
-        "INSERT OR REPLACE INTO store_items(ns,key,data) VALUES(?,?,?)",
-        NS,
-        case_id,
-        canonical(dict(sha256=sha(content), status=body["status"], at=body["at"])),
-    )
-    if read(c, case_id) != body:
-        body = dict(body, status="incomplete", reasons=sorted({*reasons, "saved"}))
+    # Never publish a verified index entry before the independent read.
+    with c.tx():
+        _save(c, body)
+        if read(c, case_id) != body:
+            body = dict(body, status="incomplete", reasons=sorted({*reasons, "saved"}))
+            _save(c, body)
     return body
 
 
+def _folder(case_id):
+    # A dot cannot occur in a legacy identifier. The digest includes the original case.
+    return "case." + sha(case_id)
+
+
+def _save(c, body):
+    case_id = body["case_id"]
+    content = canonical(body)
+    folder = c.home / "reports" / _folder(case_id)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=folder) as tmp:
+        path = Path(tmp) / "report.json"
+        path.write_bytes(content.encode("utf-8"))
+        path.chmod(0o600)
+        path.replace(folder / "report.json")
+    meta = dict(layout=2, sha256=sha(content), status=body["status"], at=body["at"])
+    c.q(
+        "INSERT OR REPLACE INTO store_items(ns,key,data) VALUES(?,?,?)",
+        NS, case_id, canonical(meta),
+    )
+
+
 def read(c, case_id):
-    """The saved report read again from its file, or None when it is missing or differs from what was saved."""
+    """Return only the indexed file for this exact case, including pre-layout reports."""
     if not identifier(case_id):
         return None
     rows = c.q("SELECT data FROM store_items WHERE ns=? AND key=?", NS, case_id)
-    path = c.home / "reports" / case_id / "report.json"
+    if not rows:
+        return None
     try:
-        content = path.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+        meta = json.loads(rows[0][0])
+        if not isinstance(meta, dict) or meta.get("layout", 1) not in (1, 2):
+            return None
+        folder = _folder(case_id) if meta.get("layout") == 2 else case_id
+        content = (c.home / "reports" / folder / "report.json").read_bytes().decode("utf-8")
+        if sha(content) != meta.get("sha256"):
+            return None
+        body = json.loads(content)
+    except (OSError, ValueError, RecursionError):
         return None
-    if not rows or sha(content) != json.loads(rows[0][0])["sha256"]:
+    if not isinstance(body, dict) or body.get("case_id") != case_id or body.get("status") != meta.get("status"):
         return None
-    return json.loads(content)
+    return body
