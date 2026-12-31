@@ -468,6 +468,11 @@ def test_explicit_due_date_is_a_material_correction(c):
         ("감사합니다. 보고서도 보내 주세요.", "unresolved"),
         ("Thanks, please send the report.", "unresolved"),
         ("감사합니다.", "thanks"),
+        ("감사합니다. 고맙습니다!", "thanks"),
+        ("안녕하세요. 감사합니다!", "thanks"),
+        ("Thanks! Thank you.", "thanks"),
+        ("Thanks! Can you send it?", "unresolved"),
+        ("감사합니다. 감사 보고서를 고객에게 전달해 주세요.", "unresolved"),
         ("고맙습니다!", "thanks"),
         ("Thank you so much!", "thanks"),
     ],
@@ -483,4 +488,22 @@ def test_saved_statement_distinguishes_completion_and_thanks(c, text, expected):
     opened = expected == "unresolved"
     assert result["decision"] == ("propose" if opened else "silent")
     assert len(suggested(c)) == int(opened)
+    assert effects(c) == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("field", ["subject", "text", "read_calendar"])
+def test_deadline_in_a_separate_field_replaces_the_card(c, field):
+    raw = SCENES["promise_17"]
+    for version, day in enumerate((17, 18), start=1):
+        payload = dict(raw["payload"], source_version=version, read_mail="고객에게 PDF를 전달합니다.")
+        amended = dict(raw, payload=payload)
+        source = amended if field == "subject" else payload
+        source[field] = f"마감은 12월 {day}일입니다."
+        _, event = c.ingest(amended)
+        assert decide(c, event)["decision"] == "propose"
+        assert decide(c, event)["reason"] == "duplicate"
+        assert len(suggested(c)) == 1
+        if version == 1:
+            first = suggested(c)[0]["id"]
+    assert closed(c) == [first] and suggested(c)[0]["id"] != first
     assert effects(c) == [0, 0, 0, 0]

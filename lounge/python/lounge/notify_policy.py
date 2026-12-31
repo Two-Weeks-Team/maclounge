@@ -681,13 +681,14 @@ def feedback_hint(c, person, event):
 # never asks for approval, never changes the person's own rule and never runs anything.
 SUGGESTIONS = "team_suggestions"
 THANKS = re.compile(r"감사|고마|고맙|thank", re.I)
+DEADLINE = re.compile(r"마감|기한|납기|까지|\b(?:due|deadline)\b", re.I)
 
 
 def just_thanks(text):
     # “감사 보고서” (audit report) and requests that start with thanks are not greetings.
-    words = text.strip().rstrip(".!。~").strip()
-    return words in ("감사", "고마워") or (
-        THANKS.search(words) and COURTESY.fullmatch(words)
+    clauses = [s.strip() for s in re.split(r"[.!。~\n]+", text) if s.strip()]
+    return bool(THANKS.search(text)) and all(
+        words in ("감사", "고마워") or COURTESY.fullmatch(words) for words in clauses
     )
 
 
@@ -695,16 +696,25 @@ def promise_facts(event):
     """Compare delivery terms, not how important a personal alert would be."""
     from .graph.compile import DELIVER
 
-    payload = event.get("payload") or {}
+    def terms(value):
+        if not isinstance(value, str):
+            return []
+        # A due date can be separate from the delivery clause. Ignore adjacent room notes.
+        return [
+            norm(clause)
+            for clause in re.split(r"\.(?=\s|$)|[!。\n]+", value)
+            if DELIVER.search(clause) or DEADLINE.search(clause)
+        ]
+
     facts = {}
-    for key, value in payload.items():
+    for key, value in (event.get("payload") or {}).items():
         if key in META:
             continue
         if key in ("due_at", "deadline", "recipient", "recipients", "attendees", "deliverable"):
             facts[key] = norm(value)
-        elif isinstance(value, str) and DELIVER.search(value):
-            facts[key] = norm(value).rstrip(".!。").strip()
-    return facts
+        elif clauses := terms(value):
+            facts[key] = clauses
+    return terms(event.get("subject")), facts
 
 
 # A mention, question or negation is insufficient evidence of completion.
