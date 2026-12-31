@@ -412,3 +412,75 @@ def test_end_closes_only_that_event_on_both_connections(c, end):
     assert suggested(Core(c.path, c.backend)) == [other]
     assert decide(c, a)["decision"] == "silent"
     assert closed(c, seq) == [card["id"]]
+
+
+def test_only_changed_promise_facts_are_suggested_again(c):
+    raw = SCENES["promise_17"]
+    _, first = c.ingest(raw)
+    assert decide(c, first)["decision"] == "propose"
+
+    def revise(n, **changes):
+        payload = dict(raw["payload"], source_version=n, **changes)
+        _, amended = c.ingest(dict(raw, payload=payload))
+        assert notify_policy.important(amended)  # Personal notification rule is unchanged.
+        return amended
+
+    old = raw["payload"]
+    for n, changes in enumerate(
+        [
+            dict(read_calendar=old["read_calendar"] + "."),
+            dict(read_calendar="시안 검토 · 회의실 변경", important=True),
+            dict(read_mail=old["read_mail"].rstrip(".") + "!"),
+        ],
+        2,
+    ):
+        minor = revise(n, **changes)
+        assert decide(c, minor)["reason"] == "minor_revision"
+        assert not suggested(c)
+    changed = revise(5, read_mail=SCENES["promise_18"]["payload"]["read_mail"])
+    assert decide(c, changed)["decision"] == "propose"
+    assert decide(c, changed)["reason"] == "duplicate"
+    assert decide(c, first)["decision"] == "silent"
+    assert len(suggested(c)) == 1 and effects(c) == [0, 0, 0, 0]
+
+
+def test_explicit_due_date_is_a_material_correction(c):
+    raw = SCENES["promise_17"]
+    for version in (1, 2):
+        p = dict(raw["payload"], source_version=version, due_at=f"2030-01-0{version}T12:00:00Z")
+        _, event = c.ingest(dict(raw, payload=p))
+        assert decide(c, event)["decision"] == "propose"
+        assert len(suggested(c)) == 1 and effects(c) == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("The promised report is done.", "done"),
+        ("The promised report is not done.", "unresolved"),
+        ("The promised report will be done.", "unresolved"),
+        ("The promised report is done?", "unresolved"),
+        ("고객 전달 완료했습니다.", "done"),
+        ("고객 전달 완료하지 않았습니다.", "unresolved"),
+        ("고객 전달 완료 예정입니다.", "unresolved"),
+        ("고객 전달 완료했습니다?", "unresolved"),
+        ("감사 보고서를 고객에게 전달해 주세요.", "unresolved"),
+        ("감사합니다. 보고서도 보내 주세요.", "unresolved"),
+        ("Thanks, please send the report.", "unresolved"),
+        ("감사합니다.", "thanks"),
+        ("고맙습니다!", "thanks"),
+        ("Thank you so much!", "thanks"),
+    ],
+)
+def test_saved_statement_distinguishes_completion_and_thanks(c, text, expected):
+    raw = SCENES["promise_17"]
+    _, event = c.ingest(dict(raw, payload=dict(raw["payload"], text=text)))
+    assert c.get("events", event["id"])["payload"]["text"] == text
+    result = notify_policy.suggest(
+        c, event["id"], person=PERSON, rules=RULES, focused=False
+    )
+    assert result["reason"] == expected
+    opened = expected == "unresolved"
+    assert result["decision"] == ("propose" if opened else "silent")
+    assert len(suggested(c)) == int(opened)
+    assert effects(c) == [0, 0, 0, 0]

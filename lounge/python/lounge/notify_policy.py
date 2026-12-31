@@ -18,7 +18,7 @@ from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cottage.core import canonical, require, sha, stamp, uid
-from cottage.revisions import OWNER
+from cottage.revisions import COURTESY, META, OWNER, norm
 
 NS, LOG, PROPOSALS, LABELS = (
     "notify_policy",
@@ -680,11 +680,37 @@ def feedback_hint(c, person, event):
 # Suggestions (ML06.1): one card for a promise still open in the ledger, from sources the room allowed. A suggestion
 # never asks for approval, never changes the person's own rule and never runs anything.
 SUGGESTIONS = "team_suggestions"
-THANKS = re.compile(r"감사|고마|thank", re.I)
+THANKS = re.compile(r"감사|고마|고맙|thank", re.I)
+
+
+def just_thanks(text):
+    # “감사 보고서” (audit report) and requests that start with thanks are not greetings.
+    words = text.strip().rstrip(".!。~").strip()
+    return words in ("감사", "고마워") or (
+        THANKS.search(words) and COURTESY.fullmatch(words)
+    )
+
+
+def promise_facts(event):
+    """Compare delivery terms, not how important a personal alert would be."""
+    from .graph.compile import DELIVER
+
+    payload = event.get("payload") or {}
+    facts = {}
+    for key, value in payload.items():
+        if key in META:
+            continue
+        if key in ("due_at", "deadline", "recipient", "recipients", "attendees", "deliverable"):
+            facts[key] = norm(value)
+        elif isinstance(value, str) and DELIVER.search(value):
+            facts[key] = norm(value).rstrip(".!。").strip()
+    return facts
+
+
 # A mention, question or negation is insufficient evidence of completion.
 DONE = re.compile(
-    r"(?:완료(?:했습니다|됐습니다|되었습니다|했어요)?|끝냈(?:습니다|어요)|처리했(?:습니다|어요)"
-    r"|(?:(?:it(?: is|'s)|the (?:task|report) is|I(?: have|'ve)) )?(?:done|finished))[.!]*",
+    r"(?:(?:고객(?:에게)?\s+전달\s+)?완료(?:했습니다|됐습니다|되었습니다|했어요)?|끝냈(?:습니다|어요)|처리했(?:습니다|어요)"
+    r"|(?:(?:it(?: is|'s)|the (?:promised )?(?:task|report) is|I(?: have|'ve)) )?(?:done|finished))[.!]*",
     re.I,
 )
 LATER = re.compile(r"나중에|미루|미뤄|later|postpone", re.I)
@@ -741,7 +767,7 @@ def attention(c, person, evidence, rules, focused=False):
     if head["event_id"] != evidence["id"]:
         return out("silent", "superseded")
     said = [x["text"] for x in (stored, given) if isinstance(x.get("text"), str)]
-    if any(THANKS.search(t) for t in said):
+    if any(just_thanks(t) for t in said):
         return out("silent", "thanks")
     if any(DONE.fullmatch(t.strip()) for t in said):
         return out("silent", "done")
@@ -764,8 +790,10 @@ def attention(c, person, evidence, rules, focused=False):
         told = json.loads(rows[0][0]) if rows else None
         if told and told["revision"] == head["revision"]:
             return out("silent", "duplicate")
-        if told and not important(saved):
-            return out("silent", "minor_revision")
+        if told:
+            prior = c.data("SELECT data FROM events WHERE id=?", told["event_id"])
+            if not prior or promise_facts(prior[0]) == promise_facts(saved):
+                return out("silent", "minor_revision")
         c.q(
             "INSERT OR REPLACE INTO store_items(ns,key,data) VALUES(?,?,?)",
             SUGGESTIONS,
