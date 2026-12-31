@@ -11,6 +11,7 @@ import unicodedata
 from . import core as _c
 
 OWNER = "local"
+SETTLED = ("done", "failed", "cancelled", "blocked", "unknown")
 # Fields that identify or date a message. They never count as a change of the commitment itself.
 META = {
     "source_version",
@@ -268,6 +269,18 @@ def resolve(c, i):
     return [i["object_key"]], None
 
 
+def withdraw_suggestions(c, event):
+    """Remove stale cards for new readers and dismiss the same IDs for connected readers."""
+    cards = c.q(
+        "DELETE FROM bridge_queue WHERE event=? AND kind='card'"
+        " AND json_extract(body_json,'$.id') GLOB 'suggest-*'"
+        " RETURNING json_extract(body_json,'$.id')",
+        event,
+    )
+    for (card,) in cards:
+        c.enqueue_bridge("decided", dict(id=card), event)
+
+
 def supersede(c, key, keep, verdict):
     """Stop every request and wait on older revisions of key. History stays."""
     now = _c.stamp()
@@ -281,6 +294,7 @@ def supersede(c, key, keep, verdict):
         )
     ]
     for event in events:
+        withdraw_suggestions(c, event)
         closed = False
         for r in c.data(
             "SELECT a.data FROM approval_requests a LEFT JOIN approval_decisions d ON d.id=a.id WHERE a.event=? AND d.id IS NULL",

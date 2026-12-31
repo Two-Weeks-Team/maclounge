@@ -681,7 +681,12 @@ def feedback_hint(c, person, event):
 # never asks for approval, never changes the person's own rule and never runs anything.
 SUGGESTIONS = "team_suggestions"
 THANKS = re.compile(r"감사|고마|thank", re.I)
-DONE = re.compile(r"완료|끝냈|처리했|\bdone\b|finished", re.I)
+# A mention, question or negation is insufficient evidence of completion.
+DONE = re.compile(
+    r"(?:완료(?:했습니다|됐습니다|되었습니다|했어요)?|끝냈(?:습니다|어요)|처리했(?:습니다|어요)"
+    r"|(?:(?:it(?: is|'s)|the (?:task|report) is|I(?: have|'ve)) )?(?:done|finished))[.!]*",
+    re.I,
+)
 LATER = re.compile(r"나중에|미루|미뤄|later|postpone", re.I)
 
 
@@ -692,6 +697,7 @@ def attention(c, person, evidence, rules, focused=False):
     not name or the ledger does not hold for this evidence, a commitment the ledger settled or replaced, thanks and done stay silent; later and focus hold. A
     proposed change to the person's own rule asks for their consent and saves nothing. Otherwise the latest revision
     is suggested once, as one card; an important correction is suggested once again. Nothing else is written."""
+    from .graph.compile import commitment
     from .graph.goals import card_once, unresolved
 
     p = evidence.get("payload") or {}
@@ -727,7 +733,7 @@ def attention(c, person, evidence, rules, focused=False):
     given = p if isinstance(p, dict) else {}
     if "notify_policy" in stored or "notify_policy" in given:
         return out("ask", "consent")
-    if key is None:
+    if key is None or commitment(stored) != "customer":
         return out("silent", "no_commitment")
     head = unresolved(c, key)
     if head is None:
@@ -737,7 +743,7 @@ def attention(c, person, evidence, rules, focused=False):
     said = [x["text"] for x in (stored, given) if isinstance(x.get("text"), str)]
     if any(THANKS.search(t) for t in said):
         return out("silent", "thanks")
-    if any(DONE.search(t) for t in said):
+    if any(DONE.fullmatch(t.strip()) for t in said):
         return out("silent", "done")
     if any(LATER.search(t) for t in said):
         return out("hold", "later")
@@ -745,6 +751,13 @@ def attention(c, person, evidence, rules, focused=False):
         return out("hold", "focus")
     slot = f"{person_key(person)}:{key}"
     with c.tx():
+        # The earlier read keeps silent calls off the write lock. The CLI and
+        # daemon may have committed a change before this BEGIN IMMEDIATE.
+        head = unresolved(c, key)
+        if head is None:
+            return out("silent", "settled")
+        if head["event_id"] != eid:
+            return out("silent", "superseded")
         rows = c.q(
             "SELECT data FROM store_items WHERE ns=? AND key=?", SUGGESTIONS, slot
         )
@@ -763,7 +776,7 @@ def attention(c, person, evidence, rules, focused=False):
         )
         card_once(
             c,
-            f"suggest-{sha(slot)[:16]}:{head['revision']}",
+            f"suggest-{sha(canonical([slot, eid]))[:16]}:{head['revision']}",
             saved["id"],
             decision="ask",
             title="Still open: " + str(saved.get("subject") or key)[:60],

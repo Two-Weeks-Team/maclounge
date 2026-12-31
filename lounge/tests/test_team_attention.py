@@ -64,11 +64,14 @@ def test_team_attention(c):
     assert suggested(c)[0]["question"].endswith("Nothing runs until you ask.")
     assert effects(c) == before
 
+    first = suggested(c)[0]["id"]
     # An important correction is suggested again, once.
     b = handle(c, SCENES["promise_18"], "replay")
     before = effects(c)
     again = [decide(c, b)["decision"] for _ in range(100)]
-    assert again.count("propose") == 1 and len(suggested(c)) == 2
+    assert again.count("propose") == 1 and len(suggested(c)) == 1
+    second = suggested(c)[0]["id"]
+    assert first != second and closed(c) == [first]
     # The older revision is never suggested again once a newer one stands.
     assert decide(c, a)["reason"] == "superseded"
     assert effects(c) == before
@@ -77,7 +80,8 @@ def test_team_attention(c):
     resolve(c, request_of(c, b["id"]), "approve")
     tick(c, notify_policy.stamp(seconds=11))
     assert [decide(c, b)["decision"] for _ in range(100)] == ["silent"] * 100
-    assert decide(c, b)["reason"] == "settled" and len(suggested(c)) == 2
+    assert decide(c, b)["reason"] == "settled" and not suggested(c)
+    assert closed(c) == [first, second]
 
 
 def test_quiet_states_and_consent(c):
@@ -90,6 +94,8 @@ def test_quiet_states_and_consent(c):
     for text, outcome in (
         ("감사합니다", "silent"),
         ("완료했습니다", "silent"),
+        ("Done!", "silent"),
+        ("The report is finished.", "silent"),
         ("나중에 볼게요", "hold"),
     ):
         said = dict(a, payload=dict(a["payload"], text=text))
@@ -254,3 +260,155 @@ def test_the_suggest_command_reaches_the_mac_bridge_once(backend):
             host.terminate()
             host.wait(timeout=5)
         assert effects(Core(home / "lounge.db", backend)) == before
+
+
+def closed(c, after=0):
+    return [
+        f["body"]["id"]
+        for f in c.next_bridge(after, 100000)
+        if f["type"] == "decided" and f["body"].get("id", "").startswith("suggest-")
+    ]
+
+
+def unrelated(c):
+    raw = SCENES["promise_17"]
+    _, e = c.ingest(dict(raw, payload=dict(raw["payload"], external_id="other")))
+    assert notify_policy.attention(c, "other", e, RULES)["decision"] == "propose"
+    return suggested(c)[-1]
+
+
+@pytest.mark.parametrize("quiet,again", [("hold", "act"), ("silent", "ask")])
+def test_last_correction_belongs_to_this_revision(c, quiet, again):
+    from lounge import controls
+
+    other = unrelated(c)
+    a = handle(c, SCENES["promise_17"], "replay")
+    verdict = c.trace(a["id"])["verdicts"][-1]["id"]
+    before = effects(c)
+    controls.correct(c, verdict, quiet)
+    assert decide(c, a)["decision"] == "silent"
+    controls.correct(c, verdict, again)
+    assert decide(c, a)["decision"] == "propose"
+    card = suggested(c)[-1]
+    seq = c.next_bridge(0, 100000)[-1]["seq"]
+    controls.correct(c, verdict, quiet)
+    assert closed(c, seq) == [card["id"]]
+    assert suggested(Core(c.path, c.backend)) == [other]
+    assert effects(c) == before
+    b = handle(c, SCENES["promise_18"], "replay")
+    assert decide(c, b)["decision"] == "propose"
+    controls.correct(c, verdict, quiet)
+    assert len(suggested(c)) == 2 and closed(c) == [card["id"]]
+
+
+def test_open_is_not_evidence_of_a_promise(c):
+    for text in ("오늘 날씨 이야기", "Customer meeting"):
+        _, e = c.ingest(
+            dict(
+                source="feed",
+                kind="posting",
+                subject=text,
+                payload=dict(text=text, important=True),
+            )
+        )
+        forged = dict(e, payload=SCENES["promise_17"]["payload"])
+        assert (
+            decide(c, forged, rules=dict(RULES, sources=["feed"]))["reason"]
+            == "no_commitment"
+        )
+    assert not suggested(c) and effects(c) == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The promised report is not done; please finish it tomorrow",
+        "It isn't finished.",
+        "아직 완료되지 않았습니다",
+        "미완료",
+        "완료 예정입니다",
+        "Done?",
+        "Not yet done",
+    ],
+)
+def test_no_positive_completion(c, text):
+    raw = SCENES["promise_17"]
+    _, e = c.ingest(dict(raw, payload=dict(raw["payload"], text=text)))
+    assert decide(c, e)["decision"] == "propose"
+    assert effects(c) == [0, 0, 0, 0]
+
+
+@pytest.mark.parametrize("change", ["revision", "receipt", "correction"])
+def test_an_update_just_before_the_write_lock_wins(c, monkeypatch, change):
+    from lounge import controls
+
+    a = handle(c, SCENES["promise_17"], "replay")
+    writer = Core(c.path, c.backend)
+    if change == "receipt":
+        resolve(writer, request_of(writer, a["id"]), "approve")
+    tx = c.tx
+    calls = []
+
+    def before_lock():
+        monkeypatch.setattr(c, "tx", tx)
+        if change == "revision":
+            writer.ingest(SCENES["promise_18"])
+        elif change == "receipt":
+            tick(writer, stamp(seconds=11))
+            assert writer.trace(a["id"])["receipts"][0]["state"] == "done"
+        else:
+            controls.correct(
+                writer, writer.trace(a["id"])["verdicts"][-1]["id"], "hold"
+            )
+        calls.append(effects(writer))
+        return tx()
+
+    monkeypatch.setattr(c, "tx", before_lock)
+    assert decide(c, a)["decision"] == "silent"
+    assert calls == [effects(c)] and not suggested(writer)
+    assert not c.q("SELECT 1 FROM store_items WHERE ns=?", notify_policy.SUGGESTIONS)
+
+
+def test_forget_then_ingest_gets_a_fresh_card(c):
+    from lounge import controls
+
+    other = unrelated(c)
+    _, a = c.ingest(SCENES["promise_17"])
+    assert decide(c, a)["decision"] == "propose"
+    first = suggested(c)[-1]
+    controls.forget(c, a["id"])
+    assert suggested(c) == [other]
+    gone = [f["body"] for f in c.next_bridge(0, 100000) if f["type"] == "forgotten"]
+    assert gone[0]["ids"] == [first["id"]] and not closed(c)
+    assert (
+        len(c.q("SELECT key FROM store_items WHERE ns=?", notify_policy.SUGGESTIONS))
+        == 1
+    )
+    _, b = c.ingest(SCENES["promise_17"])
+    assert b["id"] != a["id"] and decide(c, b)["decision"] == "propose"
+    assert len(suggested(c)) == 2 and first not in suggested(c)
+    assert decide(c, b)["reason"] == "duplicate"
+
+
+@pytest.mark.parametrize("end", ["supersede", "cancel", "done"])
+def test_end_closes_only_that_event_on_both_connections(c, end):
+    other = unrelated(c)
+    a = handle(c, SCENES["promise_17"], "replay")
+    assert decide(c, a)["decision"] == "propose"
+    card = suggested(c)[-1]
+    seq = c.next_bridge(0, 100000)[-1]["seq"]
+    writer = Core(c.path, c.backend)
+    if end == "supersede":
+        writer.ingest(SCENES["promise_18"])
+    else:
+        req = request_of(writer, a["id"])
+        resolve(writer, req, "approve")
+        assert suggested(c) == [other, card]
+        if end == "cancel":
+            writer.cancel(req["id"])
+        else:
+            tick(writer, stamp(seconds=11))
+    assert closed(c, seq) == [card["id"]]
+    assert suggested(Core(c.path, c.backend)) == [other]
+    assert decide(c, a)["decision"] == "silent"
+    assert closed(c, seq) == [card["id"]]

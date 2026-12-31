@@ -14,7 +14,7 @@ from typing import TypedDict
 
 from cottage.core import stamp
 from cottage.persistence import CottageCheckpointSaver, CottageStore
-from cottage.revisions import OWNER, head
+from cottage.revisions import OWNER, SETTLED, head
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 from lounge.telemetry import untraced
@@ -23,7 +23,6 @@ STEPS = ["read", "propose", "wait", "verify"]
 # A request expires 24 hours after it is made. The goal reminds the user once, halfway there.
 REMIND_BEFORE_EXPIRY = timedelta(hours=12)
 BUDGET = 2
-SETTLED = ("done", "failed", "cancelled", "blocked", "unknown")
 
 
 class Goal(TypedDict, total=False):
@@ -97,6 +96,13 @@ def unresolved(c, key, owner=OWNER):
     if not rows or rows[0][2] != "open":
         return None
     revision, event, _ = rows[0]
+    corrections = c.q(
+        "SELECT json_extract(data,'$.detail.decision') FROM signals"
+        " WHERE event=? AND json_extract(data,'$.kind')='correction' ORDER BY rowid DESC LIMIT 1",
+        event,
+    )
+    if corrections and corrections[0][0] in ("hold", "silent"):
+        return None
     for r in c.data("SELECT data FROM approval_requests WHERE event=?", event):
         if (got := receipt(c, r["id"])) and got["state"] in SETTLED:
             return None
