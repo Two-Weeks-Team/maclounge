@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "Scripts"))
-from check_archives import check_archives, check_project, check_icons
+from check_archives import check_archives, check_project, check_icons, check_art
 
 
 MAC = b"MH_MAGIC_64 X86_64 ALL 0x00 EXECUTE 55 6592 PIE\nMH_MAGIC_64 ARM64 ALL 0x00 EXECUTE 56 6768 PIE\n"
@@ -239,6 +239,29 @@ class ArchiveTests(unittest.TestCase):
                         self.check()
                 finally:
                     changed.rename(temporary).rename(item)
+
+    def test_cafe_art_in_both_apps(self):
+        # Enumerate the checkout independently of the release checker's required names.
+        files = sorted((SHARED / "LoungeArt").glob("cafe-*"))
+        self.assertEqual(len(files), 29)
+        for platform, resources in [("Mac", self.mac / "Resources"), ("iPhone", self.phone)]:
+            check_art(resources, self.root, platform)
+            for source in files:
+                path = resources / "LoungeArt" / source.name
+                other = next(item for item in files if item != source and item.suffix == source.suffix)
+                try:
+                    path.unlink()
+                    with self.subTest(platform=platform, name=source.name, problem="missing"):
+                        with self.assertRaisesRegex(ValueError, "Missing") as error:
+                            check_art(resources, self.root, platform)
+                        self.assertIn(str(path), str(error.exception))
+                    shutil.copyfile(other, path)
+                    with self.subTest(platform=platform, name=source.name, problem="stale"):
+                        with self.assertRaisesRegex(ValueError, "differs from the release checkout") as error:
+                            check_art(resources, self.root, platform)
+                        self.assertIn(str(path), str(error.exception))
+                finally:
+                    shutil.copyfile(source, path)
 
     def test_rejects_missing_and_stale_art(self):
         paths = [self.phone / "repose-0.webp", self.mac / "Resources/reach-1.webp",

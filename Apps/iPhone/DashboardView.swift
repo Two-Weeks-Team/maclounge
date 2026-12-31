@@ -4,6 +4,8 @@ import SwiftUI
 struct DashboardView: View {
     @ObservedObject var link: PhoneLink
     var weeklySource: WeeklySource? = nil
+    let cafe: CafeVisit
+    @Environment(\.scenePhase) private var cafePhase
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @StateObject private var motion = MotionPreference()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -71,7 +73,11 @@ struct DashboardView: View {
         Group {
             // A registered iPhone always opens on the living room: before the Mac first answers, while it does not,
             // with an older Mac, in landscape and at any text size. Only registration has a screen of its own.
-            if link.isPaired {
+            if cafe.showing, !cafe.inRoomReview, let snapshot = cafePage {
+                CafeView(visit: cafe, page: snapshot, reduceMotion: reduceMotion,
+                         current: currentCafeCard, open: openCafeCard)
+                    .preferredColorScheme(roomDark ? .dark : .light)
+            } else if link.isPaired {
                 let dark = roomDark
                 LivingRoomView(link: link, dark: dark, reduceMotion: reduceMotion,
                                range: $historyRange, memoryText: memory,
@@ -98,6 +104,17 @@ struct DashboardView: View {
                 Color(uiColor: .systemBackground).ignoresSafeArea()
             }
         }
+        .onChange(of: cafePhase, initial: true) { _, _ in updateCafe() }
+        .onChange(of: link.isPaired) { _, _ in updateCafe() }
+        .onChange(of: link.status == .live) { _, _ in updateCafe() }
+        .onChange(of: cafe.showing && !cafe.inRoomReview && cafePage == nil) { _, hidden in
+            if hidden { cafe.leave() }
+        }
+        .onChange(of: cafe.review(using: currentCafeCard)) { _, route in
+            if route == nil { cafe.cancelCheck() }
+        }
+        .onChange(of: reviewingTeam) { _, open in if !open { cafe.returned() } }
+        .task(id: cafe.deadline) { await cafe.waitForExpiry() }
         .onChange(of: link.catCue) { _, cue in
             guard cue != nil else { return }
             link.visitForCue(reduceMotion: reduceMotion)
@@ -145,7 +162,7 @@ struct DashboardView: View {
                 closedCalls.insert("cache:\(previous.id)")
             }
         }
-        .sheet(item: $reviewingCache) { review in
+        .sheet(item: $reviewingCache, onDismiss: { cafe.returned() }) { review in
             CacheOfferSheet(link: link, review: review, close: { reviewingCache = nil })
         }
         .sheet(isPresented: $readingCacheOutcome, onDismiss: {
@@ -182,7 +199,7 @@ struct DashboardView: View {
                     case .decorate: DecorateLoungeView(layout: link.loungeLayout, fromMac: link.hasMacLounge,
                                                        storageProblem: link.loungeStorageProblem,
                                                        catIsHome: link.visit.stage == .home)
-                    case .settings: MacSettingsView(link: link)
+                    case .settings: MacSettingsView(link: link, cafe: cafe)
                     case .connectionHelp: ConnectionHelpView(link: link)
                     case .agent: PhoneAgentView(link: link)
                     case .weekly: WeeklyReviewPage(link: link, source: weeklySource, reduceMotion: reduceMotion)
@@ -508,11 +525,49 @@ struct DashboardView: View {
         }
     }
 
+    private func updateCafe() {
+        cafe.activate(paired: link.isPaired, active: cafePhase == .active, live: link.status == .live)
+    }
+
+    // The room keeps its open question or page. An empty publication has no entrance.
+    private var cafePage: CottageEvidenceIndex.Snapshot? {
+        guard link.isPaired, cafePhase == .active, page == nil, canTell, approval == nil,
+              let snapshot = cafe.page, !snapshot.events.isEmpty,
+              let deadline = cafe.deadline, deadline > .now,
+              link.status == .live || snapshot.offline else { return nil }
+        return snapshot
+    }
+
+    private func currentCafeCard(_ card: CafeRoute.Card) -> Bool {
+        guard cafe.showing, link.status == .live, cafePage?.offline == false else { return false }
+        switch card {
+        case .cache(let review):
+            return review.cafeReview(for: link.currentOffer(for: review)) != nil
+        case .team(let request):
+            guard link.loungeCard == request, link.loungeReply == nil, let screen = teamScreen,
+                  screen.phase == .deciding, !screen.actions.isEmpty, let deadline = screen.deadline else { return false }
+            return deadline > Date()
+        }
+    }
+
+    private func openCafeCard(_ card: CafeRoute.Card) {
+        guard cafe.inRoomReview, currentCafeCard(card) else { cafe.returned(); return }
+        switch card {
+        case .cache(let review):
+            reviewingCache = review.cafeReview(for: link.currentOffer(for: review))
+            if reviewingCache == nil { cafe.returned() }
+        case .team: openTeamDecision()
+        }
+    }
+
     private var roomHeader: some View {
         VStack(spacing: 6) {
             HStack(spacing: 10) {
                 connection
                 Spacer(minLength: 0)
+                if !reviewingTeam, !reviewingSharing, !cafe.showing, cafePage != nil {
+                    CafeEntrance(visit: cafe).fixedSize()
+                }
                 Group {
                     if reviewingTeam || reviewingSharing {
                         Button { if reviewingSharing { closeSharing() } else { reviewingTeam = false } } label: {
@@ -815,6 +870,7 @@ private struct ConnectionHelpView: View {
 
 private struct MacSettingsView: View {
     @ObservedObject var link: PhoneLink
+    let cafe: CafeVisit
     @Environment(\.dismiss) private var dismiss
     @State private var confirmReset = false
     @AccessibilityFocusState(for: .voiceOver) private var sharingFailureFocused: Bool
@@ -976,6 +1032,11 @@ private struct MacSettingsView: View {
                         }
                     }
                 }
+            }
+            SettingsSection(title: "Team Café", symbol: "cup.and.saucer.fill") {
+                Text(cafe.activityStatus)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("cafe-availability")
             }
         }
         .sheet(item: $reviewingReadGap) { opened in

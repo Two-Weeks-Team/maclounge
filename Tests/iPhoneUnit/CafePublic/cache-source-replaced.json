@@ -1,0 +1,70 @@
+{
+  "agents": [
+    {
+      "agent_id": "actor-11",
+      "assignment_id": "assignment-51",
+      "evidence": [
+        {
+          "device_id": "mac-a",
+          "seq": 8,
+          "stream": "cache"
+        },
+        {
+          "device_id": "mac-a",
+          "seq": 10,
+          "stream": "cache"
+        }
+      ],
+      "roles": [
+        "researcher"
+      ]
+    }
+  ],
+  "device_id": "mac-a",
+  "events": [
+    {
+      "agent_id": "actor-11",
+      "case_id": "case-22",
+      "kind": "cache_read",
+      "measured_at": "2030-01-01T00:00:31Z",
+      "ref": {
+        "device_id": "mac-a",
+        "seq": 8,
+        "stream": "cache"
+      },
+      "role": "researcher",
+      "seq": 8,
+      "source_revision": 1
+    },
+    {
+      "agent_id": "actor-11",
+      "case_id": "case-22",
+      "kind": "cache_opinion",
+      "measured_at": "2030-01-01T00:00:32Z",
+      "ref": {
+        "device_id": "mac-a",
+        "seq": 10,
+        "stream": "cache"
+      },
+      "role": "researcher",
+      "seq": 10,
+      "source_revision": 1
+    }
+  ],
+  "measured_at": "2030-01-01T00:00:36Z",
+  "redacted": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    9,
+    11,
+    12
+  ],
+  "retained_after": 0,
+  "seq": 12,
+  "status": "full"
+}

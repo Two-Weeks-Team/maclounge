@@ -26,6 +26,11 @@ ROOM = {
     "alert blink bow carry eat groom happy knead land leap listen lower pivot purr roll scratch "
     "settle sit sleep sniff spring stand stretch stride swat tail think tuck type wash watch wave"
 ).split()}
+CAFE = {"cafe-scene.json", "cafe-animals.json"}
+CAFE.update(f"cafe-{light}-{part}.webp" for light in ("day", "dusk", "night")
+            for part in ("left", "center", "right", "espresso"))
+CAFE.update(f"cafe-{animal}-{action}.webp" for animal in ("shiba", "charcoal", "tabby")
+            for action in ("walk", "sit", "carry", "sleep", "listen"))
 LIVING = {f"living-{name}.webp" for name in ("day", "dusk", "night", "box-curious", "bell-curious", "mac-hello")}
 LIVING.update(f"living-{name}.webp" for name in "cpu dream eat gaze left lower mem right sip".split())
 
@@ -83,7 +88,7 @@ def compare_resources(source, destination, names, archive):
 def check_art(resources, archive, platform):
     shared = ROOT / "Apps/Shared"
     compare_resources(shared / "Cat", resources, CAT, archive)
-    compare_resources(shared / "LoungeArt", resources / "LoungeArt", ROOM, archive)
+    compare_resources(shared / "LoungeArt", resources / "LoungeArt", ROOM | CAFE, archive)
     if platform == "iPhone":
         compare_resources(ROOT / "Apps/iPhone/LivingArt", resources, LIVING, archive)
 

@@ -4592,6 +4592,171 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    #if DEBUG
+    private func launchCafeRoom(_ app: XCUIApplication, first: CacheOffer, largest: Bool) throws {
+        app.launchArguments = ["-MacLoungeUITestCafeRoom", "-MacLoungeUITestCatStaysOnCushion",
+                               "-MacLoungeUITestReduceMotion", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchEnvironment["MACLOUNGE_CAFE_TEST"] = try CafeTests.plan(["cache-a-full"], offline: false, layout: false)
+        app.launchEnvironment["MACLOUNGE_CAFE_CASE"] = "case-21"
+        app.launchEnvironment["MACLOUNGE_CAFE_OFFER"] = first.id.uuidString
+        if largest {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
+        app.launch()
+    }
+
+    func testCafeSharesTheRoomHeaderAtLargestTypeAndAfterRotation() throws {
+        let app = XCUIApplication()
+        let first = cacheOffer()
+        try launchCafeRoom(app, first: first, largest: true)
+        let key = try registerTestMac(in: app)
+        let frame = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, sharingRevision: UUID(),
+                            projectQuestion: projectQuestion(reading: [atlas.id], asking: []),
+                            cacheOffer: first, cacheShared: true)
+        let entrance = app.buttons["cafe-open"]
+        let connection = app.buttons["linkStatus"]
+        let menu = app.buttons["managementMenu"]
+        func capture(_ name: String) {
+            // App screenshots can crop the window to the old portrait bounds after rotation.
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func check(_ caption: String) {
+            XCTAssertEqual(entrance.label, "Team Café")
+            XCTAssertEqual(connection.label, "Connected via USB")
+            for element in [connection, entrance, menu] {
+                print(caption, element.identifier, element.frame)
+                XCTAssertTrue(element.isHittable)
+                XCTAssertGreaterThanOrEqual(element.frame.width, 44)
+                XCTAssertGreaterThanOrEqual(element.frame.height, 44)
+                XCTAssertTrue(app.frame.contains(element.frame))
+            }
+            XCTAssertFalse(connection.frame.intersects(entrance.frame))
+            XCTAssertFalse(entrance.frame.intersects(menu.frame))
+            capture(caption)
+        }
+        try withDashboardUpdates(frame, key: key, rejectLoungeReplies: true) {
+            guard entrance.waitForExistence(timeout: 5) else { return XCTFail("Missing café") }
+            check("Largest room with cafe")
+            XCUIDevice.shared.orientation = .landscapeLeft
+            defer { XCUIDevice.shared.orientation = .portrait }
+            // The window rotates before the controls. Measure their final frames,
+            // not the transform halfway through the orientation transition.
+            var prior: [CGRect] = []
+            XCTAssertTrue(wait {
+                guard app.frame.width > app.frame.height, entrance.isHittable else { return false }
+                let frames = [connection.frame, entrance.frame, menu.frame]
+                defer { prior = frames }
+                return prior == frames && entrance.frame.midX > app.frame.midX
+            })
+            check("Largest room with cafe landscape")
+            entrance.tap()
+            let back = app.buttons["cafe-back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 4))
+            XCTAssertTrue(app.scrollViews["cafe-history"].exists)
+            capture("Landscape activity list")
+            back.tap()
+            XCTAssertTrue(entrance.waitForExistence(timeout: 4))
+        }
+        XCTAssertNil(try poll(frame, key: key).cacheAnswer)
+    }
+
+    func testCafeChecksBeforeOpeningAndClosingADoesNotSilenceB() throws {
+        let app = XCUIApplication()
+        let first = cacheOffer()
+        try launchCafeRoom(app, first: first, largest: false)
+        let key = try registerTestMac(in: app)
+        let revision = UUID()
+        let selection = projectQuestion(reading: [atlas.id, birch.id], asking: [])
+        func update(_ offer: CacheOffer) -> MacPoll {
+            MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .receive, sharingRevision: revision,
+                    projectQuestion: selection, cacheOffer: offer, cacheShared: true)
+        }
+        let answers = OSAllocatedUnfairLock(initialState: [CacheAnswer]())
+        let observe: @Sendable (PhoneStatus) -> Void = { status in
+            if let answer = status.cacheAnswer { answers.withLock { $0.append(answer) } }
+        }
+        let entrance = app.buttons["cafe-open"]
+        let check = app.buttons["cafe-review"]
+        let failure = app.staticTexts["cafe-recheck"]
+        let close = app.buttons["cache-close"]
+        try withDashboardUpdates(update(first), key: key, rejectLoungeReplies: true, observe: observe) {
+            guard entrance.waitForExistence(timeout: 5) else { return XCTFail("Missing test café") }
+            let connection = app.buttons["linkStatus"]
+            XCTAssertEqual(connection.label, "Connected via USB")
+            XCTAssertFalse(connection.frame.intersects(entrance.frame))
+            XCTAssertTrue(connection.isHittable && entrance.isHittable)
+            saveScreenshot(app, named: "Room connection and cafe")
+            entrance.tap()
+            let reply = app.buttons["cafe-event-7"]
+            guard reply.waitForExistence(timeout: 4) else { return XCTFail("Missing reply") }
+            reply.tap()
+            reveal(check, in: app)
+            XCTAssertTrue(check.isHittable)
+            check.tap()
+            XCTAssertTrue(failure.waitForExistence(timeout: 3))
+            XCTAssertFalse(close.exists)
+            XCTAssertTrue(check.isEnabled)
+            saveScreenshot(app, named: "Only this check missed its reply")
+        }
+        let later = CacheOffer(id: first.id, target: first.target, revision: first.revision,
+                               project: first.project, kind: first.kind, allocated: first.allocated,
+                               lastChanged: first.lastChanged, expires: first.expires, secondsLeft: 540)
+        try withDashboardUpdates(update(later), key: key, rejectLoungeReplies: true, observe: observe) {
+            XCTAssertTrue(failure.exists)
+            guard check.exists else { return XCTFail("The countdown hid a valid check") }
+            reveal(check, in: app)
+            check.tap()
+            guard close.waitForExistence(timeout: 5) else { return XCTFail("Missing room review") }
+            XCTAssertTrue(app.buttons["cache-keep"].isEnabled)
+            XCTAssertTrue(app.buttons["cache-approve"].isEnabled)
+            saveScreenshot(app, named: "Room review after explicit second check")
+        }
+        let second = cacheOffer()
+        try withDashboardUpdates(update(second), key: key, rejectLoungeReplies: true, observe: observe) {
+            guard close.exists else { return XCTFail("The first review should still be open") }
+            XCTAssertTrue(app.staticTexts["cache-closed"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["cache-keep"].exists)
+            close.tap()
+            let back = app.buttons["cafe-back"]
+            guard back.waitForExistence(timeout: 5) else { return XCTFail("Missing return to evidence") }
+            XCTAssertFalse(check.exists)
+            XCTAssertFalse(failure.exists)
+            saveScreenshot(app, named: "Selection preserved after room review")
+            back.tap()
+            back.tap()
+            XCTAssertTrue(app.buttons["cache-review"].waitForExistence(timeout: 5))
+            saveScreenshot(app, named: "New offer still calls after closing the first")
+        }
+        XCTAssertTrue(answers.withLock { $0.isEmpty })
+        XCTAssertNil(try poll(update(second), key: key).cacheAnswer)
+    }
+    #endif
+
+    func testCafeWithoutAReaderExplainsWhyTheRoomHasNoEntrance() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-MacLoungeUITestFrozenClock",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let poll = MacPoll(metrics: Metrics(cpuPercent: 0, memoryUsed: 5, memoryTotal: 10, diskFree: nil), receipt: nil)
+        try withDashboardUpdates(poll, key: key) {
+            XCTAssertTrue(waitFor(app.buttons["linkStatus"], label: "Connected via USB", timeout: 5))
+            XCTAssertTrue(app.buttons["linkStatus"].isHittable)
+            XCTAssertFalse(app.buttons["cafe-open"].exists)
+            openManagementPage("Settings", in: app)
+            let status = app.staticTexts["cafe-availability"]
+            guard status.waitForExistence(timeout: 4) else { return XCTFail("Missing team activity status") }
+            reveal(status, in: app, checkHitPoint: false)
+            XCTAssertEqual(status.label, "Team records are unavailable. Activity can’t be verified.")
+            saveScreenshot(app, named: "Settings without a team reader")
+            closeManagementPage("Settings", in: app)
+            XCTAssertFalse(app.buttons["cafe-open"].exists)
+        }
+    }
+
     func testRoomShowsAnUnmeasuredCPUAndARealZeroThenOpensWeeklyReview() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestCatStaysOnCushion",
@@ -4616,6 +4781,7 @@ final class DashboardTests: XCTestCase {
         }
         try withDashboardUpdates(frame(0), key: key) {
             XCTAssertTrue(reading("now 0 percent"))
+            XCTAssertFalse(app.buttons["cafe-open"].exists, "Metrics do not supply public team activity")
             saveScreenshot(app, named: "Room measured zero CPU")
             openManagementMenu(in: app)
             tapMenuItem("Weekly Review", in: app, screenshot: "Room menu with Weekly Review")

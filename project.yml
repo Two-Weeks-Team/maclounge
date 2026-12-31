@@ -78,6 +78,12 @@ targets:
       - Tests/iPhoneUnit
       - path: Apps/iPhone/PhoneCacheChoice.swift
       - path: Apps/iPhone/UsageGraph.swift
+      - path: Apps/iPhone/CafeVisit.swift
+      - path: Apps/iPhone/CafeFloor.swift
+      - path: Apps/Shared/LoungeArt/cafe-scene.json
+        buildPhase: resources
+      - path: Apps/Shared/LoungeArt/cafe-animals.json
+        buildPhase: resources
     dependencies:
       - package: MacLoungeKit
     settings:
@@ -87,7 +93,11 @@ targets:
   MacLoungePhoneUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [Tests/iPhoneUI]
+    sources:
+      - Tests/iPhoneUI
+      - path: Tests/iPhoneUnit
+        includes: ["CafePublic/*.json"]
+        buildPhase: resources
     dependencies:
       - target: MacLoungePhone
       - package: MacLoungeKit

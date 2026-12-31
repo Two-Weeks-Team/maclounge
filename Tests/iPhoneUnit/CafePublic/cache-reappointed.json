@@ -1,0 +1,52 @@
+{
+  "agents": [
+    {
+      "agent_id": "actor-12",
+      "assignment_id": "assignment-53",
+      "evidence": [
+        {
+          "device_id": "mac-a",
+          "seq": 12,
+          "stream": "cache"
+        }
+      ],
+      "roles": [
+        "reviewer"
+      ]
+    }
+  ],
+  "device_id": "mac-a",
+  "events": [
+    {
+      "agent_id": "actor-12",
+      "case_id": "case-22",
+      "kind": "cache_read",
+      "measured_at": "2030-01-01T00:00:36Z",
+      "ref": {
+        "device_id": "mac-a",
+        "seq": 12,
+        "stream": "cache"
+      },
+      "role": "reviewer",
+      "seq": 12,
+      "source_revision": 1
+    }
+  ],
+  "measured_at": "2030-01-01T00:00:36Z",
+  "redacted": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+  ],
+  "retained_after": 0,
+  "seq": 12,
+  "status": "full"
+}
