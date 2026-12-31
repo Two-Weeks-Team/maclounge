@@ -151,6 +151,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
     /// A saved suggestion and its current status, never the Mac's observation log.
     public private(set) var readGap: ReadGapCard?
     public private(set) var readGapReceipt: SharingReceipt?
+    public internal(set) var weekly: WeeklyPage?
 
     public init(metrics: Metrics, receipt: ActionReceipt?, visit: VisitSignal? = nil, storage: MacStorage? = nil,
                 lounge: LoungeRoom? = nil, agent: AgentUpdate? = nil, loungeCard: LoungeCard? = nil, darkAppearance: Bool? = nil,
@@ -236,6 +237,7 @@ public struct MacPoll: Codable, Equatable, Sendable {
         readGapReceipt = allowed ? try? container.decodeIfPresent(SharingReceipt.self, forKey: .readGapReceipt) : nil
         // So is a room with a theme or item this app does not know.
         lounge = try? container.decodeIfPresent(LoungeRoom.self, forKey: .lounge)
+        weekly = allowsWeekly ? try? container.decodeIfPresent(WeeklyPage.self, forKey: .weekly) : nil
     }
 
     /// Attach only a frame issued by the disk host. The transport must still
@@ -297,6 +299,7 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     /// handled. Earlier apps omit it.
     public let cacheReturn: CacheReturnRequest?
     public let readGapAnswer: ReadGapAnswer?
+    public internal(set) var weeklyRead: WeeklyRead?
 
     public init(action: ActionRequest?, visit: VisitSignal? = nil, storage: PhoneStorage? = nil,
                 loungeAcknowledgement: LoungeAcknowledgement? = nil, agent: AgentRequest? = nil, loungeReply: LoungeReply? = nil,
@@ -335,6 +338,8 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
         // A concurrent sharing change takes precedence even if this version cannot decode the new choice.
         readGapAnswer = container.contains(.sharingAnswer) ? nil
             : try? container.decodeIfPresent(ReadGapAnswer.self, forKey: .readGapAnswer)
+        weeklyRead = container.contains(.sharingAnswer) || container.contains(.projectAnswer) ? nil
+            : try? container.decodeIfPresent(WeeklyRead.self, forKey: .weeklyRead)
         cacheAnswer = try? container.decodeIfPresent(CacheAnswer.self, forKey: .cacheAnswer)
         cacheReturn = try? container.decodeIfPresent(CacheReturnRequest.self, forKey: .cacheReturn)
         roomCapabilities = try? container.decodeIfPresent([String].self, forKey: .roomCapabilities)

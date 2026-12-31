@@ -165,6 +165,12 @@ struct PhoneCacheChoice: Equatable {
         cache.dismissSecond()
     }
 
+    /// Retire the open review without losing a saved answer or its receipt.
+    mutating func disconnect() {
+        if cache.offer != nil { session = UUID() }
+        interrupt()
+    }
+
     /// Retire actions and open confirmations but keep the key for a later read-only lookup.
     mutating func pause(now: TimeInterval) {
         if mayQuery || cache.offer != nil || cache.returned != nil {
@@ -194,6 +200,12 @@ struct PhoneCacheChoice: Equatable {
         if cache.scope != scope {
             pause(now: now)
             cache.scope = scope
+        }
+        // An offer that comes back after a gap needs a new review, even with the same ID.
+        if let old = cache.offer, !continuous || (mayQuery && poll.cacheShared != true)
+            || poll.storage?.withheld == true || old.id != poll.cacheOffer?.id
+            || old.target != poll.cacheOffer?.target || old.revision != poll.cacheOffer?.revision {
+            session = UUID()
         }
         mayQuery = poll.cacheShared == true
         if !continuous {

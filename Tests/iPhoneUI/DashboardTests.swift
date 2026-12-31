@@ -430,6 +430,25 @@ final class DashboardTests: XCTestCase {
             let rect = CGRect(x: cut, y: topCut, width: CGFloat(picture.width) - 2 * cut, height: CGFloat(picture.height) - topCut - cut)
             return picture.cropping(to: rect).flatMap { UIImage(cgImage: $0).pngData() }
         }
+        // At maximum type the board scrolls back to its first sentence as its height changes.
+        // An element screenshot can use the previous scroll offset to crop the new frame.
+        // Compare a fixed strip of the app instead, including every visible row below the status bar.
+        func visibleBoard(_ image: UIImage, top: CGFloat, inset: CGFloat) -> Data? {
+            guard let picture = image.cgImage else { return nil }
+            let side = (16 + inset) * image.scale // expanded board padding + the same horizontal inset
+            let y = top * image.scale
+            let rect = CGRect(x: side, y: y, width: CGFloat(picture.width) - 2 * side,
+                              height: CGFloat(picture.height) - y)
+            // Compare the pixels exactly. Identical opaque pixels can be encoded as RGB or RGBA.
+            guard !rect.isEmpty, let strip = picture.cropping(to: rect),
+                  let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: strip.width, height: strip.height,
+                                          bitsPerComponent: 8, bytesPerRow: strip.width * 4, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let pixels = context.data else { return nil }
+            context.draw(strip, in: CGRect(x: 0, y: 0, width: strip.width, height: strip.height))
+            return Data(bytes: pixels, count: context.bytesPerRow * strip.height)
+        }
         /// Watches the TV and the board while a new state arrives, until a moment after it is there. Without a fade they
         /// show the old picture and then the new one; a fade adds the pictures in between, with both states' words.
         func nothingLeftOver(_ state: String, arrived: XCUIElement, within wait: TimeInterval = 8) {
@@ -443,8 +462,12 @@ final class DashboardTests: XCTestCase {
             var there: Date?
             while Date() < end {
                 for (name, element, inset) in panels where element.exists {
-                    let shot = element.screenshot()
-                    if let picture = inside(shot, by: inset, statusBar: statusBar), seen[name, default: []].last != picture {
+                    let fixed = largest && name == "board"
+                    let shot = fixed ? app.screenshot() : element.screenshot()
+                    let sample = fixed ? visibleBoard(shot.image, top: statusBar, inset: inset)
+                                       : inside(shot, by: inset, statusBar: statusBar)
+                    guard let picture = sample else { return XCTFail("Missing \(name) pixels for \(state)") }
+                    if seen[name, default: []].last != picture {
                         seen[name, default: []].append(picture)
                         shots[name, default: []].append(shot)
                     }
@@ -4569,6 +4592,48 @@ final class DashboardTests: XCTestCase {
         }
     }
 
+    func testRoomShowsAnUnmeasuredCPUAndARealZeroThenOpensWeeklyReview() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestCatStaysOnCushion",
+                               "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        let key = try registerTestMac(in: app)
+        let graph = app.descendants(matching: .any)["metricsHistory"]
+        let control = app.buttons["historyDisplay"]
+        func frame(_ cpu: Double?) -> MacPoll {
+            MacPoll(metrics: Metrics(cpuPercent: cpu, memoryUsed: 5, memoryTotal: 10, diskFree: nil), receipt: nil)
+        }
+        func reading(_ detail: String) -> Bool {
+            wait { graph.label == "CPU Usage History" && (graph.value as? String)?.contains(detail) == true }
+        }
+
+        try withDashboardUpdates(frame(nil), key: key) {
+            selectAutomaticGraph(in: app)
+            control.tap()
+            tapMenuItem("Keep CPU", in: app)
+            XCTAssertTrue(reading("0 readings, unavailable"))
+            saveScreenshot(app, named: "Room without CPU readings")
+        }
+        try withDashboardUpdates(frame(0), key: key) {
+            XCTAssertTrue(reading("now 0 percent"))
+            saveScreenshot(app, named: "Room measured zero CPU")
+            openManagementMenu(in: app)
+            tapMenuItem("Weekly Review", in: app, screenshot: "Room menu with Weekly Review")
+            XCTAssertTrue(app.staticTexts["No weekly record"].waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["weekly-moved"].exists)
+            XCTAssertFalse(app.buttons["weekly-measurement"].exists)
+            saveScreenshot(app, named: "Weekly Review without a provider")
+            app.buttons["Done"].tap()
+            XCTAssertTrue(app.buttons["managementMenu"].waitForExistence(timeout: 5))
+            XCTAssertTrue(reading("now 0 percent"))
+        }
+        try withDashboardUpdates(frame(nil), key: key) {
+            XCTAssertTrue(reading("last 0 percent, current unavailable"))
+            saveScreenshot(app, named: "No current CPU reading after zero")
+            selectAutomaticGraph(in: app)
+        }
+    }
+
     func testPinnedGraphKeepsReceivingReadingsAndCanResumeRotation() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestReduceMotion", "-MacLoungeUITestCatStaysOnCushion",
@@ -5279,6 +5344,11 @@ final class DashboardTests: XCTestCase {
         try withVisitHost(host, update: update, key: key) {
             reveal(app.buttons["managementMenu"], in: app)
             openManagementMenu(in: app)
+            // At AX XXXL the fourth row is clipped by the system menu, even though
+            // XCTest reports its off-menu center as hittable. Scroll from a visible row.
+            let actions = app.buttons["Mac Actions"]
+            XCTAssertTrue(actions.waitForExistence(timeout: 5))
+            actions.swipeUp(velocity: .slow)
             tapMenuItem("Invite to Your Mac", in: app)
             reveal(cat, in: app)
             XCTAssertTrue(waitFor(status, label: "Visiting your Mac", timeout: 15))
@@ -6385,7 +6455,7 @@ final class DashboardTests: XCTestCase {
                 scrolls += 1
             }
             XCTAssertTrue(item.waitForExistence(timeout: 4), "\(title) should be listed.")
-            guard let center = settledCenter(of: item, in: app) else {
+            guard let center = settledCenter(of: item, in: app, menuRow: title) else {
                 XCTFail("\(title) is not reachable: no settled, hittable frame on screen.")
                 return
             }
@@ -6402,7 +6472,7 @@ final class DashboardTests: XCTestCase {
     /// A swipe scrolls the menu, but a swipe that lands while the menu is laid out again closes it. So the menu is only
     /// scrolled for a row below its visible edge, or for a row on screen that stays covered for a second. A row that
     /// cannot take the tap for a moment while the dashboard behind the menu updates is read again instead.
-    private func settledCenter(of element: XCUIElement, in app: XCUIApplication) -> CGPoint? {
+    private func settledCenter(of element: XCUIElement, in app: XCUIApplication, menuRow: String? = nil) -> CGPoint? {
         let screen = app.frame
         var deadline = Date.now.addingTimeInterval(10)
         var previous: CGRect?
@@ -6415,6 +6485,28 @@ final class DashboardTests: XCTestCase {
             let values = [frame.origin.x, frame.origin.y, frame.width, frame.height]
             let usable = values.allSatisfy(\.isFinite) && !frame.isEmpty
             if usable, frame == previous {
+                // A system menu can clip a hittable row even when the collection view reports
+                // the entire screen height. Scroll inside its actual ancestors before the one tap.
+                if let menuRow {
+                    let containers = app.otherElements.containing(.button, identifier: menuRow)
+                    let viewport = containers.allElementsBoundByAccessibilityElement
+                        .reduce(screen) { $0.intersection($1.frame) }
+                    guard viewport.width >= 44, viewport.height >= 44 else { return nil }
+                    let visible = frame.intersection(viewport)
+                    let center = CGPoint(x: frame.midX, y: frame.midY)
+                    if visible.height < min(frame.height, 44) || !visible.contains(center) {
+                        guard scrolls < 3 else { return nil }
+                        let from = app.coordinate(withNormalizedOffset: .zero)
+                            .withOffset(CGVector(dx: viewport.midX, dy: viewport.midY))
+                        let dy = viewport.height * (center.y > viewport.midY ? -0.35 : 0.35)
+                        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: dy)),
+                                   withVelocity: .slow, thenHoldForDuration: 0.1)
+                        scrolls += 1
+                        previous = nil
+                        covered = 0
+                        continue
+                    }
+                }
                 // The middle of the part of the row on screen: at the largest text the menu can run past the bottom of the
                 // screen, and a row whose top 44 points show can be tapped there.
                 let center = CGPoint(x: frame.midX, y: (frame.minY + min(frame.maxY, screen.maxY)) / 2)

@@ -1,6 +1,23 @@
 import MacLoungeKit
 import SwiftUI
 
+/// Local layout preferences for the two existing labels. No extra views, hit targets or accessibility elements.
+/// The enclosing sheet compares the label values in this layout pass without retaining them.
+struct CachePosterLabels: PreferenceKey {
+    struct LabelBounds {
+        enum Field { case project, amount, controls }
+        let field: Field
+        let text: String
+        let bounds: Anchor<CGRect>
+    }
+
+    static var defaultValue: [LabelBounds] { [] }
+
+    static func reduce(value: inout [LabelBounds], nextValue: () -> [LabelBounds]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
 /// One illustrated panel per decision. The artwork never supplies a status or a value.
 struct BuildPoster<Footer: View>: View {
     let project: String?
@@ -18,12 +35,22 @@ struct BuildPoster<Footer: View>: View {
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .printed(.white, radius: 18, depth: 1)
                         .accessibilityIdentifier(project == nil ? "cache-original" : "cache-project")
+                        .anchorPreference(key: CachePosterLabels.self, value: .bounds) { rect in
+                            project.map { name in
+                                [.init(field: .project, text: name, bounds: rect)]
+                            } ?? []
+                        }
                     Text(value)
                         .font(type.isAccessibilitySize ? .largeTitle.weight(.black) : .system(size: 43, weight: .black, design: .rounded))
                         .minimumScaleFactor(0.72)
                         .monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier(project == nil ? "cache-count" : "cache-size")
+                        .anchorPreference(key: CachePosterLabels.self, value: .bounds) { rect in
+                            project.map { _ in
+                                [.init(field: .amount, text: value, bounds: rect)]
+                            } ?? []
+                        }
                     Text(caption).font(.headline)
                         .fixedSize(horizontal: false, vertical: true)
                 }

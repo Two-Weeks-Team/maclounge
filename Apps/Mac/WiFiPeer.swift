@@ -146,10 +146,10 @@ private final class WiFiPoll {
         stage = "waiting for the authenticated reply"
         do {
             let context = SessionCipher.Context.wifi(mac: macChallenge, phone: challenge)
-            let encrypted = try SessionCipher.seal(poll(), key: key, context: context, direction: .toPhone)
+            let encrypted = try poll().sealedWeeklyPoll(key: key, context: context)
             // The Wi-Fi request prefixes the Mac challenge to the framed ciphertext.
             var request = macChallenge
-            request.append(try Wire.encode(MacRequest.poll(encrypted)))
+            request.append(try Wire.encode(encrypted))
             connection.send(content: request, completion: .contentProcessed { [weak self] error in
                 Task { @MainActor in
                     guard let self, self.waiter != nil else { return }
