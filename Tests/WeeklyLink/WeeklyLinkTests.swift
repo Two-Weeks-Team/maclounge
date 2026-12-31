@@ -171,6 +171,7 @@ import MacLoungeKit
 
     static func main() throws {
         let samples = try JSONDecoder().decode([String: Data].self, from: FileHandle.standardInput.readDataToEndOfFile())
+        try published(samples)
         let fixtures: [(String, Int64?, Int64?, Int64?, Int64?)] = [
             ("v1", nil, nil, 2, nil), ("missing-source", nil, nil, 2, nil),
             ("swift-service", 17, 2, 2, 4), ("zero", 0, 1, nil, nil),
@@ -225,6 +226,163 @@ import MacLoungeKit
         try boundaries(data)
         try revocation(data)
         print(String(decoding: try JSONEncoder().encode(passed), as: UTF8.self))
+    }
+
+    static func published(_ samples: [String: Data]) throws {
+        let v1 = samples["v1"]!
+        let f = Round(v1, version: .v1, installed: false)
+        f.phone.install(f.reader)
+        var saved = WeeklyPublication(permit: f.source.permit!, question: nil, bytes: v1)
+        var reads = 0
+        f.host.install(authority: f.source) {
+            reads += 1
+            return saved
+        }
+        let idle = try f.exchange()
+        expect("publication-closed", idle.1.weeklyRead == nil && reads == 0 && f.source.checks == 0)
+        f.reader.permit?.asOfUTC -= 1
+        f.open()
+        let early = try f.exchange()
+        expect("publication-604799", f.record.phase == .inProgress && f.cleared &&
+               early.1.weeklyRead == nil && reads == 0)
+        f.reader.permit?.asOfUTC += 1
+        f.reader.weeklyChanged?()
+        let first = try f.exchange()
+        expect("publication-request", first.1.weeklyRead?.step == 0 && reads == 1)
+        let answer = try f.exchange()
+        expect("publication-ready", answer.0.weekly?.data == v1 && f.record.phase == .ready &&
+               f.record.report?.summary.observed?.movedBytes == 1600 &&
+               f.record.report?.summary.earned?.emptyDeltaBytes == nil)
+        let continued = try f.exchange()
+        expect("publication-once", reads == 1 && continued.0.weekly?.data == nil && f.source.reads == 0)
+        f.record.close()
+        try f.exchange()
+        expect("publication-closed-again", reads == 1 && f.cleared && !f.host.hasPage)
+
+        // A new question may reread that publication, not silently replace it
+        // with a different, individually valid summary of the same period.
+        f.open()
+        try f.exchange()
+        try f.exchange()
+        expect("publication-reopens", f.record.phase == .ready && reads == 2)
+        f.record.close()
+        var fields = try JSONSerialization.jsonObject(with: v1) as! [String: Any]
+        var observed = fields["observed"] as! [String: Any]
+        observed["movedBytes"] = 1601
+        fields["observed"] = observed
+        let other = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+        expect("publication-valid-control", CacheMetricSummary.read(other, fromUTC: saved.permit.fromUTC,
+               asOfUTC: saved.permit.asOfUTC, current: { true })?.observed?.movedBytes == 1601)
+        saved = WeeklyPublication(permit: saved.permit, question: nil, bytes: other)
+        f.open()
+        try f.exchange()
+        let changed = try f.exchange()
+        expect("publication-conflict", changed.0.weekly == nil && f.cleared && reads == 3)
+        f.source.permit?.publication = UUID()
+        f.reader.permit?.publication = f.source.permit!.publication
+        saved = WeeklyPublication(permit: f.source.permit!, question: nil, bytes: other)
+        f.reader.weeklyChanged?()
+        try f.exchange()
+        try f.exchange()
+        expect("publication-new", f.record.report?.summary.observed?.movedBytes == 1601 && reads == 4)
+
+        // Same canonical payload and week, independently saved metadata.
+        for edit in ["device", "registration", "reader", "sharing", "selection", "connection",
+                     "publication", "window", "period", "tag", "format", "absent", "wrong-bytes",
+                     "revoked-during-read", "not-allowed", "other-project", "incomplete-week"] {
+            let r = Round(v1, version: .v1, installed: false)
+            r.phone.install(r.reader)
+            var prior = r.source.permit!
+            switch edit {
+            case "device": prior.device = UUID()
+            case "registration": prior.registration = UUID()
+            case "reader": prior.reader = UUID()
+            case "sharing": prior.sharing = UUID()
+            case "selection": prior.selection = UUID()
+            case "connection": prior.connection = UUID()
+            case "publication": prior.publication = UUID()
+            case "window": prior.window = WeeklyWindow(until: prior.window.deadline)
+            case "period": prior.fromUTC -= 604_800
+            case "tag": prior.registrationTag = "another-pair"
+            case "format": prior.format = .v2
+            case "not-allowed": r.source.permit = nil
+            case "other-project": r.source.permit?.selection = UUID()
+            case "incomplete-week": r.source.permit?.asOfUTC -= 1
+            default: break
+            }
+            let original = WeeklyPublication(permit: prior, question: nil,
+                                             bytes: edit == "wrong-bytes" ? samples["zero"]! : v1)
+            var calls = 0
+            r.host.install(authority: r.source) { [source = r.source] in
+                calls += 1
+                if edit == "revoked-during-read" { source.revoke() }
+                return edit == "absent" ? nil : original
+            }
+            r.open()
+            try r.exchange()
+            let response = try r.exchange()
+            let blocked = ["not-allowed", "other-project", "incomplete-week"].contains(edit)
+            expect("publication-held-" + edit, response.0.weekly == nil && r.cleared &&
+                   !r.host.hasPage && calls == (blocked ? 0 : 1))
+        }
+
+        let pending = Round(v1, version: .v1, installed: false)
+        pending.phone.install(pending.reader)
+        let bound = WeeklyPublication(permit: pending.source.permit!, question: nil, bytes: v1)
+        pending.host.install(authority: pending.source) { bound }
+        pending.open()
+        try pending.exchange()
+        expect("publication-queued", pending.host.hasPage)
+        pending.source.revoke()
+        expect("publication-cancelled", !pending.host.hasPage && pending.host.page(registration: pending.tag) == nil)
+        try pending.exchange()
+        expect("publication-discarded", pending.cleared && pending.record.question == nil)
+
+        for name in ["swift-service", "zero", "missing-source", "wrong-id", "no-id", "not-selected"] {
+            let r = Round(v1, installed: false)
+            r.phone.install(r.reader)
+            var published: WeeklyPublication?
+            var loads = 0
+            r.host.install(authority: r.source) {
+                loads += 1
+                return published
+            }
+            r.open()
+            let id = r.record.question!.id
+            r.reader.acceptedID = id
+            r.source.acceptedID = name == "not-selected" ? UUID() : id
+            published = WeeklyPublication(permit: r.source.permit!,
+                                          question: name == "no-id" ? nil : (name == "wrong-id" ? UUID() : id),
+                                          bytes: samples[name] ?? samples["zero"]!)
+            try r.exchange()
+            let delivered = try r.exchange()
+            guard samples[name] != nil else {
+                expect("publication-v2-held-" + name, r.cleared && !r.host.hasPage &&
+                       loads == (name == "not-selected" ? 0 : 1))
+                continue
+            }
+            let report = r.record.report
+            let seconds: Int64? = name == "zero" ? 0 : (name == "swift-service" ? 17 : nil)
+            expect("publication-v2-" + name, report != nil && report?.summary.spent?.iphoneSeconds == seconds &&
+                   delivered.0.weekly?.data == samples[name] && loads == 1)
+            r.record.toggle(seconds == nil ? .moved : .reviewTime, for: r.record.question!)
+            expect("publication-open-" + name, !r.record.expanded.isEmpty)
+            if name == "swift-service" {
+                r.reader.permit?.selection = UUID()
+                r.phone.check()
+            } else if name == "zero" {
+                r.source.revoke()
+                r.reader.revoke()
+            } else {
+                r.phoneTag = "replacement"
+                r.phone.check()
+            }
+            expect("publication-clear-" + name, r.cleared && r.record.question == nil)
+            let late = r.phone.reply(to: delivered.0, continuous: true)
+            let status = try r.returnStatus(r.status(), late, r.context)
+            r.host.receive(status, registration: r.tag, interrupted: false)
+            expect("publication-late-" + name, late == nil && r.cleared && loads == 1 && !r.host.hasPage)
+        }
     }
 
     static func projectScope(_ data: Data) throws {
