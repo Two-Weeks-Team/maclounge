@@ -543,6 +543,10 @@ class Core(History, Persistence, Proposals):
             event,
         )[0][0]
         if kind == "receipt" and event:
+            from . import revisions
+
+            if body.get("state") in revisions.SETTLED:
+                revisions.withdraw_suggestions(self, event)
             # An approved action keeps its task running until the receipt settles.
             running = body.get("state") in ("pending_undo", "executing")
             self.enqueue_bridge(

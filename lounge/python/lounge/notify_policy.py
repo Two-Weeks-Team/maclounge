@@ -13,10 +13,12 @@ proposing again shows the rejections. Nothing here sends anything.
 """
 
 import json
+import re
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cottage.core import canonical, require, sha, stamp, uid
+from cottage.revisions import COURTESY, META, OWNER, norm
 
 NS, LOG, PROPOSALS, LABELS = (
     "notify_policy",
@@ -673,3 +675,169 @@ def feedback_hint(c, person, event):
         + " Use it only when the post leaves unclear whether it asks for the goal's own work."
         + " Help that is only indirect never makes a post relevant."
     )
+
+
+# Suggestions (ML06.1): one card for a promise still open in the ledger, from sources the room allowed. A suggestion
+# never asks for approval, never changes the person's own rule and never runs anything.
+SUGGESTIONS = "team_suggestions"
+THANKS = re.compile(r"감사|고마|고맙|thank", re.I)
+DEADLINE = re.compile(r"마감|기한|납기|까지|\b(?:due|deadline)\b", re.I)
+
+
+def just_thanks(text):
+    # “감사 보고서” (audit report) and requests that start with thanks are not greetings.
+    clauses = [s.strip() for s in re.split(r"[.!。~\n]+", text) if s.strip()]
+    return bool(THANKS.search(text)) and all(
+        words in ("감사", "고마워") or COURTESY.fullmatch(words) for words in clauses
+    )
+
+
+def promise_facts(event):
+    """Compare delivery terms, not how important a personal alert would be."""
+    from .graph.compile import DELIVER
+
+    def terms(value):
+        if not isinstance(value, str):
+            return []
+        # A due date can be separate from the delivery clause. Ignore adjacent room notes.
+        return [
+            norm(clause)
+            for clause in re.split(r"\.(?=\s|$)|[!。\n]+", value)
+            if DELIVER.search(clause) or DEADLINE.search(clause)
+        ]
+
+    facts = {}
+    for key, value in (event.get("payload") or {}).items():
+        if key in META:
+            continue
+        if key in ("due_at", "deadline", "recipient", "recipients", "attendees", "deliverable"):
+            facts[key] = norm(value)
+        elif clauses := terms(value):
+            facts[key] = clauses
+    return terms(event.get("subject")), facts
+
+
+# A mention, question or negation is insufficient evidence of completion.
+DONE = re.compile(
+    r"(?:(?:고객(?:에게)?\s+전달\s+)?완료(?:했습니다|됐습니다|되었습니다|했어요)?|끝냈(?:습니다|어요)|처리했(?:습니다|어요)"
+    r"|(?:(?:it(?: is|'s)|the (?:promised )?(?:task|report) is|I(?: have|'ve)) )?(?:done|finished))[.!]*",
+    re.I,
+)
+LATER = re.compile(r"나중에|미루|미뤄|later|postpone", re.I)
+
+
+def attention(c, person, evidence, rules, focused=False):
+    """How one piece of current evidence reaches the person: silent, ask, hold or propose.
+
+    rules are the room's confirmed rules (confirmed, version, sources). Unconfirmed rules ask first; a source their list does
+    not name or the ledger does not hold for this evidence, a commitment the ledger settled or replaced, thanks and done stay silent; later and focus hold. A
+    proposed change to the person's own rule asks for their consent and saves nothing. Otherwise the latest revision
+    is suggested once, as one card; an important correction is suggested once again. Nothing else is written."""
+    from .graph.compile import commitment
+    from .graph.goals import card_once, unresolved
+
+    p = evidence.get("payload") or {}
+    rows = c.q(
+        "SELECT object_key FROM revisions WHERE owner=? AND event_id=?",
+        OWNER,
+        evidence.get("id"),
+    )
+    key = rows[0][0] if rows else None
+
+    def out(decision, reason):
+        return dict(decision=decision, reason=reason, object_key=key)
+
+    if not isinstance(rules, dict) or rules.get("confirmed") is not True:
+        return out("ask", "room_rules")
+    # The source is the ledger's, not the caller's: the event this evidence names must be saved with the same source,
+    # and the room's list must name it exactly. A list given in some other form allows nothing.
+    sources = rules.get("sources")
+    eid = evidence.get("id")
+    found = c.data("SELECT data FROM events WHERE id=?", eid) if isinstance(eid, str) else []
+    saved = found[0] if found else None
+    if (
+        not isinstance(sources, (list, tuple))
+        or not all(isinstance(s, str) for s in sources)
+        or not isinstance(saved, dict)
+        or saved.get("source") != evidence.get("source")
+        or saved.get("source") not in sources
+    ):
+        return out("silent", "not_allowed")
+    # What is shown, how important it is and whether it is thanks, done or later come from the saved event. A quiet
+    # word or a proposed rule change that came with this evidence is kept as well: it can only hold or ask.
+    stored = saved.get("payload") if isinstance(saved.get("payload"), dict) else {}
+    given = p if isinstance(p, dict) else {}
+    if "notify_policy" in stored or "notify_policy" in given:
+        return out("ask", "consent")
+    if key is None or commitment(stored) != "customer":
+        return out("silent", "no_commitment")
+    head = unresolved(c, key)
+    if head is None:
+        return out("silent", "settled")
+    if head["event_id"] != evidence["id"]:
+        return out("silent", "superseded")
+    said = [x["text"] for x in (stored, given) if isinstance(x.get("text"), str)]
+    if any(just_thanks(t) for t in said):
+        return out("silent", "thanks")
+    if any(DONE.fullmatch(t.strip()) for t in said):
+        return out("silent", "done")
+    if any(LATER.search(t) for t in said):
+        return out("hold", "later")
+    if focused:
+        return out("hold", "focus")
+    slot = f"{person_key(person)}:{key}"
+    with c.tx():
+        # The earlier read keeps silent calls off the write lock. The CLI and
+        # daemon may have committed a change before this BEGIN IMMEDIATE.
+        head = unresolved(c, key)
+        if head is None:
+            return out("silent", "settled")
+        if head["event_id"] != eid:
+            return out("silent", "superseded")
+        rows = c.q(
+            "SELECT data FROM store_items WHERE ns=? AND key=?", SUGGESTIONS, slot
+        )
+        told = json.loads(rows[0][0]) if rows else None
+        if told and told["revision"] == head["revision"]:
+            return out("silent", "duplicate")
+        if told:
+            prior = c.data("SELECT data FROM events WHERE id=?", told["event_id"])
+            if not prior or promise_facts(prior[0]) == promise_facts(saved):
+                return out("silent", "minor_revision")
+        c.q(
+            "INSERT OR REPLACE INTO store_items(ns,key,data) VALUES(?,?,?)",
+            SUGGESTIONS,
+            slot,
+            canonical(
+                dict(head, person=person, rules=rules.get("version"), at=stamp())
+            ),
+        )
+        card_once(
+            c,
+            f"suggest-{sha(canonical([slot, eid]))[:16]}:{head['revision']}",
+            saved["id"],
+            decision="ask",
+            title="Still open: " + str(saved.get("subject") or key)[:60],
+            one_line=str(saved.get("subject") or "")[:100],
+            question="This promise is still open in the ledger. Nothing runs until you ask.",
+            evidence=[dict(label=saved["source"])],
+        )
+    return out("propose", "unresolved")
+
+
+def suggest(c, event_id, *, person, rules, focused):
+    """Suggest one event's open promise to the person on this Mac, through the bridge queue the Mac app reads.
+
+    Every input is explicit: the room's confirmed rules, the person, whether they are focused now and the id of an
+    event in this ledger. Only the saved event is read; nothing is assumed, turned on or trusted from elsewhere, and
+    nothing runs. Nothing calls this on its own: there is no stored confirmed room rule to call it with."""
+    person_key(person)
+    require(isinstance(focused, bool), "focused")
+    found = (
+        c.data("SELECT data FROM events WHERE id=?", event_id)
+        if isinstance(event_id, str)
+        else []
+    )
+    if not found:
+        return dict(decision="silent", reason="not_found", object_key=None)
+    return attention(c, person, found[0], rules, focused=focused)

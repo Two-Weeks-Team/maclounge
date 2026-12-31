@@ -14,7 +14,7 @@ from typing import TypedDict
 
 from cottage.core import stamp
 from cottage.persistence import CottageCheckpointSaver, CottageStore
-from cottage.revisions import OWNER, head
+from cottage.revisions import OWNER, SETTLED, head
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
 from lounge.telemetry import untraced
@@ -23,7 +23,6 @@ STEPS = ["read", "propose", "wait", "verify"]
 # A request expires 24 hours after it is made. The goal reminds the user once, halfway there.
 REMIND_BEFORE_EXPIRY = timedelta(hours=12)
 BUDGET = 2
-SETTLED = ("done", "failed", "cancelled", "blocked", "unknown")
 
 
 class Goal(TypedDict, total=False):
@@ -81,6 +80,33 @@ def decision(c, request):
 def receipt(c, request):
     rows = c.data("SELECT data FROM receipts WHERE request_id=?", request)
     return rows[0] if rows else None
+
+
+def unresolved(c, key, owner=OWNER):
+    """The latest revision of a commitment while the ledger still holds it open, or None.
+
+    Only the ledger answers. A HandoffV1 offer lists the open items that stood when it was offered, so it is never read
+    here. Approved is not handled: a settled receipt for a request of the latest revision is, and so is a commitment
+    the owner resolved or left ambiguous."""
+    rows = c.q(
+        "SELECT revision,event_id,status FROM object_heads WHERE owner=? AND object_key=?",
+        owner,
+        key,
+    )
+    if not rows or rows[0][2] != "open":
+        return None
+    revision, event, _ = rows[0]
+    corrections = c.q(
+        "SELECT json_extract(data,'$.detail.decision') FROM signals"
+        " WHERE event=? AND json_extract(data,'$.kind')='correction' ORDER BY rowid DESC LIMIT 1",
+        event,
+    )
+    if corrections and corrections[0][0] in ("hold", "silent"):
+        return None
+    for r in c.data("SELECT data FROM approval_requests WHERE event=?", event):
+        if (got := receipt(c, r["id"])) and got["state"] in SETTLED:
+            return None
+    return dict(object_key=key, revision=revision, event_id=event)
 
 
 def reply_result_title(result):

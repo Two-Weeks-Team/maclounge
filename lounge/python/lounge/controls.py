@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 
 from cottage.core import canonical, require, scrub, sha, stamp
+from cottage.revisions import withdraw_suggestions
 
 from . import retrieval
 from .paths import DATA
@@ -28,6 +29,7 @@ def correct(c, id, decision, note=""):
         )
         if decision in ("silent", "hold"):
             # The user set this item aside: its card closes on both devices, and a reply drafted for it is not sent.
+            withdraw_suggestions(c, event)
             c.enqueue_bridge("decided", dict(id=id, verdict_id=id), event)
         return c.add(
             "preferences",
@@ -319,6 +321,16 @@ def forget_in_backups(home, event, ask=True, live=()):
     return sorted(unfinished)
 
 
+def forget_suggestions(c, event):
+    from .notify_policy import SUGGESTIONS
+
+    c.q(
+        "DELETE FROM store_items WHERE ns=? AND json_extract(data,'$.event_id')=?",
+        SUGGESTIONS,
+        event,
+    )
+
+
 def scrub_copy(c, events):
     c.q("PRAGMA wal_checkpoint(TRUNCATE)")
     c.q("BEGIN IMMEDIATE")
@@ -357,6 +369,8 @@ def scrub_copy(c, events):
                     c.q("DELETE FROM graph_proposal_decisions WHERE id=?", pid)
             if "bridge_queue" in c.tables:
                 c.q("DELETE FROM bridge_queue WHERE instr(body_json,?)>0", event)
+            if "store_items" in c.tables:
+                forget_suggestions(c, event)
             if {"store_items", "evidence"} <= c.tables:
                 retrieval.forget_copies(c, event)
             c.q("DELETE FROM events WHERE id=?", event)
@@ -442,6 +456,7 @@ def forget(c, event=None):
                 c.q("DELETE FROM graph_proposals WHERE id=?", pid)
                 c.q("DELETE FROM graph_proposal_decisions WHERE id=?", pid)
                 c.q("DELETE FROM bridge_queue WHERE instr(body_json,?)>0", pid)
+            forget_suggestions(c, eid)
             retrieval.forget_copies(c, eid)
             c.q("DELETE FROM events WHERE id=?", eid)
         if event is None:

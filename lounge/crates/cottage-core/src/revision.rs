@@ -148,6 +148,17 @@ fn resolve(c: &Core, i: &Value) -> Result<(Vec<String>, Option<&'static str>)> {
     Ok((vec![own], None))
 }
 
+pub(crate) fn withdraw_suggestions(c: &Core, event: &str) -> Result<()> {
+    for id in strings(
+        c,
+        "DELETE FROM bridge_queue WHERE event=? AND kind='card' AND json_extract(body_json,'$.id') GLOB 'suggest-*' RETURNING json_extract(body_json,'$.id')",
+        &[&event],
+    )? {
+        c.queue("decided", &json!({"id":id}), event)?;
+    }
+    Ok(())
+}
+
 fn supersede(c: &Core, key: &str, keep: &str, verdict: &str) -> Result<()> {
     let at = now();
     for event in strings(
@@ -155,6 +166,7 @@ fn supersede(c: &Core, key: &str, keep: &str, verdict: &str) -> Result<()> {
         "SELECT event_id FROM revisions WHERE owner=? AND object_key=? AND event_id!=?",
         &[&OWNER, &key, &keep],
     )? {
+        withdraw_suggestions(c, &event)?;
         let mut closed = false;
         for raw in strings(
             c,

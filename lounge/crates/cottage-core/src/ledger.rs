@@ -68,6 +68,12 @@ impl Core {
             params![kind, body.to_string(), now(), event],
         )?;
         if kind == "receipt" && !event.is_empty() {
+            if matches!(
+                body["state"].as_str(),
+                Some("done" | "failed" | "cancelled" | "blocked" | "unknown")
+            ) {
+                revision::withdraw_suggestions(self, event)?;
+            }
             // An approved action keeps its task running until the receipt settles.
             let running = matches!(body["state"].as_str(), Some("pending_undo" | "executing"));
             self.queue(
