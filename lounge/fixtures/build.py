@@ -75,6 +75,8 @@ doc = dict(
         text="12월 20일 정오 마감. 시제품 설명서 1부 제출.",
     ),
     url="https://example.invalid/notice",
+    # The source omits the year. Replay its original arrival with the 2026 calendar call.
+    ts="2026-12-15T09:47:16.448Z",
 )
 demo.append(
     record(

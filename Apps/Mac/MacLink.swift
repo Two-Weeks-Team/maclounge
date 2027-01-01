@@ -102,11 +102,8 @@ final class MacLink: ObservableObject {
     private var lounge = MacLoungeKeeper(file: .applicationSupport("Lounge.json", folder: "org.maclounge.mac"))
     private let overlay = VisitOverlay()
     // A poll must never restore a notice from one volume with another volume's pressure.
-    private struct DiskState: Codable {
-        let watch: StorageWatch
-        let pressure: StoragePressure
-    }
     private let diskStateFile = DurableFile.applicationSupport("StorageDisk.json", folder: "org.maclounge.mac")
+    @Published private(set) var diskSettingsSave = DiskSettingsSave.unreadable
     private var diskSavePending = false
     private var diskStateReadable = true
     private var storageWatch = StorageWatch()
@@ -240,18 +237,10 @@ final class MacLink: ObservableObject {
             if failed { self?.weekly.interrupt() }
         })
         do {
-            let decoder = JSONDecoder()
-            if let data = try diskStateFile.read() {
-                let state = try decoder.decode(DiskState.self, from: data)
-                storageWatch = state.watch
-                storagePressure = state.pressure
-            } else {
-                // Only a missing checkpoint permits migration. Never replay stale v2 files on a read error.
-                let watch = try storageWatchFile.read().map { try decoder.decode(StorageWatch.self, from: $0) }
-                let pressure = try storagePressureFile.read().map { try decoder.decode(StoragePressure.self, from: $0) }
-                storageWatch = watch ?? StorageWatch()
-                storagePressure = pressure ?? StoragePressure()
-            }
+            let state = try DiskCheckpoint.load(combined: diskStateFile.read(), legacyWatch: storageWatchFile.read,
+                                                legacyPressure: storagePressureFile.read)
+            storageWatch = state.watch
+            storagePressure = state.pressure
         } catch {
             diskStateReadable = false
             logger.error("Could not read disk state. Changes will stay in memory until relaunch.")
@@ -260,6 +249,9 @@ final class MacLink: ObservableObject {
         lowSpaceThreshold = storageWatch.threshold
         storageAlert = Self.shown(storagePressure.alert)
         storageTarget = storagePressure.policy.target
+        if diskStateReadable {
+            diskSettingsSave = .current(goal: storageTarget, threshold: lowSpaceThreshold)
+        }
         storageSession.onReply = { [weak self] request, reply in self?.logStorage(request, reply) }
         BridgeClient.shared.storageState = { [weak self] body in self?.cleanupHost(body) }
         // An error naming the frame that carries the current choice makes it sendable again; others change nothing.
@@ -602,13 +594,17 @@ final class MacLink: ObservableObject {
 
     private func saveDiskState() {
         guard diskStateReadable else { return }
+        let status: DiskSettingsSave
         do {
-            try diskStateFile.write(JSONEncoder().encode(DiskState(watch: storageWatch, pressure: storagePressure)))
+            try diskStateFile.write(JSONEncoder().encode(DiskCheckpoint(watch: storageWatch, pressure: storagePressure)))
             diskSavePending = false
+            status = .current(goal: storageTarget, threshold: lowSpaceThreshold)
         } catch {
             diskSavePending = true
+            status = diskSettingsSave.afterFailure(goal: storageTarget, threshold: lowSpaceThreshold)
             logger.error("Could not save the disk state.")
         }
+        if diskSettingsSave != status { diskSettingsSave = status }
     }
 
     private func logStorage(_ request: StorageRequest, _ reply: StorageReply) {

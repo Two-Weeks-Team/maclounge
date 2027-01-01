@@ -215,7 +215,7 @@ final class CacheTrialObservationTests: XCTestCase {
     func testStampOrProofSaveFailureDoesNotOfferOrInventEvidence() throws {
         let f = try Fixture()
         try f.add(8 * Fixture.day)
-        try f.ledger.update { $0.hostSequence = 0 }
+        try f.loadLegacyZeroSequence()
         XCTAssertNil(f.search())
         XCTAssertEqual(f.holds, [.stamp])
         XCTAssertTrue(f.pins.isEmpty)

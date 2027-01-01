@@ -10,6 +10,8 @@ struct LowSpaceSettings: View {
     @State private var cleanupNote: String?
 
     var body: some View {
+        let saveNotice = link.diskSettingsSave.notice(goal: link.storageTarget, threshold: link.lowSpaceThreshold,
+                                                      size: Self.gigabytes)
         VStack(alignment: .leading, spacing: 6) {
             Stepper(value: Binding(get: { link.lowSpaceThreshold },
                                    set: { link.setLowSpaceThreshold($0) }),
@@ -22,6 +24,17 @@ struct LowSpaceSettings: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let saveNotice {
+                Label {
+                    Text(saveNotice).fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                .font(.footnote)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(saveNotice))
+                .accessibilityIdentifier("diskSettingsSaveNotice")
+            }
             // Asked at any moment, answered from the readings here; parts that cannot be worked out say so.
             DisclosureGroup("Disk Now") {
                 DiskNowPanel(korean: false,
@@ -63,6 +76,10 @@ struct LowSpaceSettings: View {
                 if let cleanupNote { Text(cleanupNote).font(.caption).foregroundStyle(.orange) }
             }
             .font(.footnote)
+        }
+        .onChange(of: saveNotice, initial: true) { previous, notice in
+            guard notice != nil || previous != nil else { return }
+            AccessibilityNotification.Announcement(notice ?? "Disk settings warning cleared.").post()
         }
     }
 

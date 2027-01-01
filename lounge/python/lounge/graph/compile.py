@@ -301,6 +301,12 @@ def compile(spec, c, mode):
 
     def wrap(n):
         def execute(s, config):
+            # A delayed legacy save could include the last interrupt in the
+            # root. Keep it out of steps and route expressions on resume,
+            # leaving the stored checkpoint and pending writes intact.
+            if "__interrupt__" in s:
+                s = s.copy()
+                del s["__interrupt__"]
             rec = dict(
                 event_id=s["event"]["id"],
                 run_id=s["run_id"],

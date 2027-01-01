@@ -494,6 +494,12 @@ final class DashboardTests: XCTestCase {
                 XCTAssertTrue(element.waitForExistence(timeout: 5), state)
                 // A new state starts at its sentence, even after the user scrolled down to the buttons.
                 XCTAssertTrue(element.isHittable, state)
+                if largest && state == "pending_undo" {
+                    XCTAssertTrue(element.label.contains("Nothing has changed on your Mac yet. Undo stops it."))
+                    let change = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "From Dec 22")).firstMatch
+                    XCTAssertTrue(change.exists)
+                    XCTAssertLessThan(element.frame.maxY, change.frame.minY)
+                }
                 XCTAssertFalse(app.buttons["team-approve"].exists, state)
                 if state == "pending_undo" { XCTAssertTrue(app.buttons["team-revoke"].exists) }
                 else { XCTAssertFalse(app.buttons["team-revoke"].exists, state) }
@@ -949,13 +955,25 @@ final class DashboardTests: XCTestCase {
     /// The Mac could not save the answer: the iPhone stops sending it, shows what is saved, off, and says so. It sends a
     /// new answer only when the user chooses again.
     func testAnAnswerTheMacCouldNotSaveIsNotShownAsOn() throws {
+        try checkUnsavedChoice(largest: false)
+    }
+
+    func testAnUnsavedChoiceAtTheLargestText() throws {
+        try checkUnsavedChoice(largest: true)
+    }
+
+    private func checkUnsavedChoice(largest: Bool) throws {
         let app = XCUIApplication()
         app.launchArguments = ["-MacLoungeUITestCatStaysOnCushion", "-AppleLanguages", "(en)"]
+        if largest {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
         app.launch()
         let key = try registerTestMac(in: app)
         let asking = MacPoll(metrics: loungeMetrics, receipt: nil, phoneSharing: .notAsked)
         try withDashboardUpdates(asking, key: key, rejectLoungeReplies: true) {
             openSharingQuestion(app)
+            if largest { reveal(app.buttons["team-approve"], in: app) }
             app.buttons["team-approve"].tap()
         }
         let sent = try XCTUnwrap(try poll(asking, key: key).sharingAnswer)
@@ -966,11 +984,18 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(failed, key: key, rejectLoungeReplies: true) {
             openManagementPage("Settings", in: app)
             let toggle = app.switches["sharing-toggle"]
+            if largest { reveal(toggle, in: app) }
             XCTAssertTrue(toggle.waitForExistence(timeout: 5))
             XCTAssertEqual(toggle.value as? String, "0", "Not shown as on.")
-            XCTAssertTrue(app.staticTexts["sharing-unsaved"].label.contains("to receive requests and updates"))
+            let notice = app.staticTexts["sharing-unsaved"]
+            if largest { reveal(notice, in: app) }
+            XCTAssertTrue(notice.exists)
+            XCTAssertTrue(notice.label.contains("to receive requests and updates"))
+            XCTAssertTrue(notice.isHittable)
             XCTAssertFalse(app.buttons["sharing-retry-stop"].exists)
-            saveScreenshot(app, named: "Requests not saved")
+            saveScreenshot(app, named: largest ? "Requests not saved at largest text" : "Requests not saved")
+            if largest { reveal(toggle, in: app) }
+            XCTAssertTrue(toggle.switches.firstMatch.isHittable)
             toggle.switches.firstMatch.tap()
         }
         let again = try XCTUnwrap(try poll(failed, key: key).sharingAnswer)
@@ -4640,17 +4665,24 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(frame, key: key, rejectLoungeReplies: true) {
             guard entrance.waitForExistence(timeout: 5) else { return XCTFail("Missing café") }
             check("Largest room with cafe")
+            // A failed XCUI query can abort the gesture without running its Swift defer.
+            addTeardownBlock {
+                if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
+            }
             XCUIDevice.shared.orientation = .landscapeLeft
             defer { XCUIDevice.shared.orientation = .portrait }
-            // The window rotates before the controls. Measure their final frames,
-            // not the transform halfway through the orientation transition.
+            // Asking for a hit point during the transform can raise an XCTest exception.
+            // Require two matching, on-screen landscape layouts before the first hit test.
             var prior: [CGRect] = []
-            XCTAssertTrue(wait {
-                guard app.frame.width > app.frame.height, entrance.isHittable else { return false }
+            guard wait(until: {
+                let window = app.frame
+                guard window.width > window.height else { prior = []; return false }
                 let frames = [connection.frame, entrance.frame, menu.frame]
                 defer { prior = frames }
-                return prior == frames && entrance.frame.midX > app.frame.midX
-            })
+                return prior == frames && frames[1].midX > window.midX
+                    && frames.allSatisfy { !$0.isEmpty && window.contains($0) }
+                    && entrance.isHittable
+            }) else { return XCTFail("The café entrance did not settle in landscape") }
             check("Largest room with cafe landscape")
             entrance.tap()
             let back = app.buttons["cafe-back"]
@@ -7027,6 +7059,7 @@ extension DashboardTests {
         app.terminate()
         app.launch()
         XCTAssertTrue(waitFor(room, value: "Dark, Terracotta", timeout: 8), "the last look before the Mac answers")
+        saveScreenshot(app, named: "Room after relaunch before the Mac answers")
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
         XCTAssertGreaterThan(app.frame.width, app.frame.height)
@@ -7036,7 +7069,11 @@ extension DashboardTests {
         let cat = app.buttons["loungeCat"]
         reveal(cat, in: app)
         XCTAssertTrue(cat.isHittable)
-        saveScreenshot(app, named: "Landscape before the Mac answers")
+        // The application crop can retain the portrait bounds after rotation.
+        let landscape = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        landscape.name = "Landscape before the Mac answers"
+        landscape.lifetime = .keepAlways
+        add(landscape)
     }
 
     func testMenuOpenedBeforeTheMacConnectsStillOpensMacAgent() throws {

@@ -77,6 +77,8 @@ def c(request, tmp_path):
 
 def meeting(version, day):
     e = json.loads((ROOT / "fixtures/meeting.json").read_text())
+    # Both versions describe the fixed 2026 calendar fixture, regardless of the test date.
+    e["ts"] = "2026-12-16T09:00:00+09:00"
     e["payload"].update(
         source_account="google:work",
         occurrence="slot1",

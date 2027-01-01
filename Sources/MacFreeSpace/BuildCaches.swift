@@ -200,6 +200,49 @@ public struct CacheRecord: Codable, Equatable, Sendable {
     var hostStamps: [String: CacheHostTimes]?
     public init() {}
 
+    // V1 writers know only "cleaned". Version 2 was already treated as unreadable.
+    // Protect the first extended write, including a proposal that has no receipt yet.
+    private static let extendedVersion = 3
+    private var protectedFields: [String]?
+
+    private var extensionsPresent: [String] {
+        var names = [String]()
+        if phoneResults != nil { names.append("phoneResults") }
+        if phoneReturns != nil { names.append("phoneReturns") }
+        if hostSequence != nil { names.append("hostSequence") }
+        if hostStamps != nil { names.append("hostStamps") }
+        return names
+    }
+
+    private var hasEvidence: Bool {
+        if let hostSequence, hostSequence <= 0 { return false }
+        guard phoneReturns?.isEmpty != true, hostStamps?.isEmpty != true,
+              phoneResults?.isEmpty != true, phoneResults?.values.contains(where: { $0.isEmpty }) != true
+        else { return false }
+        return hostSequence != nil || phoneResults != nil || phoneReturns != nil || hostStamps != nil
+    }
+
+    // Shared with receipt projections. CacheLedger also checks the original JSON
+    // for fields that Codable cannot preserve.
+    var readable: Bool {
+        switch version {
+        case 1: return protectedFields == nil
+        case Self.extendedVersion: return hasEvidence && protectedFields == extensionsPresent
+        default: return false
+        }
+    }
+
+    fileprivate mutating func protectExtensions() throws {
+        let fields = extensionsPresent
+        guard !fields.isEmpty else {
+            guard protectedFields == nil else { throw CacheLedger.Unreadable() }
+            return
+        }
+        guard hasEvidence else { throw CacheLedger.Unreadable() }
+        if version == 1 { version = Self.extendedVersion }
+        protectedFields = fields
+    }
+
     /// Only allocate inside a ledger update. Missing order must not undo an effect or reset a counter.
     mutating func nextStamp(at time: Date) -> CacheHostStamp? {
         let last = hostSequence ?? 0
@@ -301,29 +344,102 @@ public struct CacheLedger: Sendable, CacheRecordUpdating {
 
     public struct Unreadable: Error {}
 
+    // An empty legacy lock cannot tell us whether a ledger was lost. Only a failed
+    // first transaction leaves this marker. Never unlink a lock under a waiting writer.
+    private static let uncommitted = Array("MacLounge.CacheLedger.first-write-failed\n".utf8)
+    private static func mayRetry(_ fd: Int32) -> Bool {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_nlink == 1, info.st_size == uncommitted.count else { return false }
+        var bytes = [UInt8](repeating: 0, count: uncommitted.count)
+        return pread(fd, &bytes, uncommitted.count, 0) == uncommitted.count && bytes == uncommitted
+    }
+
     public func read() throws -> CacheRecord {
-        guard FileManager.default.fileExists(atPath: url.path) else { return CacheRecord() }
+        if let record = try existing() { return record }
+        let fd = open(url.path + ".lock", O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        if fd < 0 {
+            guard errno == ENOENT else { throw Unreadable() }
+        } else {
+            defer { close(fd) }
+            guard Self.mayRetry(fd) else { throw Unreadable() }
+        }
+        return CacheRecord()
+    }
+
+    private func existing() throws -> CacheRecord? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            guard errno == ENOENT else { throw Unreadable() }
+            return nil
+        }
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: url), let r = try? d.decode(CacheRecord.self, from: data), r.version == 1 else {
-            throw Unreadable()
-        }
+        guard info.st_mode & S_IFMT == S_IFREG, let data = try? Data(contentsOf: url),
+              let r = try? d.decode(CacheRecord.self, from: data), r.readable,
+              let original = try? Self.contents(data),
+              let decoded = try? Self.contents(Self.encode(r)), original.isEqual(decoded)
+        else { throw Unreadable() }
         return r
+    }
+
+    private static func encode(_ record: CacheRecord) throws -> Data {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try e.encode(record)
+    }
+
+    // Codable silently skips unfamiliar keys. Compare the full JSON values, accounting for
+    // the two unordered sets and Swift's alternating key/value encoding of UUID dictionaries.
+    private static func contents(_ data: Data) throws -> NSDictionary {
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Unreadable() }
+        if var returns = root["phoneReturns"] as? [String: [String: Any]] {
+            for (id, var row) in returns {
+                for key in ["inFlight", "finished"] {
+                    if let indices = row[key] as? [Int] { row[key] = indices.sorted() }
+                }
+                if let pairs = row["secondChoices"] as? [Any] {
+                    guard pairs.count.isMultiple(of: 2) else { throw Unreadable() }
+                    var choices = [String: Any]()
+                    for index in stride(from: 0, to: pairs.count, by: 2) {
+                        guard let key = pairs[index] as? String, choices[key] == nil else { throw Unreadable() }
+                        choices[key] = pairs[index + 1]
+                    }
+                    row["secondChoices"] = choices
+                }
+                returns[id] = row
+            }
+            root["phoneReturns"] = returns
+        }
+        return root as NSDictionary
     }
 
     public func update(_ body: (inout CacheRecord) throws -> Void) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let fd = open(url.path + ".lock", O_CREAT | O_RDWR, 0o600)
+        let lock = url.path + ".lock"
+        let created = open(lock, O_CREAT | O_EXCL | O_RDWR | O_EXLOCK, 0o600)
+        let fd = created >= 0 ? created : open(lock, O_RDWR | O_NOFOLLOW | O_EXLOCK)
         guard fd >= 0 else { throw Unreadable() }
         defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw Unreadable() }
-        defer { flock(fd, LOCK_UN) }
-        var r = try read()
-        try body(&r)
-        let e = JSONEncoder()
-        e.dateEncodingStrategy = .iso8601
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try e.encode(r).write(to: url, options: .atomic)
+        let original = try existing()
+        let retry = Self.mayRetry(fd)
+        guard original != nil || created >= 0 || retry else { throw Unreadable() }
+        // Clear before the attempt. An interruption of unknown outcome must never authorize a reset.
+        if retry, ftruncate(fd, 0) != 0 { throw Unreadable() }
+        var r = original ?? CacheRecord()
+        do {
+            try body(&r)
+            try r.protectExtensions()
+            try Self.encode(r).write(to: url, options: .atomic)
+        } catch {
+            var info = stat()
+            if original == nil, lstat(url.path, &info) != 0, errno == ENOENT {
+                guard pwrite(fd, Self.uncommitted, Self.uncommitted.count, 0) == Self.uncommitted.count
+                else { throw Unreadable() }
+            }
+            throw error
+        }
     }
 }
 

@@ -126,6 +126,43 @@ final class PhoneCacheApprovalTests: XCTestCase {
         XCTAssertEqual(calls, [target.path])
     }
 
+    func testLostKeepReplySurvivesUpgradeAndDoesNotCrossRegistrations() throws {
+        let card = try offer()
+        XCTAssertEqual(ledger.stampProposal(at: start)?.sequence, 1)
+        func lookup(_ current: Offer.Scope?) -> Result<CacheReceipt?, ResultCleanup.Held>? {
+            Offer.replay(id: card.id, target: card.target, registration: "P", revision: 1, approve: false,
+                         current: { current }, ledger: CacheLedger(url: ledger.url))
+        }
+        XCTAssertNil(lookup(scope))
+        XCTAssertEqual(reply(card, approve: false), .success(nil))
+        // The previous writer stored the very same refusal in extended v1.
+        var prior = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: ledger.url)) as? [String: Any])
+        let result = try XCTUnwrap((prior["phoneResults"] as? [String: String])?[card.id.uuidString])
+        prior["version"] = 1
+        prior.removeValue(forKey: "protectedFields")
+        let original = try JSONSerialization.data(withJSONObject: prior)
+        try original.write(to: ledger.url)
+        XCTAssertEqual(lookup(scope), .success(nil))
+        XCTAssertEqual(try Data(contentsOf: ledger.url), original)
+        try ledger.update { _ in }
+        XCTAssertEqual(try ledger.read().version, 3)
+        let checkpoint = try Data(contentsOf: ledger.url)
+        XCTAssertEqual(lookup(scope), .success(nil))
+        XCTAssertEqual(lookup(nil), .failure(.changed))
+        XCTAssertEqual(lookup(.init(registration: "Q", root: root, revision: 1)), .failure(.changed))
+        XCTAssertEqual(lookup(scope), .success(nil))
+        XCTAssertEqual(try Data(contentsOf: ledger.url), checkpoint)
+        XCTAssertEqual(try ledger.read().hostSequence, 1)
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: checkpoint) as? [String: Any])
+        XCTAssertEqual(saved["phoneResults"] as? [String: String], [card.id.uuidString: result])
+        prior.removeValue(forKey: "phoneResults")
+        prior.removeValue(forKey: "hostSequence")
+        try JSONSerialization.data(withJSONObject: prior).write(to: ledger.url)
+        XCTAssertNil(lookup(scope), "No result can be inferred from a stripped v1 copy")
+        XCTAssertNil(try ledger.read().hostSequence)
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     func testBindingAndKeepCannotTurnIntoApproval() throws {
         let card = try offer()
         XCTAssertEqual(reply(card, id: UUID()), .failure(.changed))
