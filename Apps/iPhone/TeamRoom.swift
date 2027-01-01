@@ -447,7 +447,9 @@ struct TeamBoard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: expanded ? 12 : 10) {
-            if expanded { details }
+            if expanded {
+                Text(verbatim: screen.headline).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(screen.message.enumerated()), id: \.offset) { _, line in
                     Text(verbatim: line).fixedSize(horizontal: false, vertical: true)
@@ -455,6 +457,8 @@ struct TeamBoard: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(mark)
+            // Long dates can include both years. Keep the current outcome in view above them.
+            if expanded { details }
             choices
             if let footnote = screen.footnote {
                 Text(verbatim: footnote).font(expanded ? .footnote : .system(size: 13))
@@ -476,7 +480,6 @@ struct TeamBoard: View {
     static let roomHeight: CGFloat = 176
 
     @ViewBuilder private var details: some View {
-        Text(verbatim: screen.headline).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
         if let target = screen.target { Text(verbatim: target).foregroundStyle(TeamPalette.boardSoft) }
         if let change = screen.change {
             Text(verbatim: "From \(change.from) to \(change.to)").font(.title3.weight(.bold))

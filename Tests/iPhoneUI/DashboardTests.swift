@@ -494,6 +494,12 @@ final class DashboardTests: XCTestCase {
                 XCTAssertTrue(element.waitForExistence(timeout: 5), state)
                 // A new state starts at its sentence, even after the user scrolled down to the buttons.
                 XCTAssertTrue(element.isHittable, state)
+                if largest && state == "pending_undo" {
+                    XCTAssertTrue(element.label.contains("Nothing has changed on your Mac yet. Undo stops it."))
+                    let change = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "From Dec 22")).firstMatch
+                    XCTAssertTrue(change.exists)
+                    XCTAssertLessThan(element.frame.maxY, change.frame.minY)
+                }
                 XCTAssertFalse(app.buttons["team-approve"].exists, state)
                 if state == "pending_undo" { XCTAssertTrue(app.buttons["team-revoke"].exists) }
                 else { XCTAssertFalse(app.buttons["team-revoke"].exists, state) }
