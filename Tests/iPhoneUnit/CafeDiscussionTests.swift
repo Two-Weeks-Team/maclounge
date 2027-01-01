@@ -175,6 +175,96 @@ final class CafeDiscussionTests: XCTestCase {
         }
     }
 
+    // AC 41b0a184. Each capture names the role that ended. The registered aliases,
+    // publications and connection stay fixed. Only the public response narrows.
+    func testEndingResearcherWhileReplyIsOpen() throws {
+        try checkEnd("researcher", remaining: "actor-12", positions: [2, 4, 9, 11])
+    }
+
+    func testEndingReviewerWhileReplyIsOpen() throws {
+        try checkEnd("reviewer", remaining: "actor-11", positions: [1, 3, 8, 10])
+    }
+
+    private func checkEnd(_ role: String, remaining: String, positions: [UInt64]) throws {
+        source.tick = 32
+        visit.activate(paired: true, active: true, live: true)
+        visit.bind(source)
+        let index = source.index
+        let key = source.key
+        func request() throws -> Index.Request {
+            try XCTUnwrap(index.begin(key, frame: source.nextFrame(), current: source.access()?.current))
+        }
+        func accept(_ bytes: Data, _ frame: Index.Request) -> Index.Update {
+            let result = index.receive(bytes, for: frame, current: source.access()?.current)
+            source.changed?()
+            return result
+        }
+        let before = try data(role + "-01-before")
+        let initial = try request()
+        XCTAssertEqual(initial.frame, 1)
+        XCTAssertNil(initial.acceptedReply)
+        XCTAssertNil(initial.afterSeq)
+        XCTAssertEqual(accept(before, initial), .updated)
+        visit.enter()
+        let original = try XCTUnwrap(visit.page)
+        XCTAssertEqual(original.seq, 11)
+        XCTAssertEqual(original.events.map(\.seq), [1, 2, 3, 5, 6, 7, 8, 9, 10, 11])
+        let reply = try XCTUnwrap(original.events.first { $0.seq == 7 })
+        visit.select(reply, detail: true)
+        XCTAssertEqual(visit.discussion(for: reply)?.events.map(\.seq), [5, 6, 7])
+
+        source.tick = 34
+        let update = try request()
+        XCTAssertEqual(update.connection, initial.connection)
+        XCTAssertEqual(update.frame, 2)
+        XCTAssertEqual(update.acceptedReply, 1)
+        XCTAssertEqual(update.afterSeq, 11)
+        XCTAssertEqual(accept(try data(role + "-02-accepted"), update), .unavailable(nil))
+        XCTAssertNil(visit.page)
+        XCTAssertNil(visit.selection)
+        XCTAssertNil(visit.deadline)
+        XCTAssertFalse(visit.showing || visit.detail || visit.checking || visit.inRoomReview)
+        XCTAssertNil(visit.discussion(for: reply))
+
+        let reset = try request()
+        XCTAssertEqual(reset.connection, initial.connection)
+        XCTAssertEqual(reset.frame, 3)
+        XCTAssertNil(reset.acceptedReply)
+        XCTAssertNil(reset.afterSeq)
+        XCTAssertEqual(accept(before, initial), .ignored)
+        visit.enter()
+        XCTAssertFalse(visit.showing)
+        XCTAssertNil(visit.page)
+        XCTAssertEqual(accept(try data(role + "-03-reset-full"), reset), .updated)
+        let fresh = try XCTUnwrap(visit.page)
+        XCTAssertEqual(fresh.seq, original.seq)
+        XCTAssertEqual(fresh.measuredAt, original.measuredAt)
+        XCTAssertEqual(fresh.agents.map { $0.id.agentID }, [remaining])
+        XCTAssertEqual(fresh.events.map(\.seq), positions)
+        XCTAssertEqual(fresh.assignments.flatMap(\.positions), positions)
+        XCTAssertFalse(visit.showing || visit.detail)
+        XCTAssertEqual(accept(before, initial), .ignored)
+        XCTAssertEqual(accept(try data(role + "-02-accepted"), update), .ignored)
+        visit.enter()
+        XCTAssertTrue(visit.showing)
+        XCTAssertEqual(visit.page, fresh)
+        for event in original.events {
+            visit.select(event, detail: true)
+            XCTAssertNil(visit.selection)
+            XCTAssertNil(index.discussion(containing: event, current: source.access()?.current))
+        }
+        for event in fresh.events {
+            visit.select(event, detail: true)
+            XCTAssertEqual(visit.selection, event)
+            XCTAssertNil(visit.discussion(for: event))
+        }
+        visit.leave()
+        visit.enter()
+        XCTAssertNil(visit.selection)
+        XCTAssertEqual(visit.page, fresh)
+        XCTAssertEqual(source.frame, 3)
+    }
+
     func testTwoPagesAtTheSameWatermarkKeepReappointmentAndNarrowerPublicationSeparate() throws {
         let original = try XCTUnwrap(start("cache-a-and-b-full").first { $0.seq == 5 })
         visit.select(original, detail: true)

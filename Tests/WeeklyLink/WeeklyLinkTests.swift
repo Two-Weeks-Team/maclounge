@@ -43,7 +43,7 @@ import MacLoungeKit
 }
 
 @MainActor private final class Round {
-    let key = SessionCipher.makeKey()
+    let key: Data
     let source = Owner()
     let reader = Owner()
     let host = WeeklyHost()
@@ -55,7 +55,9 @@ import MacLoungeKit
     lazy var phone = WeeklyReceiver { [weak self] in self?.phoneTag }
 
     init(_ bytes: Data, version: CacheMetricSummary.Format = .v2, route: ConnectionRoute = .usb,
-         installed: Bool = true) {
+         installed: Bool = true, key: Data = SessionCipher.makeKey(), revision: UUID = UUID()) {
+        self.key = key
+        self.revision = revision
         self.route = route
         tag = VisitRegistration.tag(for: key)
         phoneTag = tag
@@ -86,16 +88,16 @@ import MacLoungeKit
 
     var cleared: Bool { record.report == nil && record.expanded.isEmpty }
 
-    private let revision = UUID()
-    private let choice = UUID()
+    var revision: UUID
+    var choice = UUID()
 
-    func poll(pad: Int = 0, shared: Bool = true, withheld: Bool = false) -> MacPoll {
+    func poll(pad: Int = 0, shared: Bool = true, withheld: Bool = false, project: String = "A") -> MacPoll {
         MacPoll(metrics: .init(cpuPercent: 41, memoryUsed: nil, memoryTotal: 32, diskFree: 500),
                 receipt: .init(id: UUID(), outcome: .completed), storage: .init(notice: nil, reply: nil, withheld: withheld),
                 loungeRefused: String(repeating: "p", count: pad), phoneSharing: .receive,
                 sharingReceipt: .init(id: UUID(), saved: true),
-                sharingRevision: revision, projectQuestion: .init(id: choice, projects: [.init(id: "A", name: "Sample")],
-                                       reading: shared ? ["A"] : [], asking: []), cacheShared: shared).fittingRoom()
+                sharingRevision: revision, projectQuestion: .init(id: choice, projects: [.init(id: project, name: "Sample")],
+                                       reading: shared ? [project] : [], asking: []), cacheShared: shared).fittingRoom()
     }
 
     func status(pad: Int = 0, sharing: SharingAnswer? = nil, projects: ProjectAnswer? = nil) -> PhoneStatus {
@@ -171,6 +173,10 @@ import MacLoungeKit
 
     static func main() throws {
         let samples = try JSONDecoder().decode([String: Data].self, from: FileHandle.standardInput.readDataToEndOfFile())
+        guard let data = samples["swift-service"] else { exit(2) }
+        try stableSelection(data)
+        try consentChange(data)
+        try published(samples)
         let fixtures: [(String, Int64?, Int64?, Int64?, Int64?)] = [
             ("v1", nil, nil, 2, nil), ("missing-source", nil, nil, 2, nil),
             ("swift-service", 17, 2, 2, 4), ("zero", 0, 1, nil, nil),
@@ -217,7 +223,6 @@ import MacLoungeKit
                 expect(id + "-stopped", closed.1.weeklyRead == nil && !rig.host.hasPage && rig.cleared)
             }
         }
-        guard let data = samples["swift-service"] else { exit(2) }
         try progress(data)
         try projectScope(data)
         try interruptions(data)
@@ -225,6 +230,310 @@ import MacLoungeKit
         try boundaries(data)
         try revocation(data)
         print(String(decoding: try JSONEncoder().encode(passed), as: UTF8.self))
+    }
+
+    static func published(_ samples: [String: Data]) throws {
+        let v1 = samples["v1"]!
+        let f = Round(v1, version: .v1, installed: false)
+        f.phone.install(f.reader)
+        var saved = WeeklyPublication(permit: f.source.permit!, question: nil, bytes: v1)
+        var reads = 0
+        f.host.install(authority: f.source) {
+            reads += 1
+            return saved
+        }
+        let idle = try f.exchange()
+        expect("publication-closed", idle.1.weeklyRead == nil && reads == 0 && f.source.checks == 0)
+        f.reader.permit?.asOfUTC -= 1
+        f.open()
+        let early = try f.exchange()
+        expect("publication-604799", f.record.phase == .inProgress && f.cleared &&
+               early.1.weeklyRead == nil && reads == 0)
+        f.reader.permit?.asOfUTC += 1
+        f.reader.weeklyChanged?()
+        let first = try f.exchange()
+        expect("publication-request", first.1.weeklyRead?.step == 0 && reads == 1)
+        let answer = try f.exchange()
+        expect("publication-ready", answer.0.weekly?.data == v1 && f.record.phase == .ready &&
+               f.record.report?.summary.observed?.movedBytes == 1600 &&
+               f.record.report?.summary.earned?.emptyDeltaBytes == nil)
+        let continued = try f.exchange()
+        expect("publication-once", reads == 1 && continued.0.weekly?.data == nil && f.source.reads == 0)
+        f.record.close()
+        try f.exchange()
+        expect("publication-closed-again", reads == 1 && f.cleared && !f.host.hasPage)
+
+        // A new question may reread that publication, not silently replace it
+        // with a different, individually valid summary of the same period.
+        f.open()
+        try f.exchange()
+        try f.exchange()
+        expect("publication-reopens", f.record.phase == .ready && reads == 2)
+        f.record.close()
+        var fields = try JSONSerialization.jsonObject(with: v1) as! [String: Any]
+        var observed = fields["observed"] as! [String: Any]
+        observed["movedBytes"] = 1601
+        fields["observed"] = observed
+        let other = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+        expect("publication-valid-control", CacheMetricSummary.read(other, fromUTC: saved.permit.fromUTC,
+               asOfUTC: saved.permit.asOfUTC, current: { true })?.observed?.movedBytes == 1601)
+        saved = WeeklyPublication(permit: saved.permit, question: nil, bytes: other)
+        f.open()
+        try f.exchange()
+        let changed = try f.exchange()
+        expect("publication-conflict", changed.0.weekly == nil && f.cleared && reads == 3)
+        f.source.permit?.publication = UUID()
+        f.reader.permit?.publication = f.source.permit!.publication
+        saved = WeeklyPublication(permit: f.source.permit!, question: nil, bytes: other)
+        f.reader.weeklyChanged?()
+        try f.exchange()
+        try f.exchange()
+        expect("publication-new", f.record.report?.summary.observed?.movedBytes == 1601 && reads == 4)
+
+        // Same canonical payload and week, independently saved metadata.
+        for edit in ["device", "registration", "reader", "sharing", "selection", "connection",
+                     "publication", "window", "period", "tag", "format", "absent", "wrong-bytes",
+                     "revoked-during-read", "not-allowed", "other-project", "incomplete-week"] {
+            let r = Round(v1, version: .v1, installed: false)
+            r.phone.install(r.reader)
+            var prior = r.source.permit!
+            switch edit {
+            case "device": prior.device = UUID()
+            case "registration": prior.registration = UUID()
+            case "reader": prior.reader = UUID()
+            case "sharing": prior.sharing = UUID()
+            case "selection": prior.selection = UUID()
+            case "connection": prior.connection = UUID()
+            case "publication": prior.publication = UUID()
+            case "window": prior.window = WeeklyWindow(until: prior.window.deadline)
+            case "period": prior.fromUTC -= 604_800
+            case "tag": prior.registrationTag = "another-pair"
+            case "format": prior.format = .v2
+            case "not-allowed": r.source.permit = nil
+            case "other-project": r.source.permit?.selection = UUID()
+            case "incomplete-week": r.source.permit?.asOfUTC -= 1
+            default: break
+            }
+            let original = WeeklyPublication(permit: prior, question: nil,
+                                             bytes: edit == "wrong-bytes" ? samples["zero"]! : v1)
+            var calls = 0
+            r.host.install(authority: r.source) { [source = r.source] in
+                calls += 1
+                if edit == "revoked-during-read" { source.revoke() }
+                return edit == "absent" ? nil : original
+            }
+            r.open()
+            try r.exchange()
+            let response = try r.exchange()
+            let blocked = ["not-allowed", "other-project", "incomplete-week"].contains(edit)
+            expect("publication-held-" + edit, response.0.weekly == nil && r.cleared &&
+                   !r.host.hasPage && calls == (blocked ? 0 : 1))
+        }
+
+        let pending = Round(v1, version: .v1, installed: false)
+        pending.phone.install(pending.reader)
+        let bound = WeeklyPublication(permit: pending.source.permit!, question: nil, bytes: v1)
+        pending.host.install(authority: pending.source) { bound }
+        pending.open()
+        try pending.exchange()
+        expect("publication-queued", pending.host.hasPage)
+        pending.source.revoke()
+        expect("publication-cancelled", !pending.host.hasPage && pending.host.page(registration: pending.tag) == nil)
+        try pending.exchange()
+        expect("publication-discarded", pending.cleared && pending.record.question == nil)
+
+        for name in ["swift-service", "zero", "missing-source", "wrong-id", "no-id", "not-selected"] {
+            let r = Round(v1, installed: false)
+            r.phone.install(r.reader)
+            var published: WeeklyPublication?
+            var loads = 0
+            r.host.install(authority: r.source) {
+                loads += 1
+                return published
+            }
+            r.open()
+            let id = r.record.question!.id
+            r.reader.acceptedID = id
+            r.source.acceptedID = name == "not-selected" ? UUID() : id
+            published = WeeklyPublication(permit: r.source.permit!,
+                                          question: name == "no-id" ? nil : (name == "wrong-id" ? UUID() : id),
+                                          bytes: samples[name] ?? samples["zero"]!)
+            try r.exchange()
+            let delivered = try r.exchange()
+            guard samples[name] != nil else {
+                expect("publication-v2-held-" + name, r.cleared && !r.host.hasPage &&
+                       loads == (name == "not-selected" ? 0 : 1))
+                continue
+            }
+            let report = r.record.report
+            let seconds: Int64? = name == "zero" ? 0 : (name == "swift-service" ? 17 : nil)
+            expect("publication-v2-" + name, report != nil && report?.summary.spent?.iphoneSeconds == seconds &&
+                   delivered.0.weekly?.data == samples[name] && loads == 1)
+            r.record.toggle(seconds == nil ? .moved : .reviewTime, for: r.record.question!)
+            expect("publication-open-" + name, !r.record.expanded.isEmpty)
+            if name == "swift-service" {
+                r.reader.permit?.selection = UUID()
+                r.phone.check()
+            } else if name == "zero" {
+                r.source.revoke()
+                r.reader.revoke()
+            } else {
+                r.phoneTag = "replacement"
+                r.phone.check()
+            }
+            expect("publication-clear-" + name, r.cleared && r.record.question == nil)
+            let late = r.phone.reply(to: delivered.0, continuous: true)
+            let status = try r.returnStatus(r.status(), late, r.context)
+            r.host.receive(status, registration: r.tag, interrupted: false)
+            expect("publication-late-" + name, late == nil && r.cleared && loads == 1 && !r.host.hasPage)
+        }
+    }
+
+    // The Mac refreshes the catalog between polls. An unchanged real selection
+    // must keep the same question, including while the phone shows a detail.
+    static func stableSelection(_ data: Data) throws {
+        for route in [ConnectionRoute.usb, .wifi] {
+            let suffix = "-" + route.rawValue
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let f = Round(data, route: route)
+            f.phone.interrupt() // Discard the fixture's initial synthetic poll.
+            var sharing = PhoneSharingKeeper(store: .init(folder: folder))
+            var projects = ProjectReadingKeeper(store: .init(folder: folder))
+            sharing.use(registration: f.tag)
+            projects.use(registration: f.tag)
+            let rows: [[String: Any]] = ["Alpha", "Bravo"].map { name in
+                ["kind": "git", "id": "repo-" + name, "displayName": name,
+                 "path": folder.appendingPathComponent(name).path,
+                 "gitRemoteIdentity": ["canonicalKey": "example.test/team/" + name]]
+            }
+            let catalog = try JSONSerialization.data(withJSONObject: ["ok": true, "repos": rows])
+            let entries = ProjectCatalog.parse(catalog)
+            let ids = entries.map(\.project.id)
+            expect("keeper-catalog" + suffix, ids.count == 2 && projects.update(catalog: entries))
+            let answer = ProjectAnswer(question: projects.question!.id, reading: ids)
+            expect("keeper-selected" + suffix, sharing.choose(.receive) && projects.receive(answer) == .saved)
+            let choice = projects.question
+            let revision = sharing.revision
+            func frame() -> MacPoll {
+                let rows = ProjectCatalog.parse(catalog)
+                projects.update(catalog: rows)
+                for row in rows {
+                    let binding = OrcaWorkspaces.Binding(repoId: row.repoId!, projectId: row.project.id, setupId: "local")
+                    guard projects.confirm(project: row.project.id, registration: binding.registrationKey) else { exit(2) }
+                }
+                let folders = projects.cacheFolders(in: rows)
+                return MacPoll(metrics: f.poll().metrics, receipt: nil,
+                               storage: .init(notice: nil, reply: nil, withheld: false),
+                               phoneSharing: sharing.value, sharingRevision: sharing.revision,
+                               sharingStopPending: sharing.stopRetryID != nil,
+                               projectQuestion: projects.question, projectReceipt: projects.receipt,
+                               cacheShared: folders.registration == f.tag && folders.paths.count == ids.count)
+            }
+            let closed = try f.exchange(frame())
+            expect("keeper-closed" + suffix, closed.0.allowsWeekly && closed.1.weeklyRead == nil &&
+                   f.reader.checks == 0 && f.source.reads == 0)
+            f.open()
+            let first = try f.exchange(frame())
+            let shown = try f.exchange(frame())
+            f.expand()
+            let detail = f.record.expanded
+            let retained = try f.exchange(frame())
+            expect("keeper-stable-scope" + suffix, choice?.reading == ids &&
+                   [closed, first, shown, retained].allSatisfy {
+                       $0.0.projectQuestion == choice && $0.0.sharingRevision == revision
+                   })
+            expect("keeper-one-read" + suffix, first.1.weeklyRead?.step == 0 && shown.0.weekly?.data == data &&
+                   retained.1.weeklyRead?.step == 2 && first.1.weeklyRead?.id == retained.1.weeklyRead?.id &&
+                   f.record.phase == .ready && !detail.isEmpty && f.record.expanded == detail && f.source.reads == 1)
+        }
+    }
+
+    static func consentChange(_ data: Data) throws {
+        for route in [ConnectionRoute.usb, .wifi] {
+            let suffix = "-" + route.rawValue
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let key = SessionCipher.makeKey()
+            var sharing = PhoneSharingKeeper(store: .init(folder: folder))
+            sharing.use(registration: VisitRegistration.tag(for: key))
+            expect("initial-choice" + suffix, sharing.choose(.receive))
+            let initial = sharing.revision
+            let f = Round(data, route: route, key: key, revision: initial)
+            try f.show()
+            let original = f.record.question
+            let old = f.poll()
+            let late = try f.send(old.includingWeekly(f.host.page(registration: f.tag)), f.context)
+            expect("same-scope-detail" + suffix, !f.record.expanded.isEmpty && late.weekly != nil)
+            // Both switch changes take place between two authenticated polls.
+            expect("stop-between-polls" + suffix, sharing.choose(.decline))
+            f.host.interrupt()
+            expect("receive-again" + suffix, sharing.choose(.receive))
+            f.revision = sharing.revision
+            let next = f.poll()
+            expect("only-revision-changed" + suffix, next.sharingRevision != old.sharingRevision &&
+                   next.phoneSharing == old.phoneSharing && next.projectQuestion == old.projectQuestion)
+            let stopped = try f.exchange()
+            expect("withdraw-expanded" + suffix, f.cleared && f.record.question == nil &&
+                   stopped.1.weeklyRead == nil && f.source.reads == 1)
+            f.record.close()
+            f.open()
+            let reopened = try f.exchange()
+            expect("retire-on-revision" + suffix, reopened.1.weeklyRead == nil && f.record.question == nil &&
+                   f.cleared && f.source.reads == 1)
+            let delayed = f.phone.reply(to: late, continuous: true)
+            expect("old-frame-no-return" + suffix, delayed == nil && f.record.question == nil && f.cleared)
+            let stable = try f.exchange()
+            expect("still-withdrawn" + suffix, stable.1.weeklyRead == nil && f.cleared && f.source.reads == 1)
+            let renewed = UUID(), consent = UUID()
+            for owner in [f.source, f.reader] {
+                owner.permit?.sharing = consent
+                owner.permit?.connection = renewed
+                owner.permit?.window = WeeklyWindow(until: .now.advanced(by: .seconds(60)))
+                owner.weeklyChanged?()
+            }
+            try f.exchange()
+            try f.exchange()
+            expect("independent-renewal" + suffix, f.record.phase == .ready && f.record.question != original &&
+                   f.record.expanded.isEmpty && f.source.reads == 2)
+
+            let early = Round(data, route: route, key: key, revision: initial)
+            early.reader.permit?.asOfUTC -= 1
+            early.open()
+            early.record.toggle(.measurement, for: early.record.question!)
+            expect("progress-before-new-choice" + suffix, early.record.phase == .inProgress &&
+                   !early.record.expanded.isEmpty)
+            early.revision = sharing.revision
+            let held = try early.exchange()
+            expect("withdraw-in-progress" + suffix, held.1.weeklyRead == nil && early.source.reads == 0 &&
+                   early.cleared && early.record.question == nil && early.record.phase == .unavailable)
+
+            let replacing = Round(data, route: route)
+            try replacing.show()
+            replacing.phoneTag = VisitRegistration.tag(for: SessionCipher.makeKey())
+            replacing.reader.permit?.registrationTag = replacing.phoneTag!
+            replacing.reader.weeklyChanged?()
+            expect("replacement-before-next-frame" + suffix, replacing.cleared &&
+                   replacing.record.question == nil && replacing.source.reads == 1)
+
+            // Exercise the receiver even when its caller has not yet signalled a break.
+            for change in ["project", "choice"] {
+                let other = Round(data, route: route)
+                other.open()
+                try other.exchange()
+                if change == "choice" { other.choice = UUID() }
+                let packet = try other.exchange(other.poll(project: change == "project" ? "B" : "A"))
+                expect("different-" + change + "-no-page" + suffix, packet.0.weekly?.data == data &&
+                       packet.1.weeklyRead == nil && other.cleared && other.record.question == nil)
+                other.record.close()
+                other.open()
+                let again = try other.exchange()
+                expect("different-" + change + "-no-retry" + suffix, again.1.weeklyRead == nil &&
+                       other.record.question == nil && other.source.reads == 1)
+            }
+        }
     }
 
     static func projectScope(_ data: Data) throws {

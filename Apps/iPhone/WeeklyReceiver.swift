@@ -29,11 +29,20 @@ private extension WeeklyPermit {
         }
     }
 
+    // Continuity can veto a read, never grant one. A stop and re-enable
+    // between polls can leave the visible choice unchanged but change the revision.
+    private struct Scope: Equatable {
+        let registration: String
+        let sharingRevision: UUID
+        let projectChoice: UUID
+        let reading: [String]
+    }
+
     private let registration: @MainActor () -> String?
     private var owner: WeeklyOwner?
     private var pending: Pending?
     private var progress: WeeklyPermit?
-    private var connected = false
+    private var scope: Scope?
     private var connection: UUID?
     private var retired = Set<UUID>()
     private var held = false
@@ -65,10 +74,10 @@ private extension WeeklyPermit {
     }
 
     func interrupt() {
-        guard connected || pending != nil else { return }
+        guard scope != nil || pending != nil else { return }
         if let connection { retired.insert(connection) }
         connection = nil
-        connected = false
+        scope = nil
         refresh()
     }
 
@@ -80,8 +89,8 @@ private extension WeeklyPermit {
 
     private func permission(periodOnly: Bool = false) -> WeeklyPermit? {
         let epoch = generation
-        guard changed != nil, connected, !held, let tag = registration(), let owner,
-              let permit = owner.verifiedWeek(),
+        guard changed != nil, let scope, !held, let tag = registration(), tag == scope.registration,
+              let owner, let permit = owner.verifiedWeek(),
               (periodOnly ? permit.allowsPeriod(tag) : permit.allows(tag)), registration() == tag,
               generation == epoch, !retired.contains(permit.connection) else { return nil }
         if connection != permit.connection {
@@ -135,12 +144,17 @@ private extension WeeklyPermit {
     /// A skipped, malformed, repeated or late authenticated poll must not leave
     /// previous numbers or an expanded row on screen. No retries on old peers.
     func reply(to poll: MacPoll, continuous: Bool) -> WeeklyRead? {
-        guard continuous, poll.allowsWeekly, registration() != nil else {
+        guard continuous, poll.allowsWeekly, let tag = registration(),
+              let revision = poll.sharingRevision, let projects = poll.projectQuestion else {
             interrupt()
             return nil
         }
-        if !connected {
-            connected = true
+        let next = Scope(registration: tag, sharingRevision: revision,
+                         projectChoice: projects.id, reading: projects.reading)
+        if let scope {
+            guard scope == next else { interrupt(); return nil }
+        } else {
+            scope = next
             refresh()
         }
         guard let item = pending else { check(); return nil }
