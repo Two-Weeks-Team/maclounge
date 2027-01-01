@@ -4659,17 +4659,24 @@ final class DashboardTests: XCTestCase {
         try withDashboardUpdates(frame, key: key, rejectLoungeReplies: true) {
             guard entrance.waitForExistence(timeout: 5) else { return XCTFail("Missing café") }
             check("Largest room with cafe")
+            // A failed XCUI query can abort the gesture without running its Swift defer.
+            addTeardownBlock {
+                if XCUIDevice.shared.orientation != .portrait { XCUIDevice.shared.orientation = .portrait }
+            }
             XCUIDevice.shared.orientation = .landscapeLeft
             defer { XCUIDevice.shared.orientation = .portrait }
-            // The window rotates before the controls. Measure their final frames,
-            // not the transform halfway through the orientation transition.
+            // Asking for a hit point during the transform can raise an XCTest exception.
+            // Require two matching, on-screen landscape layouts before the first hit test.
             var prior: [CGRect] = []
-            XCTAssertTrue(wait {
-                guard app.frame.width > app.frame.height, entrance.isHittable else { return false }
+            guard wait(until: {
+                let window = app.frame
+                guard window.width > window.height else { prior = []; return false }
                 let frames = [connection.frame, entrance.frame, menu.frame]
                 defer { prior = frames }
-                return prior == frames && entrance.frame.midX > app.frame.midX
-            })
+                return prior == frames && frames[1].midX > window.midX
+                    && frames.allSatisfy { !$0.isEmpty && window.contains($0) }
+                    && entrance.isHittable
+            }) else { return XCTFail("The café entrance did not settle in landscape") }
             check("Largest room with cafe landscape")
             entrance.tap()
             let back = app.buttons["cafe-back"]
